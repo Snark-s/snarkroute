@@ -17,6 +17,10 @@ Buzha is the persistent `app:buzha` agent (runtime `buzha` in
 the shared queue, Acceptor and scoped SnarkBridge tools, and may talk to the owner
 directly (decision D-04); everything assigned to her lands in the shared queue.
 Details below and in `docs/buzha-agent.md`.
+Before stage E (the unified scheduler), read `docs/buzha-communications-handoff.md`:
+Buzha now detects Gmail/Telegram/SMS inbox changes in her existing heartbeat and
+submits durable shared tasks. Move that poll into E1 once; preserve its cursor,
+Profile 13 lock and the separate ChatGPT schedule handoff.
 
 Before connecting anything new (provider, local worker, MCP tools, agent), read
 @docs/CONNECTING-NEW-ENTITY.md — it holds the owner's standing rules.

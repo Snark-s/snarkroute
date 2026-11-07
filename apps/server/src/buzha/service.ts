@@ -7,16 +7,17 @@ import { AgentOpsError } from "../agent-ops/tasks";
 import { buzhaHome, buzhaMemory, buzhaWorkspace } from "./memory";
 import { BUZHA_TOOLS } from "./tools";
 import { BUZHA_EXTERNAL_SCHEDULES, buzhaSchedules, normalizeBuzhaOccurrence } from "./schedules";
+import type { BuzhaCommunications } from "./communications";
 
 export class BuzhaAgentService {
   private timer?: NodeJS.Timeout;
   private polling?: Promise<void>;
   private lastError = "";
   private pending = new Map<string, { content: string; run: Promise<any> }>();
-  constructor(private readonly deps: { tasks: AgentTaskService; registry: AgentRegistry; memory?: typeof buzhaMemory; workspace?: (id: number) => string;runtimeVersion?:Record<string,unknown> }) {}
+  constructor(private readonly deps: { tasks: AgentTaskService; registry: AgentRegistry; memory?: typeof buzhaMemory; workspace?: (id: number) => string;runtimeVersion?:Record<string,unknown>; communications?: BuzhaCommunications }) {}
   private memory(path?: string, body?: unknown) { return (this.deps.memory ?? buzhaMemory)(path, body); }
   start() { this.deps.registry.app("buzha", "Бужа"); this.timer = setInterval(() => { if (!this.polling) this.polling = this.poll().catch(e => { this.lastError = String(e); }).finally(() => { this.polling = undefined; }); }, 3000); this.timer.unref?.(); }
-  close() { if (this.timer) clearInterval(this.timer); }
+  close() { if (this.timer) clearInterval(this.timer); this.deps.communications?.close(); }
 
   async status(identity?: AgentIdentity) {
     let memory: any;
@@ -36,7 +37,7 @@ export class BuzhaAgentService {
       configuredModelNote: memory?.model?.startsWith("openrouter:") ? "Исторический выбор OpenRouter сохранён. Постоянный исполнитель сейчас использует подходящие локальные модели и разрешённые подписки; этот API не включён в его роли. Платный API автоматически не используется." : "Маршрутизатор учитывает сложность, доступность и права. Локальная подходящая модель имеет приоритет; фактическая модель показана отдельно.",
       executor: current?.executor ?? null, reason: routingReason ?? (this.lastError || "Ожидает поручение"), executors, tools: BUZHA_TOOLS, browser: { sessionId: "default", profile: "Profile 13", policy: "existing-central-SnarkBridge-work-policy; write-ahead shared effects" },
       limitations: ["Текстовый провайдер управляет структурированным циклом инструментов; native tool calling не объявляется.", "Рабочие профили, загрузки и адресная переписка проходят существующую централизованную политику SnarkBridge. Пароли, безопасность, юридические согласия, идентификация, платежи, удаление аккаунта и CAPTCHA остаются за владельцем.", "Квитанция команды не подтверждает публикацию или отправку: Приёмщик независимо читает фактический результат. При неизвестном исходе действие не повторяется.", "Локальная модель может ожидать GPU/RAM; неизвестная квота не считается свободной, платные API не используются."],
-      messages: canSeeAll ? memory?.messages?.slice(-100) ?? [] : [], schedules: settings, tasks: tasks.map(task => this.view(task)), error: this.lastError || null };
+      messages: canSeeAll ? memory?.messages?.slice(-100) ?? [] : [], schedules: settings, communications: this.deps.communications?.status() ?? null, tasks: tasks.map(task => this.view(task)), error: this.lastError || null };
   }
   task(id: string, identity: AgentIdentity): AgentTask { const task = this.deps.tasks.get(id); if (!task || task.agentId !== "app:buzha") throw new AgentOpsError("TASK_NOT_FOUND", "Задача Бужи не найдена.", {}, 404); if (identity.kind !== "owner" && identity.id !== "app:buzha" && !task.spec.inputs?.includes(`requested-by:${identity.id}`)) throw new AgentOpsError("NOT_OWNER", "Это поручение другого отправителя.", {}, 403); return task; }
   async conversation(id:string,identity:AgentIdentity){const task=this.task(id,identity),memory=await this.memory(),work=memory.agent_work?.find((w:any)=>w.task_id===id);const messages=(memory.messages??[]).filter((m:any)=>work&&[work.user_message_id,work.assistant_message_id].includes(m.id));const reply=messages.find((m:any)=>m.id===work?.assistant_message_id&&m.role==="assistant");return{taskId:id,persistent:true,messages,observedLinksSaved:this.view(task).links.filter(link=>reply?.content?.includes(link.url))};}
@@ -117,6 +118,11 @@ export class BuzhaAgentService {
     const result = action === "continue" ? await this.deps.tasks.resolve(id, owner, "continue", "Продолжить из интерфейса Бужи") : await this.deps.tasks[action](id, owner);
     await this.memory("/api/agent/update", { task: this.memoryTask(result) }); return this.view(result);
   }
+  async pollCommunications(identity: AgentIdentity) {
+    if (identity.kind !== "owner" && identity.id !== "app:buzha") throw new AgentOpsError("OWNER_ONLY", "Проверку входящих запускает Бужа или владелец.", {}, 403);
+    await this.deps.communications?.poll(true);
+    return { communications: this.deps.communications?.status() ?? null };
+  }
   private async poll() {
     const memory = await this.memory();
     if (!memory.agent_schedule) await this.memory("/api/agent/schedules", BUZHA_EXTERNAL_SCHEDULES);
@@ -124,5 +130,6 @@ export class BuzhaAgentService {
       if (!work.task_id) { const input = JSON.parse(work.payload); await this.submit(this.deps.registry.owner("recover canonical Buzha inbox"), { ...input, requestKey: work.request_key }); }
       else { const task = this.deps.tasks.get(work.task_id); if (task) await this.memory("/api/agent/update", { task: this.memoryTask(task) }); }
     }
+    await this.deps.communications?.poll();
   }
 }

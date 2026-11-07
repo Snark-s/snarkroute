@@ -63,6 +63,13 @@ describe("agent-ops HTTP authorization", () => {
     expect(status.json().identity).toEqual({ id: "anonymous", kind: "anonymous" });
   });
 
+  it("does not let an anonymous caller or another agent trigger Buzha's inbox reads", async () => {
+    for (const headers of [{}, { "x-snarkroute-agent-token": tove }]) {
+      const response = await app.inject({ method: "POST", url: "/api/agents/buzha/communications/poll", headers, payload: {} });
+      expect(response.statusCode).toBe(403); expect(response.json().code).toBe("OWNER_ONLY");
+    }
+  });
+
   it("grants the owner session only against a launcher-issued one-time code, never for browser headers", async () => {
     process.env.SNARKROUTE_LAUNCHER_TOKEN = "launcher-secret-for-test";
     const browserLike = { origin: launcherOrigin, "sec-fetch-mode": "cors", referer: `${launcherOrigin}/`, host: "127.0.0.1:4317" };

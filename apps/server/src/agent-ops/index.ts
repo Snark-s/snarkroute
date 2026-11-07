@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { freemem, totalmem } from "node:os";
@@ -30,6 +30,8 @@ import { BuzhaExecutor, type BuzhaTextResult } from "../buzha/executor";
 import { BuzhaAgentService } from "../buzha/service";
 import { buzhaMemory } from "../buzha/memory";
 import { chooseBuzhaSubscription } from "../buzha/models";
+import { BuzhaCommunications } from "../buzha/communications";
+import { BUZHA_BROWSER_LOCK, type InboxObservation } from "../buzha/channel-tools";
 import type { AgentIdentity, ComputerMode } from "./types";
 
 /**
@@ -212,7 +214,24 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     telegram.notify(`Нужен ты\n${title}\n${task.reason ?? ""}\nОтветить: Мастерская → Секретарь → «Вопросы агентов».`);
   };
   if (!options.adapters) { secretary.start(); await telegram.init(); }
-  const buzha = new BuzhaAgentService({ tasks: taskService, registry, runtimeVersion });
+  const inboxObserver = "buzha-inbox-observer";
+  // This maintenance reader has no process outside this server; after a restart its old
+  // read-only lease is an orphan. Actual task locks remain suspect until reconciled.
+  locks.releaseOwner(inboxObserver);
+  const inboxTask = { agentId: "app:buzha", spec: { actor: "buzha", tools: ["mail_inbox", "telegram_inbox", "sms_status", "sms_inbox"] } } as unknown as import("./types").AgentTask;
+  const communications: BuzhaCommunications = new BuzhaCommunications({ store, read: async channel => {
+    if (channel === "sms") {
+      const status = await buzhaTools.invoke(inboxTask, "sms_status", {});
+      if (!status.configured) return { available: false, reason: "not_configured", messages: [] };
+      const result = await buzhaTools.invoke(inboxTask, "sms_inbox", { limit: 100 });
+      return { available: true, source: result.source, observedAt: result.observedAt, messages: result.messages.map((message: any) => ({ id: createHash("sha256").update(JSON.stringify([message.id, message.sender, message.receivedAt, message.text])).digest("hex"), summary: `SMS от ${message.sender}`, receivedAt: message.receivedAt })) };
+    }
+    const lock = locks.tryAcquire([BUZHA_BROWSER_LOCK], { taskId: inboxObserver, agentId: "app:buzha" });
+    if (!lock.ok) return { available: false, reason: "browser_busy", messages: [] };
+    try { return await buzhaTools.invoke(inboxTask, channel === "gmail" ? "mail_inbox" : "telegram_inbox", {}) as InboxObservation; }
+    finally { locks.releaseOwner(inboxObserver); }
+  }, submit: (content, requestKey) => buzha.submit(registry.app("buzha", "Бужа"), { content, requestKey }) });
+  const buzha: BuzhaAgentService = new BuzhaAgentService({ tasks: taskService, registry, runtimeVersion, communications });
   if (!options.adapters) buzha.start();
   const apiUrl = options.apiUrl ?? "http://127.0.0.1:4317";
 
@@ -483,7 +502,7 @@ function defaultToolGroups(): ToolGroup[] {
   return [
     { id: "acceptor", title: "Приёмщик", summary: "Долговечная приёмка по критериям и независимым доказательствам; продолжение через общую очередь, пауза, отмена, журнал внешних действий. Модельная проверка может ждать ресурсов.", cost: "mixed",
       tools: ["agent_acceptor_inspect", "agent_acceptor_status", "agent_delegate_verify", "agent_delegate_pause", "agent_delegate_resume", "agent_task_effect", "agent_task_amend"], available: async () => true },
-    { id: "buzha", title: "Бужа · постоянный агент", summary: "Общая очередь, каноническая SQLite, Profile 13 и рабочие инструменты через централизованную политику SnarkBridge, общий Приёмщик. Чат создаёт задачу. Вход планового события подготовлен; без подтверждения обеих сторон не активен.", cost: "mixed", tools: ["buzha_message", "buzha_status", "buzha_task", "buzha_control","buzha_schedule_trigger"], available: async () => true },
+    { id: "buzha", title: "Бужа · постоянный агент", summary: "Общая очередь, SQLite, Profile 13, рабочая почта Gmail, отдельный Telegram и SMS через существующие инструменты. Новые входящие создают задачи; статус каналов в buzha_status.communications. Telegram требует первого входа. Общий Приёмщик; передача ChatGPT-расписаний отдельно, пока не активна.", cost: "mixed", tools: ["buzha_message", "buzha_status", "buzha_task", "buzha_control","buzha_schedule_trigger"], available: async () => true },
     { id: "agent_ops", title: "Делегирование и ресурсы", summary: "Каталог, поручения исполнителям, резервы GPU/RAM, режим компьютера.", cost: "none",
       tools: ["agent_whoami", "agent_capabilities", "agent_capability_detail", "secretary_message", "secretary_reports", "agent_mail_send", "agent_mail_inbox", "agent_mail_ack", "agent_work_registry", "agent_goal_create", "agent_goal_list", "agent_goal_status", "agent_goal_close", "agent_delegate_submit", "agent_delegate_status", "agent_delegate_result", "agent_delegate_cancel", "agent_delegate_list", "agent_resource_acquire", "agent_resource_release", "computer_mode_status"], available: async () => true },
     { id: "images", title: "Изображения (FLUX.3, Qwen edit)", summary: "Генерация и точная правка изображений локально через Model Gateway.", cost: "local", resources: "тяжёлая GPU-задача, резерв через диспетчер",

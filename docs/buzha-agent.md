@@ -68,6 +68,28 @@ prepare_action, navigate, tab_action, fill, click и upload. Обычные ра
 
 ## Вызов и контроль
 
+С 07.11.2026 у рабочего цикла есть `mail_inbox`, `telegram_inbox`, `sms_status`
+и `sms_inbox`. Gmail жёстко сверяет `buzha.studio@gmail.com` по свежему UI;
+Telegram использует отдельный аккаунт Бужи в Chrome Profile 13, **не** бота
+Секретаря. Живые чтения Gmail и SMS подтверждены; Telegram требует первого входа.
+Возможности проверяются инструментом, старые статусы в identity/accounts не
+считаются доказательством отсутствия доступа.
+
+Существующий recovery-heartbeat раз в минуту проверяет входящие без модельных
+вызовов. Первое успешное чтение каждого канала сохраняет базу старых сообщений;
+новые сигналы получают `buzha:inbound:<channel>:<fingerprint>` и поручение в той
+же SQLite и agent-ops. При сбое постановки курсор не сдвигается, повтор идёт с тем
+же ключом. История курсора — `buzha-communications.json` в общем agent-ops store;
+это квитанции источников, не новый реестр задач. Код SMS в текст поручения не попадает.
+Браузерный наблюдатель и задачи Бужи используют общую блокировку Profile 13.
+
+Статус каналов без текста писем/кодов — поле `communications` в `buzha_status`
+и `GET /api/agents/buzha`. Владелец или Бужа могут вызвать
+`POST /api/agents/buzha/communications/poll` с пустым JSON. Для E1 доступен
+`BuzhaAgentService.pollCommunications(identity)`; локальных таймеров не добавлено.
+Подробности, ограничения видимого списка и передача Клоду:
+[buzha-communications-handoff.md](buzha-communications-handoff.md).
+
 HTTP: `GET /api/agents/buzha`; `POST /api/agents/buzha/messages` с `content`,
 стабильным `requestKey`, необязательным `quality: normal|high`;
 `GET /api/agents/buzha/tasks/:id`; `POST .../pause|resume|cancel|continue`.

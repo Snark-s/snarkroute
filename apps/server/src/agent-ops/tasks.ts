@@ -8,6 +8,7 @@ import type { AcceptanceReviewer } from "./acceptor-reviewer";
 import { opsContext } from "./context";
 import type { ExecutorAdapter, ExecutorOutcome, ExecutorProbe } from "./executors";
 import { workspaceLockKey, type LockManager } from "./locks";
+import { BUZHA_BROWSER_LOCK } from "../buzha/channel-tools";
 import type { QuotaLedger } from "./quota-ledger";
 import type { Lease, ResourceDispatcher } from "./resources";
 import { rankExecutors, type RouteCandidate } from "./router";
@@ -679,7 +680,7 @@ export class AgentTaskService {
       await this.event(task, "worktree", `Отдельный worktree ${path} на ветке ${branch}.`);
     }
 
-    const lockKeys = task.workdir ? [workspaceLockKey(task.workdir)] : [];
+    const lockKeys = [...(task.workdir ? [workspaceLockKey(task.workdir)] : []), ...(task.agentId === "app:buzha" && task.spec.actor === "buzha" ? [BUZHA_BROWSER_LOCK] : [])];
     const lock = this.deps.locks.tryAcquire(lockKeys, { taskId: task.id, agentId: task.agentId });
     if (!lock.ok) {
       await this.wait(task, "waiting_resources", `Рабочая копия занята: ${lock.conflicts.map(conflict => `${conflict.key} — задача ${conflict.heldBy} (${conflict.ownerAgentId}${conflict.state === "suspect" ? ", ждёт сверки после сбоя" : ""})`).join("; ")}.`);

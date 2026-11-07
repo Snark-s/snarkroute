@@ -14,6 +14,7 @@ export function registerBuzhaAgentRoutes(app: FastifyInstance, ready: Promise<Ag
   app.get("/api/agents/buzha", handle(async (ops, request) => ops.buzha.status(resolveHttpIdentity(ops, request))));
   app.get("/api/agents/buzha/prepared", handle(async () => ({ prepared: await buzhaPrepared() })));
   app.post("/api/agents/buzha/messages", handle(async (ops, request) => ops.buzha.submit(resolveHttpIdentity(ops, request), request.body)));
+  app.post("/api/agents/buzha/communications/poll", handle(async (ops, request) => ops.buzha.pollCommunications(resolveHttpIdentity(ops, request))));
   app.post("/api/agents/buzha/schedules/trigger",handle(async(ops,request)=>ops.buzha.scheduleTrigger(resolveHttpIdentity(ops,request),request.body)));
   app.post("/api/agents/buzha/schedules/handoff",handle(async(ops,request)=>ops.buzha.acknowledgeScheduleSource(resolveHttpIdentity(ops,request),request.body)));
   app.post("/api/agents/buzha/model", handle(async (ops, request) => {

@@ -1,6 +1,6 @@
 # Паспорт Мастерской
 
-Версия паспорта: 2026-11-04.1 · сверено с живым каталогом 02.11.2026 · проверка: `node scripts/passport-check.mjs`
+Версия паспорта: 2026-11-07.1 · Бужа: Gmail/SMS сверены 07.11.2026 · проверка: `node scripts/passport-check.mjs`
 
 Мастерская — система агентов Сергея Козинцева, которая доводит задачи до проверенного
 результата без его участия. Это первый документ для любого агента (Codex, Claude Code,
@@ -44,7 +44,7 @@ ChatGPT, свои агенты). Прочитай его целиком пере
 | Секретарь | Роль в ChatGPT; своего процесса нет (этап D) | лист «Решения», ящик `Y:\Приложения\Tove\mailbox` | — |
 | Шорёк (Tove) | Работает, порт 4890 | `http://127.0.0.1:4890`, ящик `mailbox/` | `Y:\Приложения\Tove` |
 | Фабрика | Работает, порт 4891 | `Y:\Приложения\Factory\docs\API.md` | `Y:\Приложения\Factory` |
-| Бужа | Постоянный агент, порт 8796 | MCP `buzha_message/status/task/control` | `Y:\Приложения\Бужа`, `docs/buzha-agent.md` |
+| Бужа | Постоянный агент, порт 8796; Gmail и SMS читаются, Telegram ждёт первого входа | MCP `buzha_message/status/task/control`; входящие → общая очередь | `Y:\Приложения\Бужа`, `docs/buzha-agent.md` |
 | Джабервок | Пока механизм маршрутов, не агент (этап D) | MCP `jabberwock_*` | `docs/jabberwock-route-runner.md` |
 | Смотритель | Пульс плиток каждые 5 минут, поднимает упавших Шорька, Фабрику и Бужу, раз в сутки `passport-check --git` | `data/sentinel/latest.json`, `tickets.jsonl` | SnarkRoute |
 | Codex, Claude Code | Исполнители очереди | `agent_delegate_submit` | `docs/agent-capabilities-and-delegation.md` |
@@ -92,6 +92,7 @@ ChatGPT, свои агенты). Прочитай его целиком пере
 - `docs/agent-acceptor.md` — контракт задачи, Приёмщик, внешние действия.
 - `docs/CONNECTING-NEW-ENTITY.md` — правила подключения и неизменные правила.
 - `docs/buzha-agent.md` — постоянная Бужа.
+- `docs/buzha-communications-handoff.md` — каналы Бужи и передача Клоду для этапа E.
 - `docs/decisions/REGISTRY.md` — реестр решений.
 - `Y:\Приложения\Tove\docs\SHILO.md` — мотивация Шорька.
 - `I:\PersonaCore\README.md` — память о владельце.
