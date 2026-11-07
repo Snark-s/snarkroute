@@ -321,8 +321,11 @@ export class AgentTaskService {
       const base = target === root ? chain.limits.subscriptionRuns - (root.ownerExtraRuns ?? 0) : target.spec.budget?.subscriptionRuns;
       const current = target.ownerExtraRuns ?? 0;
       target.ownerExtraRuns = base === undefined ? current + extra : Math.max(current + extra, used + extra - base);
-      // Same for active time: when it is spent, the acceptor re-blocks the task at once, so each press adds an hour too.
-      target.ownerExtraMinutes = (target.ownerExtraMinutes ?? 0) + 60;
+      // A delayed timeout can exceed the old allocation by hours. Like runs, time must
+      // provide fresh headroom from actual usage, not add an hour to an already spent limit.
+      const activeUsed = target === root ? chain.activeMinutesUsed : this.activeMinutes(target);
+      const activeBase = target === root ? target.spec.budget?.activeMinutes ?? chain.limits.wallMinutes : target.spec.budget?.activeMinutes ?? target.spec.budget?.wallMinutes ?? DEFAULT_WALL_MINUTES;
+      target.ownerExtraMinutes = Math.max((target.ownerExtraMinutes ?? 0) + 60, activeUsed + 60 - activeBase);
       (target.budgetHistory ??= []).push({ at: this.iso(), by: identity.id, reason: `+${extra} подписочных запусков от владельца: ${reason}`, previous: structuredClone(target.spec.budget), next: structuredClone(target.spec.budget), subscriptionRunsUsed: used });
       await this.persist(target, "budget_revised", `Владелец добавил ${extra} подписочных запусков сверх автоматического потолка (использовано ${used}). ${reason}`);
     }

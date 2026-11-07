@@ -104,6 +104,22 @@ describe("Приёмщик: durable execution → evidence → acceptance", () =
     expect(f.service.budgetUsage(task).subscriptionRunsUsed).toBe(before); expect(task.attempts).toHaveLength(2); expect(task.budgetHistory?.[0].subscriptionRunsUsed).toBe(before);
     expect(f.service.chainBudget(task.id).limits.subscriptionRuns).toBe(12); expect(task.contract?.originalGoal).toBe(f.spec.goal); expect(task.spec.permissions?.network).toBe(false);
   });
+  it("an owner extension grants fresh active time even after a long interrupted attempt exceeded the old limit", async () => {
+    const f = await fixture(); f.service.close();
+    const { task } = await f.service.submit(f.agent, { ...f.spec, budget: { wallMinutes: 180, activeMinutes: 30, subscriptionRuns: 6 } });
+    const now = Date.now();
+    task.state = "blocked"; task.ownerReason = "owner_decision"; task.ownerExtraMinutes = 180; task.ownerExtraRuns = 36;
+    task.attempts = [{ n: 1, executor: "codex_cli", startedAt: new Date(now - 700 * 60_000).toISOString(), endedAt: new Date(now).toISOString() }];
+    expect(f.service.timeLeftMs(task).ms).toBeLessThan(0);
+    await f.service.ownerExtendRuns(task.id, f.owner, 12, "Owner continues after interruption");
+    expect(f.service.budgetUsage(task).activeMinutesUsed).toBe(700);
+    expect(f.service.budgetUsage(task).activeMinutesLeft).toBe(60);
+    expect(f.service.chainBudget(task.id).activeMinutesLeft).toBe(60);
+    expect(f.service.timeLeftMs(task).ms).toBe(60 * 60_000);
+    expect(task.ownerExtraRuns).toBe(48); expect(task.attempts).toHaveLength(1);
+    await f.service.resolve(task.id, f.owner, "continue", "Continue with the newly allocated time");
+    expect(task.state).toBe("queued");
+  });
   it("independently inspects existing output without scheduling an executor", async () => {
     const f = await fixture(); await writeFile(join(f.workspace, "profile.json"), '{"published":true}');
     const { task } = await f.service.submit(f.agent, f.spec, { inspectExisting: true });

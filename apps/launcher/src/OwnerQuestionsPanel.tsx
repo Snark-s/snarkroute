@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, LoaderCircle, Plus, Send, Square } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
+import { ownerQuestionBudgetText, type OwnerQuestionBudget } from "./owner-question-budget";
 
-type Question = { id: string; agentId: string; title: string; goal: string; reason: string; ownerReason: string; nextStep: string; updatedAt: string; rootTaskId: string; budget: boolean;
-  usage?: { subscriptionRunsUsed: number; limits: { subscriptionRuns: number } } };
+type Question = OwnerQuestionBudget & { id: string; agentId: string; title: string; goal: string; ownerReason: string; nextStep: string; updatedAt: string; rootTaskId: string };
 
 const AGENT: Record<string, string> = { "app:buzha": "Бужа", "app:secretary": "Секретарь", "app:tove": "Шорёк", "app:factory": "Фабрика", owner: "ты" };
 const agentName = (id: string) => AGENT[id] ?? (id.startsWith("task:") ? `подзадача ${id.slice(5)}` : id);
@@ -24,20 +24,25 @@ export function OwnerQuestionsPanel({ apiBase, onPendingChange }: { apiBase: str
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const requestVersion = useRef(0);
+  const actionPending = useRef(false);
   const load = useCallback(async () => {
-    try { const data = await call<{ questions: Question[] }>(apiBase, ""); setQuestions(data.questions); onPendingChange?.(data.questions.length); setError(""); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    if (actionPending.current) return;
+    const version = ++requestVersion.current;
+    try { const data = await call<{ questions: Question[] }>(apiBase, ""); if (version !== requestVersion.current || actionPending.current) return; setQuestions(data.questions); onPendingChange?.(data.questions.length); setError(""); }
+    catch (reason) { if (version === requestVersion.current && !actionPending.current) setError(reason instanceof Error ? reason.message : String(reason)); }
   }, [apiBase, onPendingChange]);
   useEffect(() => { void load(); const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 30_000); return () => window.clearInterval(timer); }, [load]);
   async function act(question: Question, action: "extend" | "answer" | "stop") {
+    actionPending.current = true; requestVersion.current++;
     setBusy(`${question.id}:${action}`); setError(""); setNotice("");
     try {
       await call(apiBase, `/${question.id}`, { action, note: answers[question.id] ?? "" });
-      setNotice(action === "stop" ? "Задача остановлена." : action === "extend" ? "Бюджет продлён — задача продолжает работу." : "Ответ передан — задача продолжает работу.");
+      setQuestions(current => current?.filter(item => item.id !== question.id));
+      setNotice(action === "stop" ? `Задача ${question.id} остановлена.` : action === "extend" ? `Запас задачи ${question.id} продлён — продолжение поставлено в очередь.` : `Ответ задаче ${question.id} передан — продолжение поставлено в очередь.`);
       setAnswers(current => { const next = { ...current }; delete next[question.id]; return next; });
-      await load();
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
-    finally { setBusy(""); }
+    finally { actionPending.current = false; setBusy(""); await load(); }
   }
   if (!questions?.length && !error) return null;
   return <section className="secretaryWorkspace ownerQuestions">
@@ -46,9 +51,7 @@ export function OwnerQuestionsPanel({ apiBase, onPendingChange }: { apiBase: str
     {notice ? <div className="successBanner" role="status">{notice}</div> : null}
     {(questions ?? []).map(question => <article key={question.id} className="secretaryQuestion">
       <div className="secretaryMeta"><strong>{question.title}</strong><span>{agentName(question.agentId)} · {question.id} · {new Date(question.updatedAt).toLocaleString("ru-RU")}</span></div>
-      <p className="secretaryContext"><b>Что нужно:</b> {question.budget
-        ? `закончился запас запусков по подписке (${question.usage?.subscriptionRunsUsed ?? "?"} из ${question.usage?.limits.subscriptionRuns ?? "?"}). Это не деньги — квота подписки. «Продлить» поднимет запас до твоего потолка и продолжит работу.`
-        : question.reason}</p>
+      <p className="secretaryContext"><b>Что нужно:</b> {ownerQuestionBudgetText(question)}</p>
       <details><summary>Подробности задачи</summary><p className="secretaryContext">{question.goal}</p>{question.nextStep ? <p className="secretaryContext">Следующий шаг: {question.nextStep}</p> : null}</details>
       <form className="secretaryForm" onSubmit={event => { event.preventDefault(); void act(question, "answer"); }}>
         <input placeholder={question.budget ? "комментарий (необязательно)" : "твой ответ агенту"} value={answers[question.id] ?? ""} maxLength={4000} disabled={Boolean(busy)} onChange={event => setAnswers(current => ({ ...current, [question.id]: event.target.value }))} />
