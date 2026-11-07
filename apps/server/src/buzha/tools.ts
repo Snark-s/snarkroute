@@ -129,7 +129,8 @@ export class BuzhaTools {
       if (!sessions?.sessions?.some((session: any) => session.id === "default" && session.profile_directory === "Profile 13" && session.available)) throw new Error("Рабочая сессия Бужи Chrome Profile 13 не подтверждена; другой профиль не используется.");
       return readBrowserInbox(name === "mail_inbox" ? "gmail" : "telegram", {
         observe: url => this.observeUrl({ url }),
-        find: input => this.bridge("browser_find", { ...input, session_id: "default" })
+        find: input => this.bridge("browser_find", { ...input, session_id: "default" }),
+        snapshot: tabId => this.bridge("browser_snapshot", { tab_id: tabId, session_id: "default", max_chars: 16000, element_limit: 100 })
       });
     }
     if (name.startsWith("browser_")) {

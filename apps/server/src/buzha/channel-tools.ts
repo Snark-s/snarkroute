@@ -15,8 +15,25 @@ function fingerprint(label: string): string {
 export async function readBrowserInbox(channel: "gmail" | "telegram", deps: {
   observe: (url: string) => Promise<any>;
   find: (args: Record<string, unknown>) => Promise<any>;
+  snapshot?: (tabId: string) => Promise<any>;
 }): Promise<InboxObservation> {
-  const source = BUZHA_INBOX_URLS[channel], page = await deps.observe(source);
+  const source = BUZHA_INBOX_URLS[channel];
+  let page = await deps.observe(source);
+  // Document readiness precedes the account/chat UI in these web apps.
+  // Retry only snapshots of the same observer; never navigation or sending.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const text = String(page.text ?? "").trim(), title = String(page.title ?? "").toLowerCase();
+    const wrongAccount = channel === "gmail" && /[\w.+-]+@[\w.-]+/.test(title) && !title.includes(BUZHA_GMAIL);
+    const ready = channel === "gmail" ? title.includes(BUZHA_GMAIL) && Boolean(text) : Boolean(text) && !/^Telegram(?: Web)?$/i.test(text);
+    if (wrongAccount || ready || !deps.snapshot) break;
+    await new Promise(resolve => setTimeout(resolve, 250));
+    const next = await deps.snapshot(page.observerTabId);
+    const expected = new URL(source), actual = new URL(next.url);
+    if (actual.origin !== expected.origin || actual.pathname.replace(/\/$/, "") !== expected.pathname.replace(/\/$/, "") || expected.hash && actual.hash !== expected.hash) {
+      return { channel, source, available: false, reason: "observer_source_changed", messages: [] };
+    }
+    page = { ...page, ...next, observerTabId: page.observerTabId, observedAt: new Date().toISOString() };
+  }
   const base = { channel, source, observedAt: page.observedAt, observerTabId: page.observerTabId, messages: [] };
   const text = String(page.text ?? "");
   if (!text.trim()) return { ...base, available: false, reason: "empty_page" };
@@ -28,6 +45,9 @@ export async function readBrowserInbox(channel: "gmail" | "telegram", deps: {
   const rows = (found.matches ?? []).filter((row: any) => typeof row.label === "string" && row.label.trim() && typeof row.selector === "string" &&
     (channel === "gmail" ? row.role === "row" && row.tag === "tr" :
       ["listitem", "option"].includes(row.role) || row.tag === "a" && /LeftColumn|chatlist|chat-list/i.test(row.selector)));
+  if (channel === "gmail" && !rows.length && !/No conversations|inbox is empty|no new (?:mail|messages)|нет (?:писем|новых сообщений)|писем нет|входящих нет/i.test(text)) {
+    return { ...base, available: false, reason: "inbox_list_unconfirmed" };
+  }
   // Never substitute page chrome or an opaque text digest for an actual chat list.
   if (channel === "telegram" && !rows.length) return { ...base, available: false, reason: "chat_list_unconfirmed", text: text.slice(0, 4000), next: "Проверь вход и список чатов через свежий browser_snapshot; отсутствие распознанных строк не доказывает пустой ящик." };
   const messages = rows.map((row: any) => ({ id: fingerprint(row.label), summary: row.label.slice(0, 2000), selector: row.selector }));

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BuzhaTools, BUZHA_TOOLS, BUZHA_READ_TOOLS } from "./tools";
 import type { AgentTask } from "../agent-ops/types";
+import { readBrowserInbox } from "./channel-tools";
 
 const task = { agentId: "app:buzha", spec: { actor: "buzha", tools: BUZHA_TOOLS }, attempts: [] } as unknown as AgentTask;
 function fixture(account = "buzha.studio@gmail.com", telegramLogin = true) {
@@ -19,6 +20,20 @@ function fixture(account = "buzha.studio@gmail.com", telegramLogin = true) {
 }
 
 describe("Buzha has explicit work communication tools", () => {
+  it("waits for Gmail's account UI after document load without navigating again or baselining a loading page", async () => {
+    let navigations = 0, reads = 0;
+    const url = "https://mail.google.com/mail/u/0/#inbox";
+    const result = await readBrowserInbox("gmail", {
+      observe: async () => { navigations++; return { url, observerTabId: "88", title: "Gmail", text: "Загрузка Gmail", readyState: "complete" }; },
+      snapshot: async () => { reads++; return { url, title: "Входящие - buzha.studio@gmail.com - Gmail", text: "Client, New request", readyState: "complete" }; },
+      find: async () => ({ matches: [{ role: "row", tag: "tr", selector: "#message", label: "Client, New request" }] })
+    });
+    expect(result.available).toBe(true); expect(result.messages).toHaveLength(1); expect(navigations).toBe(1); expect(reads).toBe(1);
+  });
+  it("does not call a half-loaded Gmail list an empty available inbox", async () => {
+    const result = await readBrowserInbox("gmail", { observe: async () => ({ title: "Gmail - buzha.studio@gmail.com", text: "Входящие", observerTabId: "88" }), find: async () => ({ matches: [] }) });
+    expect(result).toMatchObject({ available: false, reason: "inbox_list_unconfirmed" });
+  });
   it("reads her Gmail through Profile 13 with stable visible message fingerprints", async () => {
     const f = fixture(); const result = await f.tools.invoke(task, "mail_inbox", {});
     expect(result).toMatchObject({ available: true, account: "buzha.studio@gmail.com", channel: "gmail" });
