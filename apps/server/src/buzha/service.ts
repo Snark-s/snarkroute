@@ -40,6 +40,38 @@ export class BuzhaAgentService {
       messages: canSeeAll ? memory?.messages?.slice(-100) ?? [] : [], schedules: settings, communications: this.deps.communications?.status() ?? null, tasks: tasks.map(task => this.view(task)), error: this.lastError || null };
   }
   task(id: string, identity: AgentIdentity): AgentTask { const task = this.deps.tasks.get(id); if (!task || task.agentId !== "app:buzha") throw new AgentOpsError("TASK_NOT_FOUND", "Задача Бужи не найдена.", {}, 404); if (identity.kind !== "owner" && identity.id !== "app:buzha" && !task.spec.inputs?.includes(`requested-by:${identity.id}`)) throw new AgentOpsError("NOT_OWNER", "Это поручение другого отправителя.", {}, 403); return task; }
+  /** Read-only projection for the original sender, including delegated executors.
+   * Authorize against the Buzha ancestor, never against a caller-supplied agent id.
+   * Full transcripts/events remain on their existing authenticated endpoints.
+   */
+  observeTask(id: string, identity: AgentIdentity) {
+    const task = this.deps.tasks.get(id);
+    if (!task) throw new AgentOpsError("TASK_NOT_FOUND", "Задача не найдена.", {}, 404);
+    let anchor = task;
+    const visited = new Set<string>();
+    while (anchor.agentId !== "app:buzha") {
+      if (visited.has(anchor.id) || visited.size >= 64) throw new AgentOpsError("TASK_CHAIN_INVALID", "Цепочка задачи повреждена.", {}, 409);
+      visited.add(anchor.id);
+      const parent = anchor.chain.parentTaskId && this.deps.tasks.get(anchor.chain.parentTaskId);
+      if (!parent || parent.chain.rootTaskId !== task.chain.rootTaskId) throw new AgentOpsError("TASK_NOT_FOUND", "Исходное поручение Бужи не найдено.", {}, 404);
+      anchor = parent;
+    }
+    this.task(anchor.id, identity);
+    const compact = (value: AgentTask) => ({
+      id:value.id, state:value.state, reason:value.reason?.slice(0,3000), executor:value.executor,
+      createdAt:value.createdAt, updatedAt:value.updatedAt, finishedAt:value.finishedAt,
+      parentTaskId:value.chain.parentTaskId, nextStep:value.nextStep?.slice(0,3000), nextAttemptAt:value.nextAttemptAt,
+      waiting:value.waiting, deadline:value.spec.deadline, taskBudget:this.deps.tasks.budgetUsage(value),
+      chainBudget:this.deps.tasks.chainBudget(value.chain.rootTaskId),
+      effects:value.effects?.map(effect=>({key:effect.key,state:effect.state})),
+      result:{summary:value.result?.summary?.slice(0,4000)},
+      reviews:value.reviews?.slice(-1).map(review=>({decision:review.decision,reason:review.reason?.slice(0,2000)})),
+      attempts:value.attempts.slice(-1).map(attempt=>({executor:attempt.executor,outcome:attempt.outcome,startedAt:attempt.startedAt,endedAt:attempt.endedAt})),
+      links:this.view(value).links
+    });
+    const children=this.deps.tasks.list({limit:Number.MAX_SAFE_INTEGER}).filter(value=>value.chain.parentTaskId===task.id && value.chain.rootTaskId===task.chain.rootTaskId);
+    return {task:compact(task),rootTaskId:anchor.id,children:children.slice(0,100).map(compact),childrenTruncated:children.length>100};
+  }
   async conversation(id:string,identity:AgentIdentity){const task=this.task(id,identity),memory=await this.memory(),work=memory.agent_work?.find((w:any)=>w.task_id===id);const messages=(memory.messages??[]).filter((m:any)=>work&&[work.user_message_id,work.assistant_message_id].includes(m.id));const reply=messages.find((m:any)=>m.id===work?.assistant_message_id&&m.role==="assistant");return{taskId:id,persistent:true,messages,observedLinksSaved:this.view(task).links.filter(link=>reply?.content?.includes(link.url))};}
   async acknowledgeScheduleSource(identity:AgentIdentity,input:{sourceClientId:string;proof:string;verifiedBothSides:boolean;noUnfinishedExternalEffects:boolean}) {
     if(identity.kind!=="owner") throw new AgentOpsError("OWNER_ONLY","Владельца источника подтверждает только владелец.",{},403);
