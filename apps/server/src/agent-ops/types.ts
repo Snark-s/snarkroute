@@ -57,6 +57,7 @@ export type FailureClass =
   | "budget";
 
 export type TaskCheck =
+  | { type: "foreman"; probe: string }
   | { type: "command"; command: string; args?: string[]; timeoutMs?: number }
   | { type: "file_exists"; path: string }
   | { type: "file_contains"; path: string; text: string }
@@ -95,6 +96,8 @@ export type TaskKind = "code_edit" | "code_review" | "text" | "analysis" | "agen
 
 /** The delegation contract an agent submits. */
 export type TaskSpec = {
+  /** Opt-in monitoring of this same task. No additional registry or executor. */
+  foreman?: { sources?: string[]; regressionIntervalMs?: number };
   title?: string;
   goal: string;
   expectedResult?: string;
@@ -179,6 +182,7 @@ export type TaskResult = {
 };
 
 export type AgentTask = {
+  foreman?: { status: "current" | "stale" | "regressed" | "unknown"; checkedAt: string; nextCheckAt: string; fingerprint?: string; regressions: number; acceptedReviewId?: string; ownerAcceptance?: { at: string; by: string; quote: string; reviewId: string }; comments?: Array<{ ts: string; by: string; text: string }>; actionKeys?: string[] };
   id: string;
   spec: TaskSpec;
   title: string;

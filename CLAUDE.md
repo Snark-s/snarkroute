@@ -67,6 +67,14 @@ Reserve external effects before acting and reconcile uncertain results before re
 Model review waits for permissions, quota and GPU/RAM instead of claiming success.
 Details: `docs/agent-acceptor.md`; controlled end-to-end: `apps/server/scripts/agent-acceptor-smoke.ts`.
 
+Foreman 2.4 is integrated into that same Acceptor. `foreman` checks support scoped
+file/grep/nogrep/doc/fresh probes and enable regression monitoring of the same task.
+Use `agent_task_context` after compaction/model switching and `agent_foreman_registry`
+for claims, checks, quality review and owner acceptance. Managed Claude sessions receive
+read-only native hook adapters; Codex/Buzha receive the same server context.
+Do not install a parallel `.foreman/promises.jsonl` or panel transport.
+Details: `docs/foreman-integration.md`; smoke: `node scripts/foreman-smoke.mjs`.
+
 Buzha is a persistent `app:buzha` agent using her existing SQLite and identity.
 Discover `tools:buzha`; use `buzha_message` with a stable requestKey and
 `buzha_status/task/control`. Her structured model/tool loop uses the shared

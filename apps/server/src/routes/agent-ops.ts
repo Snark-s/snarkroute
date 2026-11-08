@@ -13,6 +13,7 @@ import { errorMessage } from "../services/errors";
 import { registerBuzhaAgentRoutes } from "./buzha-agent";
 import { smsGateway } from "../services/sms-gateway";
 import { agentOpsDataDirectory } from "../agent-ops/ledger-instance";
+import { registerForemanRoutes } from "./foreman";
 
 const ROOT = "/api/agent-ops";
 const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
@@ -88,6 +89,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   const ready = options.ops ?? startAgentOps({ apiUrl: `http://127.0.0.1:${process.env.SNARKROUTE_API_PORT_FOR_AGENTS ?? "4317"}` });
   ready.catch(error => app.log.error({ err: error }, "agent-ops failed to start"));
   registerBuzhaAgentRoutes(app, ready);
+  registerForemanRoutes(app, ready, resolveHttpIdentity);
   app.addHook("onClose", async () => { (await ready.catch(() => undefined))?.close(); });
 
   // Every SnarkRoute call carrying an agent token runs as that agent: its model and GPU work is

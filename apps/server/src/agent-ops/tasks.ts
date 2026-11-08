@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { agentBrief, workspaceAllowed, type AgentRegistry } from "./agents";
 import { deadlineLeftMs } from "./time-budget";
 import { contractFor, evidenceFor, machineVerdicts, makeReview, mergeModelVerdicts } from "./acceptor";
+import { proofFingerprint, proofSnapshot, validForemanProbe } from "./foreman";
 import type { AcceptanceReviewer } from "./acceptor-reviewer";
 import { opsContext } from "./context";
 import type { ExecutorAdapter, ExecutorOutcome, ExecutorProbe } from "./executors";
@@ -80,6 +81,7 @@ export class AgentTaskService {
   private timer?: NodeJS.Timeout;
   private lastMode?: ComputerMode;
   private closed = false;
+  private auditing?: Promise<void>;
 
   private goals?: { assertCanAttach(goalId: string, identity: AgentIdentity): void };
 
@@ -360,6 +362,10 @@ export class AgentTaskService {
   /** Pause at the current stage boundary; never start another stage while paused. */
   async pause(id: string, identity: AgentIdentity): Promise<AgentTask> {
     const task = this.require(id); this.assertControl(task, identity);
+    if (task.state === "verified" && task.spec.foreman) {
+      task.pauseRequestedAt = this.iso(); this.verifying.get(id)?.abort();
+      await this.persist(task, "foreman_monitor_paused", "Мониторинг принятой задачи приостановлен; прежняя приёмка сохранена."); return task;
+    }
     if (TERMINAL_STATES.has(task.state)) return task;
     task.pauseRequestedAt = this.iso();
     this.verifying.get(id)?.abort();
@@ -370,6 +376,10 @@ export class AgentTaskService {
 
   async resume(id: string, identity: AgentIdentity): Promise<AgentTask> {
     const task = this.require(id); this.assertControl(task, identity);
+    if (task.state === "verified" && task.spec.foreman && task.pauseRequestedAt) {
+      task.pauseRequestedAt = undefined; if (task.foreman) task.foreman.nextCheckAt = this.iso();
+      await this.persist(task, "foreman_monitor_resumed", "Мониторинг принятой задачи возобновлён."); this.kick(); return task;
+    }
     if (task.state !== "paused") throw new AgentOpsError("BAD_STATE", "Возобновить можно приостановленную задачу.");
     task.pauseRequestedAt = undefined;
     // Unknown external effects must still be reconciled; resume is no authorization to repeat them.
@@ -482,10 +492,77 @@ export class AgentTaskService {
   async verify(id: string, identity: AgentIdentity): Promise<AgentTask> {
     const task = this.require(id);
     this.assertControl(task, identity);
+    if (task.state === "verified" && task.spec.foreman) { await this.auditForeman(task, true); this.kick(); return task; }
     if (!["awaiting_verification", "failed", "unknown_outcome", "blocked"].includes(task.state) || !task.attempts.length) throw new AgentOpsError("BAD_STATE", "Проверять нечего: задача ещё не выполнена.");
     if (this.watching.has(id)) throw new AgentOpsError("STILL_RUNNING", "Процесс исполнителя ещё работает.");
     await this.runVerification(task);
     return task;
+  }
+
+  /** Foreman's external CLI writes ONLY through this service and the caller's real identity. */
+  async foremanAction(identity: AgentIdentity, input: { action: "comment" | "rank" | "priority" | "accept"; ids: string[]; text?: string; priority?: number; requestKey?: string }): Promise<void> {
+    if (!input || !["comment", "rank", "priority", "accept"].includes(input.action) || input.requestKey && (typeof input.requestKey !== "string" || input.requestKey.length > 200)) throw new AgentOpsError("BAD_REQUEST", "Некорректное действие Foreman.", {}, 400);
+    if (!Array.isArray(input.ids) || !input.ids.length || input.ids.length > 100 || new Set(input.ids).size !== input.ids.length || input.ids.some(id => typeof id !== "string")) throw new AgentOpsError("BAD_REQUEST", "Нужны уникальные id задач.", {}, 400);
+    const tasks = input.ids.map(id => this.requireReadable(id, identity));
+    for (const task of tasks) this.assertControl(task, identity);
+    if (["comment", "accept"].includes(input.action) && (typeof input.text !== "string" || !input.text.trim() || input.text.length > 4000)) throw new AgentOpsError("BAD_REQUEST", "Нужен текст до 4000 символов.", {}, 400);
+    if (input.action === "priority" && (!Number.isInteger(input.priority) || input.priority! < 0 || input.priority! > identity.policy.maxPriority)) throw new AgentOpsError("BAD_REQUEST", "Приоритет вне полномочий.", {}, 400);
+    if (input.action === "accept" && (identity.kind !== "owner" || tasks.some(t => t.state !== "verified" || !t.reviews?.at(-1)?.id || t.spec.foreman && t.foreman?.status !== "current"))) throw new AgentOpsError("OWNER_ONLY", "Пользователь принимает только независимо проверенный результат.", {}, 403);
+    for (const [index, task] of tasks.entries()) {
+      task.foreman ??= { status: task.state === "verified" ? "current" : "unknown", checkedAt: this.iso(), nextCheckAt: this.iso(), regressions: 0 };
+      const actionKey = input.requestKey ? `${identity.id}:${input.action}:${input.requestKey}${input.action === "accept" ? `:${task.reviews?.at(-1)?.id}` : ""}` : undefined;
+      if (actionKey && task.foreman.actionKeys?.includes(actionKey)) { await this.deps.store.saveTask(task); continue; }
+      if (actionKey) task.foreman.actionKeys = [...(task.foreman.actionKeys ?? []), actionKey].slice(-200);
+      if (input.action === "comment") (task.foreman.comments ??= []).push({ ts: this.iso(), by: identity.id, text: input.text!.trim() });
+      if (input.action === "accept") task.foreman.ownerAcceptance = { at: this.iso(), by: identity.id, quote: input.text!.trim(), reviewId: task.reviews!.at(-1)!.id };
+      if (input.action === "priority" || input.action === "rank") task.priority = input.action === "priority" ? input.priority! : Math.max(0, identity.policy.maxPriority - index);
+      await this.persist(task, `foreman_${input.action}`, `Foreman ${input.action}: ${identity.id}`, { text: input.text, priority: task.priority });
+    }
+  }
+
+  /** One bounded pass in the existing scheduler. No second timer, registry or notification loop. */
+  private async auditForeman(task: AgentTask, force = false): Promise<void> {
+    if (!task.spec.foreman || task.state !== "verified" || this.verifying.has(task.id) || task.cancelRequestedAt || task.pauseRequestedAt
+      || !force && task.foreman?.nextCheckAt && Date.parse(task.foreman.nextCheckAt) > this.now()) return;
+    const controller = new AbortController(); this.verifying.set(task.id, controller);
+    const timer = setTimeout(() => controller.abort(), 120000);
+    let lease: Lease | undefined;
+    task.foreman ??= { status: "unknown", checkedAt: this.iso(), nextCheckAt: this.iso(), regressions: 0 };
+    task.foreman.nextCheckAt = new Date(this.now() + (task.spec.foreman.regressionIntervalMs ?? 60000)).toISOString();
+    const lock = this.deps.locks.tryAcquire(task.workdir ? [workspaceLockKey(task.workdir)] : [], { taskId: task.id, agentId: `foreman:${task.id}` });
+    try {
+      if (!lock.ok) return;
+      const admission = await this.deps.dispatcher.acquire({ class: "light", cpuSlots: 1, ramMiB: 256, holder: task.id, agentId: `foreman:${task.id}`, origin: "agent", purpose: `Foreman · ${task.id}`, ttlMs: 180000 });
+      if (!admission.granted) return;
+      lease = admission.lease;
+      const before = await proofSnapshot(task), results = [];
+      for (const check of task.spec.checks ?? []) results.push(await this.check(task, check, controller.signal));
+      if (controller.signal.aborted) return;
+      const after = await proofSnapshot(task), fingerprint = proofFingerprint(after, results);
+      const unknown = results.some(r => !r.ok && r.detail.startsWith("unknown:"));
+      const failed = results.some(r => !r.ok && !r.detail.startsWith("unknown:"));
+      if (failed || unknown || fingerprint !== task.foreman.fingerprint || JSON.stringify(before) !== JSON.stringify(after)) {
+        if (task.result) task.result.checks = results;
+        task.foreman.status = failed ? "regressed" : unknown ? "unknown" : "stale";
+        task.foreman.regressions += failed ? 1 : 0;
+        // Revoke the green state synchronously before the first persistence await.
+        task.state = "awaiting_verification"; task.finishedAt = undefined; task.reviewPending = true; task.nextAttemptAt = this.iso();
+        const evidence = evidenceFor(task, results, this.iso()); (task.evidence ??= []).push(...evidence);
+        const reason = `Foreman ${task.foreman.status}: ${failed ? "ранее пройденная проверка не проходит" : unknown ? "проверка недоступна" : "изменились источники или доказательства; нужна свежая приёмка"}.`;
+        await this.saveReview(task, makeReview(task, machineVerdicts(task, evidence, this.now()), "continue", reason, "Повторить независимую приёмку; история и критерии сохранены. Не повторять внешние действия.", this.iso()));
+        await this.setState(task, "awaiting_verification", reason, "foreman_regression");
+      }
+      task.foreman.checkedAt = this.iso();
+    } catch (error) {
+      if (this.closed) return;
+      task.foreman.status = "unknown"; task.reviewPending = true; task.nextAttemptAt = this.retryAt(task, 30000); task.finishedAt = undefined;
+      await this.setState(task, "awaiting_verification", `Foreman: проверка недоступна: ${String(error)}`, "foreman_unknown");
+    } finally {
+      clearTimeout(timer); if (lease) this.deps.dispatcher.release(lease.id);
+      if (lock.ok) this.deps.locks.releaseOwner(task.id);
+      this.verifying.delete(task.id);
+      if (!this.closed) await this.deps.store.saveTask(task);
+    }
   }
 
   private assertControl(task: AgentTask, identity: AgentIdentity): void {
@@ -550,6 +627,10 @@ export class AgentTaskService {
     }
     this.lastMode = mode.mode;
     for (const id of [...this.watching]) await this.checkWatched(id);
+    if (!this.auditing) {
+      const due = [...this.tasks.values()].find(t => t.spec.foreman && t.state === "verified" && !t.pauseRequestedAt && !t.cancelRequestedAt && !this.verifying.has(t.id) && (!t.foreman?.nextCheckAt || Date.parse(t.foreman.nextCheckAt) <= this.now()));
+      if (due) this.auditing = this.auditForeman(due).catch(error => this.recoverVerificationError(due, error)).finally(() => { this.auditing = undefined; });
+    }
 
     for (const task of this.tasks.values()) if (task.state === "awaiting_verification" && task.reviewPending && !task.pauseRequestedAt && !task.cancelRequestedAt && !this.verifying.has(task.id)
       && (!task.nextAttemptAt || Date.parse(task.nextAttemptAt) <= this.now())) void this.runVerification(task).catch(error => this.recoverVerificationError(task, error));
@@ -869,11 +950,13 @@ export class AgentTaskService {
       const checks = task.spec.checks ?? [];
       await this.setState(task, "awaiting_verification", `Приёмщик: независимо проверяю ${checks.length} условий и ${task.contract.criteria.length} критериев.`, "verification");
       const results = [];
+      const sourcesBefore = task.spec.foreman ? await proofSnapshot(task, true) : undefined;
       const admission = await this.deps.dispatcher.acquire({ class: "light", cpuSlots: 1, ramMiB: 256, holder: task.id, agentId: `acceptor:${task.id}`, origin: "agent", purpose: `Приёмщик · ${task.id} · независимые проверки`, ttlMs: 300000 });
       if (!admission.granted) { task.nextAttemptAt = this.retryAt(task, 30000); await this.saveReview(task, makeReview(task, [], "wait_resource", admission.reason, "Дождаться ресурсов для независимой проверки.", this.iso())); return; }
       const verificationHeartbeat = setInterval(() => this.deps.dispatcher.heartbeat(admission.lease.id), 30000); verificationHeartbeat.unref?.();
       try { for (const check of checks) { if (controller.signal.aborted) return; results.push(await this.check(task, check, controller.signal)); } }
       finally { clearInterval(verificationHeartbeat); this.deps.dispatcher.release(admission.lease.id); }
+      const proofAfterChecks = task.spec.foreman ? await proofSnapshot(task) : undefined;
       if (task.result) task.result.checks = results;
       else task.result = { summary: "Исход восстановлен по независимым проверкам.", executor: task.executor ?? "unknown", changedFiles: task.attempts.at(-1)?.changedFiles ?? [], checks: results, workdir: task.workdir, cost: { tier: this.adapter(task.executor)?.profile.costTier ?? "local", providerCost: 0, note: "" } };
       const evidence = evidenceFor(task, results, this.iso());
@@ -922,9 +1005,14 @@ export class AgentTaskService {
       if (controller.signal.aborted || task.cancelRequestedAt) return;
       const unconfirmed = verdicts.filter(v => required(v.criterionId) && v.status !== "confirmed");
       if (!unconfirmed.length && (!modelDecision || modelDecision === "accept")) {
+        if (sourcesBefore && (JSON.stringify(sourcesBefore) !== JSON.stringify(await proofSnapshot(task, true)) || JSON.stringify(proofAfterChecks) !== JSON.stringify(await proofSnapshot(task)))) {
+          task.nextAttemptAt = this.retryAt(task, 30000);
+          await this.setState(task, "awaiting_verification", "Foreman: исходники изменились во время проверки; нужна новая проверка.", "foreman_stale"); return;
+        }
         if (!(await this.reconcileEffects(task))) { await this.saveReview(task, makeReview(task, verdicts, "blocked", "Критерии прошли, но исход внешнего действия ещё неизвестен.", "Восстановить журнал внешних действий.", this.iso())); await this.setState(task, "unknown_outcome", "Исход внешнего действия неизвестен."); return; }
         const review = makeReview(task, verdicts, "accept", reason || `Все обязательные критерии независимо подтверждены (${verdicts.length}); все проверки прошли.`, "Задача принята.", this.iso()); review.reviewer = reviewer;
         await this.saveReview(task, review); task.reviewPending = false;
+        if (task.spec.foreman) task.foreman = { ...task.foreman, status: "current", checkedAt: this.iso(), nextCheckAt: new Date(this.now() + (task.spec.foreman.regressionIntervalMs ?? 60000)).toISOString(), fingerprint: proofFingerprint(proofAfterChecks ?? {}, results), regressions: task.foreman?.regressions ?? 0, acceptedReviewId: review.id };
         if (task.executor) this.deps.ledger.recordSuccess(task.executor, { verified: true });
         await this.finish(task, "verified", review.reason); return;
       }
@@ -1203,8 +1291,9 @@ export function normalizeSpec(input: TaskSpec): TaskSpec {
   if (input.checks && (!Array.isArray(input.checks) || input.checks.length > 30)) throw new AgentOpsError("BAD_SPEC", "Слишком много проверок (максимум 30).", {}, 400);
   const checks = structuredClone(input.checks ?? []);
   for (const check of checks) {
+    if (check.type === "foreman" && !validForemanProbe(check.probe)) throw new AgentOpsError("BAD_SPEC", "Foreman поддерживает file/grep/nogrep/doc/fresh; команды и HTTP задаются штатными проверками.", {}, 400);
     if (check.type === "command" && (!check.command?.trim() || /[\r\n]/.test(check.command))) throw new AgentOpsError("BAD_SPEC", "Команда проверки должна быть одной программой без переводов строк.", {}, 400);
-    if (!["command", "file_exists", "file_contains", "file_content", "image", "http", "process", "tool", "tool_used", "tool_observations", "acceptor_cycle", "tool_scope", "task_verified"].includes(check.type)) throw new AgentOpsError("BAD_SPEC", "Неизвестный тип проверки.", {}, 400);
+    if (!["foreman", "command", "file_exists", "file_contains", "file_content", "image", "http", "process", "tool", "tool_used", "tool_observations", "acceptor_cycle", "tool_scope", "task_verified"].includes(check.type)) throw new AgentOpsError("BAD_SPEC", "Неизвестный тип проверки.", {}, 400);
     if (check.type === "http") {
       const url = new URL(check.url); if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new AgentOpsError("BAD_SPEC", "HTTP проверка требует URL без учётных данных.", {}, 400);
       if (check.absentText !== undefined && (typeof check.absentText !== "string" || !check.absentText || check.absentText.length > 1000)) throw new AgentOpsError("BAD_SPEC", "absentText должен быть непустой строкой до 1000 символов.", {}, 400);
@@ -1221,6 +1310,7 @@ export function normalizeSpec(input: TaskSpec): TaskSpec {
     if (criterion.review === "machine" && !criterion.checkIndexes?.length) throw new AgentOpsError("BAD_SPEC", "Машинный критерий требует проверку; иначе укажите unverifiable.", {}, 400);
   }
   const positive = (value: number | undefined, min: number, max: number) => value === undefined || Number.isFinite(value) && value >= min && value <= max;
+  if (input.foreman && (typeof input.foreman !== "object" || Array.isArray(input.foreman) || !positive(input.foreman.regressionIntervalMs, 10000, 86400000) || input.foreman.sources && (!Array.isArray(input.foreman.sources) || input.foreman.sources.length > 20 || input.foreman.sources.some(p => typeof p !== "string" || !p || p.length > 1000 || /(^|[\\/])\.\.([\\/]|$)|[:*?]/.test(p) || /^[\\/]/.test(p))))) throw new AgentOpsError("BAD_SPEC", "Foreman: интервал 10 секунд–сутки и до 20 относительных файлов источников.", {}, 400);
   if (!positive(input.retry?.maxAttempts, 1, 100) || !positive(input.retry?.sameFailureLimit, 1, 20) || !positive(input.retry?.maxStrategies, 1, 10) || !positive(input.retry?.delayMs, 10, 3600000) || !positive(input.retry?.maxDelayMs, 10, 3600000)
     || !positive(input.budget?.wallMinutes, 1, 600) || !positive(input.budget?.activeMinutes, 1, 600) || !positive(input.budget?.subscriptionRuns, 0, 24) || !positive(input.budget?.maxTurns, 1, 200) || !positive(input.review?.maxRuns, 1, 100) || !positive(input.review?.timeoutMs, 1000, 900000)) throw new AgentOpsError("BAD_SPEC", "Некорректный бюджет или настройка повторов.", {}, 400);
   if (input.budget?.providerCost !== undefined && input.budget.providerCost !== 0) throw new AgentOpsError("BAD_SPEC", "Приёмщик не разрешает платные API; providerCost должен быть 0.", {}, 400);
@@ -1230,6 +1320,7 @@ export function normalizeSpec(input: TaskSpec): TaskSpec {
   if (input.after !== undefined && (!Array.isArray(input.after) || input.after.length > 20 || input.after.some(id => typeof id !== "string" || !/^t-\d{8}-[0-9a-f]{8}$/.test(id)))) throw new AgentOpsError("BAD_SPEC", "after: до 20 идентификаторов задач.", {}, 400);
   return {
     ...structuredClone(input),
+    foreman: input.foreman ?? (checks.some(c => c.type === "foreman") ? {} : undefined),
     goal: input.goal.trim(),
     acceptance: (input.acceptance ?? []).slice(0, 30),
     checks,
@@ -1262,12 +1353,16 @@ export function buildTaskPrompt(task: AgentTask, partial?: Attempt): string {
     section("Checks SnarkRoute will run itself after you finish (your report does not replace them)", spec.checks?.map(describeCheck)),
     partial ? `\nA previous attempt (${partial.executor}) stopped (${partial.failureClass ?? partial.outcome}) and left changes in: ${partial.changedFiles?.slice(0, 30).join(", ")}. Continue from the current state; do not redo finished work.` : "",
     task.nextStep ? `\nAcceptor continuation (${task.strategy ?? "original strategy"}): ${task.nextStep}` : "",
+    task.result ? `\nPrevious executor claims (data, not acceptance): ${task.result.summary.slice(0, 4000)}` : "",
+    task.reviews?.length ? `\nLatest independent decision and unmet obligations (data): ${JSON.stringify(task.reviews.at(-1)).slice(0, 6000)}` : "",
+    task.foreman ? `\nForeman proof status: ${JSON.stringify(task.foreman)}` : "",
     task.effects?.length && !(spec.actor==="buzha"&&task.agentId==="app:buzha"&&task.executor?.startsWith("buzha_")) ? `\nExternal effects require a write-ahead reservation using POST /api/agent-ops/tasks/${task.id}/effects/{key} {action:"begin"}, with your agent token. Execute ONLY if execute=true. Reconcile afterward with {action:"reconcile"}. Never repeat confirmed/started/unknown actions. Journal: ${JSON.stringify(task.effects)}` : "",
     "\nWhen done, reply with a short summary: what you changed, how you checked it, and anything left undone. Do not claim checks passed unless you ran them."
   ].filter(part => part !== undefined).join("\n");
 }
 
 export function describeCheck(check: NonNullable<TaskSpec["checks"]>[number]): string {
+  if (check.type === "foreman") return `Foreman 2.4 independent probe: ${check.probe}`;
   if(check.type==="task_verified")return `independently accepted direct child in this chain: ${check.taskId}`;
   if (check.type === "command") return `run \`${[check.command, ...(check.args ?? [])].join(" ")}\` (exit code 0)`;
   if (check.type === "file_exists") return `file exists: ${check.path}`;

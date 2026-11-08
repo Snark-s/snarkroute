@@ -17,6 +17,9 @@ afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recurs
 async function fixture() {
   const dir = await mkdtemp(join(tmpdir(), "acceptor-reviewer-")); dirs.push(dir);
   const store = new AgentOpsStore(dir), registry = new AgentRegistry([dir], { secret: Buffer.alloc(32, 1) }), ledger = new QuotaLedger();
+  // These cases exercise P-09's optional unknown-quota review policy. The separate
+  // codex-usage-cap suite covers the owner's stricter reserve and its two windows.
+  ledger.limits.subscriptionUsageCapPercent = {};
   let mode: "background" | "owner_busy" = "background", calls = 0, observed: any;
   const dispatcher = new ResourceDispatcher({ mode: async () => effectiveComputerMode({ ...defaultComputerModeState(), manual: { mode, setAt: "", by: "test" } }), ownerActivity: async () => ({ busy: false, confidence: "measured" as const, reasons: [], signals: [] }),
     telemetry: async () => ({ memory: { totalMiB: 64000, usedMiB: 8000, freeMiB: 56000 }, gpu: { name: "test", totalMiB: 24000, freeMiB: 24000, usedMiB: 0, utilizationPercent: 0 }, cpuCount: 16, capturedAt: new Date().toISOString() }) });

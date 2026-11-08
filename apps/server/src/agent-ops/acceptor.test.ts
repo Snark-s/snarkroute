@@ -34,7 +34,11 @@ async function fixture(options: { dir?: string; review?: any; run?: ExecutorAdap
   };
   const mode = async () => effectiveComputerMode(defaultComputerModeState());
   const dispatcher = new ResourceDispatcher({ mode, telemetry: async () => ({ memory: { totalMiB: 64000, usedMiB: 8000, freeMiB: 56000 }, cpuCount: 16, capturedAt: new Date().toISOString() }), ownerActivity: async () => ({ busy: false, confidence: "measured" as const, reasons: [], signals: [] }) });
-  const service = new AgentTaskService({ store, registry, ledger: new QuotaLedger(), locks: new LockManager(), dispatcher, adapters: [adapter], mode, apiUrl: "http://127.0.0.1:1", worktreeRoot: join(dir, "worktrees"), tickMs: 60000,
+  const ledger = new QuotaLedger();
+  // The controlled executor has controlled provider reports too. Production's
+  // owner reserve requires both Codex quota windows before any execution.
+  ledger.recordQuotaReport("codex_cli", { source: "controlled acceptor fixture", windows: [{ id: "five_hour", label: "fixture session", usedPercent: 0 }, { id: "week", label: "fixture week", usedPercent: 0 }] });
+  const service = new AgentTaskService({ store, registry, ledger, locks: new LockManager(), dispatcher, adapters: [adapter], mode, apiUrl: "http://127.0.0.1:1", worktreeRoot: join(dir, "worktrees"), tickMs: 60000,
     reviewer: options.review, workspace: { alive: async () => options.alive ?? false } });
   await service.init(); services.push(service);
   const agent = registry.mcpClient("test"), owner = registry.owner("test");

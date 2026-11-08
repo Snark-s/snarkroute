@@ -1,0 +1,10 @@
+{
+  "name": "snarkroute",
+  "kind": "cli",
+  "label": "Приёмщик SnarkRoute",
+  "cmd": ["node", "scripts/foreman-registry.mjs"],
+  "statuses": {"queued": "todo", "waiting_window": "todo", "waiting_resources": "todo", "waiting_executor": "todo", "running": "doing", "paused": "parked", "blocked": "waiting", "unknown_outcome": "waiting", "awaiting_verification": "doing", "verified": "waiting", "accepted": "accepted", "cancelled": "dropped", "failed": "parked"},
+  "write_status": {"todo": "queued", "doing": "doing", "waiting": "paused", "parked": "paused", "dropped": "cancelled"},
+  "priorities": ["high", "normal", "later"],
+  "timeout_s": 20
+}

@@ -18,7 +18,7 @@ export type SecretaryMessage = {
   goalId?: string; planTaskId?: string; planAttempts: number; stageIds?: Record<string, string>;
   state: "received" | "planning" | "dispatched" | "closed"; note?: string; resolved?: string[];
 };
-export type SecretaryReport = { id: string; at: string; goalId?: string; kind: "goal_received" | "plan_ready" | "stage_accepted" | "needs_owner" | "goal_accepted" | "goal_stalled" | "replanned" | "daily_digest"; text: string };
+export type SecretaryReport = { id: string; at: string; goalId?: string; kind: "goal_received" | "plan_ready" | "stage_accepted" | "needs_owner" | "goal_accepted" | "goal_stalled" | "replanned" | "daily_digest" | "verification_changed"; text: string };
 export type PlannedStage = { key: string; title: string; goal: string; acceptance: string[]; after: string[]; kind: TaskKind; network: boolean };
 type State = { messages: SecretaryMessage[]; reports: SecretaryReport[]; seen: string[]; lastDigest?: string };
 
@@ -143,6 +143,14 @@ export class SecretaryService {
 
   private async advanceAll(): Promise<void> {
     await this.maybeDigest();
+    let proofReports = false;
+    for (const task of this.deps.tasks.list({ limit: 10000 }).filter(t => t.spec.foreman && t.foreman)) {
+      const status = task.foreman!.status;
+      const label = status === "regressed" ? "регрессия" : status === "stale" ? "доказательства изменились" : status === "unknown" ? "проверка недоступна" : task.state === "verified" ? "технически проверена" : task.state === "blocked" ? "ожидает решения владельца" : "не завершена";
+      this.report("verification_changed", `${task.id} «${task.title}»: ${label}; состояние ${task.state}${task.ownerReason ? `, требуется владелец: ${task.ownerReason}` : ""}; ${task.reason}`, task.spec.goalId, `proof:${task.id}:${status}:${task.foreman!.acceptedReviewId ?? ""}:${task.foreman!.regressions}:${task.state}`);
+      proofReports = true;
+    }
+    if (proofReports) await this.save();
     const open = this.state.messages.filter(item => item.state !== "closed");
     if (!open.length) return;
     for (const message of open) {

@@ -6,6 +6,13 @@ import type { ResourceRequest } from "./resources";
 import type { AgentTask, FailureClass, TaskKind, AgentToolCall, ModelCall } from "./types";
 import {randomUUID} from "node:crypto";
 import {basename} from "node:path";
+import { fileURLToPath } from "node:url";
+
+export function foremanHookSettings() {
+  const script = fileURLToPath(new URL("../../../../scripts/foreman-registry.mjs", import.meta.url)).replaceAll("\\", "/");
+  const command = (event: string) => `"${process.execPath.replaceAll("\\", "/")}" "${script}" --hook ${event}`;
+  return { hooks: Object.fromEntries([["SessionStart", "session"], ["UserPromptSubmit", "prompt"], ["Stop", "stop"]].map(([event, mode]) => [event, [{ hooks: [{ type: "command", command: command(mode!), timeout: 20 }] }]])) };
+}
 
 /**
  * Executor adapters: one transport each, no routing or queue logic. Any new
@@ -177,7 +184,8 @@ export class ClaudeCodeExecutor implements ExecutorAdapter {
         systemPrompt: context.brief,
         timeoutMs: context.timeoutMs,
         signal: context.signal,
-        agent: { workdir: context.workdir!, allowedTools: claudeAllowedTools(context.task), maxTurns: context.maxTurns, extraEnv: context.env },
+        agent: { workdir: context.workdir!, allowedTools: claudeAllowedTools(context.task), maxTurns: context.maxTurns, extraEnv: context.env,
+          settings: context.task.spec.foreman && context.env.SNARKROUTE_TASK_ID ? foremanHookSettings() : undefined },
         onEvent: event => {
           if (event.type === "tool") context.log(`[claude ${event.name}] ${event.summary}`);
           else if (event.type === "session") context.log(`[claude session] ${event.sessionId} ${event.model}`);

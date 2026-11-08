@@ -82,7 +82,7 @@ export type ClaudeStreamEvent =
  * (edits auto-accepted, everything else denied in print mode); user/project
  * settings, MCP and web tools stay off. No bypass-permissions mode.
  */
-export type ClaudeAgentMode = { workdir: string; allowedTools: string[]; disallowedTools?: string[]; maxTurns?: number; extraEnv?: Record<string, string> };
+export type ClaudeAgentMode = { workdir: string; allowedTools: string[]; disallowedTools?: string[]; maxTurns?: number; extraEnv?: Record<string, string>; settings?: Record<string, unknown> };
 
 export type ClaudeCodeRequest = {
   /** CLI alias (`opus`, `sonnet`, `haiku`, ...) or a full model id. */
@@ -155,7 +155,7 @@ export function claudeCodeArgs(request: Pick<ClaudeCodeRequest, "model" | "sessi
 
 /** `systemPromptFile` is appended to Claude Code's own coding prompt instead of replacing it. */
 export function claudeAgentArgs(request: Pick<ClaudeCodeRequest, "model">, agent: ClaudeAgentMode, systemPromptFile: string): string[] {
-  return [
+  const args = [
     "-p",
     "--output-format", "stream-json",
     "--verbose",
@@ -170,6 +170,8 @@ export function claudeAgentArgs(request: Pick<ClaudeCodeRequest, "model">, agent
     "--max-turns", String(agent.maxTurns ?? 30),
     "--no-session-persistence"
   ];
+  if (agent.settings) args.push("--settings", JSON.stringify(agent.settings));
+  return args;
 }
 
 export async function claudeAuthStatus(options: ClaudeCliOptions = {}): Promise<ClaudeAuthStatus> {

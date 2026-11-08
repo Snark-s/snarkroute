@@ -109,6 +109,13 @@ SnarkRoute is the reference implementation. Open Route Protocol is the portable 
 - Do not change protocol compatibility, storage keys, route formats, or `.snarknode` behavior without an explicit migration decision.
 - After changes, run focused builds/tests for the touched workspace packages; use broader checks only when the change warrants it.
 
+## Foreman
+
+Foreman 2.4 lives in the shared Acceptor, not a separate registry. For enrolled
+tasks use `agent_task_context` after switching agents or losing context;
+`agent_foreman_registry` shows proof/regression state. Read `docs/foreman-integration.md`
+before changing checks/hooks/monitoring. Never create a parallel promises/inbox store.
+
 ## graphify
 
 This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.

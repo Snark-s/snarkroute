@@ -4,13 +4,15 @@ import { startAgentOps, type AgentOps } from "../agent-ops";
 import { AGENT_OPS_BRIEF, agentBrief } from "../agent-ops/agents";
 import { passportBriefLine, readPassportVersion } from "../agent-ops/passport";
 import { rankExecutors } from "../agent-ops/router";
-import { AgentOpsError, normalizeSpec } from "../agent-ops/tasks";
+import { AgentOpsError, buildTaskPrompt, normalizeSpec } from "../agent-ops/tasks";
+import { foremanRegistry } from "../agent-ops/foreman";
 import type { AgentIdentity, TaskSpec, TaskState } from "../agent-ops/types";
 import { errorMessage } from "../services/errors";
 
-export const AGENT_OPS_INSTRUCTIONS = ` ${AGENT_OPS_BRIEF} ${passportBriefLine()} Call agent_whoami once to learn your agent id and permissions.`;
+export const AGENT_OPS_INSTRUCTIONS = ` ${AGENT_OPS_BRIEF} ${passportBriefLine()} Call agent_whoami once to learn your agent id and permissions. Foreman 2.4 probes (file/grep/nogrep/doc/fresh) run in this same Acceptor; foreman enrollment monitors accepted tasks for regressions. Restore obligations after compaction or model switching with agent_task_context; agent_foreman_registry separates claims, technical checks, quality review and owner acceptance.`;
 
 const check = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("foreman"), probe: z.string().min(1).max(2000).describe("Pinned Foreman 2.4 probe: file/grep/nogrep/doc/fresh. Paths relative to workspace. Use native command/http checks for commands and services.") }),
   z.object({ type: z.literal("command"), command: z.string().min(1).max(200), args: z.array(z.string().max(2000)).max(40).optional(), timeoutMs: z.number().int().min(1000).max(900_000).optional() }),
   z.object({ type: z.literal("file_exists"), path: z.string().min(1).max(1000) }),
   z.object({ type: z.literal("file_contains"), path: z.string().min(1).max(1000), text: z.string().min(1).max(2000) }),
@@ -28,6 +30,7 @@ const check = z.discriminatedUnion("type", [
 const criterion = z.object({ id: z.string().min(1).max(80), description: z.string().min(1).max(2000), required: z.boolean().optional(), checkIndexes: z.array(z.number().int().min(0).max(29)).max(30).optional(), review: z.enum(["machine", "model", "unverifiable"]), unverifiableReason: z.string().max(2000).optional(), maxAgeMs: z.number().int().min(1000).max(86400000).optional() });
 
 const taskSpecShape = {
+  foreman: z.object({ sources: z.array(z.string().min(1).max(1000)).max(20).optional(), regressionIntervalMs: z.number().int().min(10000).max(86400000).optional() }).optional().describe("Opt in to automatic regression checks of the SAME task. Explicit source files are SHA256 stamped; a changed proof reopens independent acceptance. Foreman probes enable this by default."),
   goal: z.string().min(1).max(40_000).describe("What must be achieved, self-contained: the executor sees nothing else."),
   title: z.string().max(120).optional(),
   actor: z.string().max(80).optional(), tools: z.array(z.string().max(80)).max(30).optional(),
@@ -71,6 +74,14 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
     }
   };
   const readOnly = { readOnlyHint: true, openWorldHint: false };
+  server.registerTool("agent_task_context", {
+    description: "Restore the SAME task after model switching, session start or context compaction: immutable criteria, checks, previous claims, latest independent decision, unfinished obligations, external effect journal and Foreman regression status.",
+    inputSchema: { taskId: z.string().min(1).max(80) }, annotations: readOnly
+  }, async input => run(async (ops, identity) => { const task = ops.tasks.requireReadable(input.taskId, identity); return { taskId: task.id, state: task.state, prompt: buildTaskPrompt(task) }; })());
+  server.registerTool("agent_foreman_registry", {
+    description: "Read Foreman 2.4's projection of the existing Acceptor registry. Stable task ids; claims, technical verification, quality review, user acceptance and regressions stay distinct. No separate Foreman task database.",
+    inputSchema: {}, annotations: readOnly
+  }, async () => run(async (ops, identity) => foremanRegistry(ops.tasks.list({ limit: 10000 }).filter(t => ops.tasks.canRead(t, identity))))());
 
   server.registerTool("agent_whoami", {
     description: "Your SnarkRoute agent identity, permissions (allowed executors, delegation depth, chain budget, workspace roots) and the short operating brief. Call once per session.",
@@ -216,7 +227,7 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
   server.registerTool("agent_acceptor_status", {
     description: "Read the durable acceptance contract, every criterion, independent evidence with timestamps and attempt ids, structured decisions, next step, effects journal, reviewer runs and budgets. Executor session completion never means task acceptance.",
     inputSchema: { taskId: z.string().min(1).max(80) }, annotations: readOnly
-  }, async input => run(async (ops, identity) => { const task = ops.tasks.requireReadable(input.taskId, identity); return { id: task.id, state: task.state, reason: task.reason, contract: task.contract, evidence: task.evidence, decisions: task.reviews, reviewerRuns: task.reviewRuns, effects: task.effects, nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, attempts: task.attempts.length, budget: ops.tasks.chainBudget(task.chain.rootTaskId) }; })());
+  }, async input => run(async (ops, identity) => { const task = ops.tasks.requireReadable(input.taskId, identity); return { id: task.id, state: task.state, reason: task.reason, contract: task.contract, evidence: task.evidence, decisions: task.reviews, reviewerRuns: task.reviewRuns, effects: task.effects, foreman: task.foreman, nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, attempts: task.attempts.length, budget: ops.tasks.chainBudget(task.chain.rootTaskId) }; })());
 
   server.registerTool("agent_acceptor_inspect", {
     description: "Submit an existing result for independent acceptance without first running an executor. The contract, permissions, evidence and budgets are persisted; a failed result may enqueue authorized continuation. Claims in inputs are never proof. Use for results produced outside the delegation queue.",
