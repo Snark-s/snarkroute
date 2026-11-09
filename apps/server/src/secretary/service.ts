@@ -6,6 +6,9 @@ import { goalProgress, type GoalService, type GoalSource } from "../agent-ops/go
 import type { AgentOpsStore } from "../agent-ops/store";
 import { AgentOpsError, type AgentTaskService } from "../agent-ops/tasks";
 import type { AgentIdentity, TaskKind } from "../agent-ops/types";
+import { SecretaryDiscussions, type DiscussionInbox, type DiscussionState } from "./discussions";
+import type { AgentMail } from "../agent-ops/mail";
+import type { WorkRegistry } from "../agent-ops/registry";
 
 /**
  * D2: the Secretary as a persistent agent of the queue (app:secretary). It takes goals from the
@@ -20,7 +23,7 @@ export type SecretaryMessage = {
 };
 export type SecretaryReport = { id: string; at: string; goalId?: string; kind: "goal_received" | "plan_ready" | "stage_accepted" | "needs_owner" | "goal_accepted" | "goal_stalled" | "replanned" | "daily_digest" | "verification_changed"; text: string };
 export type PlannedStage = { key: string; title: string; goal: string; acceptance: string[]; after: string[]; kind: TaskKind; network: boolean };
-type State = { messages: SecretaryMessage[]; reports: SecretaryReport[]; seen: string[]; lastDigest?: string };
+type State = { messages: SecretaryMessage[]; reports: SecretaryReport[]; seen: string[]; lastDigest?: string; discussions?: DiscussionState };
 
 const SECRETARY = { id: "secretary", label: "Секретарь" } as const;
 const MAX_STAGES = 12;
@@ -63,8 +66,9 @@ export class SecretaryService {
   private timer?: NodeJS.Timeout;
   private ticking?: Promise<void>;
   private lastError = "";
+  discussions!: SecretaryDiscussions;
 
-  constructor(private readonly deps: { store: AgentOpsStore; tasks: AgentTaskService; goals: GoalService; registry: AgentRegistry; sandbox: string; now?: () => number; onReport?: (report: SecretaryReport) => void; workSummary?: () => Promise<{ needsOwner: number; stalled: number; active: number; needsOwnerItems?: Array<{ where: string; title: string; what: string; url?: string }> }>; dailyDigest?: boolean }) {}
+  constructor(private readonly deps: { store: AgentOpsStore; tasks: AgentTaskService; goals: GoalService; registry: AgentRegistry; sandbox: string; mail?: AgentMail; work?: WorkRegistry; inbox?: DiscussionInbox; now?: () => number; onReport?: (report: SecretaryReport) => void; workSummary?: () => Promise<{ needsOwner: number; stalled: number; active: number; needsOwnerItems?: Array<{ where: string; title: string; what: string; url?: string }> }>; dailyDigest?: boolean }) {}
 
   private iso(): string { return new Date(this.deps.now?.() ?? Date.now()).toISOString(); }
   private identity(): AgentIdentity { return this.deps.registry.app(SECRETARY.id, SECRETARY.label); }
@@ -72,7 +76,8 @@ export class SecretaryService {
 
   async init(): Promise<void> {
     const saved = await this.deps.store.readState<Partial<State>>("secretary", {});
-    this.state = { messages: saved.messages ?? [], reports: saved.reports ?? [], seen: saved.seen ?? [], lastDigest: saved.lastDigest };
+    this.state = { messages: saved.messages ?? [], reports: saved.reports ?? [], seen: saved.seen ?? [], lastDigest: saved.lastDigest, discussions: saved.discussions ?? {} };
+    this.discussions = new SecretaryDiscussions({ ...this.deps, save: () => this.save(), reports: () => this.state.reports }, this.state.discussions!);
     this.identity();
   }
 
@@ -142,6 +147,7 @@ export class SecretaryService {
   }
 
   private async advanceAll(): Promise<void> {
+    await this.discussions.tick();
     await this.maybeDigest();
     let proofReports = false;
     for (const task of this.deps.tasks.list({ limit: 10000 }).filter(t => t.spec.foreman && t.foreman)) {

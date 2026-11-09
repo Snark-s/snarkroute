@@ -14,6 +14,8 @@ import { registerBuzhaAgentRoutes } from "./buzha-agent";
 import { smsGateway } from "../services/sms-gateway";
 import { agentOpsDataDirectory } from "../agent-ops/ledger-instance";
 import { registerForemanRoutes } from "./foreman";
+import { registerSecretaryDiscussionRoutes } from "./secretary-discussions";
+import { taskDiscussionKey } from "../secretary/discussions";
 
 const ROOT = "/api/agent-ops";
 const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
@@ -146,6 +148,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
         return reply.code(400).send({ ok: false, error: errorMessage(error) });
       }
     };
+  registerSecretaryDiscussionRoutes(app, handle);
   const ownerOnly = (identity: AgentIdentity, what: string) => {
     if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", `${what}: только владелец (сессия Мастерской).`, { identity: identity.id }, identity.kind === "anonymous" ? 401 : 403);
   };
@@ -292,7 +295,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     ownerOnly(identity, "Вопросы агентов");
     const questions = ops.tasks.list({ states: ["blocked"], limit: 500 }).filter(task => task.ownerReason).map(task => ({
       id: task.id, agentId: task.agentId, title: task.spec.goal.split(/\r?\n/)[0].slice(0, 240), goal: task.spec.goal.slice(0, 1200),
-      reason: task.reason ?? "", ownerReason: task.ownerReason, nextStep: task.nextStep ?? "", updatedAt: task.updatedAt, rootTaskId: task.chain.rootTaskId,
+      reason: task.reason ?? "", ownerReason: task.ownerReason, nextStep: task.nextStep ?? "", updatedAt: task.updatedAt, rootTaskId: task.chain.rootTaskId, discussionKey: taskDiscussionKey(task),
       budget: /потолок|бюджет/i.test(task.reason ?? ""), usage: ops.tasks.chainBudget(task.chain.rootTaskId), taskUsage: ops.tasks.budgetUsage(task) }));
     return { ok: true, questions };
   }));
@@ -312,7 +315,11 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     }
     if (body.action === "answer") {
       if (!note) throw new AgentOpsError("BAD_REQUEST", "Напиши ответ.", {}, 400);
-      return { ok: true, task: await ops.tasks.resolve(id, identity, "continue", note) };
+      const receiptUrl = task.ownerDecisions?.at(-1)?.discussionUrl;
+      const key = task.state === "blocked" ? taskDiscussionKey(task) : receiptUrl ? decodeURIComponent(receiptUrl.split("/").at(-1)!) : `task:${id}`;
+      const previous = await ops.secretary.discussions.get(key);
+      const discussion = await ops.secretary.discussions.decide(key, identity, { answer: note, expectedQuestion: previous.question.question });
+      return { ok: true, task: ops.tasks.get(id), discussion };
     }
     throw new AgentOpsError("BAD_REQUEST", "action: extend, answer или stop.", {}, 400);
   }));

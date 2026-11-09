@@ -220,6 +220,10 @@ export type AgentTask = {
   strategyStartAttempt?: number;
   /** Set only while the task is "blocked": why the owner, and nobody else, is needed. */
   ownerReason?: OwnerReason;
+  /** Stable owner-question episode across unrelated budget/status writes. */
+  ownerQuestionAt?: string;
+  /** Receipt persisted atomically with requeue: replaying one decision never resumes twice. */
+  ownerDecisions?: Array<{ id: string; by: string; at: string; discussionUrl: string; answer: string }>;
   dependsOn?: string[];
   budgetPolicyId?: string;
   /** Subscription runs the owner added himself on top of the automatic ceilings («Продлить»). */

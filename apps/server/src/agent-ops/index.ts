@@ -20,6 +20,7 @@ import { AgentMail } from "./mail";
 import { factorySource, personaSource, toveSource, WorkRegistry } from "./registry";
 import { localServicePort } from "../services/local-service-endpoints";
 import { SecretaryService } from "../secretary/service";
+import type { DiscussionInbox } from "../secretary/discussions";
 import { SecretaryTelegram } from "../secretary/telegram";
 import { AgentTaskService } from "./tasks";
 import { CatalogAcceptanceReviewer } from "./acceptor-reviewer";
@@ -51,7 +52,7 @@ export function setAgentOpsTextRunner(runner: TextRunner): void { textRunner = r
 /** SnarkRoute's own runtime processes: their load is our leased work, not the owner's. */
 const OWN_PROCESS_NAMES = ["ollama", "ollama app", "ollama_llama_server", "llama-server", "sd-server", "codex", "claude"];
 
-export async function createAgentOps(options: { directory?: string; apiUrl?: string; adapters?: ExecutorAdapter[]; tickMs?: number; telemetry?: () => Promise<Telemetry>; workspaceRoots?: string[]; ledger?: QuotaLedger; activity?: ActivityMonitor } = {}) {
+export async function createAgentOps(options: { directory?: string; apiUrl?: string; adapters?: ExecutorAdapter[]; secretaryInbox?: DiscussionInbox; tickMs?: number; telemetry?: () => Promise<Telemetry>; workspaceRoots?: string[]; ledger?: QuotaLedger; activity?: ActivityMonitor } = {}) {
   const directory = options.directory ?? agentOpsDataDirectory();
   const store = new AgentOpsStore(directory);
   const runtimeVersion:{pid:number;startedAt:string;node:string;gitRevision?:string;branch?:string;dirtySourceFiles:string[];source:string}={pid:process.pid,startedAt:new Date().toISOString(),node:process.version,dirtySourceFiles:[],source:"captured at agent-ops initialization"};
@@ -190,7 +191,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     return `Цель принята: ${message.text.split(/\r?\n/)[0].slice(0, 200)}. Раскладываю на этапы.`;
   } });
   const notifyKinds = new Set(["needs_owner", "goal_accepted", "goal_stalled", "daily_digest"]);
-  const secretary = new SecretaryService({ store, tasks: taskService, goals, registry, sandbox: join(directory, "sandbox"), dailyDigest: !options.adapters,
+  const secretary = new SecretaryService({ store, tasks: taskService, goals, registry, mail, work, inbox: options.secretaryInbox, sandbox: join(directory, "sandbox"), dailyDigest: !options.adapters,
     workSummary: async () => {
       const { items, sources } = await work.list();
       const asks = items.filter(item => item.state === "needs_owner");

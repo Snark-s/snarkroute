@@ -103,7 +103,7 @@ export async function registerSystemRoutes(app: FastifyInstance) {
       return reply.code(401).send({ ok: false, code: "OWNER_ONLY", error: "Owner authorization required." });
     }
   });
-  registerSecretaryRoutes(app, local);
+  registerSecretaryRoutes(app, local, undefined, async () => (await agentOpsInstance())?.secretary.discussions);
   registerBuzhaModelGateway(app);
   registerModelExposureRoutes(app, local);
   const ownerAuthorized = (authorization: string | undefined) => {

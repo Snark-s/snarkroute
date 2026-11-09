@@ -70,6 +70,7 @@ const AGING_POINTS_PER_MINUTE = 2;
 const STARVATION_MINUTES = 10;
 
 export class AgentTaskService {
+  private decisionWrites = new Map<string, Promise<AgentTask>>();
   private tasks = new Map<string, AgentTask>();
   private running = new Map<string, RunningTask>();
   private watching = new Set<string>();
@@ -460,9 +461,26 @@ export class AgentTaskService {
   }
 
   /** A human or the submitting agent decides what an unknown or blocked outcome was. */
-  async resolve(id: string, identity: AgentIdentity, action: "requeue" | "continue" | "mark_failed" | "mark_verified", note?: string): Promise<AgentTask> {
+  resolve(id: string, identity: AgentIdentity, action: "requeue" | "continue" | "mark_failed" | "mark_verified", note?: string, decision?: { id: string; discussionUrl: string }): Promise<AgentTask> {
+    if (!decision) return this.resolveOnce(id, identity, action, note);
+    const operation = (this.decisionWrites.get(id) ?? Promise.resolve()).catch(() => undefined).then(() => this.resolveOnce(id, identity, action, note, decision));
+    this.decisionWrites.set(id, operation);
+    void operation.finally(() => { if (this.decisionWrites.get(id) === operation) this.decisionWrites.delete(id); }).catch(() => undefined);
+    return operation;
+  }
+
+  private async resolveOnce(id: string, identity: AgentIdentity, action: "requeue" | "continue" | "mark_failed" | "mark_verified", note?: string, decision?: { id: string; discussionUrl: string }): Promise<AgentTask> {
     const task = this.require(id);
     this.assertControl(task, identity);
+    if (decision) {
+      if (action !== "continue" || !/^decision-[a-f0-9]{24}$/.test(decision.id) || !decision.discussionUrl.startsWith("/api/agent-ops/secretary/discussions/")) throw new AgentOpsError("BAD_REQUEST", "Некорректная квитанция решения.", {}, 400);
+      const receipt = task.ownerDecisions?.find(item => item.id === decision.id);
+      if (receipt) {
+        if (receipt.answer !== note || receipt.by !== identity.id) throw new AgentOpsError("DECISION_CONFLICT", "Это решение уже передано с другим содержимым.", {}, 409);
+        await this.deps.store.saveTask(task); this.kick();
+        return task;
+      }
+    }
     if (!["requeue", "continue", "mark_failed", "mark_verified"].includes(action)) throw new AgentOpsError("BAD_REQUEST", "Неизвестное действие.");
     if (!["unknown_outcome", "blocked", "failed", "awaiting_verification"].includes(task.state)) throw new AgentOpsError("BAD_STATE", `Задача в состоянии ${task.state}; решение не требуется.`);
     if (this.watching.has(id)) throw new AgentOpsError("STILL_RUNNING", "Процесс исполнителя ещё работает; дождитесь его завершения или отмените задачу.");
@@ -479,6 +497,8 @@ export class AgentTaskService {
       await this.finish(task, "failed", `Отмечено как ошибка (${identity.id})${note ? `: ${note}` : ""}.`);
     } else {
       if (!(await this.reconcileEffects(task))) throw new AgentOpsError("UNKNOWN_EFFECT", "Исход внешнего действия неизвестен. Сначала восстановите его состояние через журнал действий.");
+      // No await between this receipt and setState's task mutation/save; both reach the same task.json.
+      if (decision) (task.ownerDecisions ??= []).push({ id: decision.id, by: identity.id, at: this.iso(), discussionUrl: decision.discussionUrl, answer: note ?? "" });
       if (action === "continue") task.spec.onPartial = "continue";
       if(note?.trim())task.nextStep=`Уточнение поручителя (${identity.id}): ${note.trim()}${task.nextStep?`\nПредыдущий следующий шаг и незавершённые требования: ${task.nextStep}`:""}`;
       if (action === "requeue") task.excludedExecutors = {};
@@ -1221,8 +1241,10 @@ export class AgentTaskService {
    */
   private async block(task: AgentTask, ownerReason: OwnerReason, reason: string, eventType = "blocked"): Promise<void> {
     if (!OWNER_REASONS.includes(ownerReason)) throw new AgentOpsError("BAD_OWNER_REASON", `Недопустимая причина обращения к владельцу: ${ownerReason}`);
+    const question = `${OWNER_REASON_LABEL[ownerReason]}. ${reason}`;
+    if (task.state !== "blocked" || task.reason !== question || !task.ownerQuestionAt) task.ownerQuestionAt = this.iso();
     task.ownerReason = ownerReason;
-    await this.setState(task, "blocked", `${OWNER_REASON_LABEL[ownerReason]}. ${reason}`, eventType, { ownerReason });
+    await this.setState(task, "blocked", question, eventType, { ownerReason });
     // A question to the owner must reach him (Secretary letter, Telegram), not only sit in the Acceptor's list.
     try { this.deps.onOwnerQuestion?.(task); } catch { /* notification is best-effort; the task stays blocked and listed */ }
   }

@@ -12,6 +12,7 @@ export type Letter = {
   id: string; from: string; to: string; subject: string; body: string; at: string;
   taskId?: string; goalId?: string; replyTo?: string;
   readAt?: string; ackAt?: string; ackNote?: string;
+  requestKey?: string;
 };
 
 const ADDRESS = /^(owner|anonymous|[a-z]+:[\w.-]{1,80})$/i;
@@ -30,19 +31,27 @@ export class AgentMail {
     this.letters = (await this.deps.store.readState<{ letters?: Letter[] }>("mail", {})).letters ?? [];
   }
 
-  async send(sender: AgentIdentity, input: { to?: unknown; subject?: unknown; body?: unknown; taskId?: unknown; goalId?: unknown; replyTo?: unknown }): Promise<Letter> {
+  async send(sender: AgentIdentity, input: { to?: unknown; subject?: unknown; body?: unknown; taskId?: unknown; goalId?: unknown; replyTo?: unknown; requestKey?: unknown }): Promise<Letter> {
     if (sender.kind === "anonymous") throw new AgentOpsError("IDENTITY_REQUIRED", "Письма отправляют владелец или агент с токеном.", {}, 401);
     const to = typeof input.to === "string" ? input.to.trim() : "";
     if (!ADDRESS.test(to) || to === "anonymous") throw new AgentOpsError("BAD_LETTER", "Адресат: owner или идентификатор агента (app:tove, app:secretary, mcp:…).", {}, 400);
     const subject = typeof input.subject === "string" ? input.subject.trim().slice(0, 200) : "";
     const body = typeof input.body === "string" ? input.body.trim() : "";
     if (!subject || !body || body.length > 20_000) throw new AgentOpsError("BAD_LETTER", "Нужны тема и текст письма (до 20 000 символов).", {}, 400);
+    const requestKey = typeof input.requestKey === "string" && input.requestKey.trim() ? `${sender.id}:${input.requestKey.trim().slice(0, 200)}` : undefined;
+    const previous = requestKey ? this.letters.find(letter => letter.requestKey === requestKey) : undefined;
+    if (previous) {
+      if (previous.to !== to || previous.subject !== subject || previous.body !== body) throw new AgentOpsError("LETTER_CONFLICT", "requestKey уже принадлежит другому письму.", {}, 409);
+      await this.save();
+      return previous;
+    }
     const ref = (value: unknown, pattern: RegExp) => typeof value === "string" && pattern.test(value) ? value : undefined;
     const replyTo = ref(input.replyTo, /^l-[\w-]{6,40}$/);
     if (replyTo && !this.letters.some(letter => letter.id === replyTo && (letter.to === sender.id || letter.from === sender.id || sender.kind === "owner"))) throw new AgentOpsError("BAD_LETTER", "Ответить можно только на своё письмо.", {}, 400);
     const at = this.iso();
     const letter: Letter = { id: `l-${at.slice(0, 10).replace(/-/g, "")}-${randomUUID().slice(0, 8)}`, from: sender.kind === "owner" ? "owner" : sender.id, to, subject, body, at,
       ...(ref(input.taskId, /^t-\d{8}-[0-9a-f]{8}$/) ? { taskId: input.taskId as string } : {}), ...(ref(input.goalId, /^g-\d{8}-[0-9a-f]{8}$/) ? { goalId: input.goalId as string } : {}), ...(replyTo ? { replyTo } : {}) };
+    if (requestKey) letter.requestKey = requestKey;
     this.letters.push(letter);
     if (this.letters.length > MAX_LETTERS) this.prune();
     await this.save();

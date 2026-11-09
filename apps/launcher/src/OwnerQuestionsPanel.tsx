@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, LoaderCircle, Plus, Send, Square } from "lucide-react";
+import { CheckCircle2, LoaderCircle, Plus, Square } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
 import { ownerQuestionBudgetText, type OwnerQuestionBudget } from "./owner-question-budget";
+import { DecisionDialogue } from "./DecisionDialogue";
 
-type Question = OwnerQuestionBudget & { id: string; agentId: string; title: string; goal: string; ownerReason: string; nextStep: string; updatedAt: string; rootTaskId: string };
+type Question = OwnerQuestionBudget & { id: string; agentId: string; title: string; goal: string; reason: string; discussionKey?: string; ownerReason: string; nextStep: string; updatedAt: string; rootTaskId: string };
 
 const AGENT: Record<string, string> = { "app:buzha": "Бужа", "app:secretary": "Секретарь", "app:tove": "Шорёк", "app:factory": "Фабрика", owner: "ты" };
 const agentName = (id: string) => AGENT[id] ?? (id.startsWith("task:") ? `подзадача ${id.slice(5)}` : id);
@@ -20,7 +21,6 @@ async function call<T>(apiBase: string, path: string, body?: unknown): Promise<T
 /** Questions the agent queue put to the owner: each one answered here, in one place (the Secretary tab). */
 export function OwnerQuestionsPanel({ apiBase, onPendingChange }: { apiBase: string; onPendingChange?: (count: number) => void }) {
   const [questions, setQuestions] = useState<Question[]>();
-  const [answers, setAnswers] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -37,10 +37,9 @@ export function OwnerQuestionsPanel({ apiBase, onPendingChange }: { apiBase: str
     actionPending.current = true; requestVersion.current++;
     setBusy(`${question.id}:${action}`); setError(""); setNotice("");
     try {
-      await call(apiBase, `/${question.id}`, { action, note: answers[question.id] ?? "" });
+      await call(apiBase, `/${question.id}`, { action, note: "" });
       setQuestions(current => current?.filter(item => item.id !== question.id));
       setNotice(action === "stop" ? `Задача ${question.id} остановлена.` : action === "extend" ? `Запас задачи ${question.id} продлён — продолжение поставлено в очередь.` : `Ответ задаче ${question.id} передан — продолжение поставлено в очередь.`);
-      setAnswers(current => { const next = { ...current }; delete next[question.id]; return next; });
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { actionPending.current = false; setBusy(""); await load(); }
   }
@@ -52,13 +51,10 @@ export function OwnerQuestionsPanel({ apiBase, onPendingChange }: { apiBase: str
     {(questions ?? []).map(question => <article key={question.id} className="secretaryQuestion">
       <div className="secretaryMeta"><strong>{question.title}</strong><span>{agentName(question.agentId)} · {question.id} · {new Date(question.updatedAt).toLocaleString("ru-RU")}</span></div>
       <p className="secretaryContext"><b>Что нужно:</b> {ownerQuestionBudgetText(question)}</p>
-      <details><summary>Подробности задачи</summary><p className="secretaryContext">{question.goal}</p>{question.nextStep ? <p className="secretaryContext">Следующий шаг: {question.nextStep}</p> : null}</details>
-      <form className="secretaryForm" onSubmit={event => { event.preventDefault(); void act(question, "answer"); }}>
-        <input placeholder={question.budget ? "комментарий (необязательно)" : "твой ответ агенту"} value={answers[question.id] ?? ""} maxLength={4000} disabled={Boolean(busy)} onChange={event => setAnswers(current => ({ ...current, [question.id]: event.target.value }))} />
+      <DecisionDialogue key={question.discussionKey ?? question.id} apiBase={apiBase} questionKey={question.discussionKey ?? `task:${question.id}`} question={question.reason} why={question.goal} options={question.nextStep} onDecision={() => void load()} decisionExtras={<>
         {question.budget ? <button type="button" className="secretaryButton primary" disabled={Boolean(busy)} onClick={() => void act(question, "extend")}>{busy === `${question.id}:extend` ? <LoaderCircle className="spin" /> : <Plus />} Продлить</button> : null}
-        <button type="submit" className={`secretaryButton${question.budget ? "" : " primary"}`} disabled={Boolean(busy) || !(answers[question.id] ?? "").trim()}>{busy === `${question.id}:answer` ? <LoaderCircle className="spin" /> : <Send />} Ответить</button>
         <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void act(question, "stop")}>{busy === `${question.id}:stop` ? <LoaderCircle className="spin" /> : <Square />} Остановить</button>
-      </form>
+      </>} />
     </article>)}
     {questions && !questions.length ? <div className="secretaryEmpty"><CheckCircle2 /> Вопросов нет.</div> : null}
   </section>;
