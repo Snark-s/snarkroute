@@ -33,6 +33,16 @@ const context = (workdir: string | undefined): ExecutorRunContext => ({
 });
 
 describe("D5: Jabberwock as an opt-in executor", () => {
+  it("waits for resources and resumes the saved route through verification rather than creating another", async () => {
+    const { runtime, calls } = fakeRuntime("blocked"); let resumed = false;
+    runtime.runner.get_route_state = () => ({ status: resumed ? "completed" : "blocked", completedSteps: resumed ? 1 : 0, totalSteps: 1, changedFiles: [], blockedReason: { code: "verification_exhausted", evidence: ["RESOURCE_LEASE_DENIED: owner is busy"] } });
+    runtime.runner.continue_route = input => { expect(input.resolution).toContain("mutation journal"); resumed = true; };
+    const adapter = new JabberwockExecutor({ runtime: () => runtime, pollMs: 1 });
+    const ctx = context("C:/work/site"); ctx.checkpoint = async state => { ctx.task.executorState = { jabberwock: state }; };
+    expect(await adapter.run(ctx)).toMatchObject({ ok: false, waitForResources: expect.stringContaining("RESOURCE_LEASE_DENIED") });
+    expect(await adapter.run(ctx)).toMatchObject({ ok: true });
+    expect(calls.route).toHaveLength(1);
+  });
   it("gates automatic work on accepted tool evidence and selects a fixed local model with a GPU lease", async () => {
     const { runtime } = fakeRuntime("completed");
     const adapter = new JabberwockExecutor({ runtime: () => runtime, pickModel: async () => ({ provider: "local_openai", providerModelId: "qwen3:8b", displayName: "Qwen", runtimeId: "ollama", contextTokens: 8192 }), proof: async () => undefined });

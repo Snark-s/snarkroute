@@ -22,6 +22,7 @@ export type JabberwockRuntime = {
   runner: {
     create_route(input: { taskId: string; autoStart?: boolean; executionConfig?: Record<string, unknown>; steps: Array<{ title: string; instruction: string; acceptanceCriteria: string[]; maxAttempts?: number }> }): { id: string; status: string };
     start_route?(routeId: string): unknown;
+    continue_route?(input: { routeId: string; resolution: string; additionalAttempts?: number }): unknown;
     get_route_state(routeId: string): { status: string; summary?: string | null; blockedReason?: unknown; completedSteps: number; totalSteps: number; changedFiles: string[]; executionEvidence?: ExecutionEvidence[] };
     cancel_route(routeId: string): unknown;
   };
@@ -80,7 +81,8 @@ export class JabberwockExecutor implements ExecutorAdapter {
     let modelRef = typeof saved.modelRef === "string" ? saved.modelRef : undefined;
     const attemptNumber = context.task.attempts?.at(-1)?.n ?? 1;
     const receiptIds = new Set(saved.receiptAttempt === attemptNumber && Array.isArray(saved.receiptIds) ? saved.receiptIds.map(String) : []);
-    const checkpoint = () => context.checkpoint?.({ ...saved, routeId, inputPath, modelRef, receiptAttempt: attemptNumber, receiptIds: [...receiptIds] });
+    let waitingForResources = saved.waitingForResources === true;
+    const checkpoint = () => context.checkpoint?.({ ...saved, routeId, inputPath, modelRef, waitingForResources, receiptAttempt: attemptNumber, receiptIds: [...receiptIds] });
     try {
       if (!routeId) {
       const model = await this.deps.pickModel?.();
@@ -115,7 +117,11 @@ export class JabberwockExecutor implements ExecutorAdapter {
       await checkpoint();
       context.log(`[jabberwock] маршрут ${route.id} в проекте ${project.id}`);
       }
-      if (runtime.runner.get_route_state(routeId).status === "pending") runtime.runner.start_route?.(routeId);
+      const existingState = runtime.runner.get_route_state(routeId);
+      if (existingState.status === "blocked" && waitingForResources && runtime.runner.continue_route) {
+        runtime.runner.continue_route({ routeId, resolution: "Resource/policy wait ended after the queue reacquired admission. Inspect the persisted mutation journal and actual state before any new action. Do not replay unknown effects.", additionalAttempts: 1 });
+        waitingForResources = false; await checkpoint();
+      } else if (existingState.status === "pending") runtime.runner.start_route?.(routeId);
     } catch (error) {
       const code = (error as { code?: string }).code;
       const message = error instanceof Error ? error.message : String(error);
@@ -161,6 +167,10 @@ export class JabberwockExecutor implements ExecutorAdapter {
       if (status === "failed" || status === "cancelled") return { ok: false, failureClass: status === "cancelled" ? "cancelled" : "process", message: `Маршрут Jabberwock ${routeId}: ${state.summary ?? status}` };
       if (status === "blocked") {
         const reason = state.blockedReason as { blockedReason?: string; message?: string; code?: string } | undefined;
+        if (/RESOURCE_LEASE_DENIED|AUTOMATION_POLICY_DENIED/.test(JSON.stringify(state.blockedReason))) {
+          waitingForResources = true; await checkpoint();
+          return { ok: false, message: "Маршрут сохранён до восстановления ресурсов или разрешения автоматической работы.", waitForResources: `Jabberwock ${routeId}: ${JSON.stringify(state.blockedReason).slice(0, 2000)}` };
+        }
         return { ok: false, failureClass: "process", message: `Маршрут Jabberwock ${routeId} остановился: ${reason?.blockedReason ?? reason?.message ?? reason?.code ?? "нужно решение"}. Продолжить можно в Jabberwock (continue_route).` };
       }
       await new Promise(done => setTimeout(done, pollMs));
