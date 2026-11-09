@@ -5,7 +5,8 @@ import type { RepairTarget } from "./repair-target";
 
 export type RouteStatus = "pending" | "running" | "completed" | "blocked" | "cancelled" | "failed";
 export type RouteStepStatus = "pending" | "running" | "completed" | "retrying" | "blocked" | "failed" | "skipped";
-export type RouteExecutionConfig = Pick<SupervisorExecuteStepInput, "routingMode" | "model" | "runtimeMode" | "permissions" | "maxToolTurns" | "toolProtocol" | "constraints"> & {
+export type RouteExecutionConfig = Pick<SupervisorExecuteStepInput, "routingMode" | "model" | "runtimeMode" | "permissions" | "maxToolTurns" | "toolProtocol" | "constraints" | "routingPolicy" | "shellEnabled"> & {
+  delegatedTaskId?: string;
   /** Explicitly allow bounded workspace remediation under these existing Step IDs. */
   correctiveExecution?: { stepIndexes: number[] };
 };

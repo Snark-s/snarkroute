@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { AutomationPolicyPanel, type AutomationPolicy } from "./AutomationPolicyPanel";
 import { ArrowLeft, ArrowUpRight, Ban, CalendarClock, Cpu, FileText, ListChecks, LoaderCircle, Lock, Plus, ScrollText, Trash2 } from "lucide-react";
 import { continueWithAdditionalAttempt, subscriptionStepsExhausted } from "./task-attempt-control";
 
@@ -8,7 +9,7 @@ type Criterion = { id: string; description: string; required?: boolean; review: 
 type Review = { at: string; attempt: number; decision: string; reason: string; nextStep: string; criteria: Array<{ criterionId: string; status: string; reason: string; evidenceIds: string[] }>; reviewer?: { executor: string; model?: string; level: string } };
 type ChainBudget = { subscriptionRunsUsed: number; subscriptionRunsLeft: number; wallMinutesUsed: number; wallMinutesLeft: number };
 type TaskBudget = { wallMinutesUsed: number; wallMinutesLeft: number; wallMinutesLimit: number; subscriptionRunsUsed: number; subscriptionRunsLimit: number; attemptsUsed: number; attemptsLimit: number; providerCost: number };
-type TaskSummary = { id: string; title: string; state: string; reason: string; executor?: string; agentId: string; priority: number; depth: number; createdAt: string; updatedAt: string; workdir?: string; attempts: number; nextStep?: string; nextAttemptAt?: string; lastDecision?: Review; criteria?: Criterion[]; chainBudget?: ChainBudget; taskBudget?: TaskBudget };
+type TaskSummary = { id: string; title: string; state: string; reason: string; executor?: string; agentId: string; priority: number; depth: number; createdAt: string; updatedAt: string; workdir?: string; attempts: number; nextStep?: string; nextAttemptAt?: string; lastDecision?: Review; criteria?: Criterion[]; chainBudget?: ChainBudget; taskBudget?: TaskBudget; actualModel?: string; actualProvider?: string; launchMethod?: string; routing?: { checkedAt: string; preference: string; resourceReason?: string; candidates: Array<{ executorId: string; label: string; suitable: boolean; available?: boolean; reasons: string[]; availabilityReason?: string; model?: string; runtimeId?: string }> } };
 type Lease = { id: string; purpose: string; class: "heavy" | "light"; vramMiB: number; agentId: string; state: string; estimateSource: string };
 type LockRecord = { key: string; ownerTaskId: string; ownerAgentId: string; state: "held" | "suspect" };
 type Coverage = {
@@ -23,6 +24,7 @@ type ExecutorStatus = { id: string; label: string; tier: string; probe: { instal
   availability: { usable: boolean; reason?: string } };
 type OwnerActivity = { busy: boolean; confidence: "measured" | "unknown"; reasons: string[]; signals: string[]; sampledAt?: string };
 export type AgentOpsStatus = {
+  automationPolicy?: AutomationPolicy;
   identity?: {kind:string};
   mode: { mode: Mode; label: string; source: string; reason: string; localTime: string; until?: string };
   manual: { mode: Mode; until?: string | null } | null;
@@ -261,12 +263,6 @@ export function AgentOpsStatusBar({ apiBase }: { apiBase: string }) {
   const { status, error } = useAgentOpsStatus(apiBase);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState("");
-  async function togglePause(family: "claude" | "codex", paused: boolean) {
-    setBusy(true); setLocalError("");
-    try { await call(apiBase, "/executors/pause", { method: "POST", body: JSON.stringify({ family, paused }) }); changed(); }
-    catch (reason) { setLocalError(reason instanceof Error ? reason.message : String(reason)); }
-    finally { setBusy(false); }
-  }
   async function setMode(value: string) {
     setBusy(true); setLocalError("");
     try { await call(apiBase, "/mode", { method: "PUT", body: JSON.stringify({ mode: value === "schedule" ? null : value }) }); changed(); }
@@ -296,12 +292,9 @@ export function AgentOpsStatusBar({ apiBase }: { apiBase: string }) {
       const family = executor.id === "codex_cli" ? "codex" : "claude";
       const paused = (status as AgentOpsStatus & { ledgerLimits?: { ownerPaused?: Record<string, { since: string }> } }).ledgerLimits?.ownerPaused?.[family];
       const label = family === "codex" ? "Codex" : "Claude";
-      const title = `${executorTitle(executor, state.reason)}\n\n${paused ? `Выключено тобой для агентов с ${new Date(paused.since).toLocaleString("ru-RU")}. Нажми, чтобы снова разрешить.` : "Нажми, чтобы запретить агентам автоматически тратить эту подписку (задачи подождут или пойдут через другую)."}`;
+      const title = `${executorTitle(executor, state.reason)}\nУправление: Агенты → Лимиты подписочных агентов.`;
       const content = <>{label} {paused ? "⛔" : state.usable ? null : "⏸"}{paused ? " выкл." : executorHint(executor, state.usable)} <QuotaGauge executor={executor} /></>;
-      return owner
-        ? <button type="button" key={executor.id} className={`opsMetric opsToggle ${paused ? "paused" : state.usable ? "" : "warn"}`} title={title} disabled={busy}
-            onClick={() => { if (window.confirm(paused ? `Снова разрешить агентам подписку ${label}?` : `Запретить агентам автоматически тратить подписку ${label}?`)) void togglePause(family, !paused); }}>{content}</button>
-        : <span key={executor.id} className={`opsMetric ${paused ? "paused" : state.usable ? "" : "warn"}`} title={title}>{content}</span>;
+      return <a href="/agent-ops#automation-policy" key={executor.id} className={`opsMetric ${paused ? "paused" : state.usable ? "" : "warn"}`} title={title}>{content}</a>;
     })}
     {status.ownerActivity?.busy ? <span className="opsMetric warn" title={[...status.ownerActivity.reasons, status.mode.mode === "free" ? `Режим «${status.mode.label}» включён, но тяжёлые локальные задачи (GPU) ждут, пока нагрузка спадёт. Облачные Codex/Claude работают.` : "Тяжёлые локальные задачи ждут, пока нагрузка спадёт."].join("\n")}>{status.ownerActivity.confidence === "unknown" ? "нагрузка ?" : status.mode.mode === "free" ? loadLabel(status.ownerActivity.reasons) : "компьютер занят"}</span>
       : status.ownerActivity?.signals.length ? <span className="opsMetric" title={status.ownerActivity.signals.join("\n")}>приложения простаивают</span> : null}
@@ -351,6 +344,11 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
     {task.nextStep ? <p className="secretaryContext">Следующий шаг: {task.nextStep}</p> : null}
     <p className="secretaryContext">{task.taskBudget ? `Попыток исполнения: ${task.taskBudget.attemptsUsed}/${task.taskBudget.attemptsLimit} · подписочные запуски: ${task.taskBudget.subscriptionRunsUsed}/${task.taskBudget.subscriptionRunsLimit} · время: ${task.taskBudget.wallMinutesUsed}/${task.taskBudget.wallMinutesLimit} мин · расходы API: ${task.taskBudget.providerCost}` : `Попыток: ${task.attempts}`}{task.nextAttemptAt && !TERMINAL.has(task.state) ? ` · повтор не раньше ${new Date(task.nextAttemptAt).toLocaleTimeString("ru-RU")}` : ""}</p>
     <div className="secretaryMeta"><span>{task.id} · {task.agentId}{task.executor ? ` → ${task.executor}` : ""}{task.depth > 1 ? ` · глубина ${task.depth}` : ""}</span><span>{new Date(task.updatedAt).toLocaleString("ru-RU")}</span></div>
+    {task.actualModel ? <p className="secretaryContext">Фактическая модель: {task.actualProvider ? `${task.actualProvider} · ` : ""}{task.actualModel}{task.launchMethod ? ` · ${task.launchMethod}` : ""}</p> : null}
+    {task.routing ? <details className="opsRouting"><summary>Выбор исполнителя · {new Date(task.routing.checkedAt).toLocaleTimeString("ru-RU")}</summary>
+      <p>Предпочтение: {task.routing.preference === "local" ? "локально" : "подписка"}{task.routing.resourceReason ? ` · ${task.routing.resourceReason}` : ""}</p>
+      <ul>{task.routing.candidates.map(candidate => <li key={candidate.executorId}>{candidate.label}{candidate.model ? ` · ${candidate.model}` : ""}{candidate.runtimeId ? ` · ${candidate.runtimeId}` : ""}: {candidate.suitable ? candidate.available ? "доступен" : "ожидает" : "не подходит"} — {[...candidate.reasons, candidate.availabilityReason].filter(Boolean).join("; ")}</li>)}</ul>
+    </details> : null}
     <div className="opsActions">
       <button type="button" className="secretaryButton" onClick={() => setOpen(open === task.id ? undefined : task.id)}><FileText /> {open === task.id ? "Скрыть" : "Результат и журнал"}</button>
       {!TERMINAL.has(task.state) ? <button type="button" className="secretaryButton" disabled={action === `cancel:${task.id}`} onClick={() => void act(`cancel:${task.id}`, () => call(apiBase, `/tasks/${task.id}/cancel`, { method: "POST", body: "{}" }))}><Ban /> Отменить</button> : null}
@@ -400,6 +398,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
       {status.manual ? <> · <button type="button" className="secretaryButton" onClick={() => void setManual(status.manual!.mode, 60)}>на 1 час</button><button type="button" className="secretaryButton" onClick={() => void setManual(status.manual!.mode, 240)}>на 4 часа</button></> : null}</p>
     {notice ? <div className="errorBanner" role="status">{notice}</div> : null}
 
+    <AutomationPolicyPanel apiBase={apiBase} owner={status.identity?.kind === "owner"} initialPolicy={status.automationPolicy} />
     <section className="opsColumns">
       <div className="opsColumn">
         <h3>Активные ({active.length})</h3>

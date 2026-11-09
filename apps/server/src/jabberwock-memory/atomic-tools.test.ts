@@ -10,6 +10,20 @@ const directories: string[] = [];
 afterEach(async () => { for (const path of directories.splice(0)) await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 async function fixture() { const root = await mkdtemp(join(tmpdir(), "jabberwock-tools-")); directories.push(root); return root; }
 describe("atomic workspace safety", () => {
+  it("keeps patch receipts distinct and enforces shell permissions even on a writable workspace", async () => {
+    const root = await fixture(); await writeFile(join(root, "file.txt"), "before");
+    const tools = await AtomicWorkspaceTools.create(root, "read_write", false);
+    expect(await tools.execute({ name: "fs.patch", arguments: { path: "file.txt", old: "before", new: "after" } })).toMatchObject({ name: "fs.patch", success: true });
+    expect(tools.definitions().some(tool => tool.name === "shell.exec")).toBe(false);
+    expect(await tools.execute({ name: "shell.exec", arguments: { script: "test" } })).toMatchObject({ success: false });
+  });
+  it("runs scripts without downloading a package manager or inheriting server credentials", async () => {
+    const root = await fixture();
+    await writeFile(join(root, "package.json"), JSON.stringify({ scripts: { test: "node -e \"if(process.env.SNARKROUTE_TEST_SECRET) process.exit(1);console.log('isolated')\"" } }));
+    vi.stubEnv("SNARKROUTE_TEST_SECRET", "test-only");
+    try { expect(await (await AtomicWorkspaceTools.create(root, "read_write")).execute({ name: "shell.exec", arguments: { script: "test" } })).toMatchObject({ success: true, command: "npm run test", source: "package_process" }); }
+    finally { vi.unstubAllEnvs(); }
+  });
   it("verifies real before/after hashes for an interrupted write", async () => {
     const root = await fixture(); await writeFile(join(root, "file.txt"), "before");
     const tools = await AtomicWorkspaceTools.create(root, "read_write");

@@ -22,6 +22,7 @@ export type OllamaStatus = {
   status: "stopped" | "starting" | "ready" | "error";
   online: boolean;
   residentModels: string[];
+  residentVramMiB?: Record<string, number>;
   error?: string;
 };
 
@@ -33,13 +34,14 @@ export async function readOllamaStatus(): Promise<OllamaStatus> {
   try {
     const response = await fetch(localServiceUrl("ollama_inference", "/api/ps"), { signal: AbortSignal.timeout(1200) });
     if (!response.ok) throw new Error(`Ollama /api/ps returned ${response.status}`);
-    const body = await response.json() as { models?: Array<{ name?: string; model?: string }> };
+    const body = await response.json() as { models?: Array<{ name?: string; model?: string; size_vram?: number }> };
     launchStartedAt = 0;
     launchError = undefined;
     return {
       service: "Ollama",
       status: "ready",
       online: true,
+      residentVramMiB: Object.fromEntries((body.models ?? []).flatMap(model => { const name = model.name ?? model.model; return name && Number.isFinite(model.size_vram) && model.size_vram! >= 0 ? [[name, Math.floor(model.size_vram! / 1024 ** 2)]] : []; })),
       residentModels: (body.models ?? []).flatMap(model => {
         const name = model.name ?? model.model;
         return name ? [name] : [];

@@ -1,5 +1,7 @@
 import type { ModelOptionForNodeV1, ModelPricingInfoV1 } from "@snarkroute/model-catalog/dist/v1/index.js";
 import { appMode } from "./env";
+import { currentOpsContext } from "../agent-ops/context";
+import { sharedQuotaLedgerReady } from "../agent-ops/ledger-instance";
 
 /** Server-local invocation policy; never changes the portable route schema. */
 export interface ModelRoutingPolicy {
@@ -82,6 +84,12 @@ export async function assertModelInvocationPolicy(
   const policy = modelRoutingPolicy(params.routingPolicy);
   if (providerBalanceUnavailable(provider)) throw new ModelRoutingPolicyError("PROVIDER_BALANCE_UNAVAILABLE", `Provider ${provider} recently rejected a request for insufficient balance. Retry after checking that provider account.`, provider);
   const local = modelCostTier(provider, modelId, {}, undefined, []);
+  if (currentOpsContext().origin === "agent" && (local === "local" || local === "subscription")) {
+    const ledger = await sharedQuotaLedgerReady();
+    const executor = local === "local" ? "local_route" : provider === "chatgpt_subscription" ? "codex_cli" : "claude_code";
+    const allowed = ledger.automationAllowance(executor, local);
+    if (!allowed.usable) throw new ModelRoutingPolicyError("AUTOMATION_POLICY_DENIED", allowed.reason ?? "Автоматическая работа запрещена политикой владельца.", provider);
+  }
   if (local === "local") {
     if (policy.localModels === "exclude") throw new ModelRoutingPolicyError("LOCAL_MODEL_EXCLUDED", "Local models are excluded for this task.", provider);
     return;

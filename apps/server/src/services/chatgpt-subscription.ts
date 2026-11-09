@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { sharedQuotaLedger } from "../agent-ops/ledger-instance";
+import { assertModelInvocationPolicy } from "./model-routing-policy";
 import { join } from "node:path";
 import {
   codexAuthStatus,
@@ -247,6 +248,7 @@ export class ChatGptSubscriptionService {
   }
 
   private async runTurn(request: ChatGptSubscriptionChatRequest, alias: string): Promise<ChatGptSubscriptionChatResult> {
+    await assertModelInvocationPolicy("chatgpt_subscription", alias, {}, "ai.text");
     const startedAt = this.now();
     const conversations = request.conversationId ? await this.conversations.load() : undefined;
     const existing = request.conversationId ? conversations?.get(request.conversationId) : undefined;

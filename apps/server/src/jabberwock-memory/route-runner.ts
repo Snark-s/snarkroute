@@ -8,6 +8,7 @@ import { inspectVerificationPolicy } from "./verification-policy";
 import { repairTargetSchema, selectRepairTarget, targetMadeProgress, type RepairAttempt, type RepairTarget } from "./repair-target";
 import { JabberwockMemoryService } from "./service";
 import { SupervisorBridge, type SupervisorStepResult } from "./supervisor-bridge";
+import { currentOpsContext } from "../agent-ops/context";
 
 const assessmentSchema = z.object({
   verdict: z.enum(["accepted", "retry", "blocked", "unknown"]),
@@ -55,6 +56,7 @@ export class RouteRunner {
 
   start_route(routeId: string): WorkingRoute {
     const route = this.requireRoute(routeId);
+    if (route.executionConfig.delegatedTaskId && currentOpsContext().taskId !== route.executionConfig.delegatedTaskId) throw new RouteRunnerError("DELEGATED_ROUTE", "Resume this delegated route through the agent queue so its identity and resource lease are restored.");
     if (this.closing) throw new RouteRunnerError("SHUTTING_DOWN", "Supervisor is shutting down.");
     if (route.status === "running" || route.status === "completed") return route;
     if (route.status !== "pending") throw new RouteRunnerError("ROUTE_CONFLICT", "Only pending routes can be started. Use continue_route for BLOCKED routes.");
@@ -95,7 +97,9 @@ export class RouteRunner {
         model: run.model, status: run.status, runtime: record(run.metadata.runtime).runtimeMode,
         verdict: record(run.metadata.runtime).verificationVerdict ?? (run.status === "failed" ? "unknown" : undefined),
         durationMs: run.finished_at ? Date.parse(run.finished_at) - Date.parse(run.started_at) : undefined })),
-      artifacts: state.artifacts.filter(artifact => route.steps.some(step => step.id === artifact.step_id)), changedFiles, validation };
+      artifacts: state.artifacts.filter(artifact => route.steps.some(step => step.id === artifact.step_id)), changedFiles, validation,
+      executionEvidence: runs.map(run => ({ runId: run.id, model: run.model, status: run.status, phase: record(run.metadata.runtime).phase,
+        startedAt: run.started_at, modelCalls: Number(record(run.metadata.runtime).modelCalls ?? 0), modelResponses: Number(record(run.metadata.runtime).modelResponses ?? 0), tools: Array.isArray(record(run.metadata.runtime).toolEvidence) ? record(run.metadata.runtime).toolEvidence : [] })) };
   }
 
   get_escalation(routeId: string): CodingEscalationPacket | null {
@@ -152,6 +156,8 @@ export class RouteRunner {
 
   recover(): void {
     for (const routeId of this.memory.recover_routes(new Set(ownedRoutes.keys()))) {
+      // The agent queue reacquires its lease and identity before resuming this route.
+      if (this.requireRoute(routeId).executionConfig.delegatedTaskId) continue;
       try { this.start_route(routeId); } catch (error) {
         if (error instanceof RouteRunnerError && error.code === "PROJECT_BUSY") {
           this.memory.update_route(routeId, { summary: "Waiting for the active execution in this workspace to finish." });

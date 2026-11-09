@@ -60,6 +60,8 @@ export type TaskServiceDeps = {
   workspace?: { snapshot?: typeof snapshotWorkspace; alive?: typeof processAlive };
   /** Called when a task stops on a question only the owner can answer. */
   onOwnerQuestion?: (task: AgentTask) => void;
+  preferredTier?: () => "local" | "subscription";
+  prepareLocal?: (task: AgentTask) => Promise<{ id: string; state: TaskState } | undefined>;
 };
 
 const PROBE_TTL_MS = 60_000;
@@ -94,12 +96,26 @@ export class AgentTaskService {
   private now(): number { return this.deps.now?.() ?? Date.now(); }
   private iso(): string { return new Date(this.now()).toISOString(); }
   private adapter(id: string | undefined): ExecutorAdapter | undefined { return this.deps.adapters.find(adapter => adapter.id === id); }
+  /** An alternative is real only when it is installed, authenticated and allowed to run now. */
+  private hasUsableAlternativeExecutor(task: AgentTask, currentId?: string): boolean {
+    return this.rank(task).some(candidate => candidate.suitable && candidate.executorId !== currentId
+      && candidate.installed && candidate.authenticated !== false
+      && !task.excludedExecutors[candidate.executorId]
+      && this.deps.ledger.availability(candidate.executorId, candidate.tier).usable);
+  }
   private snapshot(dir: string | undefined) { return (this.deps.workspace?.snapshot ?? snapshotWorkspace)(dir); }
   private alive(pid: number | undefined, image?: string) { return (this.deps.workspace?.alive ?? processAlive)(pid, image); }
 
   async init(): Promise<void> {
     for (const task of await this.deps.store.loadTasks()) { task.contract ??= contractFor(task.spec); task.effects ??= (task.spec.effects ?? []).map(effect => ({ ...effect, state: "pending" })); this.tasks.set(task.id, task); }
     await this.reconcileAfterRestart();
+    // Migrate CLI authentication outages mistakenly parked as owner questions by older versions.
+    for (const task of this.tasks.values()) {
+      if (task.state === "blocked" && task.ownerReason === "external_barrier" && /Нужен вход по подписке, других исполнителей нет/.test(task.reason ?? "")) {
+        task.ownerReason = undefined;
+        await this.waitForExecutor(task, "CLI требует авторизации; повторно проверяю исполнителей без обращения к владельцу.");
+      }
+    }
     this.timer = setInterval(() => this.kick(), this.deps.tickMs ?? 2000);
     this.timer.unref?.();
     this.kick();
@@ -633,6 +649,16 @@ export class AgentTaskService {
   probeSnapshot(): Map<string, ExecutorProbe> { return new Map(this.probes); }
   async refreshExecutorProbes(force = true): Promise<void> { await this.refreshProbes(force); }
 
+  /** Reconsider policy waits immediately; never replay an active or uncertain execution. */
+  async automationPolicyChanged(): Promise<void> {
+    for (const task of this.tasks.values()) if (WAITING_STATES.has(task.state) && !this.running.has(task.id)) {
+      task.nextAttemptAt = undefined;
+      for (const [id, reason] of Object.entries(task.excludedExecutors)) if (/квот|резерв владельца|выключен.*владельц|лимит подписки/i.test(reason)) delete task.excludedExecutors[id];
+      await this.deps.store.saveTask(task);
+    }
+    this.kick();
+  }
+
   private async tick(): Promise<void> {
     await this.refreshProbes();
     await this.deps.dispatcher.expireStale();
@@ -683,12 +709,12 @@ export class AgentTaskService {
     return adapter ? adapter.resourceRequest(task, this.probes.get(adapter.id)).class === "heavy" : false;
   }
 
-  rank(task: AgentTask): RouteCandidate[] {
+  rank(task: AgentTask, preference = this.deps.preferredTier?.()): RouteCandidate[] {
     const policy = this.deps.registry.policyForAgent(task.agentId);
-    return rankExecutors({ spec: task.spec, policy, adapters: this.deps.adapters, probes: this.probes });
+    return rankExecutors({ spec: task.spec, policy, adapters: this.deps.adapters, probes: this.probes, preference, availability: (id, tier) => this.deps.ledger.availability(id, tier) });
   }
 
-  private async tryStart(task: AgentTask): Promise<void> {
+  private async tryStart(task: AgentTask, subscriptionFallback = false): Promise<void> {
     if (task.cancelRequestedAt) { await this.finish(task, "cancelled", "Отменена до запуска."); return; }
     if (task.pauseRequestedAt) { await this.setState(task, "paused", "Приостановлена до запуска."); return; }
     if (task.dependsOn?.length) {
@@ -717,12 +743,27 @@ export class AgentTaskService {
     const timeLeft = this.timeLeftMs(task);
     if (timeLeft.ms <= 0) { await this.blockBudget(task, timeLeft.reason); return; }
 
-    const candidates = this.rank(task);
+    const preference = subscriptionFallback ? "subscription" : this.deps.preferredTier?.() ?? "local";
+    const candidates = this.rank(task, preference);
+    task.routing = { checkedAt: this.iso(), preference, candidates, ...(subscriptionFallback ? { resourceReason: task.routing?.resourceReason } : {}) };
     const suitable = candidates.filter(candidate => candidate.suitable);
+    const subscriptionReady = candidates.some(c => c.tier === "subscription" && c.suitable && c.available);
+    if ((!task.spec.executor || task.spec.executor === "auto") && task.workdir && this.deps.ledger.limits.localFallbackEnabled !== false && !candidates.some(c => c.tier === "local" && c.suitable && c.available) && (preference === "local" || !subscriptionReady)) {
+      const qualification = await this.deps.prepareLocal?.(task);
+      if (!subscriptionReady && qualification && !["verified", "failed", "cancelled", "blocked"].includes(qualification.state)) {
+        task.dependsOn = [...new Set([...(task.dependsOn ?? []), qualification.id])];
+        await this.wait(task, "waiting_executor", `Проверяется локальная агентная оболочка: ${qualification.id}. Исходная задача и её прогресс сохранены.`); return;
+      }
+    }
     if (budget.subscriptionRunsLeft <= 0 && suitable.some(candidate => candidate.tier === "subscription")
       && await this.reallocateSubscriptionRuns(task, "исчерпан запас подписочных запусков цепочки")) budget = this.chainBudget(task.chain.rootTaskId);
     if (suitable.length && suitable.every(candidate => candidate.tier === "subscription") && budget.subscriptionRunsLeft <= 0) {
-      if (suitable.some(candidate => this.deps.ledger.availability(candidate.executorId, candidate.tier).usable)) { await this.blockBudget(task, "Достигнут потолок подписочных запусков, установленный владельцем; это не квота провайдера."); return; }
+      if (suitable.some(candidate => this.deps.ledger.availability(candidate.executorId, candidate.tier).usable)) {
+          if (task.agentId !== "owner") {
+            await this.giveUp(task, "Исчерпан автоматический потолок подписочных запусков цепочки; защита от повторов сохранена, решение владельца не требуется.");
+          } else await this.blockBudget(task, "Достигнут потолок подписочных запусков, установленный владельцем; это не квота провайдера.");
+          return;
+        }
       await this.waitForExecutor(task, "Квоты подписок исчерпаны; жду сброса по журналу квот."); return;
     }
     const preferred = task.spec.executor && task.spec.executor !== "auto" ? candidates.find(candidate => candidate.executorId === task.spec.executor) : undefined;
@@ -751,10 +792,29 @@ export class AgentTaskService {
       break;
     }
     if (!chosen) {
+      // A prior review can exclude Codex assuming Claude will take over. If Claude is disabled,
+      // allow a bounded new strategy using the working CLI rather than parking forever.
+      const stranded = Object.entries(task.excludedExecutors).find(([id, reason]) =>
+        /Повтор без прогресса; требуется другой исполнитель/.test(reason)
+        && this.rank(task).some(candidate => candidate.executorId === id && candidate.suitable
+          && candidate.installed && candidate.authenticated !== false
+          && this.deps.ledger.availability(candidate.executorId, candidate.tier).usable)
+        && !this.hasUsableAlternativeExecutor(task, id));
+      if (stranded) {
+        if (!(await this.rotateStrategy(task, "альтернативный исполнитель недоступен; требуется новый подход"))) {
+          await this.giveUp(task, "повторы без прогресса; других доступных исполнителей нет");
+          return;
+        }
+        delete task.excludedExecutors[stranded[0]];
+        task.spec.executor = stranded[0];
+        task.nextAttemptAt = undefined;
+        await this.setState(task, "queued", `Новая ограниченная попытка через ${stranded[0]} с другим подходом.`, "routing_retry");
+        return;
+      }
       const loginExcluded = Object.values(task.excludedExecutors).some(reason => /вход|авториз/i.test(reason));
       if (permanent && (loginNeeded || loginExcluded)) {
-        // Signing in to a subscription is the owner's own act (an external barrier), and nothing else can run the work.
-        await this.block(task, "external_barrier", `Нужен вход по подписке, других исполнителей нет: ${notes.join("; ")}. После входа (claude auth login / codex login) задачу можно продолжить.`, "routing");
+        // Missing CLI authentication is executor availability, not an owner decision; retry routing later.
+        await this.waitForExecutor(task, `Исполнители требуют повторной авторизации: ${notes.join("; ")}. Проверю доступность снова без обращения к владельцу.`);
       } else if (permanent) {
         await this.waitForExecutor(task, `Подходящих исполнителей сейчас нет: ${notes.join("; ")}.`);
       } else { await this.wait(task, "waiting_executor", `Ждёт исполнителя: ${notes.join("; ")}.`); await this.recordWaiting(task); }
@@ -762,6 +822,7 @@ export class AgentTaskService {
     }
 
     const adapter = this.adapter(chosen.executorId)!;
+    task.routing.selected = adapter.id;
     if (!(await this.reconcileEffects(task))) { await this.setState(task, "unknown_outcome", "Исход внешнего действия неизвестен; сначала восстановить состояние. Повторное исполнение запрещено."); return; }
     if (task.spec.isolation === "worktree" && task.workdir && !task.worktree) {
       const repo = (await gitTopLevel(task.workdir))!;
@@ -799,6 +860,11 @@ export class AgentTaskService {
       // Never hold the working copy while waiting for GPU/RAM or the work window.
       this.deps.locks.releaseOwner(task.id);
       task.lockKeys = [];
+      if (!subscriptionFallback && chosen.tier === "local" && (!task.spec.executor || task.spec.executor === "auto") && budget.subscriptionRunsLeft > 0 && candidates.some(c => c.suitable && c.available && c.tier === "subscription" && !task.excludedExecutors[c.executorId])) {
+        task.routing.resourceReason = decision.reason;
+        await this.event(task, "routing_resource_fallback", `Локальный исполнитель ждёт ресурсов: ${decision.reason}. Проверяю доступную подписку.`);
+        await this.tryStart(task, true); return;
+      }
       await this.wait(task, decision.waitFor === "window" ? "waiting_window" : "waiting_resources", decision.reason);
       return;
     }
@@ -843,6 +909,7 @@ export class AgentTaskService {
       remainingSubscriptionRuns: budget.subscriptionRunsLeft,
       onToolCall: async call => { (attempt.toolCalls ??= []).push(call); await this.persist(task, "tool_result", `${call.tool}: ${call.ok ? "получен результат" : "ошибка"}`, { callId: call.id, tool: call.tool, ok: call.ok }); },
       onModelCall: async call => { const existing = call.id && attempt.modelCalls?.find(c => c.id === call.id); if (existing) Object.assign(existing, call); else (attempt.modelCalls ??= []).push(call); attempt.requestedModel = call.model; if (call.ok) { attempt.model = call.model; attempt.provider = call.provider; } await this.persist(task, "model_call", `${call.provider} · ${call.model}: ${call.ok ? "ответ" : "запрос или ошибка"}`); },
+      checkpoint: async state => { (task.executorState ??= {})[adapter.id] = structuredClone(state); await this.persist(task, "executor_checkpoint", `Сохранён шаг ${adapter.id}.`); },
       onPid: pid => {
         // Persisted at once: after a crash this pid is how SnarkRoute tells a live run from a lost one.
         attempt.pid = pid;
@@ -919,7 +986,7 @@ export class AgentTaskService {
     if (repeated + 1 >= (task.spec.retry?.sameFailureLimit ?? 2) && failureDecision.decision === "continue") {
       failureDecision.decision = "change_approach"; task.strategy = `recovery-${attempt.n}`;
       failureDecision.nextStep = `Тот же сбой без изменения результата: требуется другая стратегия (${task.strategy}), новая диагностика или другой разрешённый исполнитель.`;
-      if (this.rank(task).some(candidate => candidate.suitable && candidate.executorId !== adapter.id)) task.excludedExecutors[adapter.id] = "Повтор технического сбоя без прогресса";
+      if (this.hasUsableAlternativeExecutor(task, adapter.id)) task.excludedExecutors[adapter.id] = "Повтор технического сбоя без прогресса";
     }
     await this.saveReview(task, failureDecision);
     if (task.pauseRequestedAt) { task.reviewPending = true; await this.setState(task, "paused", "Приостановлена после этапа исполнителя."); return; }
@@ -1034,7 +1101,10 @@ export class AgentTaskService {
         await this.saveReview(task, review); task.reviewPending = false;
         if (task.spec.foreman) task.foreman = { ...task.foreman, status: "current", checkedAt: this.iso(), nextCheckAt: new Date(this.now() + (task.spec.foreman.regressionIntervalMs ?? 60000)).toISOString(), fingerprint: proofFingerprint(proofAfterChecks ?? {}, results), regressions: task.foreman?.regressions ?? 0, acceptedReviewId: review.id };
         if (task.executor) this.deps.ledger.recordSuccess(task.executor, { verified: true });
-        await this.finish(task, "verified", review.reason); return;
+        await this.finish(task, "verified", review.reason);
+        try { await this.adapter(task.executor)?.accepted?.(task); this.probedAt = 0; this.kick(); }
+        catch (error) { await this.event(task, "capability_proof_error", `Задача принята, но пригодность исполнителя не обновлена: ${error instanceof Error ? error.message : String(error)}`); }
+        return;
       }
       reason ||= unconfirmed.map(v => `${v.criterionId}: ${v.reason}`).join("; ").slice(0, 3000);
       nextStep ||= `Продолжить исходное поручение. Исправить и подтвердить: ${unconfirmed.map(v => `${v.criterionId} — ${v.reason}`).join("; ")}`;
@@ -1052,7 +1122,7 @@ export class AgentTaskService {
         task.strategy = `strategy-${previous.filter(r => r.decision === "change_approach").length + 1}`;
         review.nextStep = `Изменить стратегию (${task.strategy}): повтор без новых данных или изменения результата запрещён. Сначала выяснить причину и получить новое доказательство. ${nextStep}`;
         // Prefer another suitable executor if one exists; one controlled strategy change is still allowed with a single executor.
-        if (this.rank(task).some(c => c.suitable && c.executorId !== task.executor)) { task.excludedExecutors[task.executor!] = "Повтор без прогресса; требуется другой исполнитель"; task.spec.executor = "auto"; }
+        if (this.hasUsableAlternativeExecutor(task, task.executor)) { task.excludedExecutors[task.executor!] = "Повтор без прогресса; требуется другой исполнитель"; task.spec.executor = "auto"; }
       }
       if (!(await this.reconcileEffects(task)) || task.spec.permissions?.network && !task.effects?.length) { review.decision = "blocked"; review.nextStep = "Сначала восстановить исход внешних действий; неизвестный результат запрещает повтор."; await this.saveReview(task, review); await this.setState(task, "unknown_outcome", review.nextStep); return; }
       await this.saveReview(task, review);
@@ -1162,7 +1232,12 @@ export class AgentTaskService {
           this.deps.locks.confirm(task.id);
           await this.setState(task, "unknown_outcome", `SnarkRoute перезапущен во время выполнения; процесс ${attempt.pid} ещё работает. Жду его завершения, повторного запуска не будет.`, "restart");
         } else {
-          await this.evaluateInterrupted(task, "SnarkRoute перезапущен во время выполнения, процесс исполнителя уже завершён");
+          if (task.executor === "jabberwock" && typeof task.executorState?.jabberwock?.routeId === "string") {
+            if (attempt) { attempt.endedAt ??= this.iso(); attempt.outcome = "unknown"; }
+            this.deps.locks.releaseOwner(task.id);
+            task.nextAttemptAt = undefined;
+            await this.setState(task, task.pauseRequestedAt ? "paused" : "queued", "Продолжу сохранённый маршрут Jabberwock после восстановления резерва. Прерванные записи проверяет прежний журнал маршрута; новый маршрут не создаётся.", "restart");
+          } else await this.evaluateInterrupted(task, "SnarkRoute перезапущен во время выполнения, процесс исполнителя уже завершён");
         }
       } else if (task.pauseRequestedAt && task.state !== "cancelled") {
         await this.setState(task, "paused", "Пауза восстановлена после перезапуска.");
@@ -1262,7 +1337,7 @@ export class AgentTaskService {
     task.strategyRotations = rotations + 1;
     task.strategy = `approach-${rotations + 2}`;
     task.strategyStartAttempt = task.attempts.at(-1)?.n ?? 0;
-    if (task.executor && this.rank(task).some(candidate => candidate.suitable && candidate.executorId !== task.executor)) {
+    if (task.executor && this.hasUsableAlternativeExecutor(task, task.executor)) {
       task.excludedExecutors[task.executor] = "Способ исчерпан; следующий способ — у другого исполнителя";
       task.spec.executor = "auto";
     }

@@ -82,7 +82,7 @@ export class CapabilityCatalog {
       details.probe = this.deps.probes().get(executorId) ?? null;
       details.ledger = this.deps.ledger.view(executorId);
       details.coverage = this.deps.ledger.coverage(executorId, adapter?.profile.costTier ?? "subscription");
-      details.limits = { concurrent: this.deps.ledger.limits.maxConcurrentPerExecutor[executorId] ?? 1, dailyRuns: this.deps.ledger.limits.dailyRunsPerExecutor[executorId] ?? null,
+      details.limits = { concurrent: this.deps.ledger.limits.maxConcurrentPerExecutor[executorId] ?? 1, dailyRuns: this.deps.ledger.coverage(executorId, adapter?.profile.costTier ?? "subscription").ourLimits.dailyRuns, subscriptionUsageCapPercent: executorId.includes("claude") ? (this.deps.ledger.limits.subscriptionUsageCapPercent?.claude ?? null) : executorId.includes("codex") ? (this.deps.ledger.limits.subscriptionUsageCapPercent?.codex ?? null) : null,
         sharedSubscriptionConcurrency: this.deps.ledger.limits.maxConcurrentSubscriptionRuns };
       details.how = "agent_delegate_submit {goal, acceptance, checks, workspace, executor?: '" + executorId + "', idempotencyKey}";
     } else if (entry.kind === "model_group") {
@@ -110,12 +110,12 @@ export class CapabilityCatalog {
         id: `executor:${adapter.id}`,
         kind: "executor" as const,
         title: adapter.label,
-        summary: `${adapter.profile.kinds.join("/")}; ${adapter.profile.editsFiles ? "меняет файлы и запускает тесты" : "только текст"}; качество ${adapter.profile.quality}.${quota}`,
+        summary: `${adapter.profile.kinds.join("/")}; ${adapter.profile.editsFiles ? adapter.profile.shell ? "оболочка файлов и тестов" : "оболочка файлов" : "только текст"}; качество ${adapter.profile.quality}.${adapter.profile.automaticAfterVerification ? probe?.workspaceVerified ? " Автоматический допуск подтверждён инструментами." : " Автоматический допуск ждёт проверки инструментами." : ""}${quota}`,
         status: {
           registered: true,
           discovered: probe ? probe.installed : null,
           available,
-          verified: ledger.lastVerifiedAt ? { at: ledger.lastVerifiedAt, how: "поручение прошло проверки" } : null,
+          verified: adapter.profile.automaticAfterVerification ? probe?.workspaceVerified && probe.verificationAt ? { at: probe.verificationAt, how: `Чтение, правка и тесты: ${probe.verificationTaskId}` } : null : ledger.lastVerifiedAt ? { at: ledger.lastVerifiedAt, how: "поручение прошло проверки" } : null,
           checkedAt: probe?.checkedAt,
           source: probe?.source ?? "ещё не проверялся",
           detail: !availability.usable ? availability.reason : probe?.detail

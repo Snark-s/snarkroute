@@ -1,0 +1,78 @@
+import { useEffect, useRef, useState } from "react";
+import type { AutomationPolicyUpdate, QuotaLedger } from "../../server/src/agent-ops/quota-ledger";
+import { ownerHeaders } from "./AgentOpsPanel";
+
+export type AutomationPolicy = ReturnType<QuotaLedger["automationPolicy"]>;
+function merge(a: AutomationPolicyUpdate, b: AutomationPolicyUpdate): AutomationPolicyUpdate {
+  return { ...a, ...b, subscriptions: { ...a.subscriptions, ...b.subscriptions, ...(a.subscriptions?.codex || b.subscriptions?.codex ? { codex: { ...a.subscriptions?.codex, ...b.subscriptions?.codex } } : {}), ...(a.subscriptions?.claude || b.subscriptions?.claude ? { claude: { ...a.subscriptions?.claude, ...b.subscriptions?.claude } } : {}) } };
+}
+const date = (value: string | null) => value ? new Date(value).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" }) : "неизвестно";
+
+export function AutomationPolicyPanel({ apiBase, owner, initialPolicy }: { apiBase: string; owner: boolean; initialPolicy?: AutomationPolicy }) {
+  const [policy, setPolicy] = useState(initialPolicy), [edits, setEdits] = useState<AutomationPolicyUpdate>({});
+  const [saving, setSaving] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
+  const alive = useRef(true), busy = useRef(false), pending = useRef<AutomationPolicyUpdate>({}), timer = useRef<ReturnType<typeof setTimeout>>(), revision = useRef(initialPolicy?.revision ?? -1), flushRef = useRef<() => void>(() => undefined);
+  const accept = (next: AutomationPolicy) => { if (next.revision >= revision.current) { revision.current = next.revision; setPolicy(next); } };
+  async function request(body?: AutomationPolicyUpdate): Promise<AutomationPolicy> {
+    const response = await fetch(`${apiBase}/api/agent-ops/automation-policy`, { method: body ? "PUT" : "GET", headers: { ...await ownerHeaders(), ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20_000) });
+    const result = await response.json() as { policy: AutomationPolicy; error?: string };
+    if (!response.ok) throw new Error(result.error || "Не удалось сохранить политику автоматической работы.");
+    return result.policy;
+  }
+  async function flush() {
+    if (busy.current || !owner || !Object.keys(pending.current).length) return;
+    const update = pending.current; pending.current = {}; busy.current = true;
+    if (alive.current) { setSaving(true); setError(""); setNotice(""); }
+    let succeeded = false;
+    try {
+      const next = await request(update);
+      succeeded = true;
+      if (alive.current) { accept(next); setEdits(pending.current); setNotice("Сохранено на сервере. Очередь пересматривается по новой политике."); }
+      window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
+    } catch (reason) {
+      pending.current = merge(update, pending.current);
+      if (alive.current) setError(reason instanceof Error ? reason.message : String(reason));
+    } finally { busy.current = false; if (alive.current) setSaving(false); if (succeeded && Object.keys(pending.current).length) void flush(); }
+  }
+  flushRef.current = () => { void flush(); };
+  useEffect(() => {
+    alive.current = true;
+    const load = async () => { try { const next = await request(); if (alive.current) accept(next); } catch (reason) { if (alive.current) setError(reason instanceof Error ? reason.message : String(reason)); } };
+    void load(); const poll = window.setInterval(() => { if (!document.hidden) void load(); }, 15_000);
+    return () => { alive.current = false; window.clearInterval(poll); clearTimeout(timer.current); flushRef.current(); };
+  }, [apiBase]);
+  function change(update: AutomationPolicyUpdate, immediate = false) {
+    pending.current = merge(pending.current, update); setEdits(current => merge(current, update)); setNotice("");
+    clearTimeout(timer.current); timer.current = setTimeout(() => flushRef.current(), immediate ? 0 : 350);
+  }
+  if (!policy) return <section className="automationPolicy"><h3>Лимиты подписочных агентов</h3><p role="status">{error || "Загружаю сохранённую политику…"}</p></section>;
+  return <section id="automation-policy" className="automationPolicy" aria-label="Управление лимитами подписочных агентов">
+    <h3>Лимиты подписочных агентов</h3>
+    <p className="secretaryContext">Максимальная доля реального лимита, доступная автоматическим агентам. 100% снимает дополнительный резерв SnarkRoute; ограничения провайдера сохраняются.</p>
+    <fieldset disabled={!owner || saving} className="automationControls">
+      <div className="automationSubscriptions">{(["codex", "claude"] as const).map(family => {
+        const current = policy.subscriptions[family], draft = edits.subscriptions?.[family], title = family === "codex" ? "Codex CLI" : "Claude Code";
+        return <article className="automationSubscription" key={family}><h4>{title}</h4>
+          <label className="automationSwitch"><input type="checkbox" checked={draft?.enabled ?? current.enabled} onChange={event => change({ subscriptions: { [family]: { enabled: event.target.checked } } }, true)} /> Разрешить автоматическую работу {title}</label>
+          {([{ id: "five_hour", key: "fiveHourPercent", name: "Пятчасовой лимит" }, { id: "week", key: "weeklyPercent", name: "Недельный лимит" }] as const).map(window => {
+            const value = draft?.[window.key] ?? current[window.key], report = current.windows[window.id];
+            return <div className="automationWindow" key={window.id}>
+              <label htmlFor={`automation-${family}-${window.id}`}>{window.name}: <strong>{value}%</strong></label>
+              <input id={`automation-${family}-${window.id}`} aria-label={`${title}: ${window.name}`} type="range" min={0} max={100} step={1} value={value} onChange={event => change({ subscriptions: { [family]: { [window.key]: Number(event.target.value) } } })} />
+              <p>Расход: {report.usedPercent === null ? "неизвестен" : `${report.usedPercent}%`} · Остаток: {report.remainingPercent === null ? "неизвестен" : `${report.remainingPercent}%`}{report.stale && report.usedPercent !== null ? " · данные устарели" : ""}</p>
+              <p>Сброс: {date(report.resetsAt)} · Обновлено: {date(report.observedAt)}</p>
+              {report.source ? <small>Источник: {report.source}</small> : null}
+            </div>;
+          })}
+          {!current.availability.usable && current.availability.reason ? <p className="automationStop" role="status">{current.availability.reason}</p> : null}
+        </article>;
+      })}</div>
+      <label className="automationSwitch"><input type="checkbox" checked={edits.localFallbackEnabled ?? policy.localFallbackEnabled} onChange={event => change({ localFallbackEnabled: event.target.checked }, true)} /> Переходить на подходящие локальные модели и агенты</label>
+      <label className="automationSwitch"><input type="checkbox" checked={edits.preferLocalInFreeSchedule ?? policy.preferLocalInFreeSchedule} onChange={event => change({ preferLocalInFreeSchedule: event.target.checked }, true)} /> Предпочитать локальные модели в свободных окнах расписания</label>
+    </fieldset>
+    <p className="secretaryContext">Время локальной работы задаётся ниже в расписании режимом «Компьютер свободен». Режим владельца и занятые ресурсы имеют приоритет.</p>
+    {!owner ? <p className="secretaryContext">Для изменения настроек нужен вход владельца.</p> : null}
+    {saving ? <p role="status">Сохраняю…</p> : notice ? <p className="secretaryAnswer" role="status">{notice}</p> : null}
+    {error ? <div className="errorBanner" role="alert">{error}{owner && Object.keys(pending.current).length ? <button className="secretaryButton" type="button" disabled={saving} onClick={() => void flush()}>Повторить сохранение</button> : null}</div> : null}
+  </section>;
+}

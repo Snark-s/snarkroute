@@ -18,6 +18,11 @@ function snapshot(overrides: Partial<LocalRuntimeSnapshot> = {}): LocalRuntimeSn
 }
 
 describe("local runtime admission", () => {
+  it("reports only measured resident memory for the exact requested model", () => {
+    const s = residentTextModel(); s.runtimes[0].residentVramMiB = { "qwen3:8b": 7500 };
+    expect(planLocalRuntimeAdmission("ollama", s, "workload", "qwen3:8b").residentVramMiB).toBe(7500);
+    expect(planLocalRuntimeAdmission("ollama", s, "workload", "other").residentVramMiB).toBeUndefined();
+  });
   function residentTextModel(freeMiB = 3072): LocalRuntimeSnapshot {
     const value = snapshot({ memory: { totalMiB: 32768, usedMiB: 32768 - freeMiB, freeMiB } });
     value.runtimes[0] = { ...value.runtimes[0], id: "ollama", label: "Ollama", state: "ready", online: true,

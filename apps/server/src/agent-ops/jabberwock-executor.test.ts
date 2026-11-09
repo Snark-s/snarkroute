@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { JabberwockExecutor, type JabberwockRuntime } from "./jabberwock-executor";
 import { rankExecutors } from "./router";
 import type { ExecutorRunContext } from "./executors";
@@ -30,6 +33,43 @@ const context = (workdir: string | undefined): ExecutorRunContext => ({
 });
 
 describe("D5: Jabberwock as an opt-in executor", () => {
+  it("gates automatic work on accepted tool evidence and selects a fixed local model with a GPU lease", async () => {
+    const { runtime } = fakeRuntime("completed");
+    const adapter = new JabberwockExecutor({ runtime: () => runtime, pickModel: async () => ({ provider: "local_openai", providerModelId: "qwen3:8b", displayName: "Qwen", runtimeId: "ollama", contextTokens: 8192 }), proof: async () => undefined });
+    const probe = await adapter.probe();
+    expect(probe).toMatchObject({ installed: true, workspaceVerified: false, model: "qwen3:8b", runtimeId: "ollama" });
+    expect(adapter.resourceRequest(context("x").task, probe)).toMatchObject({ class: "heavy", runtimeId: "ollama", modelId: "qwen3:8b" });
+    const base = { spec: { goal: "Правка", requirements: { kind: "code_edit", quality: "normal" } }, adapters: [adapter], probes: new Map([[adapter.id, probe]]), policy: { allowedExecutors: ["local_route"] } } as never as Parameters<typeof rankExecutors>[0];
+    expect(rankExecutors(base)[0].suitable).toBe(false);
+    expect(rankExecutors({ ...base, probes: new Map([[adapter.id, { ...probe, workspaceVerified: true }]]) })[0].suitable).toBe(true);
+  });
+
+  it("preserves the full prompt, durable route and real tool receipts without replaying a completed route", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "jw-adapter-"));
+    try {
+      const { runtime, calls } = fakeRuntime("completed");
+      runtime.runner.start_route = () => undefined;
+      runtime.runner.get_route_state = () => ({ status: "completed", completedSteps: 1, totalSteps: 1, changedFiles: ["calc.cjs"], executionEvidence: [{ runId: "r1", model: "local_openai:qwen3:8b", status: "completed", modelCalls: 3, tools: [{ name: "fs.read", success: true, path: "calc.cjs", output: "old" }, { name: "fs.patch", success: true, path: "calc.cjs" }, { name: "shell.exec", success: true, source: "package_process", script: "test", exitCode: 0 }] }] });
+      const adapter = new JabberwockExecutor({ runtime: () => runtime, pickModel: async () => ({ provider: "local_openai", providerModelId: "qwen3:8b", displayName: "Qwen", runtimeId: "ollama", contextTokens: 8192 }) });
+      const ctx = context(directory), tools: unknown[] = [], models: unknown[] = [];
+      ctx.prompt = "Длинный контекст\n".repeat(1000) + "Последнее уточнение владельца";
+      ctx.task.attempts = [{ n: 1, executor: adapter.id, startedAt: new Date().toISOString() }];
+      ctx.checkpoint = async state => { ctx.task.executorState = { [adapter.id]: state }; };
+      ctx.onToolCall = async call => { tools.push(call); };
+      ctx.onModelCall = async call => { models.push(call); };
+      const result = await adapter.run(ctx);
+      expect(result).toMatchObject({ ok: true, model: "local_openai:qwen3:8b" });
+      expect(calls.route[0]).toMatchObject({ autoStart: false, executionConfig: { routingMode: "fixed", model: "local_openai:qwen3:8b", routingPolicy: { allowPaid: false, subscriptionModels: "exclude" } } });
+      const packet = ctx.task.executorState![adapter.id].inputPath as string;
+      expect(await readFile(join(directory, packet), "utf8")).toContain("Последнее уточнение владельца");
+      expect(tools).toHaveLength(3);
+      expect(models).toHaveLength(3);
+      await adapter.run(ctx);
+      expect(calls.route).toHaveLength(1);
+      expect(tools).toHaveLength(3);
+      expect(models).toHaveLength(3);
+    } finally { await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+  });
   it("runs a one-step route in the project of the workspace and reports changed files", async () => {
     const { runtime, calls } = fakeRuntime("completed");
     const outcome = await new JabberwockExecutor({ runtime: () => runtime, pollMs: 1 }).run(context("C:/work/site"));

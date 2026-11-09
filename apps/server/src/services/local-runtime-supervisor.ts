@@ -46,6 +46,7 @@ export type LocalRuntimeStatus = {
   busy: boolean;
   resourceClaim: RuntimeClaim;
   residentModelIds?: string[];
+  residentVramMiB?: Record<string, number>;
   demand: RuntimeDemand;
   claimsOnStart: boolean;
   control: { canStart: boolean; canStop: boolean };
@@ -70,6 +71,7 @@ export type LocalRuntimeSnapshot = {
 };
 
 export type LocalRuntimeAdmission = {
+  residentVramMiB?: number;
   target: LocalRuntimeId;
   intent: AdmissionIntent;
   allowed: boolean;
@@ -125,6 +127,7 @@ export async function readLocalRuntimeSnapshot(): Promise<LocalRuntimeSnapshot> 
       busy: false,
       resourceClaim: ollama.residentModels.length ? "resident" : "none",
       residentModelIds: ollama.residentModels,
+      residentVramMiB: ollama.residentVramMiB,
       control: {
         canStart: ollama.status === "stopped",
         canStop: ollama.online && (ollama.residentModels.length > 0 || ollama.status === "starting")
@@ -274,6 +277,7 @@ export function planLocalRuntimeAdmission(
   return {
     target,
     intent,
+    ...(reusesResidentTextModel && requestedModelId && status?.residentVramMiB?.[requestedModelId] !== undefined ? { residentVramMiB: status.residentVramMiB[requestedModelId] } : {}),
     allowed,
     requiresConfirmation,
     blockers,

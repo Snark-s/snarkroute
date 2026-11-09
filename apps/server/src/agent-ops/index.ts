@@ -11,6 +11,8 @@ import { defaultComputerModeState, effectiveComputerMode, validateScheduleRule, 
 import { currentOpsContext, opsContext } from "./context";
 import { ClaudeCodeExecutor, CodexExecutor, LocalRouteExecutor, type ExecutorAdapter, type LocalTextModel } from "./executors";
 import { JabberwockExecutor } from "./jabberwock-executor";
+import { localWorkspaceProofs } from "./local-workspace-proof";
+import { routingPreference } from "./router";
 import { agentOpsDataDirectory, sharedQuotaLedgerReady } from "./ledger-instance";
 import { LockManager } from "./locks";
 import { defaultCpuCount, ResourceDispatcher, type Decision, type Lease, type ResourceRequest, type Telemetry } from "./resources";
@@ -142,11 +144,12 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   const registry = new AgentRegistry(options.workspaceRoots ?? defaultWorkspaceRoots(directory), { secret: tokenSecret(directory), persist: records => store.writeState("agents", { records }) });
   registry.restore({ records: (await store.readState<{ records?: AgentRecord[] }>("agents", {})).records, policies: await store.readState("policies", {}) });
 
-  const adapters = options.adapters ?? [
+  const workspaceProofs = localWorkspaceProofs(store);
+  const adapters: ExecutorAdapter[] = options.adapters ?? [
     new LocalRouteExecutor({ pickModel: pickLocalTextModel, runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }),
     new CodexExecutor({ auth: force => subscriptions[1].chatGptSubscription().auth(force), refreshQuota: () => subscriptions[1].chatGptSubscription().refreshQuota(), model: () => process.env.AGENT_OPS_CODEX_MODEL?.trim() || undefined }),
     new ClaudeCodeExecutor({ auth: force => subscriptions[0].claudeSubscription().auth(force), refreshQuota: () => subscriptions[0].claudeSubscription().refreshQuota(), model: () => process.env.AGENT_OPS_CLAUDE_MODEL?.trim() || "sonnet" }),
-    new JabberwockExecutor()
+    new JabberwockExecutor({ pickModel: () => pickLocalTextModel("Scoped local agent: read files, patch code, run package tests"), proof: workspaceProofs.read, saveProof: workspaceProofs.save })
   ];
   const buzhaTools = new BuzhaTools({ observerFile: buzhaObserverFile(), effect: (task, key, phase, tool, reason) => { if (!tasks) throw new Error("Общая очередь ещё не подключена."); return tasks.toolEffect(task.id, tool, key, phase, reason); }, delegate: async (task, args) => {
     if (!tasks || !task.workdir || typeof args.goal !== "string" || !args.goal.trim() || args.goal.length > 10000) throw new Error("Нужна конкретная подзадача и общая очередь.");
@@ -169,6 +172,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
 
   tasks = new AgentTaskService({ store, registry, ledger, locks, dispatcher, adapters, mode, apiUrl: options.apiUrl ?? "http://127.0.0.1:4317",
     worktreeRoot: join(directory, "worktrees"), tickMs: options.tickMs,
+    preferredTier: () => routingPreference(modeState.schedule, ledger.limits.preferLocalInFreeSchedule !== false),
+    prepareLocal: options.adapters ? undefined : async () => workspaceProofs.prepare(await pickLocalTextModel("Scoped local agent: read files, patch code, run package tests"), tasks!, registry, directory),
     onOwnerQuestion: task => ownerQuestionSink?.(task),
     toolCheck: (task, check) => buzhaTools.check(task, check),
     toolObservations: task => buzhaTools.observations(task),
@@ -234,6 +239,26 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   }, submit: (content, requestKey) => buzha.submit(registry.app("buzha", "Бужа"), { content, requestKey }) });
   const buzha: BuzhaAgentService = new BuzhaAgentService({ tasks: taskService, registry, runtimeVersion, communications });
   if (!options.adapters) buzha.start();
+  // A sleeping owner should not lose free local inference just because Ollama was stopped.
+  // Use the owner's saved free schedule, runtime admission and manual mode.
+  // Ollama only starts its server; actual weights load lazily when an agent gets a GPU lease.
+  let nightlyLocalWake: ReturnType<typeof setInterval> | undefined;
+  if (!options.adapters) {
+    const wakeLocal = async () => {
+      const currentMode = await mode();
+      const localWindow = routingPreference(modeState.schedule, ledger.limits.preferLocalInFreeSchedule !== false) === "local";
+      const noSubscription = !ledger.availability("codex_cli", "subscription").usable
+        && !ledger.availability("claude_code", "subscription").usable;
+      if (ledger.limits.localFallbackEnabled === false || currentMode.mode === "owner_busy" || !currentMode.limits.heavy || (!localWindow && !noSubscription)) return;
+      const status = await import("../services/ollama-local").then(m => m.readOllamaStatus());
+      if (status.online || status.status === "starting") return;
+      // No force: admission refuses conflicts and resource pressure without owner approval.
+      await supervisor.startLocalRuntime("ollama").catch(() => undefined);
+    };
+    nightlyLocalWake = setInterval(() => { void wakeLocal().catch(() => undefined); }, 10 * 60_000);
+    nightlyLocalWake.unref?.();
+    void wakeLocal().catch(() => undefined);
+  }
   const apiUrl = options.apiUrl ?? "http://127.0.0.1:4317";
 
   // Measured peaks refine the next estimate; sampling runs only while something holds a lease.
@@ -275,7 +300,12 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
 
   async function withRuntimeLease<T>(runtimeId: string, modelId: string | undefined, run: () => Promise<T>): Promise<T> {
     const context = currentOpsContext();
-    if (context.heldRuntimes?.includes(runtimeId)) return run();
+    if (context.heldRuntimes?.includes(runtimeId)) {
+      const lease = dispatcher.list().find(item => item.runtimeId === runtimeId && (item.holder === context.taskId || inlineHolders.has(item.holder)));
+      const decision = lease ? await dispatcher.continueLease(lease.id) : { allowed: false, reason: "Активный резерв модели не найден." };
+      if (!decision.allowed) throw new ResourceLeaseDeniedError(decision.reason ?? "Жду разрешения на продолжение модели.", "resources", runtimeId);
+      return run();
+    }
     const demand = registryModule.getRegisteredLocalRuntime(runtimeId)?.demand ?? "unknown";
     const holder = `inline:${randomUUID()}`;
     const decision = await dispatcher.acquire({ holder, agentId: context.agentId, origin: context.origin, purpose: `${runtimeId}${modelId ? ` · ${modelId}` : ""} (${context.agentId})`,
@@ -316,7 +346,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       queue: { counts, active: all.filter(task => !["verified", "failed", "cancelled"].includes(task.state)).length },
       executors: adapters.map(adapter => ({ id: adapter.id, label: adapter.label, tier: adapter.profile.costTier, probe: taskService.probeSnapshot().get(adapter.id) ?? null,
         ledger: ledger.view(adapter.id), coverage: ledger.coverage(adapter.id, adapter.profile.costTier), availability: ledger.availability(adapter.id, adapter.profile.costTier) })),
-      ledgerLimits: ledger.limits
+      ledgerLimits: ledger.limits,
+      automationPolicy: ledger.automationPolicy()
     };
   }
 
@@ -351,7 +382,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     taskService.kick();
   }
 
-  function close(): void { clearInterval(sampler); clearInterval(appPidTimer); activityMonitor.stop(); secretary.close(); telegram.stop(); taskService.close(); buzha.close(); void buzhaTools.close(); }
+  function close(): void { if (nightlyLocalWake) clearInterval(nightlyLocalWake); clearInterval(sampler); clearInterval(appPidTimer); activityMonitor.stop(); secretary.close(); telegram.stop(); taskService.close(); buzha.close(); void buzhaTools.close(); }
 
   return { apiUrl, callers, store, registry, ledger, locks, dispatcher, tasks: taskService, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
     modeState: () => modeState };

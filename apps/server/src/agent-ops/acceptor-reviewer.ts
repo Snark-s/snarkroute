@@ -123,10 +123,10 @@ export class CatalogAcceptanceReviewer implements AcceptanceReviewer {
                 cases.push({ name: example.name, expected: example.expected, got, ok: citationsValid && got === example.expected && (example.expected === "accept" ? statuses.every(s => s === "confirmed") : statuses.some(s => s !== "confirmed")), model: result.model, review: result.parsed }); }
               catch (error) { if (input.signal.aborted || error instanceof ReviewerResourceWait) throw error; cases.push({ name: example.name, expected: example.expected, ok: false, error: String(error) }); }
               calibration[key]={passed:false,complete:false,at:new Date().toISOString(),cases};
-              await this.deps.store.writeState("acceptor-calibration",calibration);
+              await this.deps.store.updateState<Record<string, unknown>>("acceptor-calibration", {}, saved => ({ ...saved, [key]: calibration[key] }));
             }
             calibration[key] = { passed: cases.every((c: any) => c.ok), complete:true, at: new Date().toISOString(), cases };
-            await this.deps.store.writeState("acceptor-calibration", calibration);
+            await this.deps.store.updateState<Record<string, unknown>>("acceptor-calibration", {}, saved => ({ ...saved, [key]: calibration[key] }));
           }
           if (!calibration[key].passed) return { status: "error", reason: `Пригодность локальной модели ${probe.model ?? "?"} не подтверждена контрольными примерами; требуется сильная модель. Результаты: acceptor-calibration.json (${key}).` };
         }

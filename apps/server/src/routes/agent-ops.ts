@@ -16,6 +16,7 @@ import { agentOpsDataDirectory } from "../agent-ops/ledger-instance";
 import { registerForemanRoutes } from "./foreman";
 import { registerSecretaryDiscussionRoutes } from "./secretary-discussions";
 import { taskDiscussionKey } from "../secretary/discussions";
+import { registerAutomationPolicyRoutes } from "./automation-policy";
 
 const ROOT = "/api/agent-ops";
 const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
@@ -149,6 +150,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
       }
     };
   registerSecretaryDiscussionRoutes(app, handle);
+  registerAutomationPolicyRoutes(app, handle);
   const ownerOnly = (identity: AgentIdentity, what: string) => {
     if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", `${what}: только владелец (сессия Мастерской).`, { identity: identity.id }, identity.kind === "anonymous" ? 401 : 403);
   };
@@ -200,6 +202,8 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
       tasks: tasks.map(task => ({ id: task.id, title: task.title, state: task.state, reason: task.reason, executor: task.executor, agentId: task.agentId,
         priority: task.priority, depth: task.chain.depth, createdAt: task.createdAt, updatedAt: task.updatedAt, workdir: task.workdir, attempts: task.attempts.length,
         nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, lastDecision: task.reviews?.at(-1), criteria: task.contract?.criteria,
+        routing: task.routing, actualModel: task.attempts.at(-1)?.model, actualProvider: task.attempts.at(-1)?.provider,
+        launchMethod: task.executor === "jabberwock" ? "Jabberwock · scoped workspace tools · Model Gateway" : task.executor,
         chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task) })) };
   }));
 
@@ -287,7 +291,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     const body = (request.body ?? {}) as { family?: string; paused?: boolean; note?: string };
     if (body.family !== "claude" && body.family !== "codex") throw new AgentOpsError("BAD_REQUEST", "family: claude или codex.", {}, 400);
     await ops.ledger.setOwnerPause(body.family, body.paused !== false, body.note);
-    ops.tasks.kick();
+    await ops.tasks.automationPolicyChanged();
     return { ok: true, ownerPaused: ops.ledger.limits.ownerPaused ?? {} };
   }));
   // Questions the queue put to the owner (blocked with an owner reason), answered from the Secretary tab.

@@ -27,7 +27,7 @@ export class SnarkRouteAtomicAgentRuntime implements SupervisorAgentRuntime {
 
   async execute(input: RuntimeInput): Promise<SupervisorAgentRuntimeResult> {
     throwIfAborted(input.signal);
-    const tools = await AtomicWorkspaceTools.create(input.rootPath, input.permissions);
+    const tools = await AtomicWorkspaceTools.create(input.rootPath, input.permissions, input.shellEnabled !== false);
     const toolProtocol = input.toolProtocol === "auto"
       ? input.routing.provider === "local_openai" && input.routing.metadata?.nativeToolsConfirmed === true ? "native" : "json"
       : input.toolProtocol ?? "json";
@@ -49,12 +49,13 @@ export class SnarkRouteAtomicAgentRuntime implements SupervisorAgentRuntime {
     let stalledToolLoop = false;
     let toolCallCount = 0;
     let modelCallCount = 0;
+    let modelResponses = 0;
     const metadata = (maxToolTurnsReached: boolean): Record<string, unknown> => ({
       runtimeMode: "agent", permissions: input.permissions, rootPath: tools.rootPath, toolProtocol, malformedOutputCount,
       ...(toolProtocol === "native" ? { nativeToolCalls: nativeCalls } : {}),
       toolCallCount, toolsUsed: [...used], touchedFiles: [...touched], commandSummaries: commands,
-      modelCalls: modelCallCount, maxToolTurns, maxToolTurnsReached, mutationEvents,
-      toolEvidence: observed.slice(-16), stalledToolLoop,
+      modelCalls: modelCallCount, modelResponses, maxToolTurns, maxToolTurnsReached, mutationEvents,
+      toolEvidence: observed, stalledToolLoop,
       ...(usage.length ? { usage } : {})
     });
 
@@ -70,6 +71,7 @@ export class SnarkRouteAtomicAgentRuntime implements SupervisorAgentRuntime {
         ...(toolProtocol === "native" ? { chat: { messages: [{ role: "system" as const, content: prompt }, { role: "user" as const, content: input.instruction }, ...nativeConversation(nativeHistory)],
           tools: requiresVerdict ? [] : nativeToolDefinitions(tools.definitions()), toolChoice: requiresVerdict ? "none" as const : "auto" as const } } : {}) });
       throwIfAborted(input.signal);
+      modelResponses++;
       if (modelResult.metadata) usage.push(modelResult.metadata);
       let nativeTurn: ReturnType<typeof parseNativeTurn> | undefined;
       if (toolProtocol === "native") {

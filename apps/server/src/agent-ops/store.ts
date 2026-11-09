@@ -8,6 +8,7 @@ const LOG_LIMIT_BYTES = 2 * 1024 * 1024;
 /** JSON files under data/agent-ops: state documents, one file per task, append-only events and logs. */
 export class AgentOpsStore {
   private writes = new Map<string, Promise<unknown>>();
+  private updates = new Map<string, Promise<void>>();
 
   constructor(readonly directory: string) {}
 
@@ -15,7 +16,7 @@ export class AgentOpsStore {
 
   /** Resolves when every pending document write has reached the disk. */
   async flush(): Promise<void> {
-    while (this.writes.size) await Promise.allSettled([...this.writes.values()]);
+    while (this.writes.size || this.updates.size) await Promise.allSettled([...this.writes.values(), ...this.updates.values()]);
   }
 
   async readState<T>(name: string, fallback: T): Promise<T> {
@@ -25,6 +26,15 @@ export class AgentOpsStore {
 
   writeState(name: string, value: unknown): Promise<void> {
     return this.writeJson(this.path(`${name}.json`), value);
+  }
+
+  /** Serializes read/merge/write for shared state indexes, without a parallel store. */
+  updateState<T>(name: string, fallback: T, update: (value: T) => T): Promise<void> {
+    const previous = this.updates.get(name) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(async () => this.writeState(name, update(await this.readState(name, fallback))));
+    this.updates.set(name, next);
+    void next.finally(() => { if (this.updates.get(name) === next) this.updates.delete(name); }).catch(() => undefined);
+    return next;
   }
 
   saveTask(task: AgentTask): Promise<void> {

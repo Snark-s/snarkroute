@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { sharedQuotaLedger } from "../agent-ops/ledger-instance";
+import { assertModelInvocationPolicy } from "./model-routing-policy";
 import { join } from "node:path";
 import {
   claudeAuthStatus,
@@ -207,6 +208,7 @@ export class ClaudeSubscriptionService {
   }
 
   private async runTurn(request: ClaudeSubscriptionChatRequest, alias: string): Promise<ClaudeSubscriptionChatResult> {
+    await assertModelInvocationPolicy("claude_subscription", alias, {}, "ai.text");
     const startedAt = this.now();
     const conversations = request.conversationId ? await this.conversations.load() : undefined;
     const existing = request.conversationId ? conversations?.get(request.conversationId) : undefined;

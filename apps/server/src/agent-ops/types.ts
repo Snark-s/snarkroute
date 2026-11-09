@@ -197,6 +197,8 @@ export type AgentTask = {
   startedAt?: string;
   finishedAt?: string;
   executor?: string;
+  executorState?: Record<string, Record<string, unknown>>;
+  routing?: { checkedAt: string; preference: "local" | "subscription"; candidates: import("./router").RouteCandidate[]; selected?: string; resourceReason?: string };
   excludedExecutors: Record<string, string>;
   attempts: Attempt[];
   workdir?: string;

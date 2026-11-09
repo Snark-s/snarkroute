@@ -118,6 +118,7 @@ describe("quota ledger", () => {
   it("separates quota, rate limits and auth; expires limits and stale reports", () => {
     let now = Date.parse("2026-10-29T10:00:00Z");
     const ledger = new QuotaLedger({ now: () => now });
+    ledger.limits.subscriptionUsageCapPercent = {}; // Legacy quota-state test, not the cap policy.
     expect(ledger.view("codex_cli").quota.state).toBe("unknown");
     ledger.recordFailure("codex_cli", { class: "quota_exhausted", message: "limit", resetsAt: "2026-10-29T12:00:00Z", source: "test" });
     expect(ledger.availability("codex_cli", "subscription")).toMatchObject({ usable: false, retryAt: "2026-10-29T12:00:00Z" });
@@ -234,6 +235,8 @@ describe("delegated task queue", () => {
       stillActive: async lease => { const task = tasksRef?.get(lease.holder); return Boolean(task && task.state === "running"); } });
     const registry = new AgentRegistry([join(directory, "sandbox")], { secret: Buffer.alloc(32, 7) });
     const ledger = options.ledger ?? new QuotaLedger();
+    // Legacy routing fixtures intentionally test scheduling independently of the new subscription cap.
+    ledger.limits.subscriptionUsageCapPercent = {};
     const locks = options.locks ?? new LockManager();
     const service = new AgentTaskService({ store, registry, ledger, locks, dispatcher, adapters, mode, apiUrl: "http://127.0.0.1:1", worktreeRoot: join(directory, "worktrees"), tickMs: 60_000,
       ...(options.clock ? { now: () => options.clock!.now } : {}),
@@ -372,7 +375,7 @@ describe("delegated task queue", () => {
     expect(done.ownerReason).toBeUndefined();
   });
 
-  it("waits honestly when every executor is limited and blocks when none can ever run", async () => {
+  it("waits honestly when subscriptions are limited or require login", async () => {
     const { service, workspace, agent, ledger, adapters } = await setup();
     const later = new Date(Date.now() + 3_600_000).toISOString();
     ledger.recordFailure("codex_cli", { class: "quota_exhausted", message: "limit", resetsAt: later, source: "sim", simulated: true });
@@ -383,9 +386,9 @@ describe("delegated task queue", () => {
     adapters[1].probeResult = { installed: false, authenticated: false };
     adapters[2].probeResult = { installed: true, authenticated: false };
     await service.refreshExecutorProbes(true);
-    const barrier = await until(service, task.id, ["blocked"]);
-    expect(barrier.ownerReason).toBe("external_barrier");
-    expect(barrier.reason).toMatch(/^Внешний барьер/);
+    const barrier = await until(service, task.id, ["waiting_executor"]);
+    expect(barrier.ownerReason).toBeUndefined();
+    expect(barrier.reason).toMatch(/лимит|авторизац/);
     expect(adapters[1].runs + adapters[2].runs).toBe(0);
   });
 

@@ -45,6 +45,7 @@ export type Lease = Required<Pick<ResourceRequest, "holder" | "agentId" | "purpo
   baselineRamUsedMiB?: number;
   peakVramDeltaMiB: number;
   peakRamDeltaMiB: number;
+  residentVramMiB?: number;
 };
 
 export type Telemetry = {
@@ -56,7 +57,7 @@ export type Telemetry = {
 
 export type ResourceProfile = { key: string; samples: number; peakVramMiB: number; peakRamMiB: number; lastObservedAt: string };
 
-export type RuntimeAdmissionCheck = (runtimeId: string, modelId?: string) => Promise<{ allowed: boolean; requiresConfirmation: boolean; summary: string; blockers: string[]; warnings: string[] }>;
+export type RuntimeAdmissionCheck = (runtimeId: string, modelId?: string) => Promise<{ allowed: boolean; requiresConfirmation: boolean; summary: string; blockers: string[]; warnings: string[]; residentVramMiB?: number }>;
 
 export type DispatcherDeps = {
   telemetry: () => Promise<Telemetry>;
@@ -137,7 +138,8 @@ export class ResourceDispatcher {
   /** The decision acquire() would make now, without reserving anything. */
   async preview(request: ResourceRequest): Promise<Extract<Decision, { granted: false }> | { granted: true; estimate: ReturnType<ResourceDispatcher["estimate"]> }> {
     const [telemetry, mode, activity] = await Promise.all([this.deps.telemetry(), this.deps.mode(), this.activityFor(request)]);
-    const denial = this.check(request, telemetry, mode, activity);
+    const admission = request.runtimeId && request.class === "heavy" ? await this.deps.runtimeAdmission?.(request.runtimeId, request.modelId).catch(error => ({ allowed: false, requiresConfirmation: false, summary: String(error), blockers: [], warnings: [] })) : undefined;
+    const denial = this.check(request, telemetry, mode, activity, admission);
     return denial ?? { granted: true, estimate: this.estimate(request) };
   }
 
@@ -155,11 +157,12 @@ export class ResourceDispatcher {
     // Everything below is synchronous: the check and the insert cannot interleave with another caller.
     const denial = this.check(request, telemetry, mode, activity, admission);
     if (denial) return denial;
+    const resident = admission && "residentVramMiB" in admission && Number.isFinite(admission.residentVramMiB) ? Math.max(0, Math.min(Number(admission.residentVramMiB), telemetry.gpu?.usedMiB ?? 0)) : 0;
     const estimate = this.estimate(request);
     const at = new Date(this.now()).toISOString();
     const lease: Lease = {
       id: randomUUID(), holder: request.holder, agentId: request.agentId, purpose: request.purpose, class: request.class, origin: request.origin,
-      vramMiB: estimate.vramMiB, ramMiB: estimate.ramMiB, cpuSlots: request.cpuSlots ?? (request.class === "heavy" ? 2 : 1), diskHeavy: request.diskHeavy ?? false,
+      vramMiB: Math.max(0, estimate.vramMiB - resident), residentVramMiB: resident, ramMiB: estimate.ramMiB, cpuSlots: request.cpuSlots ?? (request.class === "heavy" ? 2 : 1), diskHeavy: request.diskHeavy ?? false,
       runtimeId: request.runtimeId, profileKey: estimate.profileKey, estimateSource: estimate.source, grantedAt: at, heartbeatAt: at,
       ttlMs: request.ttlMs ?? DEFAULT_TTL_MS, state: "active",
       baselineVramMiB: telemetry.gpu?.usedMiB, baselineRamUsedMiB: telemetry.memory.usedMiB, peakVramDeltaMiB: 0, peakRamDeltaMiB: 0
@@ -170,7 +173,7 @@ export class ResourceDispatcher {
   }
 
   private check(request: ResourceRequest, telemetry: Telemetry, mode: EffectiveMode, activity: OwnerActivity | undefined,
-    admission?: { allowed: boolean; requiresConfirmation: boolean; summary: string }): Extract<Decision, { granted: false }> | undefined {
+    admission?: { allowed: boolean; requiresConfirmation: boolean; summary: string; residentVramMiB?: number }): Extract<Decision, { granted: false }> | undefined {
     const limits = mode.limits;
     const active = this.list();
     const heavyActive = active.filter(lease => lease.class === "heavy");
@@ -197,9 +200,10 @@ export class ResourceDispatcher {
       if (!telemetry.gpu) return { granted: false, waitFor: "resources", reason: "Телеметрия GPU недоступна: выделить видеопамять безопасно нельзя." };
       const reserve = request.origin === "owner" ? 0 : Math.min(limits.reserveVramMiB, telemetry.gpu.totalMiB);
       const free = telemetry.gpu.totalMiB - telemetry.gpu.usedMiB - this.outstandingVram(telemetry) - reserve;
-      if (estimate.vramMiB > free) {
+      const resident = Number.isFinite(admission?.residentVramMiB) ? Math.max(0, Math.min(admission!.residentVramMiB!, telemetry.gpu.usedMiB)) : 0;
+      if (Math.max(0, estimate.vramMiB - resident) > free) {
         return { granted: false, waitFor: request.origin === "agent" && limits.reserveVramMiB >= telemetry.gpu.totalMiB ? "window" : "resources",
-          reason: `Нужно ~${gib(estimate.vramMiB)} VRAM (${estimateLabel(estimate.source)}), доступно ${gib(Math.max(0, free))} с учётом резерва ${gib(reserve)} и чужих резервов.` };
+          reason: `Нужно ещё ~${gib(Math.max(0, estimate.vramMiB - resident))} VRAM (${estimateLabel(estimate.source)}${resident ? `; ${gib(resident)} уже занято этой моделью` : ""}), доступно ${gib(Math.max(0, free))} с учётом резерва ${gib(reserve)} и чужих резервов.` };
       }
     }
     if (estimate.ramMiB > 0) {
@@ -258,7 +262,7 @@ export class ResourceDispatcher {
         key: lease.profileKey,
         samples: (previous?.samples ?? 0) + 1,
         // The newest measurement dominates, but one light run cannot erase a known heavy peak.
-        peakVramMiB: Math.round(previous ? Math.max(lease.peakVramDeltaMiB, previous.peakVramMiB * 0.7 + lease.peakVramDeltaMiB * 0.3) : lease.peakVramDeltaMiB),
+        peakVramMiB: Math.round(previous ? Math.max(lease.peakVramDeltaMiB + (lease.residentVramMiB ?? 0), previous.peakVramMiB * 0.7 + lease.peakVramDeltaMiB * 0.3) : lease.peakVramDeltaMiB + (lease.residentVramMiB ?? 0)),
         peakRamMiB: Math.round(Math.max(lease.peakRamDeltaMiB, previous?.peakRamMiB ?? 0)),
         lastObservedAt: new Date(this.now()).toISOString()
       });

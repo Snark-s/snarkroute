@@ -152,12 +152,13 @@ export class SecretaryDiscussions {
           turn.kind === "autonomy" ? "Владелец нажал «Реши сама». Изучи риски и действующую политику. Дополнительно верни autonomy: {action: 'continue_task'|'needs_owner', answer: 'предлагаемое решение', rationale: 'основание и риски', evidence: ['идентификаторы источников']}. Полномочия проверяет сервис, твой вывод их не расширяет. Деньги, права, секреты, юридическое согласие и явно требуемый выбор владельца остаются владельцу." : "",
           `Действительная политика Секретаря: ${JSON.stringify(this.me().policy)}`,
           `Последнее сообщение владельца: ${turn.text}`,
-          `Переписка: ${JSON.stringify(context.messages).slice(-8000)}`,
-          `Контекст (полный снимок также в context.json):\n${JSON.stringify(context).slice(0, 15_000)}`
+          `Обсуждаемый вопрос: ${JSON.stringify(context.question).slice(0, 2500)}`,
+          "Прочитай context.json в рабочей папке: там полный снимок вопроса, источников и переписки. Не выводи факты без чтения источника.",
+          `Краткая переписка: ${JSON.stringify(context.messages).slice(-3000)}`
         ].filter(Boolean).join("\n\n"),
         workspace, expectedResult: "reply.json с содержательным ответом по реальному контексту и ссылками, без внешних действий.",
         acceptance: ["Ответ объясняет конкретный вопрос и последнее сообщение владельца, опирается на context.json, честно отмечает пробелы и содержит источники для фактических утверждений.", "reply.json — корректный JSON с непустым answer; обсуждение не объявлено окончательным решением."],
-        checks: [{ type: "file_content", path: "reply.json" }], requirements: { kind: "analysis", quality: "high" },
+        checks: [{ type: "file_content", path: "reply.json" }], requirements: { kind: "analysis", quality: turn.kind === "autonomy" ? "high" : "normal" },
         permissions: { fileWrite: true, shell: "none", network: false }, constraints: ["Записывать только reply.json в этой рабочей папке. Не менять context.json. Интернет и общение выполняет сервис через источники и общую почту."],
         budget: { wallMinutes: 8, subscriptionRuns: 3 }, idempotencyKey: `secretary:discussion:${turn.id}:${turn.step ?? 0}`, allowDuplicate: true
       });

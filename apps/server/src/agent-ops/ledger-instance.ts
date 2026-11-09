@@ -20,6 +20,8 @@ export function sharedQuotaLedger(): QuotaLedger {
     // Unit tests of the chat services must never write into the real data folder.
     const ephemeral = Boolean(process.env.VITEST) && !process.env.AGENT_OPS_DATA_DIR;
     const ledger = new QuotaLedger({ persist: ephemeral ? undefined : state => store.writeState("quota-ledger", state) });
+    // Initial installation policy. Persisted ownerPaused (including {}) always wins on restore.
+    ledger.limits.ownerPaused = { claude: { since: new Date().toISOString(), note: "Автоматическая работа Claude по умолчанию отключена владельцем." } };
     shared = { ledger, ready: ephemeral ? Promise.resolve() : store.readState("quota-ledger", {}).then(state => ledger.restore(state as Parameters<QuotaLedger["restore"]>[0])) };
   }
   return shared.ledger;

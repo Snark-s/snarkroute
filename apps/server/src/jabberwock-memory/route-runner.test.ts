@@ -7,6 +7,7 @@ import { SupervisorBridge, type SupervisorAgentRuntime } from "./supervisor-brid
 import { RouteRunner } from "./route-runner";
 import { SnarkRouteAtomicAgentRuntime } from "./atomic-agent-runtime";
 import { createHash } from "node:crypto";
+import { opsContext } from "../agent-ops/context";
 
 const memories: JabberwockMemoryService[] = [];
 const directories: string[] = [];
@@ -33,6 +34,16 @@ function fixture(execute: SupervisorAgentRuntime["execute"] = async input => inp
 }
 
 describe("autonomous Route Runner", () => {
+  it("leaves delegated recovery to the queue and refuses to resume without its task context", async () => {
+    const f = fixture();
+    const route = f.create(1);
+    f.memory.update_route(route.id, { executionConfig: { ...route.executionConfig, delegatedTaskId: "durable-task" } });
+    f.runner.recover();
+    expect(f.runtime.execute).not.toHaveBeenCalled();
+    expect(() => f.runner.start_route(route.id)).toThrow(/agent queue/);
+    await opsContext.run({ origin: "agent", agentId: "secretary", taskId: "durable-task" }, async () => { f.runner.start_route(route.id); await f.runner.wait(route.id); });
+    expect(f.runner.get_route_state(route.id).status).toBe("completed");
+  });
   it("persists native execution configuration while forcing verification to read_only/json", async () => {
     const f = fixture(async input => input.phase === "verification" ? assessment() : { response: "done" });
     const route = f.create(1);

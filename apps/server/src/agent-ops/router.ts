@@ -1,5 +1,6 @@
 import type { ExecutorAdapter, ExecutorProbe } from "./executors";
 import type { AgentPolicy, TaskSpec } from "./types";
+import { ownerClock, ruleMatches, validateScheduleRule, type ScheduleRule } from "./computer-mode";
 
 /**
  * Chooses who should do a task, not whether it may start now (the dispatcher
@@ -8,9 +9,13 @@ import type { AgentPolicy, TaskSpec } from "./types";
  * not fit is reported, not silently replaced.
  */
 
-export type RouteCandidate = { executorId: string; label: string; suitable: boolean; reasons: string[]; tier: "local" | "subscription"; installed: boolean; authenticated: boolean | null };
+export type RouteCandidate = { executorId: string; label: string; suitable: boolean; reasons: string[]; tier: "local" | "subscription"; installed: boolean; authenticated: boolean | null; available?: boolean; availabilityReason?: string; model?: string; runtimeId?: string };
 
-export type RoutingInput = { spec: TaskSpec; policy: AgentPolicy; adapters: ExecutorAdapter[]; probes: Map<string, ExecutorProbe> };
+export type RoutingInput = { spec: TaskSpec; policy: AgentPolicy; adapters: ExecutorAdapter[]; probes: Map<string, ExecutorProbe>; preference?: "local" | "subscription"; availability?: (id: string, tier: "local" | "subscription") => { usable: boolean; reason?: string } };
+
+export function routingPreference(schedule: ScheduleRule[], preferLocalInFreeSchedule: boolean, now = new Date()): "local" | "subscription" {
+  return preferLocalInFreeSchedule && schedule.some(rule => rule.mode === "free" && !validateScheduleRule(rule) && ruleMatches(rule, ownerClock(now))) ? "local" : "subscription";
+}
 
 export function inferTaskKind(spec: TaskSpec): NonNullable<NonNullable<TaskSpec["requirements"]>["kind"]> {
   if (spec.requirements?.kind) return spec.requirements.kind;
@@ -36,21 +41,24 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
     const reasons: string[] = [];
     let suitable = true;
     if (!allowed.has(adapter.id)) { suitable = false; reasons.push("не разрешён политикой агента или поручения"); }
-    if (adapter.profile.explicitOnly && preferred !== adapter.id) { suitable = false; reasons.push(`только по явному выбору (executor: "${adapter.id}")`); }
+    if (adapter.profile.explicitOnly && preferred !== adapter.id && !(adapter.profile.automaticAfterVerification && probe?.workspaceVerified)) { suitable = false; reasons.push(adapter.profile.automaticAfterVerification ? "нужна принятая проверка реального чтения, правки и запуска тестов этой моделью" : `только по явному выбору (executor: "${adapter.id}")`); }
     if (!adapter.profile.kinds.includes(kind)) { suitable = false; reasons.push(`не выполняет задачи типа ${kind}`); }
     if (needsEdits && !adapter.profile.editsFiles) { suitable = false; reasons.push("не умеет менять файлы"); }
     if (input.spec.checks?.some(check => check.type !== "command") && !adapter.profile.editsFiles && input.spec.workspace) { suitable = false; reasons.push("проверки требуют файлов в рабочей папке"); }
-    if (context > adapter.profile.maxContextTokens) { suitable = false; reasons.push(`контекст ~${context} токенов больше ${adapter.profile.maxContextTokens}`); }
+    const maxContext = Math.min(adapter.profile.maxContextTokens, probe?.maxContextTokens ?? adapter.profile.maxContextTokens);
+    if (context > maxContext) { suitable = false; reasons.push(`контекст ~${context} токенов больше ${maxContext}`); }
     if (qualityRank[quality] > qualityRank[adapter.profile.quality]) { suitable = false; reasons.push(`качество ${adapter.profile.quality} ниже требуемого ${quality}`); }
     if (suitable) reasons.push(adapter.profile.costTier === "local" ? "подходит, локально и бесплатно" : "подходит, по подписке без доплат");
-    return { executorId: adapter.id, label: adapter.label, suitable, reasons, tier: adapter.profile.costTier, order: adapter.profile.order,
+    const availability = input.availability?.(adapter.id, adapter.profile.costTier);
+    return { executorId: adapter.id, label: adapter.label, suitable, reasons, tier: adapter.profile.costTier, order: adapter.profile.order, available: Boolean(probe?.installed && probe.authenticated !== false && availability?.usable !== false), availabilityReason: availability?.reason ?? (probe?.installed ? probe.detail : "не обнаружен"), model: probe?.model, runtimeId: probe?.runtimeId,
       installed: probe?.installed ?? false, authenticated: probe?.authenticated ?? null };
   });
 
   return candidates
     .sort((a, b) => Number(b.suitable) - Number(a.suitable)
       || Number(b.executorId === preferred) - Number(a.executorId === preferred)
-      || (a.tier === b.tier ? 0 : a.tier === "local" ? -1 : 1)
+      || (input.availability ? Number(b.available) - Number(a.available) : 0)
+      || (a.tier === b.tier ? 0 : a.tier === (input.preference ?? "local") ? -1 : 1)
       || Number(b.installed && b.authenticated !== false) - Number(a.installed && a.authenticated !== false)
       || a.order - b.order)
     .map(({ order: _order, ...candidate }) => candidate);

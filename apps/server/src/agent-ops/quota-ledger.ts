@@ -51,9 +51,20 @@ export type LedgerLimits = {
   maxConcurrentSubscriptionRuns: number;
   maxConcurrentPerExecutor: Record<string, number>;
   dailyRunsPerExecutor: Record<string, number>;
+  /** Owner's ceiling on actual subscription plan usage, independently for five_hour and week. */
+  subscriptionUsageCapPercent?: Partial<Record<"codex" | "claude", number | { five_hour: number; week: number }>>;
+  localFallbackEnabled?: boolean;
+  preferLocalInFreeSchedule?: boolean;
+  automationPolicyRevision?: number;
   dailyTasksPerAgent: number;
   /** Subscription families the owner switched off for automatic use («claude», «codex»), with when and why. */
   ownerPaused?: Record<string, { since: string; note?: string }>;
+};
+
+export type AutomationPolicyUpdate = {
+  subscriptions?: Partial<Record<"codex" | "claude", { enabled?: boolean; fiveHourPercent?: number; weeklyPercent?: number }>>;
+  localFallbackEnabled?: boolean;
+  preferLocalInFreeSchedule?: boolean;
 };
 
 /** Executors of one subscription: Claude Code and Buzha-on-Claude share the Claude plan, and so on. */
@@ -64,7 +75,10 @@ export function subscriptionFamily(executorId: string): "claude" | "codex" | und
 export const DEFAULT_LEDGER_LIMITS: LedgerLimits = {
   maxConcurrentSubscriptionRuns: 2,
   maxConcurrentPerExecutor: { codex_cli: 1, claude_code: 1, local_route: 1 },
-  dailyRunsPerExecutor: { codex_cli: 40, claude_code: 40 },
+  dailyRunsPerExecutor: {},
+  subscriptionUsageCapPercent: { codex: { five_hour: 70, week: 70 }, claude: { five_hour: 50, week: 50 } },
+  localFallbackEnabled: true,
+  preferLocalInFreeSchedule: true,
   dailyTasksPerAgent: 30
 };
 
@@ -76,6 +90,8 @@ const RATE_LIMIT_BACKOFF_MS = 2 * 60_000;
 const NETWORK_BACKOFF_MS = 60_000;
 
 export class QuotaLedger {
+  private policyWrites: Promise<unknown> = Promise.resolve();
+  private stateWrites: Promise<void> = Promise.resolve();
   private entries = new Map<string, ExecutorLedgerEntry>();
   private active = new Map<string, number>();
   private externalActivity = new Map<string, () => number>();
@@ -88,7 +104,9 @@ export class QuotaLedger {
 
   restore(state: { entries?: ExecutorLedgerEntry[]; limits?: Partial<LedgerLimits> }): void {
     for (const entry of state.entries ?? []) this.entries.set(entry.executorId, entry);
-    if (state.limits) this.limits = { ...this.limits, ...state.limits };
+    if (state.limits) this.limits = { ...this.limits, ...state.limits,
+      dailyRunsPerExecutor: { ...this.limits.dailyRunsPerExecutor, ...state.limits.dailyRunsPerExecutor },
+      subscriptionUsageCapPercent: { ...this.limits.subscriptionUsageCapPercent, ...state.limits.subscriptionUsageCapPercent } };
   }
 
   entry(executorId: string): ExecutorLedgerEntry {
@@ -117,7 +135,7 @@ export class QuotaLedger {
         ? "Сессии Codex/Claude вне SnarkRoute (приложения, терминал) не наблюдаются; их расход виден только в отчёте провайдера и только на момент последнего запуска через SnarkRoute."
         : "Локальный исполнитель: внешнего расхода квоты нет." },
       ourLimits: { concurrent: this.limits.maxConcurrentPerExecutor[executorId] ?? 1, sharedSubscriptionConcurrent: this.limits.maxConcurrentSubscriptionRuns,
-        dailyRuns: this.limits.dailyRunsPerExecutor[executorId] ?? null, activeRuns: this.activeRuns(executorId) }
+        dailyRuns: subscriptionFamily(executorId) && this.limits.subscriptionUsageCapPercent?.[subscriptionFamily(executorId)!] !== undefined ? null : (this.limits.dailyRunsPerExecutor[executorId] ?? null), activeRuns: this.activeRuns(executorId) }
     };
   }
 
@@ -151,10 +169,10 @@ export class QuotaLedger {
   }
 
   availability(executorId: string, tier: "local" | "subscription"): Availability {
+    const policy = this.automationAllowance(executorId, tier);
+    if (!policy.usable) return policy;
     const entry = this.view(executorId);
-    const family = subscriptionFamily(executorId), paused = family ? this.limits.ownerPaused?.[family] : undefined;
-    // The owner's switch: tasks wait for another executor or for the switch; nothing is asked and nothing fails.
-    if (paused) return { usable: false, permanent: false, reason: `подписка ${family === "claude" ? "Claude" : "Codex"} выключена владельцем для автоматической работы${paused.note ? ` (${paused.note})` : ""}` };
+    const family = subscriptionFamily(executorId);
     if (entry.auth.state === "not_installed") return { usable: false, permanent: true, reason: `не установлен${entry.auth.detail ? `: ${entry.auth.detail}` : ""}` };
     if (entry.auth.state === "not_logged_in" || entry.auth.state === "not_subscription") return { usable: false, permanent: true, reason: `нет входа по подписке${entry.auth.detail ? `: ${entry.auth.detail}` : ""}` };
     if (entry.nextAttemptAt && Date.parse(entry.nextAttemptAt) > this.now()) {
@@ -164,10 +182,40 @@ export class QuotaLedger {
     const perExecutor = this.limits.maxConcurrentPerExecutor[executorId] ?? 1;
     if (this.activeRuns(executorId) >= perExecutor) return { usable: false, reason: `занят: ${this.activeRuns(executorId)} из ${perExecutor} параллельных запусков` };
     if (tier === "subscription") {
-      const total = [...new Set([...this.active.keys(), ...this.externalActivity.keys()])].filter(id => id !== "local_route").reduce((sum, id) => sum + this.activeRuns(id), 0);
+      const total = [...new Set([...this.active.keys(), ...this.externalActivity.keys()])].filter(id => Boolean(subscriptionFamily(id))).reduce((sum, id) => sum + this.activeRuns(id), 0);
       if (total >= this.limits.maxConcurrentSubscriptionRuns) return { usable: false, reason: `общий лимит одновременных подписочных запусков: ${this.limits.maxConcurrentSubscriptionRuns}` };
-      const daily = this.limits.dailyRunsPerExecutor[executorId];
+      const daily = family && this.limits.subscriptionUsageCapPercent?.[family] !== undefined ? undefined : this.limits.dailyRunsPerExecutor[executorId];
       if (daily !== undefined && entry.runsToday >= daily) return { usable: false, retryAt: nextMoscowMidnight(this.now()), reason: `дневной лимит запусков SnarkRoute (${daily}) исчерпан` };
+    }
+    return { usable: true };
+  }
+
+  /** Safe before each model round: excludes the queue's own concurrency counters. */
+  automationAllowance(executorId: string, tier: "local" | "subscription"): Availability {
+    if (tier === "local" && this.limits.localFallbackEnabled === false) return { usable: false, reason: "Локальное автоматическое исполнение выключено владельцем." };
+    const family = tier === "subscription" ? subscriptionFamily(executorId) : undefined;
+    const paused = family ? this.limits.ownerPaused?.[family] : undefined;
+    if (paused) return { usable: false, permanent: false, reason: `подписка ${family === "claude" ? "Claude" : "Codex"} выключена владельцем для автоматической работы${paused.note ? ` (${paused.note})` : ""}` };
+    if (family) {
+      const cap = this.limits.subscriptionUsageCapPercent?.[family];
+      if (cap !== undefined) {
+        // All Codex-based executors share ONE plan. The canonical provider report
+        // is codex_cli, not the individual buzha_codex/chat executor counters.
+        const canonical = this.view(family === "codex" ? "codex_cli" : "claude_code");
+        const windows = canonical.quota.windows ?? [];
+        const required = ["five_hour", "week"] as const;
+        const missing = required.filter(id => !windows.some(w => w.id === id && Number.isFinite(w.usedPercent)));
+        if (missing.length) return { usable: false, reason: `Нет подтверждённых данных ${family === "codex" ? "Codex" : "Claude"} о квотах: ` + missing.join(", ") + ". Требуется обновить отчёт провайдера." };
+        const stale = canonical.quotaStale || canonical.quota.state === "unknown" || required.some(id => { const w = windows.find(w => w.id === id)!; return !w.observedAt || this.now() - Date.parse(w.observedAt) > QUOTA_STALE_MS; });
+        if (stale) return { usable: false, reason: "Отчёт о квотах подписки устарел. Нужна свежая проверка провайдера без расхода модельного шага." };
+        const capFor = (id: "five_hour" | "week") => typeof cap === "number" ? cap : cap[id];
+        const over = required.map(id => windows.find(w => w.id === id)!).filter(w => w.usedPercent >= capFor(w.id as "five_hour" | "week"));
+        if (over.length) {
+          const first = over[0];
+          const next = first.resetsAt && Date.parse(first.resetsAt) > this.now() ? first.resetsAt : undefined;
+          return { usable: false, ...(next ? { retryAt: next } : {}), reason: (family === "codex" ? "Codex" : "Claude") + ": достигнут резерв владельца (" + over.map(w => `${w.label}: расход ${w.usedPercent}%, разрешено ${capFor(w.id as "five_hour" | "week")}%`).join(", ") + ")." };
+        }
+      }
     }
     return { usable: true };
   }
@@ -254,15 +302,60 @@ export class QuotaLedger {
 
   /** Switches a subscription family off (or back on) for every automatic executor that uses it. */
   async setOwnerPause(family: "claude" | "codex", paused: boolean, note?: string): Promise<void> {
-    const next = { ...(this.limits.ownerPaused ?? {}) };
-    if (paused) next[family] = { since: new Date(this.now()).toISOString(), ...(note?.trim() ? { note: note.trim().slice(0, 200) } : {}) };
-    else delete next[family];
-    this.limits = { ...this.limits, ownerPaused: next };
-    await this.save();
+    await this.setAutomationPolicy({ subscriptions: { [family]: { enabled: !paused } } }, note);
+  }
+
+  automationPolicy() {
+    const family = (name: "codex" | "claude") => {
+      const executor = name === "codex" ? "codex_cli" : "claude_code", entry = this.view(executor);
+      const saved = this.limits.subscriptionUsageCapPercent?.[name];
+      const caps = typeof saved === "number" ? { five_hour: saved, week: saved } : saved ?? { five_hour: 100, week: 100 };
+      const window = (id: "five_hour" | "week") => {
+        const report = entry.quota.windows?.find(w => w.id === id && Number.isFinite(w.usedPercent));
+        return { limitPercent: caps[id], usedPercent: report?.usedPercent ?? null, remainingPercent: report ? Math.max(0, 100 - report.usedPercent) : null, resetsAt: report?.resetsAt ?? null, observedAt: report?.observedAt ?? null, source: entry.quota.source ?? null,
+          stale: !report?.observedAt || this.now() - Date.parse(report.observedAt) > QUOTA_STALE_MS };
+      };
+      return { enabled: !this.limits.ownerPaused?.[name], fiveHourPercent: caps.five_hour, weeklyPercent: caps.week, windows: { five_hour: window("five_hour"), week: window("week") }, availability: this.availability(executor, "subscription") };
+    };
+    return { revision: this.limits.automationPolicyRevision ?? 0, subscriptions: { codex: family("codex"), claude: family("claude") }, localFallbackEnabled: this.limits.localFallbackEnabled !== false, preferLocalInFreeSchedule: this.limits.preferLocalInFreeSchedule !== false };
+  }
+
+  /** One canonical policy, partial edits serialized with persistence before acknowledgement. */
+  setAutomationPolicy(update: AutomationPolicyUpdate, note?: string): Promise<void> {
+    const operation = this.policyWrites.catch(() => undefined).then(async () => {
+      for (const flag of [update.localFallbackEnabled, update.preferLocalInFreeSchedule]) if (flag !== undefined && typeof flag !== "boolean") throw new Error("Переключатель должен быть true или false.");
+      const previous = this.limits, next = structuredClone(previous);
+      next.subscriptionUsageCapPercent = { ...previous.subscriptionUsageCapPercent };
+      next.ownerPaused = { ...previous.ownerPaused };
+      for (const name of ["codex", "claude"] as const) {
+        const change = update.subscriptions?.[name]; if (!change) continue;
+        if (change.enabled !== undefined && typeof change.enabled !== "boolean") throw new Error("enabled должен быть true или false.");
+        const old = previous.subscriptionUsageCapPercent?.[name], caps = typeof old === "number" ? { five_hour: old, week: old } : old ?? { five_hour: 100, week: 100 };
+        for (const value of [change.fiveHourPercent, change.weeklyPercent]) if (value !== undefined && (!Number.isFinite(value) || value < 0 || value > 100)) throw new Error("Лимит должен быть числом от 0 до 100%.");
+        next.subscriptionUsageCapPercent[name] = { five_hour: change.fiveHourPercent ?? caps.five_hour, week: change.weeklyPercent ?? caps.week };
+        if (change.enabled === true) delete next.ownerPaused[name];
+        if (change.enabled === false) next.ownerPaused[name] = previous.ownerPaused?.[name] ?? { since: new Date(this.now()).toISOString(), ...(note?.trim() ? { note: note.trim().slice(0, 200) } : {}) };
+      }
+      if (update.localFallbackEnabled !== undefined) next.localFallbackEnabled = update.localFallbackEnabled;
+      if (update.preferLocalInFreeSchedule !== undefined) next.preferLocalInFreeSchedule = update.preferLocalInFreeSchedule;
+      next.automationPolicyRevision = (previous.automationPolicyRevision ?? 0) + 1;
+      await this.persistState(next);
+      this.limits = next;
+    });
+    this.policyWrites = operation;
+    return operation;
+  }
+
+  private persistState(limits?: LedgerLimits): Promise<void> {
+    const operation = this.stateWrites.catch(() => undefined).then(async () => {
+      await this.options.persist?.(structuredClone({ entries: [...this.entries.values()], limits: limits ?? this.limits }));
+    });
+    this.stateWrites = operation;
+    return operation;
   }
 
   private async save(): Promise<void> {
-    await this.options.persist?.({ entries: [...this.entries.values()], limits: this.limits }).catch(() => undefined);
+    await this.persistState().catch(() => undefined);
   }
 }
 

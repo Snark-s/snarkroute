@@ -34,9 +34,11 @@ export type ExecutorProfile = {
   gatewayManaged?: boolean;
   /** Never chosen by ranking alone: only when the task names this executor. */
   explicitOnly?: boolean;
+  /** Existing scoped tool shell may be selected automatically after a real accepted workspace probe. */
+  automaticAfterVerification?: boolean;
 };
 
-export type ExecutorProbe = { installed: boolean; authenticated: boolean | null; detail?: string; checkedAt: string; source: string; model?: string; runtimeId?: string };
+export type ExecutorProbe = { installed: boolean; authenticated: boolean | null; detail?: string; checkedAt: string; source: string; model?: string; runtimeId?: string; workspaceVerified?: boolean; verificationTaskId?: string; verificationAt?: string; maxContextTokens?: number };
 
 export type ExecutorRunContext = {
   images?:string[];
@@ -52,6 +54,7 @@ export type ExecutorRunContext = {
   remainingSubscriptionRuns?: number;
   onToolCall?: (call: AgentToolCall) => Promise<void>;
   onModelCall?: (call: ModelCall) => Promise<void>;
+  checkpoint?: (state: Record<string, unknown>) => Promise<void>;
   log: (line: string) => void;
   onPid: (pid: number) => void;
 };
@@ -80,6 +83,7 @@ export interface ExecutorAdapter {
   probe(force?: boolean): Promise<ExecutorProbe>;
   resourceRequest(task: AgentTask, probe?: ExecutorProbe): Pick<ResourceRequest, "class" | "runtimeId" | "modelId" | "cpuSlots" | "contextTokens" | "vramMiB" | "ramMiB">;
   run(context: ExecutorRunContext): Promise<ExecutorOutcome>;
+  accepted?(task: AgentTask): Promise<void>;
 }
 
 type AuthReader = (force?: boolean) => Promise<{ installed: boolean; loggedIn: boolean; subscription: boolean; reason?: string; checkedAt: string; version?: string }>;

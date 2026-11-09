@@ -16,12 +16,12 @@ export type AtomicToolResult = { name: string; success: boolean; output?: string
 export type MutationIntent = { tool: string; path?: string; beforeHash?: string | null; afterHash?: string };
 
 export class AtomicWorkspaceTools {
-  private constructor(readonly rootPath: string, readonly permissions: AtomicPermissions) {}
+  private constructor(readonly rootPath: string, readonly permissions: AtomicPermissions, readonly shellEnabled = true) {}
 
-  static async create(rootPath: string, permissions: AtomicPermissions): Promise<AtomicWorkspaceTools> {
+  static async create(rootPath: string, permissions: AtomicPermissions, shellEnabled = true): Promise<AtomicWorkspaceTools> {
     const root = await realpath(rootPath);
     if (!(await stat(root)).isDirectory()) throw new Error("Project rootPath is not a directory.");
-    return new AtomicWorkspaceTools(root, permissions);
+    return new AtomicWorkspaceTools(root, permissions, shellEnabled);
   }
 
   definitions(): Array<{ name: string; description: string; arguments: string }> {
@@ -34,9 +34,9 @@ export class AtomicWorkspaceTools {
     ];
     if (this.permissions === "read_write") tools.push(
       { name: "fs.write", description: "Atomically write a UTF-8 file inside the project.", arguments: '{"path":"relative file","content":"text"}' },
-      { name: "fs.patch", description: "Replace one exact occurrence in a project file.", arguments: '{"path":"relative file","old":"text","new":"text"}' },
-      { name: "shell.exec", description: "Run an allowlisted project package script: test, build, lint, or typecheck.", arguments: '{"script":"test|build|lint|typecheck","cwd":"optional relative directory"}' }
+      { name: "fs.patch", description: "Replace one exact occurrence in a project file.", arguments: '{"path":"relative file","old":"text","new":"text"}' }
     );
+    if (this.permissions === "read_write" && this.shellEnabled) tools.push({ name: "shell.exec", description: "Run an allowlisted project package script: test, build, lint, or typecheck.", arguments: '{"script":"test|build|lint|typecheck","cwd":"optional relative directory"}' });
     return tools;
   }
 
@@ -69,6 +69,7 @@ export class AtomicWorkspaceTools {
     throwIfAborted(signal);
     const name = call.name;
     const args = call.arguments;
+    if (name === "shell.exec" && !this.shellEnabled) return { name, success: false, error: "Shell execution is denied by this task's policy." };
     if (!["fs.list", "fs.search", "fs.read", "git.status", "git.diff", "fs.write", "fs.patch", "shell.exec"].includes(name)) {
       return { name, success: false, error: "Tool is not allowlisted." };
     }
@@ -195,7 +196,7 @@ export class AtomicWorkspaceTools {
     if ((await stat(path)).size > maxReadBytes) throw new Error("File exceeds the 1 MB patch limit.");
     const original = await readFile(path, "utf8");
     if (original.split(args.old).length !== 2) throw new Error("old text must occur exactly once.");
-    return this.write({ path, content: original.replace(args.old, args.new) });
+    return { ...await this.write({ path, content: original.replace(args.old, args.new) }), name: "fs.patch" };
   }
 
   private async git(name: string, args: string[], signal?: AbortSignal): Promise<AtomicToolResult> {
@@ -212,11 +213,13 @@ export class AtomicWorkspaceTools {
     if (typeof args.script !== "string" || !["test", "build", "lint", "typecheck"].includes(args.script)) throw new Error("script must be test, build, lint or typecheck.");
     const cwd = await this.path(args.cwd ?? ".");
     if (!(await stat(cwd)).isDirectory()) throw new Error("cwd is not a directory.");
-    const command = process.platform === "win32" ? "cmd.exe" : "corepack";
-    const argv = process.platform === "win32" ? ["/d", "/s", "/c", `corepack pnpm run ${args.script}`] : ["pnpm", "run", args.script];
+    const manifest = JSON.parse(await readFile(join(cwd, "package.json"), "utf8")) as { packageManager?: string };
+    const manager = manifest.packageManager?.startsWith("pnpm@") ? "corepack pnpm" : "npm";
+    const command = process.platform === "win32" ? "cmd.exe" : manager === "npm" ? "npm" : "corepack";
+    const argv = process.platform === "win32" ? ["/d", "/s", "/c", `${manager} run ${args.script}`] : [...(manager === "npm" ? [] : ["pnpm"]), "run", args.script];
     const result = await runPackageScript(command, argv, cwd, signal);
     throwIfAborted(signal);
-    return { ...result, source: "package_process", script: args.script, command: `corepack pnpm run ${args.script}` };
+    return { ...result, source: "package_process", script: args.script, command: `${manager} run ${args.script}` };
   }
 }
 
@@ -227,7 +230,9 @@ async function runPackageScript(command: string, argv: string[], cwd: string, si
   throwIfAborted(signal);
   return new Promise((resolveResult, reject) => {
     // Runtime supports windowsHide for fork; the repository's older Node type declarations omit it.
-    const options: ForkOptions & { windowsHide: boolean } = { windowsHide: true, execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"] };
+    const allowed = /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMFILES(?:\(X86\))?|PROGRAMDATA|COREPACK_HOME|PNPM_HOME|NODE_ENV|LANG|LC_ALL)$/i;
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => allowed.test(key)));
+    const options: ForkOptions & { windowsHide: boolean } = { windowsHide: true, execArgv: [], env, stdio: ["ignore", "ignore", "ignore", "ipc"] };
     const worker = fork(fileURLToPath(new URL("../../../../scripts/jabberwock-script-worker.mjs", import.meta.url)), [], options);
     let result: AtomicToolResult | undefined;
     const abort = () => { if (worker.connected) worker.send({ type: "cancel" }); };

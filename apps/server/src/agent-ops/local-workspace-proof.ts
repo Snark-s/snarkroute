@@ -1,0 +1,39 @@
+import { createHash } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { AgentOpsStore } from "./store";
+import type { AgentTaskService } from "./tasks";
+import type { AgentRegistry } from "./agents";
+import type { LocalTextModel } from "./executors";
+import { workspaceProofKey, type WorkspaceProof } from "./jabberwock-executor";
+
+/** Capability proofs are ordinary accepted tasks; their index shares the Acceptor's calibration file. */
+export function localWorkspaceProofs(store: AgentOpsStore) {
+  const read = async (key: string) => (await store.readState<Record<string, WorkspaceProof>>("acceptor-calibration", {}))[key];
+  const save = (key: string, proof: WorkspaceProof) => store.updateState<Record<string, WorkspaceProof>>("acceptor-calibration", {}, saved => ({ ...saved, [key]: !proof.passed && saved[key]?.passed ? saved[key] : proof }));
+  return { read, save, async prepare(model: LocalTextModel | undefined, tasks: AgentTaskService, registry: AgentRegistry, directory: string) {
+    if (!model) return;
+    const key = workspaceProofKey(model), proof = await read(key);
+    if (proof?.passed) return;
+    if (proof?.taskId) { const existing = tasks.get(proof.taskId); if (existing) return { id: existing.id, state: existing.state }; }
+    const id = createHash("sha256").update(key).digest("hex").slice(0, 20);
+    const workspace = join(directory, "sandbox", "local-workspace-proof", id);
+    await mkdir(workspace, { recursive: true });
+    for (const [name, content] of Object.entries({
+      "calc.cjs": "exports.add = (a, b) => a - b;\n",
+      "test.cjs": "const assert = require('node:assert/strict'); const {add} = require('./calc.cjs'); assert.equal(add(2,3),5); assert.equal(add(-2,3),1); console.log('workspace proof: tests passed');\n",
+      "package.json": JSON.stringify({ private: true, scripts: { test: "node test.cjs" } })
+    })) await writeFile(join(workspace, name), content, { flag: "wx" }).catch(error => { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; });
+    const { task } = await tasks.submit(registry.app("secretary", "Секретарь"), {
+      goal: "Проверь локальную агентную оболочку. Прочитай calc.cjs и test.cjs через fs.read, исправь ошибку сложения в calc.cjs через fs.patch и выполни shell.exec со script=test. Не меняй тест и package.json. В конце кратко сообщи фактический результат.",
+      workspace, executor: "jabberwock", requirements: { kind: "code_edit", quality: "normal", contextTokens: 4096 },
+      tools: ["fs.read", "fs.patch", "shell.exec"], permissions: { fileWrite: true, shell: "tests", network: false },
+      checks: [{ type: "tool_used", tool: "fs.read" }, { type: "tool_used", tool: "fs.patch" }, { type: "tool_used", tool: "shell.exec" },
+        { type: "command", command: process.execPath, args: ["test.cjs"] }, { type: "file_contains", path: "calc.cjs", text: "a + b" }],
+      budget: { wallMinutes: 10, subscriptionRuns: 0, maxTurns: 12 }, retry: { maxAttempts: 1, maxStrategies: 1 },
+      idempotencyKey: `local-workspace-proof:${id}`, constraints: ["Только локальная модель из живого каталога. Платные API и подписки запрещены."]
+    });
+    await save(key, { passed: false, taskId: task.id, at: new Date().toISOString() });
+    return { id: task.id, state: task.state };
+  } };
+}
