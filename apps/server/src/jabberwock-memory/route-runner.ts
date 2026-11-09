@@ -306,6 +306,20 @@ export class RouteRunner {
         this.block(route, step, "verification_unknown", "Required source inspection could not complete.", [String(error)], "Resolve the unavailable verification source."); return null;
       }
     }
+    if (bounded) {
+      const paths = [...new Set(executionRuns.flatMap(run => mutations(record(run.metadata.runtime)))
+        .filter(event => event.state === "finished" && event.success && event.tool !== "shell.exec" && event.path).map(event => event.path!))].slice(-6);
+      if (paths.length) {
+        inspection ??= { evidence: [], counterevidence: [], toolEvidence: [], repairTargets: [] };
+        const tools = await AtomicWorkspaceTools.create(rootPath, "read_only");
+        for (const path of paths) {
+          const read = await tools.execute({ name: "fs.read", arguments: { path, startLine: 1, endLine: 120 } }, signal);
+          inspection.toolEvidence.push(read);
+          if (read.success) inspection.evidence.push(`Independent current-file read: ${path}`);
+          else inspection.counterevidence.push(`Independent current-file read failed: ${path}: ${read.error}`);
+        }
+      }
+    }
     for (let check = 0; check < (bounded ? 1 : 3) && !signal.aborted; check++) {
       const result = await this.execute(route, step, signal, "verification", bounded ? [
         `Verify this instruction: ${step.instruction}`, `Acceptance criteria: ${JSON.stringify(step.acceptanceCriteria)}`,

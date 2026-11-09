@@ -95,6 +95,11 @@ export class SnarkRouteAtomicAgentRuntime implements SupervisorAgentRuntime {
       }
 
       if (!answer.tool_actions.length) {
+        const missingTools = input.phase !== "verification" ? (input.requiredTools ?? []).filter(name => !observed.some(result => result.name === name && result.success)) : [];
+        if (missingTools.length) {
+          history.push({ model: `Completion rejected: no successful tool receipts for ${missingTools.join(", ")}. The task requires these actual calls. Perform the missing actions with the allowed tools; a written success claim is not execution evidence.`, results: [] });
+          continue;
+        }
         if (!answer.content.trim()) {
           throw new AtomicAgentRuntimeError(
             "Atomic agent model returned no final answer.",

@@ -11,7 +11,7 @@ import type { AgentTask } from "./types";
  */
 type RouteStatus = "pending" | "running" | "blocked" | "completed" | "failed" | "cancelled";
 export type WorkspaceProof = { passed: boolean; taskId: string; at: string };
-export const workspaceProofKey = (model: LocalTextModel) => `workspace:${model.provider}:${model.providerModelId}:${model.runtimeId}:v1`;
+export const workspaceProofKey = (model: LocalTextModel) => `workspace:${model.provider}:${model.providerModelId}:${model.runtimeId}:v2`;
 type ExecutionEvidence = { runId: string; model: string; status: string; phase?: unknown; startedAt?: string; modelCalls: number; modelResponses?: number; tools: unknown };
 export type JabberwockRuntime = {
   memory: {
@@ -88,7 +88,7 @@ export class JabberwockExecutor implements ExecutorAdapter {
       const model = await this.deps.pickModel?.();
       if (this.deps.pickModel && !model) return { ok: false, failureClass: "model_unavailable", message: "Локальная модель больше не доступна в каталоге." };
       if (context.expectedModel && model?.providerModelId !== context.expectedModel) return { ok: false, failureClass: "model_unavailable", message: "Модель изменилась после выдачи резерва. Требуется новый выбор и резерв." };
-      modelRef = model ? `${model.provider}:${model.providerModelId}` : undefined;
+      modelRef = model ? `model://${model.provider}/${model.providerModelId}` : undefined;
       if (model && spec.permissions?.fileWrite === false && context.prompt.length + context.brief.length > 4_000) return { ok: false, failureClass: "model_unavailable", message: "Полный контекст превышает размер инструкции локальной оболочки, а запись файла контекста запрещена. Нужны подготовленные входные файлы или другой исполнитель." };
       if (model && spec.permissions?.fileWrite !== false && context.prompt.length + context.brief.length > 3_500) {
         const root = await realpath(context.workdir);
@@ -110,6 +110,7 @@ export class JabberwockExecutor implements ExecutorAdapter {
       const instruction = inputPath ? `Read ${inputPath.replaceAll("\\", "/")} using fs.read (line ranges for long inputs). It contains the complete task, latest owner question and permissions. Read referenced context files as needed. Carry out that task using workspace tools.\n\n${clip(spec.goal, 2_500)}` : `${context.prompt}\n\n${context.brief}`;
       const route = runtime.runner.create_route({ taskId: jwTask.id, autoStart: !runtime.runner.start_route,
         executionConfig: { runtimeMode: "agent", ...(modelRef ? { delegatedTaskId: context.task.id } : {}), permissions: spec.permissions?.fileWrite === false ? "read_only" : "read_write", shellEnabled: spec.permissions?.shell !== "none", maxToolTurns: Math.min(16, context.maxTurns),
+          requiredTools: (spec.checks ?? []).flatMap(check => check.type === "tool_used" ? [check.tool] : []).slice(0, 16),
           ...(modelRef ? { routingMode: "fixed", model: modelRef, routingPolicy: { allowPaid: false, subscriptionModels: "exclude", localModels: "allow" }, toolProtocol: "json" } : {}) },
         steps: [{ title: clip(spec.goal.split("\n")[0] || "Задача", 300), instruction: clip(instruction, 4_000),
           acceptanceCriteria: acceptance.length ? acceptance : ["Цель поручения выполнена, результат описан."] }] });

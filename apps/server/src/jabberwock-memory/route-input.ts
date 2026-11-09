@@ -9,6 +9,7 @@ export const routeExecutionConfigSchema = z.object({
   maxToolTurns: z.number().int().min(1).max(16).optional(),
   toolProtocol: z.enum(["native", "json", "auto"]).optional(),
   shellEnabled: z.boolean().optional(),
+  requiredTools: z.array(z.string().min(1).max(80)).max(16).optional(),
   delegatedTaskId: z.string().max(200).optional(),
   routingPolicy: z.object({ allowPaid: z.boolean().optional(), localModels: z.enum(["allow", "exclude"]).optional(), subscriptionModels: z.enum(["allow", "exclude"]).optional(), excludeModelRefs: z.array(z.string().max(300)).max(64).optional() }).strict().optional(),
   correctiveExecution: z.object({ stepIndexes: z.array(z.number().int().min(0).max(99)).max(100) }).strict().optional(),

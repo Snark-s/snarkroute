@@ -8,7 +8,7 @@ import { proofFingerprint, proofSnapshot, validForemanProbe } from "./foreman";
 import type { AcceptanceReviewer } from "./acceptor-reviewer";
 import { opsContext } from "./context";
 import type { ExecutorAdapter, ExecutorOutcome, ExecutorProbe } from "./executors";
-import { workspaceLockKey, type LockManager } from "./locks";
+import { lockKeysOverlap, normalizeLockKey, workspaceLockKey, type LockManager } from "./locks";
 import { BUZHA_BROWSER_LOCK } from "../buzha/channel-tools";
 import type { QuotaLedger } from "./quota-ledger";
 import type { Lease, ResourceDispatcher } from "./resources";
@@ -684,7 +684,8 @@ export class AgentTaskService {
     const waiting = [...this.tasks.values()].filter(task => WAITING_STATES.has(task.state) && !this.running.has(task.id) && !task.pauseRequestedAt && !this.verifying.has(task.id) && (!task.nextAttemptAt || Date.parse(task.nextAttemptAt) <= this.now()))
       .sort((a, b) => this.effectivePriority(b) - this.effectivePriority(a) || a.createdAt.localeCompare(b.createdAt));
     // A heavy task that has waited long blocks lower-priority heavy work from overtaking it again.
-    const starving = waiting.find(task => this.waitedMinutes(task) >= STARVATION_MINUTES && this.isHeavy(task));
+    const oldestHeavy = waiting.find(task => this.waitedMinutes(task) >= STARVATION_MINUTES && this.isHeavy(task));
+    const starving = oldestHeavy && await this.canStartHeavyTurn(oldestHeavy) ? oldestHeavy : undefined;
     for (const task of waiting) {
       if (starving && task !== starving && this.isHeavy(task) && this.effectivePriority(task) <= this.effectivePriority(starving)) {
         await this.wait(task, "waiting_resources", `Пропускает вперёд давно ждущую тяжёлую задачу ${starving.id}.`);
@@ -697,6 +698,21 @@ export class AgentTaskService {
   private effectivePriority(task: AgentTask): number {
     const affinity = this.isHeavy(task) && this.deps.dispatcher.recentHeavyRuntime() === this.probes.get(task.executor ?? "local_route")?.runtimeId ? 5 : 0;
     return task.priority + Math.min(40, this.waitedMinutes(task) * AGING_POINTS_PER_MINUTE) + affinity;
+  }
+
+  /** Aging grants precedence only to work that can start now; an unavailable
+   * model, locked workspace or unsatisfied resource demand cannot freeze all peers. */
+  private async canStartHeavyTurn(task: AgentTask): Promise<boolean> {
+    if (task.dependsOn?.some(id => this.tasks.get(id)?.state !== "verified")) return false;
+    const candidate = this.rank(task).find(item => item.suitable && item.available && !task.excludedExecutors[item.executorId]);
+    if (!candidate || !this.deps.registry.policyForAgent(task.agentId).canUseHeavyGpu) return false;
+    const adapter = this.adapter(candidate.executorId)!;
+    const request = adapter.resourceRequest(task, this.probes.get(adapter.id));
+    if (request.class !== "heavy") return false;
+    const keys = [...(task.workdir ? [workspaceLockKey(task.workdir)] : []), ...(task.agentId === "app:buzha" && task.spec.actor === "buzha" ? [BUZHA_BROWSER_LOCK] : [])].map(normalizeLockKey);
+    if (this.deps.locks.list().some(lock => lock.ownerTaskId !== task.id && keys.some(key => lockKeysOverlap(key, lock.key)))) return false;
+    const admission = await this.deps.dispatcher.preview({ ...request, holder: task.id, agentId: task.agentId, purpose: "Проверка готовности старшей задачи", origin: "agent" }).catch(() => ({ granted: false }));
+    return admission.granted;
   }
 
   /** Time spent waiting (not executing): queue aging and starvation count this, not age since submission. */

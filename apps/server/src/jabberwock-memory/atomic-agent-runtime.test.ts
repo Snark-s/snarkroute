@@ -15,6 +15,18 @@ afterEach(async () => {
 });
 
 describe("atomic Supervisor agent runtime", () => {
+  it("rejects a completion claim until the task's required tools have real successful receipts", async () => {
+    const root = await workspace(); await writeFile(join(root, "example.ts"), "const one = 1;\n");
+    let calls = 0;
+    const runtime = new SnarkRouteAtomicAgentRuntime({ execute: async input => {
+      calls++;
+      if (calls === 2) expect(input.contextPacket).toContain("Completion rejected");
+      return { response: JSON.stringify({ content: "Fixed", tool_actions: calls === 2 ? [{ name: "fs.read", arguments: { path: "example.ts" } }] : calls === 3 ? [{ name: "fs.patch", arguments: { path: "example.ts", old: "one = 1", new: "one = 2" } }] : [] }) };
+    } });
+    const result = await runtime.execute({ taskId: "t", stepId: "s", instruction: "Fix one", contextPacket: "Fix one", rootPath: root, routing: { mode: "fixed", model: "controlled" }, permissions: "read_write", requiredTools: ["fs.read", "fs.patch"], maxToolTurns: 5 });
+    expect(calls).toBe(4); expect(result.metadata).toMatchObject({ toolCallCount: 2 });
+    expect(await readFile(join(root, "example.ts"), "utf8")).toContain("one = 2");
+  });
   it("counts actual model calls when the progress detector stops a repeated inspection loop", async () => {
     const root = await workspace(); await writeFile(join(root, "example.ts"), "const one = 1;\n");
     const model = { execute: vi.fn(async () => ({ response: JSON.stringify({ content: "Inspect", tool_actions: [{ name: "fs.read", arguments: { path: "example.ts" } }] }) })) };

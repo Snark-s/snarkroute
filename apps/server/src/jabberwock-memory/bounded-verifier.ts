@@ -14,8 +14,9 @@ export class BoundedVerifierRuntime implements SupervisorAgentRuntime {
     const tools = await AtomicWorkspaceTools.create(input.rootPath, "read_only");
     const observed: AtomicToolResult[] = [...(input.verification?.toolEvidence ?? [])];
     const usage: Record<string, unknown>[] = [];
-    let calls = 0, toolCalls = 0;
-    const metadata = () => ({ boundedVerifier: true, runtimeMode: "verifier", permissions: "read_only", modelCalls: calls,
+    let calls = 0, responses = 0, toolCalls = 0;
+    let inspectionRequired = false;
+    const metadata = () => ({ boundedVerifier: true, runtimeMode: "verifier", permissions: "read_only", modelCalls: calls, modelResponses: responses,
       toolCallCount: toolCalls, toolEvidence: observed, toolsUsed: observed.filter(value => value.success).map(value => value.name),
       verificationVerdict: "unknown", durationMs: Date.now() - started, usage });
     const finish = (verdict: "accepted" | "rejected" | "unknown", reason: string, evidence: string[], counterevidence: string[] = []): SupervisorAgentRuntimeResult => {
@@ -38,6 +39,7 @@ export class BoundedVerifierRuntime implements SupervisorAgentRuntime {
           "Return JSON only: {verdict: accepted|rejected|unknown, reason: string, evidence: string[], counterevidence: string[]}.",
           "Rejected means a concrete unmet criterion that the executor must repair. Unknown means insufficient evidence. Never accept from execution claims or missing evidence.",
           "Alternatively request targeted reads: {tool_actions:[{name:fs.read|fs.search|git.diff,arguments:{...}}]}. At most 4 tools in this turn, 6 total. Search requires a specific relative path; broad repository searches are forbidden. Read at most 120 lines per call.",
+          inspectionRequired ? "Your previous acceptance was rejected: no actual inspection was performed. Before accepting, request fs.read/fs.search/git.diff to inspect the current result. A success claim is insufficient." : "",
           final ? "FINAL VERDICT: tools are disabled. Return accepted/rejected/unknown now, with evidence and counterevidence." : `Allowed tools: ${JSON.stringify(definitions)}`,
           `Current instruction, criteria and execution evidence:\n${input.instruction}`,
           `Deterministic inspection: ${JSON.stringify(input.verification ? { evidence: input.verification.evidence, counterevidence: input.verification.counterevidence } : {})}`,
@@ -46,6 +48,7 @@ export class BoundedVerifierRuntime implements SupervisorAgentRuntime {
         calls++;
         const result = await this.model.execute({ ...input, permissions: "read_only", contextPacket: prompt,
           generation: { maxTokens: 768, temperature: 0, jsonObject: true } });
+        responses++;
         if (input.signal?.aborted) throw input.signal.reason ?? new Error("Verification aborted");
         if (result.metadata) usage.push(result.metadata);
         let answer: any;
@@ -56,7 +59,7 @@ export class BoundedVerifierRuntime implements SupervisorAgentRuntime {
         } catch { input.onProgress?.(metadata()); continue; }
         const verdict = verdictSchema.safeParse(answer);
         if (verdict.success) {
-          if (verdict.data.verdict === "accepted" && !observed.some(value => value.success)) return finish("unknown", "Acceptance lacked actual inspection evidence.", ["No successful read or verified process receipt"]);
+          if (verdict.data.verdict === "accepted" && !observed.some(value => value.success)) { inspectionRequired = true; input.onProgress?.(metadata()); continue; }
           return finish(verdict.data.verdict, verdict.data.reason, verdict.data.evidence, verdict.data.counterevidence);
         }
         if (final) break;

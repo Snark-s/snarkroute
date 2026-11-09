@@ -12,6 +12,18 @@ async function workspace() { const root = await mkdtemp(join(tmpdir(), "bounded-
 const input = (rootPath: string) => ({ taskId: "task", stepId: "step", instruction: "Verify value equals 1", contextPacket: "DO NOT COPY THIS WHOLE TASK HISTORY", rootPath, routing: { mode: "fixed" as const, model: "bonsai" }, permissions: "read_write" as const, phase: "verification" as const });
 
 describe("bounded read-only verifier", () => {
+  it("uses the remaining read budget after an unsupported acceptance claim and still rejects claims without inspection", async () => {
+    const root=await workspace();let calls=0;
+    const verdict={verdict:"accepted",reason:"Inspected",evidence:["code.ts"],counterevidence:[]};
+    const runtime=new BoundedVerifierRuntime({execute:async request=>{
+      calls++; if(calls===2)expect(request.contextPacket).toContain("previous acceptance was rejected");
+      return{response:JSON.stringify(calls===2?{tool_actions:[{name:"fs.read",arguments:{path:"code.ts"}}]}:verdict)};
+    }});
+    const result=await runtime.execute(input(root));
+    expect(JSON.parse(result.response).verdict).toBe("accepted");expect(result.metadata).toMatchObject({modelCalls:3,modelResponses:3,toolCallCount:1});
+    const noReads=new BoundedVerifierRuntime({execute:async()=>({response:JSON.stringify(verdict)})});
+    expect(JSON.parse((await noReads.execute(input(root))).response).verdict).toBe("unknown");
+  });
   it("finishes with accepted/rejected/unknown and preserves counterevidence", async () => {
     const root = await workspace();
     for (const verdict of ["accepted", "rejected", "unknown"] as const) {

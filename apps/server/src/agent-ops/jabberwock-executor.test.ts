@@ -69,7 +69,7 @@ describe("D5: Jabberwock as an opt-in executor", () => {
       ctx.onModelCall = async call => { models.push(call); };
       const result = await adapter.run(ctx);
       expect(result).toMatchObject({ ok: true, model: "local_openai:qwen3:8b" });
-      expect(calls.route[0]).toMatchObject({ autoStart: false, executionConfig: { routingMode: "fixed", model: "local_openai:qwen3:8b", routingPolicy: { allowPaid: false, subscriptionModels: "exclude" } } });
+      expect(calls.route[0]).toMatchObject({ autoStart: false, executionConfig: { routingMode: "fixed", model: "model://local_openai/qwen3:8b", routingPolicy: { allowPaid: false, subscriptionModels: "exclude" } } });
       const packet = ctx.task.executorState![adapter.id].inputPath as string;
       expect(await readFile(join(directory, packet), "utf8")).toContain("Последнее уточнение владельца");
       expect(tools).toHaveLength(3);

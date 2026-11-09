@@ -8,6 +8,7 @@ import { RouteRunner } from "./route-runner";
 import { SnarkRouteAtomicAgentRuntime } from "./atomic-agent-runtime";
 import { createHash } from "node:crypto";
 import { opsContext } from "../agent-ops/context";
+import { BoundedVerifierRuntime } from "./bounded-verifier";
 
 const memories: JabberwockMemoryService[] = [];
 const directories: string[] = [];
@@ -34,6 +35,22 @@ function fixture(execute: SupervisorAgentRuntime["execute"] = async input => inp
 }
 
 describe("autonomous Route Runner", () => {
+  it("independently reads journaled changed files before bounded verification", async () => {
+    const root=await mkdtemp(join(tmpdir(),"route-fresh-evidence-"));directories.push(root);
+    const memory=new JabberwockMemoryService(":memory:");memories.push(memory);
+    const project=memory.create_project({name:"Fresh evidence",root_path:root}),task=memory.create_task({project_id:project.id,title:"Write",original_request:"Write actual result"});
+    let turns=0;
+    const runtime=new SnarkRouteAtomicAgentRuntime({execute:async()=>({response:JSON.stringify({content:"Written",tool_actions:++turns===1?[{name:"fs.write",arguments:{path:"code.txt",content:"after"}}]:[]})})});
+    const verifier=new BoundedVerifierRuntime({execute:async input=>{
+      expect(input.verification?.toolEvidence).toEqual(expect.arrayContaining([expect.objectContaining({name:"fs.read",success:true,path:"code.txt",output:"after"})]));
+      return{response:JSON.stringify({verdict:"accepted",reason:"Fresh file state inspected",evidence:["actual code.txt is after"],counterevidence:[]})};
+    }});
+    const runner=new RouteRunner(memory,new SupervisorBridge(memory,{runtime,verificationRuntime:verifier,router:{route:async()=>({mode:"fixed",model:"controlled"})}}));
+    const route=runner.create_route({taskId:task.id,autoStart:false,executionConfig:{runtimeMode:"agent",permissions:"read_write",routingMode:"fixed",model:"controlled"},steps:[{title:"Write",instruction:"Write after to code.txt",acceptanceCriteria:["code.txt contains after"]}]});
+    runner.start_route(route.id);await runner.wait(route.id);
+    expect(runner.get_route_state(route.id).status, JSON.stringify(runner.get_route_state(route.id).blockedReason)).toBe("completed");
+    await runner.close();
+  });
   it("leaves delegated recovery to the queue and refuses to resume without its task context", async () => {
     const f = fixture();
     const route = f.create(1);

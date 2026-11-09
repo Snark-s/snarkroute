@@ -58,6 +58,7 @@ export interface SupervisorExecuteStepInput {
   maxToolTurns?: number;
   toolProtocol?: ToolProtocol;
   shellEnabled?: boolean;
+  requiredTools?: string[];
   expectedOutput?: string;
   constraints?: string[] | Record<string, unknown>;
   /** Internal Route Runner use: reuse the persisted Step, append a Run. */
@@ -131,6 +132,7 @@ export interface SupervisorAgentRuntime {
     maxToolTurns?: number;
     toolProtocol?: ToolProtocol;
     shellEnabled?: boolean;
+    requiredTools?: string[];
     chat?: { messages: NativeMessage[]; tools: NativeToolDefinition[]; toolChoice: "auto" | "none" };
     signal?: AbortSignal;
     phase?: "execution" | "verification";
@@ -253,7 +255,7 @@ export class SupervisorBridge {
       failureStage = "runtime";
       const execution = await (input.phase === "verification" ? this.verificationRuntime : runtimeMode === "agent" ? this.runtime : this.textRuntime).execute({
         taskId, stepId: step.id, instruction, contextPacket, routing,
-        rootPath: state.project.rootPath, permissions, maxToolTurns: input.maxToolTurns, toolProtocol: input.toolProtocol, shellEnabled: input.shellEnabled,
+        rootPath: state.project.rootPath, permissions, maxToolTurns: input.maxToolTurns, toolProtocol: input.toolProtocol, shellEnabled: input.shellEnabled, requiredTools: input.requiredTools,
         signal: input.signal, phase: input.phase, verification: input.verification,
         onProgress: metadata => {
           progress = metadata;
