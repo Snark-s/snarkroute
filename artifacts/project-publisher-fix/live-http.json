@@ -1,0 +1,32 @@
+{
+  "observedAt": "2026-11-09T20:10:18.513Z",
+  "workshop": {
+    "status": 200,
+    "asset": "/assets/index-BW2g95Zg.js",
+    "assetStatus": 200
+  },
+  "unauthorizedStart": {
+    "status": 401,
+    "statusText": "Unauthorized",
+    "body": {
+      "ok": false,
+      "error": "Owner authorization required"
+    }
+  },
+  "publisherControl": {
+    "ok": true,
+    "service": "project-publisher-control",
+    "port": 8765,
+    "url": "http://127.0.0.1:8765",
+    "root": "Y:\\Приложения\\Project Publisher",
+    "available": true,
+    "running": false,
+    "healthy": false,
+    "managed": false,
+    "external": false,
+    "operation": null
+  },
+  "api": {
+    "status": 200
+  }
+}

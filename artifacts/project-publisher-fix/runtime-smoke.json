@@ -1,0 +1,71 @@
+{
+  "test": "real Python lifecycle smoke (not UI E2E)",
+  "startedAt": "2026-11-09T20:07:16.334Z",
+  "logOffset": 658975,
+  "before": {
+    "service": "project-publisher-control",
+    "port": 8765,
+    "url": "http://127.0.0.1:8765",
+    "root": "Y:\\Приложения\\Project Publisher",
+    "available": true,
+    "running": false,
+    "healthy": false,
+    "managed": false,
+    "external": false,
+    "operation": null
+  },
+  "started": {
+    "service": "project-publisher-control",
+    "port": 8765,
+    "url": "http://127.0.0.1:8765",
+    "root": "Y:\\Приложения\\Project Publisher",
+    "available": true,
+    "running": true,
+    "healthy": true,
+    "managed": true,
+    "external": false,
+    "pid": 25764,
+    "operation": {
+      "id": "03b17617-41eb-4f8f-a0e7-f617c45ab0a4",
+      "action": "start",
+      "state": "running",
+      "startedAt": "2026-11-09T20:07:16.339Z",
+      "finishedAt": "2026-11-09T20:07:19.863Z"
+    }
+  },
+  "health": {
+    "status": 200,
+    "body": {
+      "status": "ok",
+      "projects_dir": "Y:\\Приложения\\Project Publisher\\projects",
+      "llm_configured": true,
+      "snarkroute_base_url": "http://127.0.0.1:4317",
+      "source_fingerprint": "6747a545c354e7bb"
+    }
+  },
+  "ui": {
+    "status": 200,
+    "title": "New project · Project Publisher"
+  },
+  "after": {
+    "service": "project-publisher-control",
+    "port": 8765,
+    "url": "http://127.0.0.1:8765",
+    "root": "Y:\\Приложения\\Project Publisher",
+    "available": true,
+    "running": false,
+    "healthy": false,
+    "managed": false,
+    "external": false,
+    "operation": {
+      "id": "5752a5bc-41d4-4379-b4ca-f5ba70eeb370",
+      "action": "stop",
+      "state": "stopped",
+      "startedAt": "2026-11-09T20:07:20.018Z",
+      "finishedAt": "2026-11-09T20:07:20.802Z"
+    }
+  },
+  "finishedAt": "2026-11-09T20:07:20.804Z",
+  "log": "\n[2026-11-09T20:07:16.340Z] ▶ Project Publisher: запуск из Мастерской\nINFO:     Started server process [41924]\r\nINFO:     Waiting for application startup.\r\nINFO:     Application startup complete.\r\nINFO:     Uvicorn running on http://127.0.0.1:8765 (Press CTRL+C to quit)\r\nINFO:     127.0.0.1:50893 - \"GET /health HTTP/1.1\" 200 OK\r\nINFO:     127.0.0.1:50894 - \"GET /health HTTP/1.1\" 200 OK\r\nINFO:     127.0.0.1:50893 - \"GET /health HTTP/1.1\" 200 OK\r\nINFO:     127.0.0.1:50894 - \"GET /health HTTP/1.1\" 200 OK\r\nINFO:     127.0.0.1:50954 - \"GET /health HTTP/1.1\" 200 OK\r\nINFO:     127.0.0.1:50894 - \"GET / HTTP/1.1\" 200 OK\r\n",
+  "pythonErrors": false
+}

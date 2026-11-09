@@ -425,3 +425,6 @@ button:disabled { opacity: .5; cursor: wait; } .spin { animation: spin 1s linear
 .goalStage.state-blocked .goalStageState { color: #e08a28; }
 .goalStage.state-failed .goalStageState, .goalStage.state-cancelled .goalStageState { opacity: 0.6; }
 @media (max-width: 640px) { .goalStage { grid-template-columns: 1fr; } .goalStage small { grid-column: 1; } }
+.publisherControl { position:relative; display:inline-flex; }
+.publisherError { position:absolute; z-index:20; top:calc(100% + 6px); right:0; width:max-content; max-width:min(420px, 85vw); padding:9px 12px; border:1px solid #8b405b; border-radius:9px; background:#2b1722; color:#ffb5c7; font-size:12px; font-weight:500; white-space:normal; overflow-wrap:anywhere; box-shadow:0 6px 20px #0008; }
+.publisherCardError { position:relative; z-index:1; margin:0; padding:0 25px 18px; color:#ffb5c7; font-size:13px; overflow-wrap:anywhere; }
