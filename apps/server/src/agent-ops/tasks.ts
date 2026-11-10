@@ -275,7 +275,8 @@ export class AgentTaskService {
       subscriptionRuns: Math.min(policy.chainBudget.subscriptionRuns, root?.spec.budget?.subscriptionRuns ?? policy.chainBudget.subscriptionRuns) + (root?.ownerExtraRuns ?? 0)
     };
     const subscriptionRuns = members.reduce((sum, task) => sum + task.attempts.reduce((runs, attempt) => runs + (attempt.modelCalls ? attempt.modelCalls.filter(call => call.tier === "subscription").length : this.adapter(attempt.executor)?.profile.costTier === "subscription" ? 1 : 0), 0)
-      + (task.reviewRuns ?? []).filter(run => this.adapter(run.executor)?.profile.costTier === "subscription").length, 0);
+      // Goldfish review has its own cap (check.maxRuns); the quota ledger still guards the real subscription quota.
+      + (task.reviewRuns ?? []).filter(run => run.purpose !== "goldfish" && this.adapter(run.executor)?.profile.costTier === "subscription").length, 0);
     const activeMinutes = members.reduce((sum, task) => sum + this.activeMinutes(task), 0);
     const activeLimit = (root?.spec.budget?.activeMinutes ?? limits.wallMinutes) + (root?.ownerExtraMinutes ?? 0);
     const until = members.length && members.every(task => TERMINAL_STATES.has(task.state)) ? Math.max(...members.map(task => Date.parse(task.finishedAt ?? task.updatedAt))) : this.now();
@@ -751,6 +752,10 @@ export class AgentTaskService {
     if (task.dependsOn?.length) {
       // D-03: a failed sub-task is a failed approach, not a question to the owner. The parent goes on another way.
       const lost = task.dependsOn.filter(id => { const child = this.tasks.get(id); return !child || child.state === "failed" || child.state === "cancelled"; });
+      // An explicit stage order (spec.after, e.g. design → implementation) is a gate, not a sub-task: without the
+      // accepted earlier stage this one has nothing to build on. The goal replans; the stage does not run blind.
+      const gate = lost.filter(id => task.spec.after?.includes(id));
+      if (gate.length) { await this.giveUp(task, `Предыдущий этап ${gate.join(", ")} не принят; этот этап без него не выполняется. Цель перепланируется.`); return; }
       if (lost.length) {
         task.dependsOn = task.dependsOn.filter(id => !lost.includes(id));
         await this.event(task, "dependency_lost", `Подзадачи ${lost.join(", ")} не дали результата; цель продолжается другим путём.`);

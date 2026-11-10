@@ -119,6 +119,8 @@ describe("Goldfish review in the shared Acceptor", () => {
     expect(state.rounds[1].families.sort()).toEqual(["llama", "qwen"]);
     expect(state.rounds[1].elephantFamily).toBe("openai");
     expect(goldfishRuns(done).length).toBe(2 + 2 * 3); // two local calibrations + two lenses in three rounds
+    // Goldfish runs have their own cap and never spend the executor chain's subscription runs (stage G pilot).
+    expect(f.service.chainBudget(done.chain.rootTaskId).subscriptionRunsUsed).toBe(f.executorRuns());
     for (const { prompt, workdir } of f.prompts) {
       expect(prompt).not.toContain("SECRET-ELEPHANT-REASONING");
       expect(prompt).not.toContain("RESOLUTION-REASON-XYZ");
@@ -223,6 +225,12 @@ describe("Goldfish review in the shared Acceptor", () => {
     expect(impl.spec.checks![1]).toMatchObject({ type: "goldfish_review", mode: "conformance", approvedTask: design.id });
     const again = await submitReviewCycle({ tasks: f.service, goals }, f.agent, { title: "Webhook delivery", goal: "Add webhook delivery", workspace: f.workspace, tests: [{ type: "command", command: "node", args: ["--test"] }] });
     expect(again.designTaskId).toBe(design.id);
+    // Found by the stage G pilot: an implementation stage must not start when its design stage was not accepted.
+    await f.service.cancel(design.id, f.agent, "design not accepted");
+    await (f.service as any).tryStart(impl); // the queue's own start path for a due stage (the service is closed here)
+    const stopped = f.service.get(impl.id)!;
+    expect(stopped.state).toBe("failed"); expect(stopped.attempts).toHaveLength(0); expect(stopped.reason).toMatch(/Предыдущий этап/);
+    expect(f.executorRuns()).toBe(0);
   });
   it("a refused GPU/RAM reservation is a wait, never a verdict that disqualifies the model", async () => {
     const f = await fixture({ models: ["qwen3:8b"], fail: prompt => prompt.includes("Webhook delivery\n\n## Design") ? undefined : "Нужно ~1.7 ГБ RAM, доступно 1.5 ГБ с учётом резерва 4.0 ГБ.",
