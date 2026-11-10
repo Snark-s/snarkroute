@@ -45,7 +45,7 @@ ChatGPT, свои агенты). Прочитай его целиком пере
 | Секретарь | Постоянный сервис app:secretary внутри SnarkRoute | MCP secretary_message/reports, отчёты и решения Мастерской | `apps/server/src/secretary` |
 | Шорёк (Tove) | Работает, порт 4890 | `http://127.0.0.1:4890`, ящик `mailbox/` | `Y:\Приложения\Tove` |
 | Фабрика | Работает, порт 4891 | `Y:\Приложения\Factory\docs\API.md` | `Y:\Приложения\Factory` |
-| Бужа | Постоянный агент, порт 8796; SMS читаются; Gmail через Gmail API ждёт OAuth владельца (`docs/buzha-gmail-api.md`); Telegram ждёт первого входа | MCP `buzha_message/status/task/control`; входящие → общая очередь | `Y:\Приложения\Бужа`, `docs/buzha-agent.md` |
+| Бужа | Постоянный агент, порт 8796; SMS читаются; Gmail через Gmail API ждёт OAuth владельца (`docs/buzha-gmail-api.md`); Telegram приостановлен владельцем 10.11 (`BUZHA_TELEGRAM_ENABLED=1` включает) | MCP `buzha_message/status/task/control`; входящие → общая очередь | `Y:\Приложения\Бужа`, `docs/buzha-agent.md` |
 | Джабервок | Пока механизм маршрутов, не агент (этап D) | MCP `jabberwock_*` | `docs/jabberwock-route-runner.md` |
 | Смотритель | Пульс плиток каждые 5 минут, поднимает упавших Шорька, Фабрику и Бужу, раз в сутки `passport-check --git` | `data/sentinel/latest.json`, `tickets.jsonl` | SnarkRoute |
 | Codex, Claude Code | Исполнители очереди | `agent_delegate_submit` | `docs/agent-capabilities-and-delegation.md` |

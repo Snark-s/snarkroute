@@ -71,7 +71,9 @@ prepare_action, navigate, tab_action, fill, click и upload. Обычные ра
 С 07.11.2026 у рабочего цикла есть `mail_inbox`, `telegram_inbox`, `sms_status`
 и `sms_inbox`. Gmail жёстко сверяет `buzha.studio@gmail.com` по свежему UI;
 Telegram использует отдельный аккаунт Бужи в Chrome Profile 13, **не** бота
-Секретаря. Живые чтения Gmail и SMS подтверждены; Telegram требует первого входа.
+Секретаря. Живые чтения Gmail и SMS подтверждены; Telegram требует первого входа и с 10.11.2026
+приостановлен владельцем: `telegram_inbox` и опрос входящих отвечают `paused_by_owner`, не открывая
+браузер, пока в `.env` сервера нет `BUZHA_TELEGRAM_ENABLED=1`.
 Возможности проверяются инструментом, старые статусы в identity/accounts не
 считаются доказательством отсутствия доступа.
 

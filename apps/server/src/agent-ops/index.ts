@@ -34,7 +34,7 @@ import { AgentTaskService } from "./tasks";
 import { CatalogAcceptanceReviewer } from "./acceptor-reviewer";
 import type { QuotaLedger } from "./quota-ledger";
 import { processAlive } from "./workspace";
-import { BuzhaTools, buzhaObserverFile } from "../buzha/tools";
+import { BuzhaTools, buzhaObserverFile, buzhaTelegramPaused } from "../buzha/tools";
 import { BuzhaExecutor, type BuzhaTextResult } from "../buzha/executor";
 import { BuzhaAgentService } from "../buzha/service";
 import { buzhaMemory } from "../buzha/memory";
@@ -252,6 +252,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       return { available: true, source: result.source, observedAt: result.observedAt, messages: result.messages.map((message: any) => ({ id: createHash("sha256").update(JSON.stringify([message.id, message.sender, message.receivedAt, message.text])).digest("hex"), summary: `SMS от ${message.sender}`, receivedAt: message.receivedAt })) };
     }
     if (channel === "gmail") return await buzhaTools.invoke(inboxTask, "mail_inbox", {}) as InboxObservation;
+    // Paused by the owner: answer without taking Buzha's browser lock or opening Profile 13.
+    if (buzhaTelegramPaused()) return { available: false, reason: "paused_by_owner", messages: [] };
     const lock = locks.tryAcquire([BUZHA_BROWSER_LOCK], { taskId: inboxObserver, agentId: "app:buzha" });
     if (!lock.ok) return { available: false, reason: "browser_busy", messages: [] };
     try { return await buzhaTools.invoke(inboxTask, "telegram_inbox", {}) as InboxObservation; }

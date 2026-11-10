@@ -14,6 +14,9 @@ import { createBuzhaGmailApi } from "./gmail-api";
 
 const BRIDGE_READ_TOOLS = ["bridge_status", "bridge_capabilities", "browser_sessions", "browser_tabs", "browser_snapshot", "browser_find", "browser_observe_url", "browser_prepare_action", "browser_wait"];
 export const BUZHA_READ_TOOLS = [...BRIDGE_READ_TOOLS,"material_read", "mail_inbox", "mail_thread", "mail_sent", "telegram_inbox", "sms_status", "sms_inbox"];
+/** Owner, 10.11.2026: «С телеграммом пока останови». Telegram stays paused (no browser reads, no inbound tasks)
+ * until BUZHA_TELEGRAM_ENABLED=1 is set in the server's .env. Her Telegram has not had its first sign-in yet. */
+export const buzhaTelegramPaused = (env: NodeJS.ProcessEnv = process.env) => env.BUZHA_TELEGRAM_ENABLED !== "1";
 export const BUZHA_ACTION_TOOLS = ["browser_navigate", "browser_tab_action", "browser_fill", "browser_click", "browser_upload"];
 export const BUZHA_TOOLS = [...BUZHA_READ_TOOLS, ...BUZHA_ACTION_TOOLS, "mail_reply", "material_list", "memory_read", "workspace_read", "workspace_write", "delegate", "sms_reply"];
 type ToolEffect = (task: AgentTask, key: string, phase: "begin" | "reconcile" | "refused", tool: string, reason?: string) => Promise<{ execute: boolean; state: string; result?: unknown }>;
@@ -141,6 +144,8 @@ export class BuzhaTools {
       return { ...await this.gmail.reply(threadId, text, key.slice("gmail:reply:".length)), effectKey: key };
     }
     if (name === "telegram_inbox") {
+      if (buzhaTelegramPaused()) return { available: false, channel: "telegram", reason: "paused_by_owner", messages: [],
+        note: "Telegram Бужи приостановлен владельцем. Не открывай его и не жди ответа оттуда; работай с почтой, SMS и площадками, а в итоге назови Telegram приостановленным." };
       const sessions = await this.bridge("browser_sessions", {});
       if (!sessions?.sessions?.some((session: any) => session.id === "default" && session.profile_directory === "Profile 13" && session.available)) throw new Error("Рабочая сессия Бужи Chrome Profile 13 не подтверждена; другой профиль не используется.");
       return readBrowserInbox("telegram", {

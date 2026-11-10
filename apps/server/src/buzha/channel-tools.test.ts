@@ -44,7 +44,15 @@ describe("Buzha has explicit work communication tools", () => {
   });
   it("does not read another Gmail account or call a login screen connected", async () => {
     expect(await fixture("owner@example.com").tools.invoke(task, "mail_inbox", {})).toMatchObject({ available: false, reason: "account_mismatch", messages: [] });
-    expect(await fixture().tools.invoke(task, "telegram_inbox", {})).toMatchObject({ available: false, reason: "external_barrier", messages: [] });
+    const previous = process.env.BUZHA_TELEGRAM_ENABLED;
+    process.env.BUZHA_TELEGRAM_ENABLED = "1";
+    try { expect(await fixture().tools.invoke(task, "telegram_inbox", {})).toMatchObject({ available: false, reason: "external_barrier", messages: [] }); }
+    finally { if (previous === undefined) delete process.env.BUZHA_TELEGRAM_ENABLED; else process.env.BUZHA_TELEGRAM_ENABLED = previous; }
+  });
+  it("Telegram paused by the owner (10.11.2026) answers without touching the browser", async () => {
+    const f = fixture();
+    expect(await f.tools.invoke(task, "telegram_inbox", {})).toMatchObject({ available: false, reason: "paused_by_owner", messages: [] });
+    expect(f.calls).toHaveLength(0);
   });
   it("exposes SMS readiness and independently reobserves SMS instead of ignoring it", async () => {
     const f = fixture(); expect(await f.tools.invoke(task, "sms_status", {})).toEqual({ configured: true });
