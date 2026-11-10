@@ -13,7 +13,7 @@ import {
   type ClaudeStreamEvent
 } from "./claude-code-cli";
 import { boundedConcurrency, ConcurrencyGate, JsonConversationFile, JsonHistoryFile, KeyedSerializer } from "./subscription-common";
-import { claudeEventWindow, claudeUsageReport, readClaudeUsage, type ClaudeUsage } from "./claude-quota";
+import { claudeEventWindow, claudeTokenExpired, claudeUsageReport, readClaudeUsage, type ClaudeUsage } from "./claude-quota";
 
 /**
  * Claude Subscription: the owner's Pro/Max plan used through the official
@@ -30,6 +30,9 @@ const AUTH_CACHE_MS = 60_000;
 const UNKNOWN_RESET_BACKOFF_MS = 15 * 60_000;
 const MODEL_UNAVAILABLE_BACKOFF_MS = 6 * 60 * 60_000;
 const HISTORY_LIMIT = 500;
+/** At most one token-renewal turn per this interval (the access token lives about eight hours). */
+const TOKEN_RENEW_INTERVAL_MS = 6 * 60 * 60_000;
+export const TOKEN_RENEWAL_CALLER = "quota-token-renewal";
 
 export type ClaudeSubscriptionHistoryEntry = {
   at: string;
@@ -69,7 +72,7 @@ export type ClaudeSubscriptionChatRequest = {
 
 export type ClaudeSubscriptionChatResult = ClaudeCodeResult & { conversationId?: string; modelRef: string; alias: string };
 
-type Deps = { cli?: ClaudeCliOptions; run?: typeof runClaudeCode; authStatus?: typeof claudeAuthStatus; dataDirectory?: string; now?: () => number; readUsage?: () => Promise<ClaudeUsage | undefined> };
+type Deps = { cli?: ClaudeCliOptions; run?: typeof runClaudeCode; authStatus?: typeof claudeAuthStatus; dataDirectory?: string; now?: () => number; readUsage?: () => Promise<ClaudeUsage | undefined>; tokenExpired?: () => Promise<boolean> };
 
 export class ClaudeSubscriptionService {
   private authCache?: { value: ClaudeAuthStatus; at: number };
@@ -107,7 +110,9 @@ export class ClaudeSubscriptionService {
     if (this.now() - this.quotaCheckedAt < AUTH_CACHE_MS) return;
     this.quotaCheckedAt = this.now();
     this.quotaRefresh = (async () => {
-      const usage = await (this.deps.readUsage ?? readClaudeUsage)().catch(() => undefined);
+      const read = () => (this.deps.readUsage ?? readClaudeUsage)().catch(() => undefined);
+      let usage = await read();
+      if (!usage && await this.renewToken()) usage = await read();
       if (!usage) return;
       const report = claudeUsageReport(usage);
       if (report.exhausted) this.quota = { ...this.quota, exhausted: true, exhaustedUntil: report.resetsAt ?? new Date(this.now() + UNKNOWN_RESET_BACKOFF_MS).toISOString() };
@@ -115,6 +120,24 @@ export class ClaudeSubscriptionService {
       sharedQuotaLedger().recordQuotaReport("claude_code", { exhausted: report.exhausted, resetsAt: report.resetsAt, usedPercent: report.usedPercent, source: "claude oauth usage", detail: report.detail, windows: report.windows });
     })().finally(() => { this.quotaRefresh = undefined; });
     return this.quotaRefresh;
+  }
+
+  private lastTokenRenewalAt = 0;
+  /**
+   * An expired access token makes usage unreadable, the stale report keeps the Claude executor unused, and nothing
+   * else runs Claude Code to renew the token: a dead end. Break it with one minimal haiku turn through the normal
+   * chat path (policy, gate, history, ledger), at most once per TOKEN_RENEW_INTERVAL_MS, never while the owner has
+   * paused Claude automation or another turn is running (that turn renews the token itself).
+   */
+  private async renewToken(): Promise<boolean> {
+    if (this.now() - this.lastTokenRenewalAt < TOKEN_RENEW_INTERVAL_MS || this.gate.active > 0) return false;
+    if (sharedQuotaLedger().limits.ownerPaused?.claude) return false;
+    if (!(await (this.deps.tokenExpired ?? claudeTokenExpired)().catch(() => false))) return false;
+    this.lastTokenRenewalAt = this.now();
+    try {
+      await this.chat({ modelRef: modelRefForAlias("haiku"), prompt: "Reply with the single word OK.", caller: TOKEN_RENEWAL_CALLER, timeoutMs: 90_000 });
+      return true;
+    } catch { return false; }
   }
 
   quotaState(): ClaudeSubscriptionQuota {

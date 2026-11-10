@@ -130,6 +130,32 @@ describe("Claude subscription service", () => {
     expect(service.quotaState().exhausted).toBe(false);
     await expect(service.chat({ modelRef: "subscriptions/anthropic/unknown", prompt: "x" })).rejects.toMatchObject({ code: "MODEL_UNAVAILABLE" });
   });
+
+  it("renews an expired token with one minimal turn so usage becomes readable again, at most once per six hours", async () => {
+    let now = Date.parse("2026-11-10T17:00:00Z"), renewed = false;
+    const runs: string[] = [];
+    const service = new ClaudeSubscriptionService({
+      dataDirectory: await workspace(), now: () => now, authStatus: async () => subscriber, tokenExpired: async () => !renewed,
+      readUsage: async () => renewed ? { fiveHour: { usedPercent: 4 }, sevenDay: { usedPercent: 12 } } : undefined,
+      run: async request => { runs.push(request.model); renewed = true; return { text: "OK", sessionId: "s", model: "claude-haiku", usage: { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 }, durationMs: 1 }; }
+    });
+    const { sharedQuotaLedger } = await import("../agent-ops/ledger-instance");
+    const ledger = sharedQuotaLedger(), saved = ledger.limits.ownerPaused;
+    // Claude automation is paused by default: then nothing is spent, not even the renewal turn.
+    ledger.limits.ownerPaused = { claude: { since: new Date(now).toISOString() } };
+    await service.refreshQuota();
+    expect(runs).toEqual([]);
+    ledger.limits.ownerPaused = {}; now += 2 * 60_000;
+    try {
+      await service.refreshQuota();
+    } finally { ledger.limits.ownerPaused = saved; }
+    expect(runs).toEqual(["haiku"]);
+    expect(ledger.view("claude_code").quota).toMatchObject({ source: "claude oauth usage", usedPercent: 12 });
+    // Expired again an hour later: no second renewal inside the interval.
+    renewed = false; now += 60 * 60_000;
+    await service.refreshQuota();
+    expect(runs).toHaveLength(1);
+  });
 });
 
 describe("routing integration", () => {

@@ -43,6 +43,19 @@ export async function readClaudeUsage(options: { home?: string; fetchImpl?: type
   } catch { return undefined; }
 }
 
+/**
+ * True when Claude Code's access token has expired but a refresh token is present: only a run of Claude Code itself
+ * renews it (`claude auth status` does not). Without that, an idle SnarkRoute can never read usage again (10.11.2026:
+ * the report stayed stale for five days and the Claude executor was never used). Reads expiry fields only.
+ */
+export async function claudeTokenExpired(options: { home?: string; now?: number } = {}): Promise<boolean> {
+  try {
+    const credentials = JSON.parse(await readFile(join(options.home ?? homedir(), ".claude", ".credentials.json"), "utf8")) as { claudeAiOauth?: { expiresAt?: unknown; refreshToken?: unknown } };
+    const oauth = credentials.claudeAiOauth;
+    return typeof oauth?.refreshToken === "string" && typeof oauth.expiresAt === "number" && oauth.expiresAt <= (options.now ?? Date.now()) + 60_000;
+  } catch { return false; }
+}
+
 /** The ledger keeps one number: the busiest window decides availability; both are named in the detail. */
 export function claudeUsageReport(usage: ClaudeUsage): { usedPercent: number; resetsAt?: string; exhausted: boolean; detail: string; windows: Array<{ id: string; label: string; usedPercent: number; resetsAt?: string }> } {
   const present: Array<{ id: string; label: string; item: ClaudeUsageWindow }> = [];
