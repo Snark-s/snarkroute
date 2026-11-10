@@ -47,6 +47,17 @@ describe("E4: one money envelope — the owner's «Решения» №41", () =
     expect(MONEY_RULES.map(r => r.id)).toEqual(["snarkroute.models", "snarkbridge.payments", "tove.envelope", "buzha.budget"]);
   });
 
+  it("rides out a brief Sheets outage on the last good read for 15 minutes, then closes", async () => {
+    const f = await fixture();
+    expect((await f.money.status(f.owner)).limit).toBe(1000);
+    f.setDecision("down");
+    const during = await f.money.status(f.owner);
+    expect(during.limit).toBe(1000); expect(during.note).toMatch(/временно не читается/);
+    expect((await f.money.reserve(f.buzha, { key: "k", amount: 10, purpose: "x" })).granted).toBe(true);
+    f.advance(16 * 60_000);
+    expect(await f.money.status(f.owner)).toMatchObject({ limit: 0 });
+  });
+
   it("agents spend inside the owner's limit without asking, idempotently, and settle after", async () => {
     const f = await fixture();
     const first = await f.money.reserve(f.tove, { key: "etsy:listing:1", amount: 400, purpose: "Публикация товара" });

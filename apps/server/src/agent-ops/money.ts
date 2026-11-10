@@ -31,6 +31,7 @@ export type ToveLedger = {
 };
 
 export const OWNER_LIMIT_ROW = "41";
+export const DECISION_GRACE_MS = 15 * 60_000;
 
 /** The four money rules that existed before E, and how each relates to the envelope. */
 export const MONEY_RULES: MoneyRule[] = [
@@ -95,7 +96,16 @@ export class MoneyEnvelopeService {
     /** Tove's envelope; undefined when Tove is down (its spending is then unknown and the envelope fails closed). */
     toveLedger?: () => Promise<ToveLedger | undefined>;
   }) {}
+  /** The last successful read of «Решения» №41: a brief Sheets outage must not turn every spend into needs_money. */
+  private lastDecision?: { value: OwnerDecision; at: number };
   private now() { return this.deps.now?.() ?? Date.now(); }
+  private async decision(): Promise<{ value?: OwnerDecision; stale?: boolean }> {
+    if (!this.deps.ownerDecision) return {};
+    const value = await this.deps.ownerDecision().catch(() => undefined);
+    if (value) { this.lastDecision = { value, at: this.now() }; return { value }; }
+    if (this.lastDecision && this.now() - this.lastDecision.at <= DECISION_GRACE_MS) return { value: this.lastDecision.value, stale: true };
+    return {};
+  }
   private read() { return this.deps.store.readState<MoneyEnvelope>("money-envelope", { currency: "RUB", reservations: [] }); }
   private async write(update: (value: MoneyEnvelope) => MoneyEnvelope) {
     let result!: MoneyEnvelope;
@@ -105,11 +115,11 @@ export class MoneyEnvelopeService {
 
   /** The limit, window and what others already spent in it. Every doubt resolves to limit 0. */
   private async frame() {
-    const [decision, tove] = await Promise.all([
-      this.deps.ownerDecision?.().catch(() => undefined), this.deps.toveLedger?.().catch(() => undefined)
-    ]);
+    const [read, tove] = await Promise.all([this.decision(), this.deps.toveLedger?.().catch(() => undefined)]);
+    const decision = read.value;
     const parsed = decision ? parseOwnerLimit(decision.raw) : undefined;
     const problems: string[] = [];
+    const notes: string[] = read.stale ? ["реестр «Решения» временно не читается: взято последнее чтение не старше 15 минут"] : [];
     if (!this.deps.ownerDecision) problems.push("решение «Решения» №41 не подключено");
     else if (!decision) problems.push("реестр «Решения» сейчас не читается");
     else if (!parsed) problems.push(`ответ в «Решения» №41 непонятен или пуст («${decision.raw.slice(0, 80)}»): нужна сумма, валюта и период`);
@@ -121,7 +131,7 @@ export class MoneyEnvelopeService {
     const toveWindow = tove?.window?.start && Number.isFinite(Date.parse(tove.window.start)) ? { start: Date.parse(tove.window.start), end: tove.window.end ? Date.parse(tove.window.end) : undefined } : undefined;
     const window = parsed ? (toveWindow ?? ownWindow(parsed, this.now(), decision?.date)) : { start: this.now() };
     const toveOwn = tove ? Math.max(0, tove.spentPeriod - tove.fromWorkshop * rubPerUsd) : 0;
-    return { parsed, raw: decision?.raw ?? null, limit: problems.length ? 0 : limitRub, nominalLimit: limitRub, problems, window, toveOwn, rubPerUsd, windowSource: toveWindow ? "tove" : "workshop" };
+    return { parsed, raw: decision?.raw ?? null, limit: problems.length ? 0 : limitRub, nominalLimit: limitRub, problems, notes, window, toveOwn, rubPerUsd, windowSource: toveWindow ? "tove" : "workshop" };
   }
 
   private inWindow(r: MoneyReservation, window: { start: number; end?: number }) {
@@ -144,7 +154,7 @@ export class MoneyEnvelopeService {
       periodStart: new Date(frame.window.start).toISOString(), periodEnd: frame.window.end ? new Date(frame.window.end).toISOString() : null, windowSource: frame.windowSource,
       limit: frame.limit, nominalLimit: frame.nominalLimit, spent, reserved, spentByTove: frame.toveOwn, remaining: Math.max(0, frame.limit - total),
       reservations: visible.slice(-100), rules: MONEY_RULES,
-      note: frame.problems.length ? `Траты закрыты: ${frame.problems.join("; ")}.` : "Лимит — ответ владельца в «Решения» №41; распределяют агенты сами (R-04)."
+      note: frame.problems.length ? `Траты закрыты: ${frame.problems.join("; ")}.` : ["Лимит — ответ владельца в «Решения» №41; распределяют агенты сами (R-04).", ...frame.notes].join(" ")
     };
   }
 
