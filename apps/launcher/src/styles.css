@@ -359,6 +359,82 @@ button:disabled { opacity: .5; cursor: wait; } .spin { animation: spin 1s linear
 .quotaGauge.stale .quotaLabel { color:#b9a8ff; }
 .quotaQ, .quotaUnknown { color:#ffc85d; font-weight:700; font-size:11px; }
 .opsAttention { color:#ff8b6b; }
+/* Workshop home: masthead and the compact instrument console. Other pages keep their layout. */
+.workshopHome { width:min(1600px, calc(100% - 64px)); padding-top:24px; }
+.workshopHeader { margin-bottom:26px; }
+.workshopMasthead { display:flex; align-items:center; justify-content:space-between; gap:24px; margin-bottom:22px; }
+.workshopMasthead .launcherBrand { gap:16px; }
+.workshopMasthead .launcherBrand > img { width:64px; height:64px; }
+.workshopMasthead h1 { margin:0; color:#b8acff; font-size:clamp(15px, 1.4vw, 20px); line-height:1.3; font-weight:800; letter-spacing:.13em; text-transform:uppercase; }
+.workshopServer { display:flex; align-items:center; gap:10px; }
+.workshopServer .runtimePill { padding:8px 12px; font-size:12px; }
+.workshopServer .restartRuntime { position:relative; max-width:260px; }
+.workshopServer .restartRuntime button { display:flex; align-items:center; justify-content:center; min-height:36px; padding:8px 12px; border:1px solid #30384b; border-radius:10px; color:#aab5cb; background:#141a28; font-size:12px; }
+.workshopServer .restartRuntime button:hover:not(:disabled) { border-color:#8a70ff; color:#f4f5fb; }
+.workshopServer .restartRuntime small { position:absolute; right:0; top:100%; z-index:2; width:260px; margin-top:5px; padding:6px 9px; background:#141a28; border:1px solid #30384b; border-radius:6px; color:#aab5cb; }
+.workshopServer .restartRuntime [role="alert"] { color:#ffabc8; }
+.workshopConsole { display:grid; grid-template-columns:340px minmax(0, 1fr); gap:16px; align-items:stretch; }
+.workshopConsole .heroRuntimes { display:flex; align-content:start; align-items:stretch; justify-content:flex-start; flex-direction:column; flex-wrap:nowrap; min-width:0; max-width:none; gap:10px; }
+.workshopConsole .opsBar { min-height:46px; padding:7px 10px; gap:8px; border-radius:12px; }
+.workshopConsole .opsModeSelect { margin-right:auto; }
+.workshopConsole .opsModeSelect select { min-height:28px; }
+.workshopConsole .runtimeDeck { position:relative; flex:1; align-items:center; gap:10px; padding:13px; border-radius:14px; background:linear-gradient(120deg, #141a29e8, #101420e8); }
+.workshopConsole .runtimeDeckItems { flex:1; min-width:0; gap:7px; }
+.workshopConsole .runtimeMini { min-height:31px; padding:3px 5px 3px 8px; }
+.workshopConsole .terminalsButton, .stopAllButton { flex:none; display:grid; place-items:center; width:36px; height:36px; padding:0; border:1px solid #30394e; border-radius:10px; background:#1a2131; color:#bac3d6; cursor:pointer; }
+.workshopConsole .terminalsButton span { display:none; }
+.workshopConsole .terminalsButton svg, .stopAllButton svg { width:17px; height:17px; }
+.stopAllButton { border-color:#643348; background:#2b1825; color:#ff8fae; }
+.stopAllButton:hover:not(:disabled) { border-color:#ff729d; background:#402033; }
+.stopAllButton:disabled { opacity:.35; cursor:default; }
+.workshopConsole .runtimeDeckError { position:absolute; bottom:3px; left:14px; max-width:calc(100% - 28px); font-size:10px; }
+.workshopHeader button:focus-visible, .workshopHeader select:focus-visible, .workshopHeader a:focus-visible { outline:2px solid #b4a6ff; outline-offset:3px; }
+.computerResources { min-width:0; padding:12px 14px 10px; border:1px solid #303c55; border-radius:15px; background:radial-gradient(ellipse at 50% 100%, #18345b44, transparent 70%), linear-gradient(135deg, #182136, #101728); box-shadow:inset 0 1px #ffffff05; }
+.resourcesHeading { display:flex; align-items:center; justify-content:space-between; gap:8px; color:#94a6c3; font-size:9px; font-weight:700; letter-spacing:.12em; text-transform:uppercase; }
+.resourcesHeading > span { display:flex; align-items:center; gap:6px; }
+.resourcesHeading svg { width:12px; height:12px; color:#6b89ad; }
+.resourcesHeading > small { display:flex; align-items:center; gap:5px; color:#81ceaf; font-size:8px; font-weight:600; letter-spacing:.07em; }
+.resourcesHeading > small::before { content:""; width:4px; height:4px; border-radius:50%; background:currentColor; box-shadow:0 0 7px currentColor; }
+.resourcesInstruments { display:grid; grid-template-columns:minmax(0, 1fr) 150px minmax(0, 1fr); align-items:center; gap:2px; margin-top:3px; }
+.resourceColumn { display:flex; flex-direction:column; align-items:center; min-width:0; padding-top:4px; }
+.resourceSegments { display:flex; flex-direction:column-reverse; gap:2px; width:24px; height:83px; padding:4px; background:#222e46; border-radius:2px; }
+.resourceSegments i { display:block; flex:1; background:#2c3b54; }
+.resourceSegments i.lit { background:#35dbb6; box-shadow:0 0 7px #35dbb622; }
+.vram .resourceSegments i.lit { background:#aa6cff; box-shadow:0 0 7px #aa6cff22; }
+.resourceColumn > strong { margin-top:7px; color:#d9e4f4; font-size:11px; font-weight:600; letter-spacing:.05em; }
+.resourceColumn > small { margin-top:4px; color:#8fa1bc; font-size:9px; white-space:nowrap; font-variant-numeric:tabular-nums; }
+.resourceDial { position:relative; width:150px; height:150px; }
+.resourceDial svg { display:block; width:100%; height:100%; }
+.dialRim { fill:none; stroke:#26324a; stroke-width:7px; }
+.resourceDial line { stroke:#2c4362; stroke-width:2.9px; transition:stroke .5s; }
+.resourceDial line.lit { stroke:#43c6ff; filter:drop-shadow(0 0 2px #1a8fff66); }
+.dialFace { fill:#101a2b; stroke:#253650; stroke-width:4px; }
+.dialReading { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; pointer-events:none; }
+.dialReading > span { color:#adbed6; font-size:12px; letter-spacing:.17em; }
+.dialReading > strong { margin:3px 0 1px; color:#edf7ff; font-size:33px; line-height:1.1; font-weight:400; font-variant-numeric:tabular-nums; }
+.dialReading small { padding-left:2px; color:#76c9f5; font-size:15px; }
+.dialReading em { color:#758ba9; font-size:9px; font-style:normal; letter-spacing:.05em; }
+.computerResources.stale .resourcesHeading > small { color:#e8b96b; }
+.computerResources.stale .resourcesInstruments { opacity:.5; }
+@media (max-width:1150px) {
+  .workshopConsole { grid-template-columns:300px minmax(0, 1fr); gap:12px; }
+  .computerResources { padding-inline:10px; }
+  .resourcesInstruments { grid-template-columns:minmax(0, 1fr) 140px minmax(0, 1fr); }
+  .resourceDial { width:140px; height:140px; }
+  .workshopConsole .runtimeDeck { flex-wrap:wrap; }
+  .workshopConsole .runtimeDeckItems { flex-basis:calc(100% - 92px); }
+}
+@media (max-width:800px) {
+  .workshopHome { width:calc(100% - 32px); padding-top:16px; }
+  .workshopMasthead { flex-wrap:wrap; gap:12px; margin-bottom:16px; }
+  .workshopServer { flex-wrap:wrap; }
+  .workshopConsole { grid-template-columns:minmax(0, 1fr); }
+  .computerResources { max-width:none; }
+  .resourcesInstruments { max-width:340px; margin-inline:auto; }
+  .workshopConsole .runtimeDeckItems { flex:1 0 100%; order:0; }
+  .workshopConsole .runtimeDeck { gap:8px; }
+  .workshopHeader { margin-bottom:20px; }
+}
 .opsWorkspace { grid-column:1 / -1; display:grid; gap:14px; min-width:0; margin-bottom:10px; }
 .opsModeButtons { display:flex; gap:8px; flex-wrap:wrap; }
 .opsModeNow { font-size:16px !important; }

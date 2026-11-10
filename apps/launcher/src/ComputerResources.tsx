@@ -1,0 +1,45 @@
+import { Cpu } from "lucide-react";
+import { useAgentOpsStatus } from "./AgentOpsPanel";
+
+function percent(used?: number, total?: number) {
+  return used != null && total != null && total > 0 && Number.isFinite(used) && Number.isFinite(total)
+    ? Math.max(0, Math.min(100, used / total * 100)) : undefined;
+}
+
+function MemoryMeter({ label, memory }: { label: string; memory?: { usedMiB: number; totalMiB: number } }) {
+  const value = percent(memory?.usedMiB, memory?.totalMiB);
+  const reading = value == null ? "нет данных" : `${(memory!.usedMiB / 1024).toFixed(1)} / ${(memory!.totalMiB / 1024).toFixed(1)} ГБ`;
+  return <div className={`resourceColumn ${label.toLowerCase()}`}>
+    <div className="resourceSegments" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={value} aria-valuetext={reading}>
+      {Array.from({ length: 18 }, (_, index) => <i key={index} className={value != null && index < Math.round(value / 100 * 18) ? "lit" : ""} />)}
+    </div>
+    <strong>{label}</strong><small>{reading}</small>
+  </div>;
+}
+
+/** Uses the existing shared status poller; the dial shows measured GPU load, not an inferred CPU load. */
+export function ComputerResources({ apiBase }: { apiBase: string }) {
+  const { status, error } = useAgentOpsStatus(apiBase);
+  const resources = status?.resources;
+  const rawLoad = resources?.gpu?.utilizationPercent;
+  const load = rawLoad != null && Number.isFinite(rawLoad) ? Math.max(0, Math.min(100, rawLoad)) : undefined;
+  const point = (angle: number, radius: number) => ({ x: 80 + Math.sin(angle * Math.PI / 180) * radius, y: 80 - Math.cos(angle * Math.PI / 180) * radius });
+  return <section className={`computerResources${error ? " stale" : ""}`} aria-label="Ресурсы компьютера" title={error || "Загрузка GPU и занятая память · данные диспетчера"}>
+    <div className="resourcesHeading"><span><Cpu /> Ресурсы компьютера</span><small>{error ? "нет связи" : !resources ? "ожидание" : "онлайн"}</small></div>
+    <div className="resourcesInstruments">
+      <MemoryMeter label="RAM" memory={resources?.memory} />
+      <div className="resourceDial" role="meter" aria-label="Загрузка GPU" aria-valuemin={0} aria-valuemax={100} aria-valuenow={load} aria-valuetext={load == null ? "нет данных" : `${Math.round(load)}%`}>
+        <svg viewBox="0 0 160 160" aria-hidden="true">
+          <circle className="dialRim" cx="80" cy="80" r="74" />
+          {Array.from({ length: 60 }, (_, index) => {
+            const angle = -148 + index * 296 / 59, from = point(angle, 62), to = point(angle, 71);
+            return <line key={index} x1={from.x} y1={from.y} x2={to.x} y2={to.y} className={load != null && index < Math.round(load / 100 * 60) ? "lit" : ""} />;
+          })}
+          <circle className="dialFace" cx="80" cy="80" r="54" />
+        </svg>
+        <div className="dialReading"><span>GPU</span><strong>{load == null ? "—" : Math.round(load)}{load != null ? <small>%</small> : null}</strong><em>загрузка</em></div>
+      </div>
+      <MemoryMeter label="VRAM" memory={resources?.gpu} />
+    </div>
+  </section>;
+}

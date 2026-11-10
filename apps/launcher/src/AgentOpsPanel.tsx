@@ -259,7 +259,7 @@ export function AgentOpsPage({ apiBase }: { apiBase: string }) {
 }
 
 /** Visible in every section: mode, load, queue, locks, subscriptions. */
-export function AgentOpsStatusBar({ apiBase }: { apiBase: string }) {
+export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: string; showResources?: boolean }) {
   const { status, error } = useAgentOpsStatus(apiBase);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState("");
@@ -283,8 +283,8 @@ export function AgentOpsStatusBar({ apiBase }: { apiBase: string }) {
         {(Object.keys(MODE_LABELS) as Mode[]).map(mode => <option key={mode} value={mode}>{MODE_LABELS[mode]}</option>)}
       </select>
     </label>
-    {gpu ? <span className="opsMetric" title={`GPU загрузка ${gpu.utilizationPercent}%`}><Cpu /> VRAM {gb(gpu.usedMiB)}/{gb(gpu.totalMiB)}</span> : null}
-    {status.resources ? <span className="opsMetric">RAM {gb(status.resources.memory.usedMiB)}/{gb(status.resources.memory.totalMiB)}</span> : null}
+    {showResources && gpu ? <span className="opsMetric" title={`GPU загрузка ${gpu.utilizationPercent}%`}><Cpu /> VRAM {gb(gpu.usedMiB)}/{gb(gpu.totalMiB)}</span> : null}
+    {showResources && status.resources ? <span className="opsMetric">RAM {gb(status.resources.memory.usedMiB)}/{gb(status.resources.memory.totalMiB)}</span> : null}
     <span className="opsMetric" title="Выполняются / ждут / нужен ответ"><ListChecks /> {status.queue.counts.running ?? 0} · {waiting}{attention ? <b className="opsAttention"> · {attention}!</b> : null}</span>
     {status.locks.length ? <span className="opsMetric" title={status.locks.map(lock => `${lock.key} → ${lock.ownerTaskId}`).join("\n")}><Lock /> {status.locks.length}</span> : null}
     {status.executors.filter(executor => ["codex_cli", "claude_code"].includes(executor.id)).map(executor => {

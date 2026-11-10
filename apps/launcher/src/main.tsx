@@ -5,6 +5,7 @@ import { ApiRequestError, codexRetryFromError, confirmedCodexNotice, type CodexH
 import { parsePersonaModelPreferences, type AutoStrategy } from "./personaModelPreferences";
 import "./styles.css";
 import { RestartSnarkRoute } from "./RestartSnarkRoute";
+import { ComputerResources } from "./ComputerResources";
 import { ProjectPublisherCard, ProjectPublisherControl } from "./ProjectPublisherControl";
 import { SmsGatewayPanel } from "./SmsGatewayPanel";
 import { OwnerQuestionsPanel } from "./OwnerQuestionsPanel";
@@ -105,10 +106,16 @@ function Launcher() {
     catch (reason) { setError(message(reason)); } finally { setBusy(""); }
   }
 
-  return <main className="launcherPage">
-    <header className="hero">
-      <div className="launcherBrand"><img src="/launcher-icon.png" alt="" /><div><span className="eyebrow">Локальная мастерская</span><p>Один вход во все инструменты. SnarkRoute уже держит модели и плагины на связи.</p></div></div>
-      <div className="heroRuntimes"><div className="runtimePill"><span className="pulse" /> SnarkRoute работает</div><AgentOpsStatusBar apiBase={apiBase} /><RestartSnarkRoute apiPort={Number(new URL(apiBase).port||80)} onHealthy={()=>void refresh().catch(reason=>setError(message(reason)))}/><LocalRuntimeControl /></div>
+  return <main className="launcherPage workshopHome">
+    <header className="workshopHeader">
+      <div className="workshopMasthead">
+        <div className="launcherBrand"><img src="/launcher-icon.png" alt="" /><h1>Локальная мастерская</h1></div>
+        <div className="workshopServer"><div className="runtimePill"><span className="pulse" /> SnarkRoute работает</div><RestartSnarkRoute apiPort={Number(new URL(apiBase).port||80)} onHealthy={()=>void refresh().catch(reason=>setError(message(reason)))}/></div>
+      </div>
+      <div className="workshopConsole">
+        <ComputerResources apiBase={apiBase} />
+        <div className="heroRuntimes"><AgentOpsStatusBar apiBase={apiBase} showResources={false} /><LocalRuntimeControl /></div>
+      </div>
     </header>
     <TerminalPanel apiBase={apiBase} />
     {error ? <div className="errorBanner">{error}</div> : null}
@@ -301,10 +308,7 @@ function LocalRuntimeControl() {
     finally { setAction(""); }
   }
 
-  const gpu = snapshot?.gpu;
-  const gpuLabel = gpu ? `GPU ${(gpu.usedMiB / 1024).toFixed(1)}/${(gpu.totalMiB / 1024).toFixed(0)} ГБ` : "GPU ?";
   return <div className={`runtimeDeck ${snapshot?.pressure.level ?? "idle"}`} title={localError || snapshot?.pressure.summary || "Локальные процессы"}>
-    <span className="runtimeDeckSummary">{gpuLabel}</span>
     <span className="runtimeDeckItems" onContextMenu={terminalMenu.onContextMenu}>
       <span className={`runtimeMini ${cozyClay?.running ? "ready" : cozyClay?.status === "error" || cozyClay?.status === "occupied" ? "error" : "stopped"}`}
         data-service-id="cozyclay" data-service-label="CozyClay" data-log-alert={alerts.has("cozyclay") || undefined}
@@ -338,7 +342,7 @@ function LocalRuntimeControl() {
       })}
     </span>
     <TerminalsButton apiBase={apiBase} />
-    <button type="button" onClick={() => void stopAll()} disabled={Boolean(action) || !snapshot?.runtimes.some(runtime => runtime.control.canStop) && !agentOps?.queue.active} title="Отменить управляемые поручения агентов и остановить локальные модели через их собственные обработчики. Посторонние процессы не затрагиваются.">{action === "all:stop" ? "Останавливаю…" : "Остановить все задачи"}</button>
+    <button type="button" className="stopAllButton" aria-label={action === "all:stop" ? "Останавливаю все задачи" : "Остановить все задачи"} onClick={() => void stopAll()} disabled={Boolean(action) || !snapshot?.runtimes.some(runtime => runtime.control.canStop) && !agentOps?.queue.active} title="Остановить все задачи: отменить управляемые поручения агентов и остановить локальные модели через их собственные обработчики. Посторонние процессы не затрагиваются.">{action === "all:stop" ? <LoaderCircle className="spin" /> : <Square />}</button>
     {localError ? <span className="runtimeDeckError">{localError}</span> : null}
     {terminalMenu.element}
   </div>;
