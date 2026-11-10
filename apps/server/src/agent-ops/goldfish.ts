@@ -26,7 +26,9 @@ export type GoldfishSeverity = "blocker" | "major" | "nit";
 export type GoldfishFinding = { id: string; lens: GoldfishLens; severity: GoldfishSeverity; scope: string; issue: string; rationale: string; recommendation: string };
 export type GoldfishReviewer = { lens: GoldfishLens; candidate: string; executor: string; model?: string; family: string; status: "completed" | "not_run"; reason?: string; paraphrase?: string; findings: GoldfishFinding[] };
 export type GoldfishSettled = { findingId: string; lens: GoldfishLens; severity: GoldfishSeverity; scope: string; issue: string; how: "contested" | "declined" | "escalated"; reason: string; ownerReason?: OwnerReason; round: number };
-export type GoldfishRound = { n: number; at: string; inputDigest: string; targetSha256: string; reviewers: GoldfishReviewer[]; open: string[]; repeats: Record<string, string>; contests: Array<{ findingId: string; upheld: boolean; reason: string }>; clean: boolean; families: string[]; diversity: "multi_family" | "single_family"; elephantFamily?: string };
+export type GoldfishRound = { n: number; at: string; inputDigest: string; targetSha256: string; reviewers: GoldfishReviewer[]; open: string[]; repeats: Record<string, string>; contests: Array<{ findingId: string; upheld: boolean; reason: string }>; clean: boolean; families: string[]; diversity: "multi_family" | "single_family"; elephantFamily?: string;
+  /** The task's approach (strategy) this round reviewed; the round cap counts rounds of the current approach only. */
+  strategy?: string };
 export type GoldfishState = { key: string; mode: "design" | "conformance"; target: string; rounds: GoldfishRound[]; settled: GoldfishSettled[]; rejected: Array<{ findingId: string; reason: string; round: number }>; excluded: Record<string, string>; disqualified?: Record<string, string>; converged?: { at: string; inputDigest: string; targetSha256: string; rounds: number }; reportPath?: string };
 
 export const DESIGN_LENSES: GoldfishLens[] = ["requirements", "design_critic", "zoom_out", "comprehension"];
@@ -203,7 +205,10 @@ export class GoldfishReviewService {
     if (typeof materials === "string") return result(false, materials);
     if (state.converged?.inputDigest === materials.digest) return result(true, `Ревью сошлось ранее для тех же файлов (${state.converged.rounds} раунд(а)); новых модельных вызовов нет.`, { content: this.summary(state) });
     const maxRounds = Math.min(Math.max(check.maxRounds ?? 5, 2), 8);
-    if (state.rounds.length >= maxRounds) return result(false, `Достигнут предел ${maxRounds} раундов ревью без схождения. Сменить способ: упростить документ или разбить задачу; открытые находки: ${this.openText(state).slice(0, 2500)}`, { content: this.summary(state) });
+    // Stage G pilot, run 2: a cap over all rounds told the executor to change approach and then refused every round of the
+    // new approach, so the task spun through strategies without a review. The cap is per approach; check.maxRuns bounds the total.
+    const roundsOfApproach = () => state.rounds.filter(r => (r.strategy ?? "") === (task.strategy ?? "")).length;
+    if (roundsOfApproach() >= maxRounds) return result(false, `Достигнут предел ${maxRounds} раундов ревью этого способа без схождения. Сменить способ: упростить документ или разбить задачу; открытые находки: ${this.openText(state).slice(0, 2500)}`, { content: this.summary(state) });
     const resolutions = await this.readResolutions(task.workdir, check.resolution ?? "goldfish-resolution.json");
     try {
       for (let pass = 0; pass < 2; pass++) {
@@ -217,7 +222,7 @@ export class GoldfishReviewService {
         if (previous?.clean && previous.inputDigest === round.inputDigest) {
           state.converged = { at: this.iso(), inputDigest: round.inputDigest, targetSha256: round.targetSha256, rounds: state.rounds.length }; break;
         }
-        if (state.rounds.length >= maxRounds) break;
+        if (roundsOfApproach() >= maxRounds) break;
       }
     } catch (error) {
       if (error instanceof Wait) { await this.publish(task, state); return result(false, `Ревью ждёт рецензентов: ${error.message}`, { wait: error.message, content: this.summary(state) }); }
@@ -277,7 +282,8 @@ export class GoldfishReviewService {
     const open = blocking.filter(f => !repeats[f.id]).map(f => f.id);
     const completedFamilies = [...new Set(reviewers.filter(r => r.status === "completed").map(r => r.family))];
     return { n, at: this.iso(), inputDigest: materials.digest, targetSha256: materials.target.sha256, reviewers, open, repeats, contests: decided,
-      clean: !open.length && reviewers.every(r => r.status === "completed"), families: completedFamilies, diversity: completedFamilies.length > 1 ? "multi_family" : "single_family", ...(elephantFamily ? { elephantFamily } : {}) };
+      clean: !open.length && reviewers.every(r => r.status === "completed"), families: completedFamilies, diversity: completedFamilies.length > 1 ? "multi_family" : "single_family", ...(elephantFamily ? { elephantFamily } : {}),
+      ...(task.strategy ? { strategy: task.strategy } : {}) };
   }
 
   private async candidates(task: AgentTask, state: GoldfishState, materials: Materials, ctx: ReviewContext): Promise<Candidate[]> {

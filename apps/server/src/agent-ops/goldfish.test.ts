@@ -237,6 +237,18 @@ describe("Goldfish review in the shared Acceptor", () => {
     expect(stopped.state).toBe("failed"); expect(stopped.attempts).toHaveLength(0); expect(stopped.reason).toMatch(/Предыдущий этап/);
     expect(f.executorRuns()).toBe(0);
   });
+  it("the round cap is per approach: a new approach gets review rounds instead of an immediate refusal (pilot G, run 2)", async () => {
+    // The document never loses the planted defect, so no round is ever clean.
+    const f = await fixture({ run: async context => { await writeFile(join(context.workdir!, "design.md"), `# Webhooks\nUse src/queue.ts. ${DEFECT}\n`); } });
+    const { task } = await f.service.submit(f.agent, { ...f.spec({ maxRounds: 2 }), retry: { maxAttempts: 3, maxStrategies: 2, sameFailureLimit: 3, delayMs: 10, maxDelayMs: 50 } });
+    const done = await until(f.service, task.id, t => ["verified", "blocked", "failed", "cancelled"].includes(t.state), 60000);
+    const state = Object.values(done.goldfish!)[0] as any;
+    const byApproach = new Map<string, number>();
+    for (const round of state.rounds) byApproach.set(round.strategy ?? "", (byApproach.get(round.strategy ?? "") ?? 0) + 1);
+    expect(done.state).not.toBe("verified");
+    expect(byApproach.size).toBeGreaterThanOrEqual(2); // the second approach was actually reviewed
+    expect(Math.max(...byApproach.values())).toBeLessThanOrEqual(2); // and no approach got more than maxRounds
+  });
   it("D-14: an agent chain past the policy's 6 runs keeps going while the quota ledger is open", async () => {
     const f = await fixture(); f.service.close();
     const { task } = await f.service.submit(f.agent, { ...f.spec(), budget: { wallMinutes: 5, subscriptionRuns: 6 } });
