@@ -70,7 +70,11 @@ export type TaskCheck =
   | { type: "tool_observations" }
   | { type: "acceptor_cycle" }
   | { type: "task_verified"; taskId:string }
-  | { type: "tool_scope"; allowed: string[] };
+  | { type: "tool_scope"; allowed: string[] }
+  | GoldfishCheck;
+/** Independent Goldfish review of a document (design) or of an implementation against its approved spec (conformance). See goldfish.ts. */
+export type GoldfishLens = "requirements" | "design_critic" | "zoom_out" | "comprehension" | "implementation_readiness" | "conformance";
+export type GoldfishCheck = { type: "goldfish_review"; mode?: "design" | "conformance"; target: string; context?: string[]; lenses?: GoldfishLens[]; approvedTask?: string; resolution?: string; allowedChanges?: string[]; minFamilies?: number; maxRounds?: number; maxRuns?: number };
 // Re-observe the read tools used by an actor, rather than trusting its saved report.
 export type AgentToolCall = { id: string; attempt: number; at: string; tool: string; arguments: Record<string, unknown>; ok: boolean; result: unknown; provider?: string; model?: string; effectKey?: string };
 export type ModelCall = { id?: string; at: string; provider: string; model: string; tier: "local" | "subscription"; ok: boolean; runId?: string; sessionId?: string };
@@ -90,7 +94,7 @@ export const OWNER_REASONS: readonly OwnerReason[] = ["needs_money", "owner_deci
 export type AcceptanceReview = { id: string; at: string; attempt: number; revision: number; decision: AcceptorDecision; reason: string; nextStep: string; criteria: CriterionVerdict[]; failureSignature: string; resultFingerprint: string; strategy: string; reviewer?: { executor: string; model?: string; level: "local" | "strong" }; evidenceIds: string[] };
 export type TaskEffect = { key: string; description: string; check: TaskCheck };
 export type EffectRecord = TaskEffect & { state: "pending" | "started" | "unknown" | "confirmed" | "refused"; attempt?: number; startedAt?: string; checkedAt?: string; detail?: string };
-export type ReviewRun = { id: string; executor: string; model?: string; level: "local" | "strong"; startedAt: string; endedAt?: string; outcome?: string; pid?: number; pidImage?: string; error?: string; response?: string; leaseId?: string; usage?: Record<string, number>; cost?: { tier: "local" | "subscription"; providerCost: 0 };images?:ImageInput[] };
+export type ReviewRun = { id: string; executor: string; model?: string; level: "local" | "strong"; startedAt: string; endedAt?: string; outcome?: string; pid?: number; pidImage?: string; error?: string; response?: string; leaseId?: string; usage?: Record<string, number>; cost?: { tier: "local" | "subscription"; providerCost: 0 };images?:ImageInput[]; purpose?: "goldfish" };
 
 export type TaskKind = "code_edit" | "code_review" | "text" | "analysis" | "agent_tool";
 
@@ -133,7 +137,7 @@ export type TaskSpec = {
   allowDuplicate?: boolean;
 };
 
-export type CheckResult = { check: TaskCheck; ok: boolean; detail: string; durationMs: number; content?: string; truncated?: boolean; observedAt?: string; source?: string;imageInput?:ImageInput };
+export type CheckResult = { check: TaskCheck; ok: boolean; detail: string; durationMs: number; content?: string; truncated?: boolean; observedAt?: string; source?: string;imageInput?:ImageInput; /** The check could not run yet (reviewer quota, GPU): keep the result, do not restart the executor. */ wait?: string };
 
 export type Attempt = {
   n: number;
@@ -233,6 +237,8 @@ export type AgentTask = {
   ownerExtraMinutes?: number;
   budgetHistory?: Array<{ at: string; by: string; reason: string; previous: TaskSpec["budget"]; next: TaskSpec["budget"]; subscriptionRunsUsed: number;previousMaxAttempts?:number;nextMaxAttempts?:number;attemptsUsed?:number }>;
   waiting?: { since: string; minutes: number; resourceMinutes: number; pausedMinutes: number; reason?: "resource"|"executor" };
+  /** Goldfish review rounds per goldfish_review check (key: goldfishKey(check)). */
+  goldfish?: Record<string, import("./goldfish").GoldfishState>;
 };
 
 export type TaskEvent = { at: string; type: string; message: string; data?: Record<string, unknown> };

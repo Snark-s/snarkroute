@@ -9,7 +9,7 @@ import { foremanRegistry } from "../agent-ops/foreman";
 import type { AgentIdentity, TaskSpec, TaskState } from "../agent-ops/types";
 import { errorMessage } from "../services/errors";
 
-export const AGENT_OPS_INSTRUCTIONS = ` ${AGENT_OPS_BRIEF} ${passportBriefLine()} Call agent_whoami once to learn your agent id and permissions. Foreman 2.4 probes (file/grep/nogrep/doc/fresh) run in this same Acceptor; foreman enrollment monitors accepted tasks for regressions. Restore obligations after compaction or model switching with agent_task_context; agent_foreman_registry separates claims, technical checks, quality review and owner acceptance.`;
+export const AGENT_OPS_INSTRUCTIONS = ` ${AGENT_OPS_BRIEF} ${passportBriefLine()} Call agent_whoami once to learn your agent id and permissions. Foreman 2.4 probes (file/grep/nogrep/doc/fresh) run in this same Acceptor; foreman enrollment monitors accepted tasks for regressions. Restore obligations after compaction or model switching with agent_task_context; agent_foreman_registry separates claims, technical checks, quality review and owner acceptance. Independent review (Elephant-Goldfish Model): add a goldfish_review check to any task contract (design: a document; conformance: code against an approved spec) — reviewers of different model families from the shared catalog read only the requirements, the document and server-read sources, never your history; it passes after two consecutive clean rounds, findings return as continuation, no owner gates. For non-trivial work use agent_review_cycle_submit (design → Goldfish review → implementation → tests + conformance review); results: agent_goldfish_reviews.`;
 
 const check = z.discriminatedUnion("type", [
   z.object({ type: z.literal("foreman"), probe: z.string().min(1).max(2000).describe("Pinned Foreman 2.4 probe: file/grep/nogrep/doc/fresh. Paths relative to workspace. Use native command/http checks for commands and services.") }),
@@ -25,7 +25,13 @@ const check = z.discriminatedUnion("type", [
   z.object({ type: z.literal("tool_observations") }),
   z.object({ type: z.literal("acceptor_cycle") }),
   z.object({ type: z.literal("task_verified"), taskId:z.string().min(1).max(80) }),
-  z.object({ type: z.literal("tool_scope"), allowed: z.array(z.string().min(1).max(80)).max(30) })
+  z.object({ type: z.literal("tool_scope"), allowed: z.array(z.string().min(1).max(80)).max(30) }),
+  z.object({ type: z.literal("goldfish_review"), mode: z.enum(["design", "conformance"]).optional(), target: z.string().min(1).max(300).describe("Document (design) or approved spec (conformance), relative to the workspace."),
+    context: z.array(z.string().min(1).max(300)).max(40).optional().describe("Source files reviewers may read. Conformance defaults to the files the attempts actually changed."),
+    lenses: z.array(z.enum(["requirements", "design_critic", "zoom_out", "comprehension", "implementation_readiness", "conformance"])).min(1).max(6).optional(),
+    approvedTask: z.string().max(80).optional().describe("Conformance: the design task whose converged review approved this spec; an edited spec is refused."),
+    resolution: z.string().max(300).optional(), allowedChanges: z.array(z.string().max(300)).max(40).optional(), minFamilies: z.number().int().min(1).max(4).optional(), maxRounds: z.number().int().min(2).max(8).optional(), maxRuns: z.number().int().min(4).max(80).optional() })
+    .describe("Independent Elephant-Goldfish review: history-free reviewers of different model families from the shared catalog; passes after two consecutive clean rounds.")
 ]);
 const criterion = z.object({ id: z.string().min(1).max(80), description: z.string().min(1).max(2000), required: z.boolean().optional(), checkIndexes: z.array(z.number().int().min(0).max(29)).max(30).optional(), review: z.enum(["machine", "model", "unverifiable"]), unverifiableReason: z.string().max(2000).optional(), maxAgeMs: z.number().int().min(1000).max(86400000).optional() });
 
@@ -228,6 +234,27 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
     description: "Read the durable acceptance contract, every criterion, independent evidence with timestamps and attempt ids, structured decisions, next step, effects journal, reviewer runs and budgets. Executor session completion never means task acceptance.",
     inputSchema: { taskId: z.string().min(1).max(80) }, annotations: readOnly
   }, async input => run(async (ops, identity) => { const task = ops.tasks.requireReadable(input.taskId, identity); return { id: task.id, state: task.state, reason: task.reason, contract: task.contract, evidence: task.evidence, decisions: task.reviews, reviewerRuns: task.reviewRuns, effects: task.effects, foreman: task.foreman, nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, attempts: task.attempts.length, budget: ops.tasks.chainBudget(task.chain.rootTaskId) }; })());
+
+  server.registerTool("agent_goldfish_reviews", {
+    description: "Goldfish (Elephant-Goldfish Model) review results: without taskId, the latest reviews of tasks you can read (target, converged, rounds, open findings, model families, escalations for the owner); with taskId, every round, reviewer, finding, settled contest and the markdown report.",
+    inputSchema: { taskId: z.string().max(80).optional(), limit: z.number().int().min(1).max(100).optional() }, annotations: readOnly
+  }, async input => run(async (ops, identity) => {
+    if (input.taskId) { const task = ops.tasks.requireReadable(input.taskId, identity); const { readFile } = await import("node:fs/promises");
+      return { taskId: task.id, state: task.state, reviews: await Promise.all(Object.values(task.goldfish ?? {}).map(async state => ({ ...state, report: state.reportPath ? (await readFile(state.reportPath, "utf8").catch(() => "")).slice(0, 30000) : undefined }))) }; }
+    const index = await ops.store.readState<Record<string, { taskId: string }>>("goldfish-reviews", {});
+    return { reviews: Object.values(index).filter(entry => { try { ops.tasks.requireReadable(entry.taskId, identity); return true; } catch { return false; } }).slice(0, input.limit ?? 20) };
+  })());
+
+  server.registerTool("agent_review_cycle_submit", {
+    description: "Start the development cycle for non-trivial work: a goal with two stages in ONE shared workspace — design (you or the routed executor is the Elephant and writes the spec; independent Goldfish reviewers without your history review it until two clean rounds) and implementation against the APPROVED spec, accepted only by the project's tests AND a Goldfish conformance review. No owner gates: findings come back as continuation; escalations are recorded for the owner without stopping.",
+    inputSchema: { title: z.string().min(1).max(200), goal: z.string().min(1).max(20000).describe("The task statement (requirements). Reviewers of the requirements lens see it; they never see your discussion."),
+      workspace: z.string().min(1).max(1000).describe("Absolute shared workspace (your worktree) inside your allowed roots."), spec: z.string().max(300).optional().describe("Spec path; default docs/designs/<slug>.md"),
+      context: z.array(z.string().min(1).max(300)).max(40).optional().describe("Existing source files and docs the design reviewers must read."),
+      tests: z.array(z.object({ type: z.literal("command"), command: z.string().min(1).max(200), args: z.array(z.string().max(2000)).max(40).optional(), timeoutMs: z.number().int().min(1000).max(900_000).optional() })).min(1).max(10),
+      designLenses: z.array(z.enum(["requirements", "design_critic", "zoom_out", "comprehension", "implementation_readiness"])).min(1).max(6).optional(),
+      executor: z.string().max(80).optional(), priority: z.number().int().min(0).max(100).optional(), minFamilies: z.number().int().min(1).max(4).optional(), goalId: z.string().max(40).optional(), idempotencyKey: z.string().max(200).optional() },
+    annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }
+  }, async input => run(async (ops, identity) => { const { submitReviewCycle } = await import("../agent-ops/goldfish"); return submitReviewCycle({ tasks: ops.tasks, goals: ops.goals }, identity, input); })());
 
   server.registerTool("agent_acceptor_inspect", {
     description: "Submit an existing result for independent acceptance without first running an executor. The contract, permissions, evidence and budgets are persisted; a failed result may enqueue authorized continuation. Claims in inputs are never proof. Use for results produced outside the delegation queue.",

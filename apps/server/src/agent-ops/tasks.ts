@@ -5,6 +5,7 @@ import { agentBrief, workspaceAllowed, type AgentRegistry } from "./agents";
 import { deadlineLeftMs } from "./time-budget";
 import { contractFor, evidenceFor, machineVerdicts, makeReview, mergeModelVerdicts } from "./acceptor";
 import { proofFingerprint, proofSnapshot, validForemanProbe } from "./foreman";
+import { goldfishCheckProblem } from "./goldfish";
 import type { AcceptanceReviewer } from "./acceptor-reviewer";
 import { opsContext } from "./context";
 import type { ExecutorAdapter, ExecutorOutcome, ExecutorProbe } from "./executors";
@@ -56,6 +57,8 @@ export type TaskServiceDeps = {
   reviewer?: AcceptanceReviewer;
   toolCheck?: (task: AgentTask, check: Extract<NonNullable<TaskSpec["checks"]>[number], { type: "tool" }>) => Promise<import("./types").CheckResult>;
   toolObservations?: (task: AgentTask) => Promise<import("./types").CheckResult>;
+  /** Goldfish review: isolated reviewers from the same catalog, ledger and dispatcher (goldfish.ts). */
+  goldfish?: import("./goldfish").GoldfishReviewService;
   /** Tests run without spawning a real `git`/checks. */
   workspace?: { snapshot?: typeof snapshotWorkspace; alive?: typeof processAlive };
   /** Called when a task stops on a question only the owner can answer. */
@@ -1039,7 +1042,7 @@ export class AgentTaskService {
     if (this.verifying.has(task.id) || task.cancelRequestedAt || TERMINAL_STATES.has(task.state) && task.state !== "failed") return;
     task.contract ??= contractFor(task.spec); task.reviewPending = true;
     if (this.timeLeftMs(task).ms <= 0
-      || (task.reviewRuns?.length ?? 0) >= (task.spec.review?.maxRuns ?? 12)) { await this.blockBudget(task, "Исчерпан бюджет времени или запусков Приёмщика; результат не принят."); return; }
+      || (task.reviewRuns ?? []).filter(run => run.purpose !== "goldfish").length >= (task.spec.review?.maxRuns ?? 12)) { await this.blockBudget(task, "Исчерпан бюджет времени или запусков Приёмщика; результат не принят."); return; }
     if (task.pauseRequestedAt) { await this.setState(task, "paused", "Приостановлена перед проверкой."); return; }
     // Separate claim processing from execution, including when the previous session crashed.
     const controller = new AbortController(); this.verifying.set(task.id, controller);
@@ -1059,6 +1062,12 @@ export class AgentTaskService {
       const verificationHeartbeat = setInterval(() => this.deps.dispatcher.heartbeat(admission.lease.id), 30000); verificationHeartbeat.unref?.();
       try { for (const check of checks) { if (controller.signal.aborted) return; results.push(await this.check(task, check, controller.signal)); } }
       finally { clearInterval(verificationHeartbeat); this.deps.dispatcher.release(admission.lease.id); }
+      const waiting = results.find(result => result.wait);
+      if (waiting) {
+        task.nextAttemptAt = this.retryAt(task, 60000);
+        await this.saveReview(task, makeReview(task, [], "wait_resource", waiting.wait!, "Дождаться независимых рецензентов; исполнитель повторно не запускается.", this.iso()));
+        await this.setState(task, "awaiting_verification", waiting.detail, "review_waiting", { waitingFor: "resource" }); return;
+      }
       const proofAfterChecks = task.spec.foreman ? await proofSnapshot(task) : undefined;
       if (task.result) task.result.checks = results;
       else task.result = { summary: "Исход восстановлен по независимым проверкам.", executor: task.executor ?? "unknown", changedFiles: task.attempts.at(-1)?.changedFiles ?? [], checks: results, workdir: task.workdir, cost: { tier: this.adapter(task.executor)?.profile.costTier ?? "local", providerCost: 0, note: "" } };
@@ -1076,7 +1085,7 @@ export class AgentTaskService {
         // A finished result must always get its independent check: the work is already spent, and blocking it
         // on the chain's step ceiling turns a technical limit into an owner question (D-03). Each task keeps a small
         // reserve of strong reviews beyond the ceiling; the subscription's own quota still decides availability.
-        const strongReviewsUsed = (task.reviewRuns ?? []).filter(run => run.level === "strong").length;
+        const strongReviewsUsed = (task.reviewRuns ?? []).filter(run => run.level === "strong" && run.purpose !== "goldfish").length;
         const reviewReserve = Math.max(0, REVIEW_RESERVE - strongReviewsUsed);
         const subscriptionRunsLeft = () => { const budget = this.budgetUsage(task); return Math.max(reviewReserve, Math.min(this.chainBudget(task.chain.rootTaskId).subscriptionRunsLeft, budget.subscriptionRunsLimit - budget.subscriptionRunsUsed)); };
         let assessment = this.deps.reviewer ? await this.deps.reviewer.review({ task, evidence, verdicts, level, signal: controller.signal, save: () => this.deps.store.saveTask(task), subscriptionRunsLeft }) : { status: "waiting" as const, reason: "Проверяющая модель не подключена; задача сохранена, требуется доступная модель или независимая проверка владельцем." };
@@ -1177,6 +1186,7 @@ export class AgentTaskService {
       const boundedBuzha = task.agentId === "app:buzha" && task.spec.actor === "buzha" && task.attempts.every(a => a.executor.startsWith("buzha_"));
       return { check, ok: unexpected.length === 0, detail: unexpected.length ? "Есть вызов вне заявленной области." : "Серверный журнал подтверждает имена всех действий внутри инструментального контура; проверка не утверждает состояние других процессов.", content: JSON.stringify({ allowed: check.allowed, boundary: boundedBuzha ? "Buzha structured actions are mediated by trusted server code. Model transport is text-only without native tools. Browser actions use the paired Profile 13 and the existing central SnarkBridge work policy. Protected actions remain refused centrally. A delivered click/upload is not proof of publication or sending. workspace_write only writes this task's local directory. This receipt is generated from server state, not the model report." : "Only the named mediated tools are audited; native executor activity is not covered by this check.", calls: calls.map(c => ({ id: c.id, at: c.at, tool: c.tool, arguments: c.arguments, ok: c.ok })) }), source: "SnarkRoute:server-mediated-tool-receipts", observedAt: this.iso(), durationMs: 0 };
     }
+    if (check.type === "goldfish_review") return this.deps.goldfish ? this.deps.goldfish.check(task, check, signal ?? new AbortController().signal, () => this.deps.store.saveTask(task)) : { check, ok: false, detail: "Сервис ревью Goldfish не подключён.", wait: "сервис ревью Goldfish не подключён", source: "SnarkRoute:goldfish-review", durationMs: 0, observedAt: this.iso() };
     if (check.type === "tool_observations") return this.deps.toolObservations ? this.deps.toolObservations(task) : { check, ok: false, detail: "Транспорт независимого наблюдения инструментов не подключён.", source: "actor-tool-observations", durationMs: 0, observedAt: this.iso() };
     if (check.type === "tool" || check.type === "tool_used") {
       const observedAt = this.iso(), source = `agent-tool:${check.tool}`;
@@ -1406,7 +1416,8 @@ export function normalizeSpec(input: TaskSpec): TaskSpec {
   for (const check of checks) {
     if (check.type === "foreman" && !validForemanProbe(check.probe)) throw new AgentOpsError("BAD_SPEC", "Foreman поддерживает file/grep/nogrep/doc/fresh; команды и HTTP задаются штатными проверками.", {}, 400);
     if (check.type === "command" && (!check.command?.trim() || /[\r\n]/.test(check.command))) throw new AgentOpsError("BAD_SPEC", "Команда проверки должна быть одной программой без переводов строк.", {}, 400);
-    if (!["foreman", "command", "file_exists", "file_contains", "file_content", "image", "http", "process", "tool", "tool_used", "tool_observations", "acceptor_cycle", "tool_scope", "task_verified"].includes(check.type)) throw new AgentOpsError("BAD_SPEC", "Неизвестный тип проверки.", {}, 400);
+    if (!["foreman", "command", "file_exists", "file_contains", "file_content", "image", "http", "process", "tool", "tool_used", "tool_observations", "acceptor_cycle", "tool_scope", "task_verified", "goldfish_review"].includes(check.type)) throw new AgentOpsError("BAD_SPEC", "Неизвестный тип проверки.", {}, 400);
+    if (check.type === "goldfish_review") { const problem = goldfishCheckProblem(check); if (problem) throw new AgentOpsError("BAD_SPEC", problem, {}, 400); }
     if (check.type === "http") {
       const url = new URL(check.url); if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new AgentOpsError("BAD_SPEC", "HTTP проверка требует URL без учётных данных.", {}, 400);
       if (check.absentText !== undefined && (typeof check.absentText !== "string" || !check.absentText || check.absentText.length > 1000)) throw new AgentOpsError("BAD_SPEC", "absentText должен быть непустой строкой до 1000 символов.", {}, 400);
@@ -1488,6 +1499,7 @@ export function describeCheck(check: NonNullable<TaskSpec["checks"]>[number]): s
   if (check.type === "tool_observations") return "independently repeat permitted read tools and observe their current results";
   if (check.type === "acceptor_cycle") return "server-recorded rejection followed by actual automatic continuation";
   if (check.type === "tool_scope") return `actual tools stayed within ${check.allowed.join(", ")}`;
+  if (check.type === "goldfish_review") return `independent Goldfish ${check.mode ?? "design"} review of ${check.target}: two consecutive clean rounds by history-free reviewers`;
   return `process alive: ${check.pid} ${check.image ?? ""}`;
 }
 

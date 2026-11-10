@@ -26,7 +26,7 @@ export class CatalogAcceptanceReviewer implements AcceptanceReviewer {
     const subscriptionRunsLeft = () => input.subscriptionRunsLeft?.() ?? (task.spec.budget?.subscriptionRuns ?? this.deps.registry.policyForAgent(task.agentId).chainBudget.subscriptionRuns) -
       task.attempts.reduce((sum, attempt) => sum + (attempt.modelCalls ? attempt.modelCalls.filter(call => call.tier === "subscription").length : this.deps.adapters.find(a => a.id === attempt.executor)?.profile.costTier === "subscription" ? 1 : 0), 0) -
       (task.reviewRuns ?? []).filter(run => this.deps.adapters.find(a => a.id === run.executor)?.profile.costTier === "subscription").length;
-    if ((task.reviewRuns?.length ?? 0) >= (task.spec.review?.maxRuns ?? 12)) return { status: "waiting", reason: "Бюджет запусков проверяющей модели исчерпан; требуется пересмотр бюджета поручителем." };
+    if ((task.reviewRuns ?? []).filter(run => run.purpose !== "goldfish").length >= (task.spec.review?.maxRuns ?? 12)) return { status: "waiting", reason: "Бюджет запусков проверяющей модели исчерпан; требуется пересмотр бюджета поручителем." };
     const images=[...new Map(input.evidence.filter(e=>e.ok&&e.imageInput).map(e=>[e.imageInput!.path,e.imageInput!])).values()];
     if(images.length>8)return{status:"error",reason:"Для одной визуальной проверки разрешено до восьми изображений."};
     if(images.length&&level==="local")return{status:"error",reason:"Изображения требуют подключённого сильного мультимодального исполнителя."};
@@ -71,7 +71,7 @@ export class CatalogAcceptanceReviewer implements AcceptanceReviewer {
       try {
         const run = async (text: string) => {
           if (input.signal.aborted) throw new Error("Проверка приостановлена или отменена.");
-          if ((task.reviewRuns?.length ?? 0) >= (task.spec.review?.maxRuns ?? 12)) throw new ReviewerResourceWait("Бюджет запусков проверяющей модели исчерпан; результат не принят.");
+          if ((task.reviewRuns ?? []).filter(run => run.purpose !== "goldfish").length >= (task.spec.review?.maxRuns ?? 12)) throw new ReviewerResourceWait("Бюджет запусков проверяющей модели исчерпан; результат не принят.");
           if (adapter.profile.costTier === "subscription" && subscriptionRunsLeft() <= 0) throw new ReviewerResourceWait("Общий бюджет подписочных модельных шагов исчерпан; результат не принят.");
           if (!activeLease) {
             const next = await this.deps.dispatcher.acquire({ ...adapter.resourceRequest(readonlyTask, probe), holder: task.id, agentId: `acceptor:${task.id}`, origin: "agent", purpose: `Приёмщик · ${task.id} · ${level}`, ttlMs: 300000 });

@@ -119,7 +119,7 @@ export async function runCheck(check: TaskCheck, workdir: string | undefined, si
   try {
     if (signal?.aborted) return done(false, "Проверка отменена.");
     if (check.type === "foreman") return runForemanProbe(check, workdir, signal);
-    if (check.type === "tool" || check.type === "tool_used" || check.type === "tool_observations" || check.type === "acceptor_cycle" || check.type === "tool_scope" || check.type === "task_verified") return done(false, "Проверка инструмента требует общего agent-ops контекста.");
+    if (check.type === "tool" || check.type === "tool_used" || check.type === "tool_observations" || check.type === "acceptor_cycle" || check.type === "tool_scope" || check.type === "task_verified" || check.type === "goldfish_review") return done(false, "Проверка требует общего agent-ops контекста.");
     if (check.type === "http") {
       const url = new URL(check.url);
       if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return done(false, "Разрешены только HTTP(S) URL без учётных данных.");

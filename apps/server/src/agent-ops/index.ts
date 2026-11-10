@@ -9,6 +9,7 @@ import { CallerAttribution } from "./caller-process";
 import { CapabilityCatalog, type ToolGroup } from "./catalog";
 import { defaultComputerModeState, effectiveComputerMode, validateScheduleRule, type ComputerModeState, type ManualMode, type ModeLimits, type ScheduleRule } from "./computer-mode";
 import { currentOpsContext, opsContext } from "./context";
+import { GoldfishReviewService } from "./goldfish";
 import { ClaudeCodeExecutor, CodexExecutor, LocalRouteExecutor, type ExecutorAdapter, type LocalTextModel } from "./executors";
 import { JabberwockExecutor } from "./jabberwock-executor";
 import { localWorkspaceProofs } from "./local-workspace-proof";
@@ -177,6 +178,12 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     onOwnerQuestion: task => ownerQuestionSink?.(task),
     toolCheck: (task, check) => buzhaTools.check(task, check),
     toolObservations: task => buzhaTools.observations(task),
+    goldfish: new GoldfishReviewService({ registry, ledger, dispatcher, store, isolationRoot: join(directory, "goldfish"),
+      reviewers: adapters.filter(adapter => ["codex_cli", "claude_code"].includes(adapter.id)),
+      localModels: options.adapters ? undefined : listLocalTextModels,
+      localReviewer: model => new LocalRouteExecutor({ pickModel: async () => model, runText: (picked, prompt, signal) => textRunner ? textRunner(picked, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }),
+      subscriptionRunsLeft: task => { const usage = tasks!.budgetUsage(task); return Math.min(usage.subscriptionRunsLimit - usage.subscriptionRunsUsed, tasks!.chainBudget(task.chain.rootTaskId).subscriptionRunsLeft); },
+      approvedTask: id => tasks!.get(id) }),
     reviewer: new CatalogAcceptanceReviewer({ adapters, registry, ledger, dispatcher, store,
       local: new LocalRouteExecutor({ pickModel: prompt => pickLocalTextModel(prompt, process.env.AGENT_OPS_REVIEW_MODEL ?? "qwen"), runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }) }) });
   await tasks.init();
@@ -491,6 +498,16 @@ async function pickLocalTextModel(prompt: string, preferred?: string): Promise<L
   const contextTokens = Number((option?.metadata as Record<string, unknown> | undefined)?.contextLength ?? 8192);
   return { provider: "local_openai", providerModelId: result.selectedProviderModelId, displayName: option?.displayName ?? result.selectedProviderModelId,
     runtimeId: runtime?.id ?? "ollama", contextTokens: Number.isFinite(contextTokens) ? contextTokens : 8192 };
+}
+
+/** Every available local text model, so the Goldfish panel can rotate models and families. */
+async function listLocalTextModels(): Promise<LocalTextModel[]> {
+  const [{ loadLiveModelCatalogV1 }, { modelOptionsForNodeV1 }, registry] = await Promise.all([import("../routes/models"), import("../services/model-catalog-v1"), import("../services/local-runtime-registry")]);
+  return modelOptionsForNodeV1("ai.text", await loadLiveModelCatalogV1("ai.text")).filter(option => option.provider === "local_openai" && option.availability.status !== "unavailable").slice(0, 6).map(option => {
+    const contextTokens = Number((option.metadata as Record<string, unknown> | undefined)?.contextLength ?? 8192);
+    return { provider: "local_openai", providerModelId: option.providerModelId, displayName: option.displayName ?? option.providerModelId,
+      runtimeId: registry.listRegisteredLocalRuntimes().find(item => item.modelIds.includes(option.providerModelId))?.id ?? "ollama", contextTokens: Number.isFinite(contextTokens) ? contextTokens : 8192 };
+  });
 }
 
 async function pickBuzhaTextModel(tier: "local" | "codex" | "claude", prompt: string): Promise<LocalTextModel | undefined> {

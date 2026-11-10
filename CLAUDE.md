@@ -75,6 +75,12 @@ read-only native hook adapters; Codex/Buzha receive the same server context.
 Do not install a parallel `.foreman/promises.jsonl` or panel transport.
 Details: `docs/foreman-integration.md`; smoke: `node scripts/foreman-smoke.mjs`.
 
+Independent review (Elephant-Goldfish Model): add a `goldfish_review` check to a task
+contract (design doc, or code against an approved spec). History-free reviewers of different
+model families from the shared catalog review it; it passes after two consecutive clean rounds.
+Findings come back as continuation, with no owner gates. For non-trivial work use
+`agent_review_cycle_submit`; results via `agent_goldfish_reviews`. Details: `docs/goldfish-review.md`.
+
 Buzha is a persistent `app:buzha` agent using her existing SQLite and identity.
 Discover `tools:buzha`; use `buzha_message` with a stable requestKey and
 `buzha_status/task/control`. Her structured model/tool loop uses the shared
