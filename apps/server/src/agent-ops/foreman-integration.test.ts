@@ -40,7 +40,8 @@ async function fixture(dir?: string, reviewer?: TaskServiceDeps["reviewer"]) {
   const mode = async () => effectiveComputerMode(defaultComputerModeState());
   const dispatcher = new ResourceDispatcher({ mode, telemetry: async () => ({ memory: { totalMiB: 64000, usedMiB: 8000, freeMiB: 56000 }, cpuCount: 16, capturedAt: new Date().toISOString() }), ownerActivity: async () => ({ busy: false, confidence: "measured", reasons: [], signals: [] }) });
   const ledger = new QuotaLedger();
-  ledger.recordQuotaReport("codex_cli", { source: "controlled fixture", windows: [{ id: "five_hour", label: "fixture session", usedPercent: 0 }, { id: "week", label: "fixture week", usedPercent: 0 }] });
+  // Both executors report quota: an unknown quota is not free, so without a report Claude could never take over.
+  for (const id of ["codex_cli", "claude_code"]) ledger.recordQuotaReport(id, { source: "controlled fixture", windows: [{ id: "five_hour", label: "fixture session", usedPercent: 0 }, { id: "week", label: "fixture week", usedPercent: 0 }] });
   const service = new AgentTaskService({ store, registry, ledger, locks: new LockManager(), dispatcher, adapters: [adapter("codex_cli"), adapter("claude_code")], mode, reviewer, apiUrl: "http://127.0.0.1:1", worktreeRoot: join(dir, "trees"), tickMs: 60000, workspace: { alive: async () => false } });
   await service.init(); services.push(service);
   const spec: TaskSpec = { goal: "Produce a ready result in the shared controlled workspace", workspace, executor: "codex_cli", checks: [{ type: "foreman", probe: "grep:result.txt:^ready$" }], criteria: [{ id: "ready", description: "The result is ready", review: "machine", checkIndexes: [0] }], foreman: { sources: ["result.txt"], regressionIntervalMs: 10000 }, retry: { delayMs: 10, maxDelayMs: 100, sameFailureLimit: 1 }, budget: { activeMinutes: 5, subscriptionRuns: 6 }, idempotencyKey: "foreman-controlled-cycle" };

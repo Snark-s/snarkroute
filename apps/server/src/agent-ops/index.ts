@@ -12,7 +12,7 @@ import { currentOpsContext, opsContext } from "./context";
 import { GoldfishReviewService } from "./goldfish";
 import { WorkshopScheduler, type ScheduleSource } from "./schedules";
 import { MoneyEnvelopeService } from "./money";
-import { WorkshopKnowledge } from "./knowledge";
+import { WorkshopKnowledge, knowledgeHintText, lessonFromAcceptedTask } from "./knowledge";
 import { repoRoot } from "../server-paths";
 import { ClaudeCodeExecutor, CodexExecutor, LocalRouteExecutor, type ExecutorAdapter, type LocalTextModel } from "./executors";
 import { JabberwockExecutor } from "./jabberwock-executor";
@@ -175,11 +175,16 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     beforeInference:task=>task.leaseId?dispatcher.continueLease(task.leaseId):Promise.resolve({allowed:false,reason:"Резерв задачи не подтверждён."})
   }));
 
+  // F: shared Workshop knowledge — docs/, the passport and decisions by section, plus agents' notes with provenance.
+  const knowledge = new WorkshopKnowledge({ store, root: repoRoot });
   tasks = new AgentTaskService({ store, registry, ledger, locks, dispatcher, adapters, mode, apiUrl: options.apiUrl ?? "http://127.0.0.1:4317",
     worktreeRoot: join(directory, "worktrees"), tickMs: options.tickMs,
     preferredTier: () => routingPreference(modeState.schedule, ledger.limits.preferLocalInFreeSchedule !== false),
     prepareLocal: options.adapters ? undefined : async () => workspaceProofs.prepare(await pickLocalTextModel("Scoped local agent: read files, patch code, run package tests"), tasks!, registry, directory),
     onOwnerQuestion: task => ownerQuestionSink?.(task),
+    // F: a task the Acceptor turned back and then accepted leaves a lesson in the shared knowledge, authored by the Acceptor.
+    knowledgeHints: async task => knowledgeHintText((await knowledge.search(`${task.title} ${task.spec.goal.slice(0, 400)}`, { limit: 3 })).hits),
+    onAccepted: async task => { const lesson = lessonFromAcceptedTask(task); if (lesson) await knowledge.note(registry.app("acceptor", "Приёмщик"), lesson); },
     toolCheck: (task, check) => buzhaTools.check(task, check),
     toolObservations: task => buzhaTools.observations(task),
     goldfish: new GoldfishReviewService({ registry, ledger, dispatcher, store, isolationRoot: join(directory, "goldfish"),
@@ -271,8 +276,6 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       return { valid: body.source?.valid === true, limit: Number(body.limit ?? 0), period: String(body.period ?? ""), periodDays: Number(body.period_days ?? 1), currency: String(body.currency ?? ""),
         spentPeriod: body.spent_period, fromWorkshop: Number(body.external?.radars?.spent ?? 0), rubPerUsd: Number(body.exchange_rate_rub_per_usd ?? 100), window: body.window };
     } }) });
-  // F: shared Workshop knowledge — docs/, the passport and decisions by section, plus agents' notes with provenance.
-  const knowledge = new WorkshopKnowledge({ store, root: repoRoot });
   await scheduler.init();
   scheduler.register({ id: "buzha.communications", title: "Бужа · новые письма, Telegram и SMS → общая очередь", owner: "app:buzha", cadence: { everyMs: 60_000 }, class: "light",
     note: "Курсоры, ключи и замок Profile 13 прежние (buzha-communications.json); модель и GPU не используются.", run: () => communications.poll(true) });

@@ -63,6 +63,10 @@ export type TaskServiceDeps = {
   workspace?: { snapshot?: typeof snapshotWorkspace; alive?: typeof processAlive };
   /** Called when a task stops on a question only the owner can answer. */
   onOwnerQuestion?: (task: AgentTask) => void;
+  /** Best-effort, after independent acceptance (e.g. F: a lesson from the Acceptor's returns). */
+  onAccepted?: (task: AgentTask) => void | Promise<void>;
+  /** Short knowledge hints appended to a large-context executor's prompt; never instructions, never owner decisions. */
+  knowledgeHints?: (task: AgentTask) => Promise<string | undefined>;
   preferredTier?: () => "local" | "subscription";
   prepareLocal?: (task: AgentTask) => Promise<{ id: string; state: TaskState } | undefined>;
 };
@@ -929,8 +933,11 @@ export class AgentTaskService {
       this.running.get(task.id)!.timeout = timeout;
       controller.signal.addEventListener("abort", () => { if (attempt.pid) killProcessTree(attempt.pid); resolve({ ok: false, failureClass: task.cancelRequestedAt ? "cancelled" : "timeout", message: task.cancelRequestedAt ? "Отменено поручителем." : "Истёк лимит времени этапа." }); }, { once: true });
     });
+    // F: 2–3 knowledge sections as hints, only for executors whose context is large enough (not 8k local models).
+    const hints = (adapter.profile.maxContextTokens ?? 0) >= 32_000 ? await this.deps.knowledgeHints?.(task).catch(() => undefined) : undefined;
+    const prompt = buildTaskPrompt(task, partial) + (hints ? `\n\n${hints}` : "");
     const outcome = opsContext.run(context, () => adapter.run({
-      task: structuredClone(task), workdir: task.workdir, prompt: buildTaskPrompt(task, partial), brief, signal: controller.signal,
+      task: structuredClone(task), workdir: task.workdir, prompt, brief, signal: controller.signal,
       env: { SNARKROUTE_AGENT_TOKEN: token, SNARKROUTE_TASK_ID: task.id, SNARKROUTE_API_URL: this.deps.apiUrl },
       timeoutMs: wallMinutes * 60_000, maxTurns: task.spec.budget?.maxTurns ?? 40, expectedModel: this.probes.get(adapter.id)?.model, log,
       remainingSubscriptionRuns: budget.subscriptionRunsLeft,
@@ -1144,6 +1151,7 @@ export class AgentTaskService {
         if (task.spec.foreman) task.foreman = { ...task.foreman, status: "current", checkedAt: this.iso(), nextCheckAt: new Date(this.now() + (task.spec.foreman.regressionIntervalMs ?? 60000)).toISOString(), fingerprint: proofFingerprint(proofAfterChecks ?? {}, results), regressions: task.foreman?.regressions ?? 0, acceptedReviewId: review.id };
         if (task.executor) this.deps.ledger.recordSuccess(task.executor, { verified: true });
         await this.finish(task, "verified", review.reason);
+        void Promise.resolve().then(() => this.deps.onAccepted?.(task)).catch(() => undefined);
         try { await this.adapter(task.executor)?.accepted?.(task); this.probedAt = 0; this.kick(); }
         catch (error) { await this.event(task, "capability_proof_error", `Задача принята, но пригодность исполнителя не обновлена: ${error instanceof Error ? error.message : String(error)}`); }
         return;

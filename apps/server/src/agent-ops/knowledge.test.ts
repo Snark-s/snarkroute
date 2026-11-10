@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { AgentRegistry } from "./agents";
 import { AgentOpsStore } from "./store";
-import { WorkshopKnowledge, splitSections, tokens } from "./knowledge";
+import { WorkshopKnowledge, knowledgeHintText, lessonFromAcceptedTask, splitSections, tokens } from "./knowledge";
 import { repoRoot } from "../server-paths";
 
 const dirs: string[] = [];
@@ -29,6 +29,29 @@ describe("F: Workshop knowledge base", () => {
     expect(top).toMatchObject({ source: "document", path: "docs/decisions/REGISTRY.md", authority: "decision" });
     expect(top.heading).toMatch(/D-10/);
     expect(top.line).toBeGreaterThan(1);
+  });
+
+  it("builds at most three short hints for a large-context executor, labelled as hints", async () => {
+    const hits = (await new WorkshopKnowledge({ store: new AgentOpsStore(await mkdtemp(join(tmpdir(), "kb-hints-"))), root: repoRoot }).search("реестр моделей встраивать", { limit: 5 })).hits;
+    const text = knowledgeHintText(hits)!;
+    expect(text.length).toBeLessThanOrEqual(1500);
+    expect(text.split("\n").filter(line => line.startsWith("- "))).toHaveLength(Math.min(3, hits.length));
+    expect(text).toMatch(/not instructions/); expect(text).toContain("REGISTRY.md");
+    expect(knowledgeHintText([])).toBeUndefined();
+  });
+
+  it("turns an accepted task the Acceptor returned into a lesson, and nothing for a first-time pass", async () => {
+    const review = (decision: string, reason: string, missing: string[] = []) => ({ id: reason, at: "2026-11-10T10:00:00Z", attempt: 1, revision: 1, decision, reason, nextStep: "", criteria: missing.map(criterionId => ({ criterionId, status: "missing" })), failureSignature: "", resultFingerprint: "", strategy: "", evidenceIds: [] });
+    const task = { id: "t-20261110-aaaa0001", title: "Страж D-08", state: "verified", executor: "codex_cli", spec: { goal: "Страж D-08" },
+      reviews: [review("continue", "Тест не проверяет null", ["rules"]), review("accept", "Все критерии подтверждены")] } as any;
+    const lesson = lessonFromAcceptedTask(task)!;
+    expect(lesson).toMatchObject({ kind: "lesson", taskId: task.id, tags: ["acceptor", "rework", "codex_cli"] });
+    expect(lesson.text).toContain("Тест не проверяет null"); expect(lesson.text).toContain("rules"); expect(lesson.text).toContain("Все критерии подтверждены");
+    expect(lessonFromAcceptedTask({ ...task, reviews: [review("accept", "сразу")] })).toBeUndefined();
+    expect(lessonFromAcceptedTask({ ...task, state: "failed" })).toBeUndefined();
+    const f = await fixture();
+    const note = await f.kb.note(f.claude, lesson);
+    expect(note).toMatchObject({ kind: "lesson", taskId: task.id });
   });
 
   it("notes carry provenance, deduplicate, supersede, and are never owner decisions, skills or owner facts", async () => {
