@@ -161,7 +161,8 @@ export type GoldfishDeps = {
   registry: AgentRegistry; ledger: QuotaLedger; dispatcher: ResourceDispatcher; store: AgentOpsStore;
   /** Empty per-run folders: reviewers never start inside the task's repository (no AGENTS.md/CLAUDE.md, no history). */
   isolationRoot: string;
-  subscriptionRunsLeft: (task: AgentTask) => number;
+  /** Optional extra cap. The live server passes none (D-14): Goldfish is limited by check.maxRuns and the quota ledger. */
+  subscriptionRunsLeft?: (task: AgentTask) => number;
   approvedTask?: (id: string) => AgentTask | undefined;
   now?: () => number;
 };
@@ -294,7 +295,7 @@ export class GoldfishReviewService {
         const quota = this.deps.ledger.view(adapter.id).quota;
         if (quota.usedPercent !== undefined && quota.usedPercent >= 100) { state.excluded[adapter.id] = `${adapter.label}: окно подписки исчерпано`; continue; }
         if ((quota.state !== "reported" || quota.usedPercent === undefined) && task.spec.review?.allowUnknownSubscriptionQuota === false) continue;
-        if (this.deps.subscriptionRunsLeft(task) <= 0) { state.excluded[adapter.id] = `${adapter.label}: бюджет подписочных шагов задачи исчерпан`; continue; }
+        if ((this.deps.subscriptionRunsLeft?.(task) ?? 1) <= 0) { state.excluded[adapter.id] = `${adapter.label}: бюджет подписочных шагов задачи исчерпан`; continue; }
       }
       const contextTokens = Math.min(adapter.profile.maxContextTokens, probe.maxContextTokens ?? adapter.profile.maxContextTokens);
       out.push({ key: adapter.id, adapter, probe, family: modelFamily(adapter.id, probe.model), tier: adapter.profile.costTier, quality: adapter.profile.quality, contextTokens });
@@ -390,7 +391,7 @@ export class GoldfishReviewService {
   private async run(ctx: ReviewContext, candidate: Candidate, prompt: string, label: string): Promise<string> {
     const { task, signal } = ctx, adapter = candidate.adapter;
     if (signal.aborted) throw new Wait("проверка приостановлена или отменена");
-    if (candidate.tier === "subscription" && this.deps.subscriptionRunsLeft(task) <= 0) throw new Wait("бюджет подписочных шагов задачи исчерпан");
+    if (candidate.tier === "subscription" && (this.deps.subscriptionRunsLeft?.(task) ?? 1) <= 0) throw new Wait("бюджет подписочных шагов задачи исчерпан");
     const goldfishRuns = (task.reviewRuns ?? []).filter(r => r.purpose === "goldfish").length;
     const cap = Math.min(Math.max(task.spec.checks?.find((c): c is GoldfishCheck => c.type === "goldfish_review")?.maxRuns ?? 30, 4), 80);
     if (goldfishRuns >= cap) throw new Wait(`бюджет запусков рецензентов (${cap}) исчерпан; нужен пересмотр бюджета поручителем`);

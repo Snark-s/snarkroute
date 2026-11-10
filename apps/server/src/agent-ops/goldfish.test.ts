@@ -237,6 +237,20 @@ describe("Goldfish review in the shared Acceptor", () => {
     expect(stopped.state).toBe("failed"); expect(stopped.attempts).toHaveLength(0); expect(stopped.reason).toMatch(/Предыдущий этап/);
     expect(f.executorRuns()).toBe(0);
   });
+  it("D-14: an agent chain past the policy's 6 runs keeps going while the quota ledger is open", async () => {
+    const f = await fixture(); f.service.close();
+    const { task } = await f.service.submit(f.agent, { ...f.spec(), budget: { wallMinutes: 5, subscriptionRuns: 6 } });
+    const at = new Date().toISOString();
+    for (let i = 0; i < 7; i++) task.attempts.push({ n: i + 1, executor: "codex_cli", startedAt: at, endedAt: at, outcome: "succeeded" } as any);
+    expect(f.service.chainBudget(task.chain.rootTaskId).subscriptionRunsLeft).toBeLessThan(0);
+    expect(await (f.service as any).reallocateSubscriptionRuns(task, "test")).toBe(true);
+    const grown = f.service.chainBudget(task.chain.rootTaskId);
+    expect(grown.limits.subscriptionRuns).toBeGreaterThan(7); expect(grown.subscriptionRunsLeft).toBeGreaterThan(0);
+    // A closed quota window, not a run counter, is what stops automatic work.
+    (f.service as any).deps.ledger.recordQuotaReport("codex_cli", { source: "fixture", windows: [{ id: "five_hour", label: "fixture", usedPercent: 100 }, { id: "week", label: "fixture", usedPercent: 0 }] });
+    for (let i = 0; i < 20; i++) task.attempts.push({ n: 8 + i, executor: "codex_cli", startedAt: at, endedAt: at, outcome: "succeeded" } as any);
+    expect(await (f.service as any).reallocateSubscriptionRuns(task, "test")).toBe(false);
+  });
   it("a refused GPU/RAM reservation is a wait, never a verdict that disqualifies the model", async () => {
     const f = await fixture({ models: ["qwen3:8b"], fail: prompt => prompt.includes("Webhook delivery\n\n## Design") ? undefined : "Нужно ~1.7 ГБ RAM, доступно 1.5 ГБ с учётом резерва 4.0 ГБ.",
       run: async context => { await writeFile(join(context.workdir!, "design.md"), "# Webhooks\n"); } });

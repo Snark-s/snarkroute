@@ -272,7 +272,9 @@ export class AgentTaskService {
       tasks: policy.chainBudget.tasks,
       wallMinutes: Math.min(policy.chainBudget.wallMinutes, root?.spec.budget?.wallMinutes ? root.spec.budget.wallMinutes * 4 : policy.chainBudget.wallMinutes),
       // Runs the owner added himself («Продлить») come on top of every automatic ceiling.
-      subscriptionRuns: Math.min(policy.chainBudget.subscriptionRuns, root?.spec.budget?.subscriptionRuns ?? policy.chainBudget.subscriptionRuns) + (root?.ownerExtraRuns ?? 0)
+      // D-14: for agent chains the policy value is only the starting allocation; it grows by the quota ledger.
+      subscriptionRuns: (root?.agentId === "owner" ? Math.min(policy.chainBudget.subscriptionRuns, root.spec.budget?.subscriptionRuns ?? policy.chainBudget.subscriptionRuns)
+        : root?.spec.budget?.subscriptionRuns ?? policy.chainBudget.subscriptionRuns) + (root?.ownerExtraRuns ?? 0)
     };
     const subscriptionRuns = members.reduce((sum, task) => sum + task.attempts.reduce((runs, attempt) => runs + (attempt.modelCalls ? attempt.modelCalls.filter(call => call.tier === "subscription").length : this.adapter(attempt.executor)?.profile.costTier === "subscription" ? 1 : 0), 0)
       // Goldfish review has its own cap (check.maxRuns); the quota ledger still guards the real subscription quota.
@@ -1261,7 +1263,9 @@ export class AgentTaskService {
   private async reallocateSubscriptionRuns(task: AgentTask, why: string): Promise<boolean> {
     const root = this.tasks.get(task.chain.rootTaskId) ?? task;
     const policy = root.budgetPolicyId ? this.deps.registry.policy(root.budgetPolicyId) : this.deps.registry.policyForAgent(root.agentId);
-    const ceiling = Math.min(SUBSCRIPTION_RUNS_MAX, policy.chainBudget.subscriptionRuns);
+    // D-14: agent chains have no run-count ceiling; the quota ledger (5-hour/weekly thresholds) alone stops automatic
+    // work, and repeats are limited per approach (retry.maxAttempts). Only the owner's own tasks keep a count ceiling.
+    const ceiling = root.agentId === "owner" ? Math.min(SUBSCRIPTION_RUNS_MAX, policy.chainBudget.subscriptionRuns) : Number.POSITIVE_INFINITY;
     const quotaOpen = this.rank(task).some(candidate => candidate.suitable && candidate.tier === "subscription" && this.deps.ledger.availability(candidate.executorId, candidate.tier).usable);
     if (!quotaOpen) return false;
     const chain = this.chainBudget(root.id);
@@ -1271,7 +1275,7 @@ export class AgentTaskService {
       const previous = structuredClone(target.spec.budget);
       target.spec.budget = { ...target.spec.budget, subscriptionRuns: next };
       (target.budgetHistory ??= []).push({ at: this.iso(), by: "auto:quota-ledger", reason: `${scope}: ${why}`, previous, next: structuredClone(target.spec.budget), subscriptionRunsUsed: used });
-      await this.persist(target, "budget_reallocated", `Подписочные шаги (${scope}): ${current} → ${next} по журналу квот, потолок владельца ${ceiling}. ${why}`);
+      await this.persist(target, "budget_reallocated", `Подписочные шаги (${scope}): ${current} → ${next} по журналу квот${Number.isFinite(ceiling) ? `, потолок владельца ${ceiling}` : ""}. ${why}`);
       return true;
     };
     let changed = false;

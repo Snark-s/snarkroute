@@ -193,7 +193,6 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       reviewers: adapters.filter(adapter => ["codex_cli", "claude_code"].includes(adapter.id)),
       localModels: options.adapters ? undefined : listLocalTextModels,
       localReviewer: model => new LocalRouteExecutor({ pickModel: async () => model, runText: (picked, prompt, signal) => textRunner ? textRunner(picked, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }),
-      subscriptionRunsLeft: task => { const usage = tasks!.budgetUsage(task); return Math.min(usage.subscriptionRunsLimit - usage.subscriptionRunsUsed, tasks!.chainBudget(task.chain.rootTaskId).subscriptionRunsLeft); },
       approvedTask: id => tasks!.get(id) }),
     reviewer: new CatalogAcceptanceReviewer({ adapters, registry, ledger, dispatcher, store,
       // Injected adapters (tests, controlled runs) never pick a live model of this machine.
