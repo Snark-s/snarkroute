@@ -226,6 +226,9 @@ export class TesseractService {
         });
     }
     async render(input: RenderRequest, signal?: AbortSignal) {
+        const pathTracer = (input.renderer ?? "path-tracer") === "path-tracer";
+        if (!pathTracer && (input.denoise === true || input.maxBounces !== undefined || input.transmissionBounces !== undefined || input.indirectSpecularBlur !== undefined))
+            throw new Error("Denoising and bounce/blur controls require renderer=path-tracer");
         const project = await this.path(input.project, ".tsrct"), output = await this.path(input.output);
         if (![".png", ".mp4"].includes(extname(output).toLowerCase()))
             throw new Error("Output must be PNG or MP4");
@@ -253,9 +256,10 @@ export class TesseractService {
             return this.leased(async () => {
                 const isVideo = extname(output).toLowerCase() === ".mp4";
                 const args = [isVideo ? "export" : "preview", "--project", project, "--output", output, "--renderer", input.renderer ?? "path-tracer", "--samples", String(input.samples ?? 32)];
-                if (input.denoise !== true)
-                    args.push("--no-denoise");
-                args.push("--max-bounces", String(input.maxBounces ?? 24), "--transmission-bounces", String(input.transmissionBounces ?? 20), "--indirect-specular-blur", String(input.indirectSpecularBlur ?? 0));
+                if (pathTracer) {
+                    if (input.denoise !== true) args.push("--no-denoise");
+                    args.push("--max-bounces", String(input.maxBounces ?? 24), "--transmission-bounces", String(input.transmissionBounces ?? 20), "--indirect-specular-blur", String(input.indirectSpecularBlur ?? 0));
+                }
                 if (isVideo)
                     args.push("--json", "--resolution", input.resolution ?? "1080p", "--fps", String(input.fps ?? 25));
                 else

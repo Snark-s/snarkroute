@@ -69,6 +69,14 @@ describe("Tesseract local integration", () => {
         await expect(f.service.render({ project: f.project, output: join(f.root, "x.png") })).rejects.toThrow(/declarative/i);
         expect(f.lease).not.toHaveBeenCalled();
     });
+    it("does not pass path-tracer-only flags to raster exports", async () => {
+        const f=await fixture();
+        f.runner.mockImplementation(async(args)=>{if(args[0]==="export")throw new Error("argv captured");return {stdout:args.includes("inspect")?'{"dimensions":{"width":320,"height":180},"composition":{"layers":[]}}':'{"valid":true}',stderr:"",seconds:.01};});
+        await expect(f.service.render({project:f.project,output:join(f.root,"raster.mp4"),renderer:"raster"})).rejects.toThrow("argv captured");
+        const args=f.runner.mock.calls.find(([args])=>args[0]==="export")![0];
+        for(const flag of ["--no-denoise","--max-bounces","--transmission-bounces","--indirect-specular-blur"])expect(args).not.toContain(flag);
+        expect(args).toContain("--fps");
+    });
     it("passes metacharacters as inert argv without a shell", async () => {
         const f = await fixture();
         const literal = 'hello & echo injected; $(literal)';
