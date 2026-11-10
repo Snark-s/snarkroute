@@ -28,8 +28,12 @@ export type GoldfishReviewer = { lens: GoldfishLens; candidate: string; executor
 export type GoldfishSettled = { findingId: string; lens: GoldfishLens; severity: GoldfishSeverity; scope: string; issue: string; how: "contested" | "declined" | "escalated"; reason: string; ownerReason?: OwnerReason; round: number };
 export type GoldfishRound = { n: number; at: string; inputDigest: string; targetSha256: string; reviewers: GoldfishReviewer[]; open: string[]; repeats: Record<string, string>; contests: Array<{ findingId: string; upheld: boolean; reason: string }>; clean: boolean; families: string[]; diversity: "multi_family" | "single_family"; elephantFamily?: string;
   /** The task's approach (strategy) this round reviewed; the round cap counts rounds of the current approach only. */
-  strategy?: string };
-export type GoldfishState = { key: string; mode: "design" | "conformance"; target: string; rounds: GoldfishRound[]; settled: GoldfishSettled[]; rejected: Array<{ findingId: string; reason: string; round: number }>; excluded: Record<string, string>; disqualified?: Record<string, string>; converged?: { at: string; inputDigest: string; targetSha256: string; rounds: number }; reportPath?: string };
+  strategy?: string;
+  /** D-15, design mode: majors that do not block this round; the implementation receives them as constraints. */
+  carried?: string[] };
+export type GoldfishState = { key: string; mode: "design" | "conformance"; target: string; rounds: GoldfishRound[]; settled: GoldfishSettled[]; rejected: Array<{ findingId: string; reason: string; round: number }>; excluded: Record<string, string>; disqualified?: Record<string, string>; converged?: { at: string; inputDigest: string; targetSha256: string; rounds: number }; reportPath?: string;
+  /** D-15: non-blocking design majors, handed to the implementation stage as constraints. */
+  carried?: GoldfishFinding[] };
 
 export const DESIGN_LENSES: GoldfishLens[] = ["requirements", "design_critic", "zoom_out", "comprehension"];
 export const CONFORMANCE_LENSES: GoldfishLens[] = ["conformance", "design_critic"];
@@ -267,23 +271,41 @@ export class GoldfishReviewService {
         contests.push({ finding, resolution, quotes });
       }
     }
-    let repeats: Record<string, string> = {}, decided: GoldfishRound["contests"] = [];
-    if (contests.length || blocking.length && state.settled.length) {
-      const verdict = await this.adjudicate(ctx, candidates, assignment, blocking, state.settled, contests, n);
+    // D-15 (owner, 10.11.2026), design mode only: after a round that sent work back, every major of that round needs an
+    // answer, and a major the next independent panel raises again is persistent; both block. Other new majors do not block
+    // the design: they are carried to the implementation, which tests and a conformance review then check.
+    // A major raised again by the next panel is persistent even after a clean round (two panels saw the same document);
+    // "unanswered" applies only after a round that returned work, because only then did the executor have a turn.
+    const prevRound = state.rounds.at(-1);
+    const prevMajors = mode === "design" && prevRound ? prevRound.reviewers.flatMap(r => r.findings).filter(f => f.severity === "major" && !state.settled.some(s => s.findingId === f.id)) : [];
+    const answerable = prevRound && !prevRound.clean ? prevMajors : [];
+    const pseudo: GoldfishSettled[] = prevMajors.map(f => ({ ...pick(f), how: "contested", reason: "previous round", round: n - 1 }));
+    const newMajors = mode === "design" && blocking.some(f => f.severity === "major");
+    let repeats: Record<string, string> = {}, persistent: Record<string, string> = {}, decided: GoldfishRound["contests"] = [];
+    if (contests.length || blocking.length && state.settled.length || newMajors && prevMajors.length) {
+      const verdict = await this.adjudicate(ctx, candidates, assignment, blocking, [...state.settled, ...pseudo], contests, n);
       decided = verdict.contests;
       for (const item of decided) {
         const contest = contests.find(c => c.finding.id === item.findingId); if (!contest) continue;
         if (item.upheld) state.settled.push({ ...pick(contest.finding), how: contest.resolution.decision === "escalate" ? "escalated" : "contested", reason: `${contest.resolution.reason} — ${item.reason}`.slice(0, 1500), ...(contest.resolution.decision === "escalate" ? { ownerReason: contest.resolution.ownerReason as OwnerReason } : {}), round: n });
         else state.rejected.push({ findingId: item.findingId, reason: item.reason, round: n });
       }
-      const settledIds = new Set(state.settled.map(s => s.findingId));
+      const settledIds = new Set(state.settled.map(s => s.findingId)), previousIds = new Set(prevMajors.map(f => f.id));
       repeats = Object.fromEntries(Object.entries(verdict.repeats).filter(([, settled]) => settledIds.has(settled)));
+      persistent = Object.fromEntries(Object.entries(verdict.repeats).filter(([id, earlier]) => previousIds.has(earlier) && !repeats[id]));
     }
-    const open = blocking.filter(f => !repeats[f.id]).map(f => f.id);
+    let open = blocking.filter(f => !repeats[f.id]).map(f => f.id), carried: string[] = [];
+    if (mode === "design") {
+      const answered = new Set(resolutions.map(r => r.findingId)), raisedAgain = new Set(Object.values(persistent));
+      const unanswered = answerable.filter(f => !answered.has(f.id) && !raisedAgain.has(f.id)).map(f => f.id);
+      carried = blocking.filter(f => f.severity === "major" && !repeats[f.id] && !persistent[f.id]).map(f => f.id);
+      open = [...blocking.filter(f => !repeats[f.id] && (f.severity !== "major" || persistent[f.id])).map(f => f.id), ...unanswered];
+      for (const f of blocking.filter(f => carried.includes(f.id))) if (!(state.carried ??= []).some(c => c.id === f.id)) state.carried.push(f);
+    }
     const completedFamilies = [...new Set(reviewers.filter(r => r.status === "completed").map(r => r.family))];
     return { n, at: this.iso(), inputDigest: materials.digest, targetSha256: materials.target.sha256, reviewers, open, repeats, contests: decided,
       clean: !open.length && reviewers.every(r => r.status === "completed"), families: completedFamilies, diversity: completedFamilies.length > 1 ? "multi_family" : "single_family", ...(elephantFamily ? { elephantFamily } : {}),
-      ...(task.strategy ? { strategy: task.strategy } : {}) };
+      ...(task.strategy ? { strategy: task.strategy } : {}), ...(carried.length ? { carried } : {}) };
   }
 
   private async candidates(task: AgentTask, state: GoldfishState, materials: Materials, ctx: ReviewContext): Promise<Candidate[]> {
@@ -450,9 +472,13 @@ export class GoldfishReviewService {
 
   private openText(state: GoldfishState): string {
     const last = state.rounds.at(-1); if (!last) return "";
-    const findings = new Map(last.reviewers.flatMap(r => r.findings).map(f => [f.id, f]));
+    // D-15: an unanswered major of the previous round stays open, so look findings up across rounds.
+    const findings = new Map(state.rounds.flatMap(r => r.reviewers.flatMap(x => x.findings)).map(f => [f.id, f]));
     const rejected = state.rejected.filter(r => r.round === last.n).map(r => `отклонён ответ на ${r.findingId}: ${r.reason}`);
-    return [...last.open.map(id => findings.get(id)!).map(f => `[${f.id}] ${f.severity} · ${f.scope}: ${f.issue} → ${f.recommendation}`), ...rejected].join("\n");
+    const line = (f: GoldfishFinding) => `[${f.id}] ${f.severity} · ${f.scope}: ${f.issue} → ${f.recommendation}`;
+    const carried = (last.carried ?? []).map(id => findings.get(id)).filter((f): f is GoldfishFinding => Boolean(f));
+    return [...last.open.map(id => findings.get(id)).filter((f): f is GoldfishFinding => Boolean(f)).map(line), ...rejected,
+      ...(carried.length ? ["Не блокируют проект, но требуют ответа в goldfish-resolution.json (fixed/contest) в этой же попытке; без ответа в следующем раунде станут блокирующими (D-15):", ...carried.map(line)] : [])].join("\n");
   }
 
   private escalatedText(state: GoldfishState): string {

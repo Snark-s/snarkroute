@@ -264,6 +264,15 @@ export class AgentTaskService {
     return { task, deduplicated: false };
   }
 
+  /** D-15: majors that did not block the accepted design reach the implementation stage as constraints to honour. */
+  private designConstraints(task: AgentTask): string {
+    const carried = (task.spec.after ?? []).map(id => this.tasks.get(id)).filter((t): t is AgentTask => t?.state === "verified")
+      .flatMap(t => Object.values(t.goldfish ?? {}).filter(s => s.mode === "design" && s.converged).flatMap(s => s.carried ?? []));
+    if (!carried.length) return "";
+    return "\n\nОграничения из ревью принятого проекта (D-15): эти замечания не блокировали проект, но реализация обязана их учесть; соответствие проверят тесты и ревью кода.\n"
+      + carried.slice(0, 20).map(f => `- [${f.id}] ${f.scope}: ${f.issue} → ${f.recommendation}`).join("\n").slice(0, 6000);
+  }
+
   chainBudget(rootTaskId: string) {
     const root = this.tasks.get(rootTaskId);
     const members = [...this.tasks.values()].filter(task => task.chain.rootTaskId === rootTaskId);
@@ -943,7 +952,7 @@ export class AgentTaskService {
     });
     // F: 2–3 knowledge sections as hints, only for executors whose context is large enough (not 8k local models).
     const hints = (adapter.profile.maxContextTokens ?? 0) >= 32_000 ? await this.deps.knowledgeHints?.(task).catch(() => undefined) : undefined;
-    const prompt = buildTaskPrompt(task, partial) + (hints ? `\n\n${hints}` : "");
+    const prompt = buildTaskPrompt(task, partial) + (hints ? `\n\n${hints}` : "") + this.designConstraints(task);
     const outcome = opsContext.run(context, () => adapter.run({
       task: structuredClone(task), workdir: task.workdir, prompt, brief, signal: controller.signal,
       env: { SNARKROUTE_AGENT_TOKEN: token, SNARKROUTE_TASK_ID: task.id, SNARKROUTE_API_URL: this.deps.apiUrl },

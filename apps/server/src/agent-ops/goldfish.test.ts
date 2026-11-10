@@ -156,7 +156,8 @@ describe("Goldfish review in the shared Acceptor", () => {
     const f = await fixture({
       reply: prompt => lensOf(prompt) === "adjudicator"
         ? JSON.stringify({ contests: [...prompt.matchAll(/"findingId":"(design_critic-r\d-1)"/g)].slice(0, 1).map(m => ({ findingId: m[1], upheld: true, reason: "quote shows dedupe" })), repeats: [...prompt.matchAll(/"findingId":"(design_critic-r(\d)-1)"/g)].filter(m => m[2] !== "1").map(m => ({ findingId: m[1], settledId: "design_critic-r2-1" })) })
-        : prompt.includes("Webhook delivery\n\n## Design") ? findings({ severity: "blocker", issue: "loop" }) : lensOf(prompt) === "Design Critic" ? findings({ severity: "major", issue: claim }) : findings(),
+        // A blocker: since D-15 a design major alone no longer blocks, and this test is about contests and repeats.
+        : prompt.includes("Webhook delivery\n\n## Design") ? findings({ severity: "blocker", issue: "loop" }) : lensOf(prompt) === "Design Critic" ? findings({ severity: "blocker", issue: claim }) : findings(),
       run: async (context, n) => { await writeFile(join(context.workdir!, "design.md"), `# Webhooks v${n}\nReuse src/queue.ts.\n`); if (n > 1) await writeFile(join(context.workdir!, "goldfish-resolution.json"), JSON.stringify(resolution)); }
     });
     const { task } = await f.service.submit(f.agent, { ...f.spec(), retry: { maxAttempts: 6, sameFailureLimit: 6, delayMs: 10, maxDelayMs: 50 } });
@@ -237,6 +238,38 @@ describe("Goldfish review in the shared Acceptor", () => {
     expect(stopped.state).toBe("failed"); expect(stopped.attempts).toHaveLength(0); expect(stopped.reason).toMatch(/Предыдущий этап/);
     expect(f.executorRuns()).toBe(0);
   });
+  it("D-15: a new design major is carried to the implementation instead of blocking; a repeated or unanswered major blocks", async () => {
+    const roundOf = (prompt: string) => Number(/round (\d+)/i.exec(prompt)?.[1] ?? 0);
+    // Local reviewers first pass the calibration document (planted blocker); keep its standard answers.
+    const calibrated = (reply: Reply): Reply => (prompt, model) => prompt.includes("Webhook delivery\n\n## Design") || prompt.includes(DEFECT) ? defaultReply(prompt, model) : reply(prompt, model);
+    // 1) Each panel finds a different major and the judge sees no repeat: the design converges, both majors carried.
+    const carried = await fixture({ reply: calibrated(prompt => lensOf(prompt) === "adjudicator" ? JSON.stringify({ contests: [], repeats: [] })
+        : lensOf(prompt) === "Design Critic" ? findings({ severity: "major", issue: `different concern ${Math.random()}` }) : findings()),
+      run: async context => { await writeFile(join(context.workdir!, "design.md"), "# Webhooks\nUse src/queue.ts with backoff.\n"); } });
+    const one = await carried.service.submit(carried.agent, carried.spec());
+    const ok = await until(carried.service, one.task.id, t => ["verified", "blocked", "failed"].includes(t.state));
+    const s1 = Object.values(ok.goldfish!)[0] as any;
+    expect(ok.state).toBe("verified"); expect(s1.rounds.map((r: any) => r.clean)).toEqual([true, true]);
+    expect(s1.carried.map((f: any) => f.id)).toEqual(["design_critic-r1-1", "design_critic-r2-1"]);
+    // 2) The next panel raises the same major again (the judge says so): persistent, it blocks.
+    const repeated = await fixture({ reply: calibrated(prompt => lensOf(prompt) === "adjudicator"
+        ? JSON.stringify({ contests: [], repeats: prompt.includes("design_critic-r2-1") ? [{ findingId: "design_critic-r2-1", settledId: "design_critic-r1-1" }] : [] })
+        : lensOf(prompt) === "Design Critic" ? findings({ severity: "major", issue: "no idempotency on retry" }) : findings()),
+      run: async context => { await writeFile(join(context.workdir!, "design.md"), "# Webhooks\nUse src/queue.ts.\n"); } });
+    const two = await repeated.service.submit(repeated.agent, repeated.spec());
+    const back = await until(repeated.service, two.task.id, t => t.attempts.length >= 2 || ["verified", "blocked", "failed"].includes(t.state));
+    const s2 = Object.values(back.goldfish!)[0] as any;
+    expect(s2.rounds[1].open).toContain("design_critic-r2-1"); expect(s2.rounds[1].clean).toBe(false);
+    // 3) A major from a round that returned work (a blocker made it unclean) and got no answer stays open in the next round.
+    const unanswered = await fixture({ reply: calibrated(prompt => lensOf(prompt) === "adjudicator" ? JSON.stringify({ contests: [], repeats: [] })
+        : lensOf(prompt) === "Design Critic" && prompt.includes("v1") ? JSON.stringify({ findings: [{ scope: "Design", rationale: "r", recommendation: "fix", severity: "blocker", issue: "loop" }, { scope: "Retry", rationale: "r", recommendation: "add keys", severity: "major", issue: "no idempotency" }] }) : findings()),
+      run: async (context, n) => { await writeFile(join(context.workdir!, "design.md"), `# Webhooks v${n}\nUse src/queue.ts.\n`); } });
+    const three = await unanswered.service.submit(unanswered.agent, { ...unanswered.spec(), retry: { maxAttempts: 2, sameFailureLimit: 3, delayMs: 10, maxDelayMs: 50 } });
+    const after = await until(unanswered.service, three.task.id, t => (Object.values(t.goldfish ?? {})[0] as any)?.rounds?.length >= 2 || ["verified", "blocked", "failed"].includes(t.state));
+    const s3 = Object.values(after.goldfish!)[0] as any;
+    expect(s3.rounds[1].open).toContain("design_critic-r1-2"); expect(s3.rounds[1].clean).toBe(false);
+    void roundOf;
+  }, 60000);
   it("the round cap is per approach: a new approach gets review rounds instead of an immediate refusal (pilot G, run 2)", async () => {
     // The document never loses the planted defect, so no round is ever clean.
     const f = await fixture({ run: async context => { await writeFile(join(context.workdir!, "design.md"), `# Webhooks\nUse src/queue.ts. ${DEFECT}\n`); } });
