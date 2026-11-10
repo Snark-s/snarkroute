@@ -86,6 +86,22 @@ describe("persistent Buzha executor and shared Acceptor", () => {
     const result = await actor.run({ task: { agentId: "app:buzha", spec: f.spec, attempts: [{ n: 1 }] } as AgentTask, prompt: "test", brief: "", workdir: f.workspace, env: {}, signal: new AbortController().signal, timeoutMs: 10000, maxTurns: 2, remainingSubscriptionRuns: 2, log: () => {}, onPid: () => {} });
     expect(result.ok).toBe(false); expect(result.message).toContain("не подтверждена"); expect(f.bridgeCalls()).toBe(0);
   });
+  it("a refused read is an unavailable channel, not the end of the cycle; the same refusal twice stops (E3, 10.11.2026)", async () => {
+    const f = await fixture(); const calls: string[] = [];
+    const tools = new BuzhaTools({ bridge: async name => { calls.push(name); if (name === "browser_sessions") return { sessions: [{ id: "default", profile_directory: "Profile 13", available: true }] };
+      if (name === "browser_snapshot") throw new Error("Browser command operation_refused_or_unknown; inspect the page before another attempt"); return { status: "ok" }; } });
+    const actor = (plans: Array<{ actions: Array<{ tool: string; arguments: Record<string, unknown> }>; done: boolean }>) => { let turn = 0; const seen: string[] = [];
+      return { seen, run: () => new BuzhaExecutor("codex", { tools, model: async () => ({ provider: "chatgpt_subscription", providerModelId: "fixture", displayName: "fixture", runtimeId: "subscription", contextTokens: 100000 }), memory: async () => ({}),
+        runText: async (_m, prompt) => { seen.push(prompt); return { ok: true, text: JSON.stringify({ ...plans[Math.min(turn++, plans.length - 1)], summary: "fixture" }) }; } })
+        .run({ task: { id: "read", agentId: "app:buzha", spec: f.spec, attempts: [{ n: 1 }] } as AgentTask, prompt: "cycle", brief: "", workdir: f.workspace, env: {}, signal: new AbortController().signal, timeoutMs: 10000, maxTurns: 4, remainingSubscriptionRuns: 4, log: () => {}, onPid: () => {} }) }; };
+    const snapshot = { tool: "browser_snapshot", arguments: { tab_id: "7" } }, status = { tool: "bridge_status", arguments: {} };
+    const goesOn = actor([{ actions: [snapshot, status], done: false }, { actions: [{ tool: "workspace_write", arguments: { path: "answer.md", content: "Telegram: непроверен" } }], done: true }]);
+    const first = await goesOn.run();
+    expect(first.ok).toBe(true); expect(calls).toContain("bridge_status"); expect(goesOn.seen[1]).toContain("канал сейчас недоступен");
+    const twice = actor([{ actions: [snapshot], done: false }, { actions: [snapshot], done: false }]);
+    const second = await twice.run();
+    expect(second.ok).toBe(false); expect(second.message).toMatch(/browser_snapshot: operation_refused_or_unknown повторно/);
+  });
   it("uses managed effect reservations inside Buzha tools without requesting an unavailable manual API",async()=>{
     const f=await fixture(),events:string[]=[];
     const task={id:"managed",title:"Managed write",agentId:"app:buzha",executor:"buzha_codex",spec:f.spec,attempts:[{n:5}],effects:[{key:"tool:old",state:"confirmed"}]} as AgentTask;

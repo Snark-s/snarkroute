@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { ExecutorAdapter, ExecutorOutcome, ExecutorProbe, ExecutorProfile, ExecutorRunContext, LocalTextModel } from "../agent-ops/executors";
-import { scopedTools, type BuzhaTools } from "./tools";
+import { BUZHA_READ_TOOLS, scopedTools, type BuzhaTools } from "./tools";
 import type {AgentTask} from "../agent-ops/types";
 
 export type BuzhaTextResult = { ok: boolean; text?: string; error?: string; usage?: Record<string, number>; actualModel?: string; actualProvider?: string; runId?: string; sessionId?: string };
@@ -44,7 +44,7 @@ export class BuzhaExecutor implements ExecutorAdapter {
       if (context.expectedModel && selected.providerModelId !== context.expectedModel) return { ok: false, failureClass: "model_unavailable", message: "Выбор модели изменился после планирования; требуется повторная маршрутизация." };
       const memory = await this.deps.memory();
       const scope = { identity: memory.identity?.slice(0, 6000), configuredModel: memory.model, jobs: memory.jobs?.slice(0, 5), tasks: memory.tasks?.slice(0, 5), conversation: memory.messages?.filter((m: any) => !m.content?.includes(context.task.id)).slice(-4).map((m: any) => ({ role: m.role, content: m.content?.slice(0, 800) })) };
-      const observations: unknown[] = [], plans: unknown[] = [];
+      const observations: unknown[] = [], plans: unknown[] = [], refusedReads = new Set<string>();
       const previous = context.task.attempts.slice(0,-1).flatMap(a=>a.toolCalls??[]).slice(-16).map(call=>({tool:call.tool,arguments:call.arguments,ok:call.ok,result:JSON.stringify(call.result).slice(0,1600),effectKey:call.effectKey}));
       const instructions = [
         "Ты Бужа, постоянная помощница Сергея Козинцева. Женский род, русский язык. Личность, история и аккаунты принадлежат постоянной памяти, а не выбранной модели. /no_think",
@@ -99,8 +99,15 @@ export class BuzhaExecutor implements ExecutorAdapter {
           const receipt = { id: randomUUID(), attempt: context.task.attempts.at(-1)!.n, at: new Date().toISOString(), tool: action.tool, arguments: action.arguments, ok, result: value, provider: selected.provider, model: actualModel, effectKey: value?.effectKey };
           await context.onToolCall?.(receipt); if (ok) await this.deps.tools.reconcile(context.task, action.tool, value);
           // Stop rather than paying for more model turns to work around an unknown browser outcome.
-          if (!ok && /operation_refused_or_unknown/i.test(String(value?.error ?? "")))
-            return { ok: false, failureClass: "verification", message: `Браузерный транспорт не подтвердил ${action.tool}: operation_refused_or_unknown. Нужна диагностика SnarkBridge; повтор запрещён.`, model: actualModel, provider: selected.provider };
+          // A refused READ has no outcome to be unknown (E3, 10.11.2026: an unopened Telegram ended the whole hourly cycle):
+          // the model learns that channel is unavailable and goes on; a second refusal of the same read in one attempt stops.
+          if (!ok && /operation_refused_or_unknown/i.test(String(value?.error ?? ""))) {
+            const repeated = refusedReads.has(action.tool);
+            if (!BUZHA_READ_TOOLS.includes(action.tool) || repeated)
+              return { ok: false, failureClass: "verification", message: `Браузерный транспорт не подтвердил ${action.tool}: operation_refused_or_unknown${repeated ? " повторно" : ""}. Нужна диагностика SnarkBridge; повтор запрещён.`, model: actualModel, provider: selected.provider };
+            refusedReads.add(action.tool);
+            value = { ...value, unavailable: true, note: `Чтение ${action.tool} отклонено браузерным транспортом. Этот канал сейчас недоступен: не вызывай его снова в этой попытке, продолжи остальную работу и назови канал в итоге как непроверенный.` };
+          }
           // Keep full receipts on disk; prioritize visible page text over a
           // long navigation element list in the model's bounded observation.
           const view = typeof value?.text === "string" ? { url: value.url, title: value.title, text: value.text.slice(0,11000), messages: value.messages, formStatus: value.formStatus, images:value.images, fileInputs: value.fileInputs, elements: value.elements?.slice(0,65), independentReload: value.independentReload, observerTabId: value.observerTabId } : value;
