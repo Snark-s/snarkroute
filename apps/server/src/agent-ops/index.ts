@@ -10,6 +10,10 @@ import { CapabilityCatalog, type ToolGroup } from "./catalog";
 import { defaultComputerModeState, effectiveComputerMode, validateScheduleRule, type ComputerModeState, type ManualMode, type ModeLimits, type ScheduleRule } from "./computer-mode";
 import { currentOpsContext, opsContext } from "./context";
 import { GoldfishReviewService } from "./goldfish";
+import { WorkshopScheduler, type ScheduleSource } from "./schedules";
+import { MoneyEnvelopeService } from "./money";
+import { WorkshopKnowledge } from "./knowledge";
+import { repoRoot } from "../server-paths";
 import { ClaudeCodeExecutor, CodexExecutor, LocalRouteExecutor, type ExecutorAdapter, type LocalTextModel } from "./executors";
 import { JabberwockExecutor } from "./jabberwock-executor";
 import { localWorkspaceProofs } from "./local-workspace-proof";
@@ -246,10 +250,19 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   }, submit: (content, requestKey) => buzha.submit(registry.app("buzha", "Бужа"), { content, requestKey }) });
   const buzha: BuzhaAgentService = new BuzhaAgentService({ tasks: taskService, registry, runtimeVersion, communications });
   if (!options.adapters) buzha.start();
+  // E1: one clock for recurring agent work; E2: every other schedule source is listed beside it.
+  const scheduler = new WorkshopScheduler({ store, mode });
+  // E4/E5: one money envelope per period for every agent (R-04); 0 ₽ until the owner sets a limit.
+  const money = new MoneyEnvelopeService({ store });
+  // F: shared Workshop knowledge — docs/, the passport and decisions by section, plus agents' notes with provenance.
+  const knowledge = new WorkshopKnowledge({ store, root: repoRoot });
+  await scheduler.init();
+  scheduler.register({ id: "buzha.communications", title: "Бужа · новые письма, Telegram и SMS → общая очередь", owner: "app:buzha", cadence: { everyMs: 60_000 }, class: "light",
+    note: "Курсоры, ключи и замок Profile 13 прежние (buzha-communications.json); модель и GPU не используются.", run: () => communications.poll(true) });
+  for (const source of observedScheduleSources()) scheduler.observe(source);
   // A sleeping owner should not lose free local inference just because Ollama was stopped.
   // Use the owner's saved free schedule, runtime admission and manual mode.
   // Ollama only starts its server; actual weights load lazily when an agent gets a GPU lease.
-  let nightlyLocalWake: ReturnType<typeof setInterval> | undefined;
   if (!options.adapters) {
     const wakeLocal = async () => {
       const currentMode = await mode();
@@ -262,9 +275,9 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       // No force: admission refuses conflicts and resource pressure without owner approval.
       await supervisor.startLocalRuntime("ollama").catch(() => undefined);
     };
-    nightlyLocalWake = setInterval(() => { void wakeLocal().catch(() => undefined); }, 10 * 60_000);
-    nightlyLocalWake.unref?.();
-    void wakeLocal().catch(() => undefined);
+    scheduler.register({ id: "local.wake", title: "Поднять Ollama в свободное окно, если подписки недоступны", owner: "system", cadence: { everyMs: 10 * 60_000 }, class: "light",
+      note: "Только сервер Ollama; веса грузятся по резерву GPU задачи. Режим владельца и admission решают.", run: wakeLocal });
+    scheduler.start();
   }
   const apiUrl = options.apiUrl ?? "http://127.0.0.1:4317";
 
@@ -389,9 +402,9 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     taskService.kick();
   }
 
-  function close(): void { if (nightlyLocalWake) clearInterval(nightlyLocalWake); clearInterval(sampler); clearInterval(appPidTimer); activityMonitor.stop(); secretary.close(); telegram.stop(); taskService.close(); buzha.close(); void buzhaTools.close(); }
+  function close(): void { scheduler.close(); clearInterval(sampler); clearInterval(appPidTimer); activityMonitor.stop(); secretary.close(); telegram.stop(); taskService.close(); buzha.close(); void buzhaTools.close(); }
 
-  return { apiUrl, callers, store, registry, ledger, locks, dispatcher, tasks: taskService, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
+  return { apiUrl, callers, scheduler, money, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
     modeState: () => modeState };
 }
 
@@ -498,6 +511,22 @@ async function pickLocalTextModel(prompt: string, preferred?: string): Promise<L
   const contextTokens = Number((option?.metadata as Record<string, unknown> | undefined)?.contextLength ?? 8192);
   return { provider: "local_openai", providerModelId: result.selectedProviderModelId, displayName: option?.displayName ?? result.selectedProviderModelId,
     runtimeId: runtime?.id ?? "ollama", contextTokens: Number.isFinite(contextTokens) ? contextTokens : 8192 };
+}
+
+/** E2: schedules that run elsewhere. Listed, not taken over: each move is its own verified step. */
+function observedScheduleSources(): ScheduleSource[] {
+  return [
+    { id: "agent-ops.queue", title: "Очередь задач, Приёмщик и перепроверки Foreman", owner: "system", cadence: "каждые 2 с", where: "apps/server/src/agent-ops/tasks.ts", kind: "in_process", managedBy: "AgentTaskService.kick" },
+    { id: "secretary.cycle", title: "Секретарь: цели, этапы, обсуждения, сводка в 09:00 МСК", owner: "app:secretary", cadence: "каждые 30 с; сводка ежедневно", where: "apps/server/src/secretary/service.ts", kind: "in_process", managedBy: "SecretaryService.tick", plannedMove: "сводка — в общий реестр вместе с переносом цикла Секретаря" },
+    { id: "buzha.recovery", title: "Бужа: восстановление канонического inbox и задач", owner: "app:buzha", cadence: "каждые 3 с", where: "apps/server/src/buzha/service.ts", kind: "in_process", managedBy: "BuzhaAgentService.poll" },
+    { id: "sentinel", title: "Смотритель: пульс плиток, подъём Шорька/Фабрики/Бужи, passport-check", owner: "system", cadence: "каждые 5 мин; проверка паспорта ежедневно", where: "apps/server/src/services/sentinel-runtime.ts", kind: "in_process", managedBy: "sentinel-runtime" },
+    { id: "pricing.refresh", title: "Обновление цен моделей", owner: "system", cadence: "ежедневно (cron)", where: "apps/server/src/billing/model-pricing-refresh-scheduler.ts", kind: "in_process", managedBy: "model-pricing-refresh-scheduler" },
+    { id: "tech-radar", title: "Техрадар: очередь исследований", owner: "system", cadence: "интервал радара", where: "apps/server/src/services/radar.ts", kind: "in_process", managedBy: "radar" },
+    { id: "chatgpt.buzha", title: "ChatGPT Automations Бужи (ежечасный цикл и ежедневная сводка)", owner: "app:buzha", cadence: "каждый час; ежедневно", where: "ChatGPT → SnarkBridge route buzha", kind: "external", managedBy: "ChatGPT", plannedMove: "E3: только по docs/buzha-schedule-handoff.md со сверкой обеих сторон; локальная копия выключена (localEnabled=false)" },
+    { id: "tove.shilo", title: "Шорёк: мотивация Shilo и собственный цикл", owner: "app:tove", cadence: "внутренний цикл приложения", where: "Y:\Приложения\Tove", kind: "external", managedBy: "Tove" },
+    { id: "factory", title: "Фабрика: поиск и развитие источников дохода", owner: "app:factory", cadence: "внутренний цикл приложения", where: "Y:\Приложения\Factory", kind: "external", managedBy: "Factory" },
+    { id: "snarkbridge.watchdog", title: "SnarkBridge: сторож, recovery supervisor, event worker", owner: "system", cadence: "постоянно", where: "I:\SnarkBridge", kind: "external", managedBy: "SnarkBridge" }
+  ];
 }
 
 /** Every available local text model, so the Goldfish panel can rotate models and families. */

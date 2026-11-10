@@ -162,6 +162,6 @@ export class BuzhaAgentService {
       if (!work.task_id) { const input = JSON.parse(work.payload); await this.submit(this.deps.registry.owner("recover canonical Buzha inbox"), { ...input, requestKey: work.request_key }); }
       else { const task = this.deps.tasks.get(work.task_id); if (task) await this.memory("/api/agent/update", { task: this.memoryTask(task) }); }
     }
-    await this.deps.communications?.poll();
+    // E1: new inbound mail/Telegram/SMS are polled by the Workshop scheduler (agent-ops/schedules.ts), not by this heartbeat.
   }
 }

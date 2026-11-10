@@ -20,7 +20,7 @@ export class BuzhaCommunications {
     now?: () => number;
   }) {}
   private now() { return this.deps.now?.() ?? Date.now(); }
-  status() { return { enabled: true, clock: "existing-buzha-heartbeat", intervalSeconds: 60, running: Boolean(this.running), channels: structuredClone(this.state.channels) }; }
+  status() { return { enabled: true, clock: "workshop-scheduler", intervalSeconds: 60, running: Boolean(this.running), channels: structuredClone(this.state.channels) }; }
   close() { this.closed = true; }
   poll(force = false): Promise<void> {
     if (this.closed) return Promise.resolve();

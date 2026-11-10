@@ -81,6 +81,12 @@ model families from the shared catalog review it; it passes after two consecutiv
 Findings come back as continuation, with no owner gates. For non-trivial work use
 `agent_review_cycle_submit`; results via `agent_goldfish_reviews`. Details: `docs/goldfish-review.md`.
 
+Stage E/F: one clock for recurring agent work (`agent_schedules`; never start your own timer),
+one money envelope (`agent_money_status/reserve/settle`: reserve before any spend, above it
+needs_money; the limit is 0 ₽ until the owner sets it), and shared knowledge
+(`workshop_knowledge_search` before designing, `workshop_knowledge_note` for lessons and facts
+with sources). Details: `docs/workshop-scheduler-and-money.md`, `docs/workshop-knowledge.md`.
+
 Buzha is a persistent `app:buzha` agent using her existing SQLite and identity.
 Discover `tools:buzha`; use `buzha_message` with a stable requestKey and
 `buzha_status/task/control`. Her structured model/tool loop uses the shared

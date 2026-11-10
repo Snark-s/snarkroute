@@ -9,7 +9,7 @@ import { foremanRegistry } from "../agent-ops/foreman";
 import type { AgentIdentity, TaskSpec, TaskState } from "../agent-ops/types";
 import { errorMessage } from "../services/errors";
 
-export const AGENT_OPS_INSTRUCTIONS = ` ${AGENT_OPS_BRIEF} ${passportBriefLine()} Call agent_whoami once to learn your agent id and permissions. Foreman 2.4 probes (file/grep/nogrep/doc/fresh) run in this same Acceptor; foreman enrollment monitors accepted tasks for regressions. Restore obligations after compaction or model switching with agent_task_context; agent_foreman_registry separates claims, technical checks, quality review and owner acceptance. Independent review (Elephant-Goldfish Model): add a goldfish_review check to any task contract (design: a document; conformance: code against an approved spec) — reviewers of different model families from the shared catalog read only the requirements, the document and server-read sources, never your history; it passes after two consecutive clean rounds, findings return as continuation, no owner gates. For non-trivial work use agent_review_cycle_submit (design → Goldfish review → implementation → tests + conformance review); results: agent_goldfish_reviews.`;
+export const AGENT_OPS_INSTRUCTIONS = ` ${AGENT_OPS_BRIEF} ${passportBriefLine()} Call agent_whoami once to learn your agent id and permissions. Foreman 2.4 probes (file/grep/nogrep/doc/fresh) run in this same Acceptor; foreman enrollment monitors accepted tasks for regressions. Restore obligations after compaction or model switching with agent_task_context; agent_foreman_registry separates claims, technical checks, quality review and owner acceptance. Independent review (Elephant-Goldfish Model): add a goldfish_review check to any task contract (design: a document; conformance: code against an approved spec) — reviewers of different model families from the shared catalog read only the requirements, the document and server-read sources, never your history; it passes after two consecutive clean rounds, findings return as continuation, no owner gates. For non-trivial work use agent_review_cycle_submit (design → Goldfish review → implementation → tests + conformance review); results: agent_goldfish_reviews. Recurring work has one clock: agent_schedules (do not start your own timer). Money: one envelope per period (agent_money_status/reserve/settle) — reserve before any spend, above it needs_money; a reservation never bypasses payment protection. Knowledge: workshop_knowledge_search before designing or declaring something impossible; workshop_knowledge_note for lessons and facts with sources.`;
 
 const check = z.discriminatedUnion("type", [
   z.object({ type: z.literal("foreman"), probe: z.string().min(1).max(2000).describe("Pinned Foreman 2.4 probe: file/grep/nogrep/doc/fresh. Paths relative to workspace. Use native command/http checks for commands and services.") }),
@@ -234,6 +234,44 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
     description: "Read the durable acceptance contract, every criterion, independent evidence with timestamps and attempt ids, structured decisions, next step, effects journal, reviewer runs and budgets. Executor session completion never means task acceptance.",
     inputSchema: { taskId: z.string().min(1).max(80) }, annotations: readOnly
   }, async input => run(async (ops, identity) => { const task = ops.tasks.requireReadable(input.taskId, identity); return { id: task.id, state: task.state, reason: task.reason, contract: task.contract, evidence: task.evidence, decisions: task.reviews, reviewerRuns: task.reviewRuns, effects: task.effects, foreman: task.foreman, nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, attempts: task.attempts.length, budget: ops.tasks.chainBudget(task.chain.rootTaskId) }; })());
+
+  server.registerTool("agent_schedules", {
+    description: "The Workshop's one clock (stage E1): recurring agent jobs with cadence, class (heavy jobs wait while the owner needs the computer), last run, result and next due time; plus every schedule that still runs elsewhere (other apps, ChatGPT automations, housekeeping), with where it lives and any planned move. Do not create your own timer or a local copy of an external schedule: register a job here or ask for one.",
+    inputSchema: {}, annotations: readOnly
+  }, async () => run(async ops => ops.scheduler.list())());
+
+  server.registerTool("workshop_knowledge_search", {
+    description: "Search the Workshop's shared knowledge (stage F) before designing, saying something is impossible or creating a new subsystem: the passport, the owner's decision registry and docs/ by section (path, heading, line), plus lessons/facts/how-tos other agents recorded with their source. Decisions outrank notes; notes are hints to verify, never owner decisions.",
+    inputSchema: { query: z.string().min(2).max(500), limit: z.number().int().min(1).max(30).optional(), kinds: z.array(z.enum(["document", "note"])).max(2).optional() }, annotations: readOnly
+  }, async input => run(async ops => ops.knowledge.search(input.query, input))());
+
+  server.registerTool("workshop_knowledge_read", {
+    description: "Read a docs/ document of the Workshop knowledge base, whole or one section by heading.",
+    inputSchema: { path: z.string().min(1).max(300).describe("e.g. docs/goldfish-review.md"), heading: z.string().max(200).optional() }, annotations: readOnly
+  }, async input => run(async ops => ops.knowledge.read(input.path, input.heading))());
+
+  server.registerTool("workshop_knowledge_note", {
+    description: "Record what the next agent should know: lesson (what failed and what worked), fact (with evidence: path, t-ID, URL or check), howto. Not for owner decisions (decision registry), skills (they are functions, D-06) or facts about the owner (PersonaCore, D-05). supersedes replaces your earlier note.",
+    inputSchema: { kind: z.enum(["lesson", "fact", "howto"]), title: z.string().min(1).max(200), text: z.string().min(1).max(8000), tags: z.array(z.string().max(40)).max(10).optional(), taskId: z.string().max(80).optional(), evidence: z.array(z.string().max(300)).max(10).optional(), supersedes: z.string().max(40).optional() },
+    annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }
+  }, async input => run(async (ops, identity) => ops.knowledge.note(identity, input))());
+
+  server.registerTool("agent_money_status", {
+    description: "The Workshop's one money envelope (R-04, stage E4): the owner's limit for the period in rubles, spent, reserved, remaining, your reservations and the money rules it unifies. Limit 0 means no spending is authorized yet.",
+    inputSchema: {}, annotations: readOnly
+  }, async () => run(async (ops, identity) => ops.money.status(identity))());
+
+  server.registerTool("agent_money_reserve", {
+    description: "Reserve an amount BEFORE any spend (a purchase, a paid response, a paid model). granted:true means the envelope covers it — you do not ask the owner for each spend. Above the limit you get ownerReason needs_money: report it, do not spend. The same key returns the same reservation. A reservation never bypasses SnarkBridge's payment protection.",
+    inputSchema: { key: z.string().min(1).max(200), amount: z.number().positive().max(10_000_000).describe("Rubles"), purpose: z.string().min(1).max(500), taskId: z.string().max(80).optional() },
+    annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }
+  }, async input => run(async (ops, identity) => ops.money.reserve(identity, input))());
+
+  server.registerTool("agent_money_settle", {
+    description: "Settle a reservation after the spend: outcome spent with the actual amount, or released if nothing was spent. Settle an uncertain outcome only after you verified it.",
+    inputSchema: { id: z.string().min(1).max(80), outcome: z.enum(["spent", "released"]), actual: z.number().min(0).max(10_000_000).optional(), note: z.string().max(500).optional() },
+    annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }
+  }, async input => run(async (ops, identity) => ops.money.settle(identity, input))());
 
   server.registerTool("agent_goldfish_reviews", {
     description: "Goldfish (Elephant-Goldfish Model) review results: without taskId, the latest reviews of tasks you can read (target, converged, rounds, open findings, model families, escalations for the owner); with taskId, every round, reviewer, finding, settled contest and the markdown report.",

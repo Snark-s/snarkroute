@@ -66,6 +66,9 @@ Gmail читает до 100 видимых строк, Telegram — распоз
 
 ## Как встроить в E1–E3
 
+**10.11.2026: E1 выполнен** — задание `buzha.communications` в общем реестре (`agent-ops/schedules.ts`),
+вызов из recovery-heartbeat удалён; курсоры, ключи и замок прежние. E3 не начат. См. `docs/workshop-scheduler-and-money.md`.
+
 1. E1: зарегистрируй один poll каналов в общем диспетчере и **одновременно** убери
    `await this.deps.communications?.poll()` из recovery-heartbeat Бужи. Не держи
    два источника тактов. Повторный вызов сейчас сериализован, но это не основание

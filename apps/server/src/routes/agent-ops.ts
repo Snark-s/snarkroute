@@ -210,6 +210,21 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   app.get(`${ROOT}/whoami`, handle(async (ops, identity) => ({ ok: true, identity: { id: identity.id, kind: identity.kind, policy: identity.policy, taskId: identity.taskId },
     brief: agentBrief(identity), mode: await ops.mode() })));
 
+  // E1/E2: the Workshop's recurring jobs and every other schedule source, in one list.
+  app.get(`${ROOT}/schedules`, handle(async ops => ({ ok: true, ...ops.scheduler.list() })));
+  app.post<{ Params: { id: string } }>(`${ROOT}/schedules/:id/run`, handle(async (ops, identity, request) => {
+    if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Внеочередной запуск расписания — действие владельца.", {}, 403);
+    const id = (request.params as { id: string }).id;
+    return { ok: true, id, state: await ops.scheduler.runNow(id) };
+  }));
+  // F: shared Workshop knowledge.
+  app.get(`${ROOT}/knowledge`, handle(async (ops, _identity, request) => { const q = (request.query ?? {}) as { q?: string; limit?: string }; return { ok: true, ...(q.q ? await ops.knowledge.search(q.q, { limit: Number(q.limit) || undefined }) : { notes: await ops.knowledge.list() }) }; }));
+  app.post(`${ROOT}/knowledge/notes`, handle(async (ops, identity, request) => ({ ok: true, note: await ops.knowledge.note(identity, (request.body ?? {}) as Record<string, unknown>) })));
+  // E4/E5: one money envelope for every agent. Reserve before spending, settle after; above the limit — needs_money.
+  app.get(`${ROOT}/money`, handle(async (ops, identity) => ({ ok: true, ...(await ops.money.status(identity)) })));
+  app.put(`${ROOT}/money/limit`, handle(async (ops, identity, request) => ({ ok: true, ...(await ops.money.setLimit(identity, (request.body ?? {}) as { limit: unknown; period?: unknown })) })));
+  app.post(`${ROOT}/money/reservations`, handle(async (ops, identity, request) => ({ ok: true, ...(await ops.money.reserve(identity, (request.body ?? {}) as { key: unknown; amount: unknown; purpose: unknown; taskId?: unknown })) })));
+  app.post(`${ROOT}/money/reservations/:id/settle`, handle(async (ops, identity, request) => ({ ok: true, ...(await ops.money.settle(identity, { ...((request.body ?? {}) as object), id: (request.params as { id: string }).id } as { id: unknown; outcome: unknown; actual?: unknown; note?: unknown })) })));
   app.get(`${ROOT}/catalog`, handle(async (ops, identity, request) => {
     const query = request.query as { kind?: string; query?: string; availableOnly?: string };
     return { ok: true, entries: await ops.catalog.list(identity, { kind: query.kind as never, query: query.query, availableOnly: query.availableOnly === "1" }) };
