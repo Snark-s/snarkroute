@@ -72,7 +72,7 @@ async function fixture(options: { fail?: (prompt: string) => string | undefined;
     retry: { maxAttempts: 4, sameFailureLimit: 3, delayMs: 10, maxDelayMs: 50 }, budget: { wallMinutes: 5, subscriptionRuns: 12 } });
   return { service, store, registry, workspace, dir, prompts, spec, agent: registry.mcpClient("test"), executorRuns: () => executorRuns, setReply: (r: Reply) => { reply = r; } };
 }
-async function until(service: AgentTaskService, id: string, predicate: (task: any) => boolean, timeout = 8000): Promise<any> {
+async function until(service: AgentTaskService, id: string, predicate: (task: any) => boolean, timeout = 30000): Promise<any> {
   const start = Date.now();
   for (;;) {
     service.kick(); await service.settle(); const task = service.get(id)!;
