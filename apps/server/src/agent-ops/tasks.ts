@@ -1228,7 +1228,11 @@ export class AgentTaskService {
   }
   private retryAt(task: AgentTask, minimum = 0): string { return new Date(this.now() + Math.max(minimum, Math.min((task.spec.retry?.delayMs ?? 2000) * 2 ** Math.min(task.attempts.length - 1, 8), task.spec.retry?.maxDelayMs ?? 60000))).toISOString(); }
   private async saveReview(task: AgentTask, review: import("./types").AcceptanceReview): Promise<void> {
-    (task.reviews ??= []).push(review); task.nextStep = review.nextStep;
+    // Consecutive waits (quota %, RAM, the owner's GPU) collapse into one current entry; each is still in the event log.
+    const reviews = (task.reviews ??= []);
+    if (review.decision === "wait_resource" && reviews.at(-1)?.decision === "wait_resource") reviews[reviews.length - 1] = review;
+    else reviews.push(review);
+    task.nextStep = review.nextStep;
     await this.persist(task, "acceptor_decision", `Приёмщик: ${review.decision} — ${review.reason}`, { review });
   }
   /** Only the owner's own ceilings stop a task here (owner_decision); paid envelopes would be needs_money (stage E4). */

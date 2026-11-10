@@ -224,6 +224,10 @@ describe("Приёмщик: durable execution → evidence → acceptance", () =
     const { task } = await f.service.submit(f.agent, f.spec);
     const waiting = await until(f.service, task.id, t => t.state === "waiting_executor");
     expect(waiting.reviews?.at(-1)?.decision).toBe("wait_resource"); expect(f.calls()).toBe(1);
+    // A changing wait (quota 85% → 86% …) is one current entry, not one review per minute.
+    const before = waiting.reviews!.length;
+    for (const percent of [86, 87, 88]) await (f.service as any).saveReview(waiting, { ...waiting.reviews!.at(-1)!, id: `w${percent}`, reason: `квота ${percent}%` });
+    expect(waiting.reviews!.length).toBe(before); expect(waiting.reviews!.at(-1)!.reason).toBe("квота 88%");
   });
   it("7: recovers interrupted verification without executing the publication twice", async () => {
     const f = await fixture(); await f.service.settle();
