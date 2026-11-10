@@ -128,7 +128,9 @@ MCP: `buzha_message`, `buzha_status`, `buzha_task`, `buzha_control`, `buzha_sche
 `prepared:true, accepted:false, sourceVerified:false` ничего не запускает.
 При неизвестном внешнем исходе новый occurrence блокируется. Локальных часов нет.
 Порядок согласования: [buzha-schedule-handoff.md](buzha-schedule-handoff.md).
-Фактическая сторона ChatGPT пока не проверена, перенос не завершён.
+10.11.2026 обе стороны проверены и владелец согласовал источник: ChatGPT вызывает маршрут
+SnarkBridge `buzha-schedule` (клиент `mcp:snarkbridge-chatgpt`); осталась проверка первого
+настоящего срабатывания.
 Endpoint памяти отвергает попытку включить локальное расписание; его наличие
 сохраняет метаданные, а не разрешает планировщик.
 
