@@ -51,6 +51,28 @@ describe("attachSentinel", () => {
     expect(JSON.parse(await readFile(join(dir, "passport.json"), "utf8")).warnings).toHaveLength(1);
     await app.close();
   });
+
+  it("hands the pulse to the Workshop clock and falls back to its own timer only without it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sentinel-")); dirs.push(dir);
+    let runs = 0;
+    const fake = { runOnce: async () => { runs += 1; return result(); }, stop: () => {} } as unknown as Sentinel;
+    const handed: Array<{ everyMs: number; firstDelayMs: number; run: () => Promise<unknown> }> = [];
+    const app = Fastify();
+    attachSentinel(app, { dataDir: dir, sentinel: fake, tiles: () => [], passportCheck: clean, firstRunMs: 5, intervalMs: 60_000,
+      clock: async job => { handed.push(job); return true; } });
+    await new Promise(resolve => setTimeout(resolve, 40));
+    expect(runs).toBe(0); // no own timer beside the clock
+    expect(handed).toHaveLength(1); expect(handed[0]).toMatchObject({ everyMs: 60_000, firstDelayMs: 5 });
+    await handed[0].run(); expect(runs).toBe(1);
+    await app.close();
+
+    const fallback = Fastify();
+    attachSentinel(fallback, { dataDir: dir, sentinel: fake, tiles: () => [], passportCheck: clean, firstRunMs: 5, intervalMs: 60_000, clock: async () => false });
+    await fallback.ready();
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(runs).toBe(2);
+    await fallback.close();
+  });
 });
 
 describe("keep-alive for autonomous apps", () => {

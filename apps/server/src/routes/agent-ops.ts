@@ -222,7 +222,13 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   app.post(`${ROOT}/knowledge/notes`, handle(async (ops, identity, request) => ({ ok: true, note: await ops.knowledge.note(identity, (request.body ?? {}) as Record<string, unknown>) })));
   // E4/E5: one money envelope for every agent. Reserve before spending, settle after; above the limit — needs_money.
   app.get(`${ROOT}/money`, handle(async (ops, identity) => ({ ok: true, ...(await ops.money.status(identity)) })));
-  app.put(`${ROOT}/money/limit`, handle(async (ops, identity, request) => ({ ok: true, ...(await ops.money.setLimit(identity, (request.body ?? {}) as { limit: unknown; period?: unknown })) })));
+  // One limit source (owner's «Решения» №41): this answers 409 with where the limit lives.
+  app.put(`${ROOT}/money/limit`, handle(async (ops, identity, request) => { await ops.money.setLimit(identity, request.body); return { ok: false }; }));
+  // Totals only (no reservations, no purposes) for Tove's envelope, which already reads this address as a fact source.
+  app.get("/api/budget", async (_request, reply) => {
+    try { return await (await ready).money.published(); }
+    catch { return reply.code(503).send({ ok: false, error: "Конверт Мастерской ещё не готов." }); }
+  });
   app.post(`${ROOT}/money/reservations`, handle(async (ops, identity, request) => ({ ok: true, ...(await ops.money.reserve(identity, (request.body ?? {}) as { key: unknown; amount: unknown; purpose: unknown; taskId?: unknown })) })));
   app.post(`${ROOT}/money/reservations/:id/settle`, handle(async (ops, identity, request) => ({ ok: true, ...(await ops.money.settle(identity, { ...((request.body ?? {}) as object), id: (request.params as { id: string }).id } as { id: unknown; outcome: unknown; actual?: unknown; note?: unknown })) })));
   app.get(`${ROOT}/catalog`, handle(async (ops, identity, request) => {

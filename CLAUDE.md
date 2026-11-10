@@ -83,7 +83,7 @@ Findings come back as continuation, with no owner gates. For non-trivial work us
 
 Stage E/F: one clock for recurring agent work (`agent_schedules`; never start your own timer),
 one money envelope (`agent_money_status/reserve/settle`: reserve before any spend, above it
-needs_money; the limit is 0 ₽ until the owner sets it), and shared knowledge
+needs_money; the limit is the owner's answer in «Решения» №41, shared with Tove), and shared knowledge
 (`workshop_knowledge_search` before designing, `workshop_knowledge_note` for lessons and facts
 with sources). Details: `docs/workshop-scheduler-and-money.md`, `docs/workshop-knowledge.md`.
 

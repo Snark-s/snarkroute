@@ -231,7 +231,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     void mail.send(registry.app("secretary", "Секретарь"), { to: "owner", subject: `Нужен ты: ${title.slice(0, 120)}`, body, taskId: task.id }).catch(() => undefined);
     telegram.notify(`Нужен ты\n${title}\n${task.reason ?? ""}\nОтветить: Мастерская → Секретарь → «Вопросы агентов».`);
   };
-  if (!options.adapters) { secretary.start(); await telegram.init(); }
+  // The Secretary's loop and digest run on the Workshop clock below, not on their own timer.
+  if (!options.adapters) await telegram.init();
   const inboxObserver = "buzha-inbox-observer";
   // This maintenance reader has no process outside this server; after a restart its old
   // read-only lease is an orphan. Actual task locks remain suspect until reconciled.
@@ -255,7 +256,21 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   // E1: one clock for recurring agent work; E2: every other schedule source is listed beside it.
   const scheduler = new WorkshopScheduler({ store, mode });
   // E4/E5: one money envelope per period for every agent (R-04); 0 ₽ until the owner sets a limit.
-  const money = new MoneyEnvelopeService({ store });
+  // The limit is the owner's answer to «Решения» №41, the same cell Tove's envelope reads; Tove's spending is counted.
+  const money = new MoneyEnvelopeService({ store, ...(options.adapters ? {} : {
+    ownerDecision: async () => {
+      const { secretaryInbox } = await import("../services/secretary-inbox");
+      const row = (await secretaryInbox.questions()).questions.find(question => question.id === "41");
+      return row ? { raw: row.answer, date: row.date } : { raw: "" };
+    },
+    toveLedger: async () => {
+      const response = await fetch(`http://127.0.0.1:${port("tove", 4890)}/api/budget`, { signal: AbortSignal.timeout(5000) });
+      if (!response.ok) return undefined;
+      const body = await response.json() as any;
+      if (typeof body?.spent_period !== "number") return undefined;
+      return { valid: body.source?.valid === true, limit: Number(body.limit ?? 0), period: String(body.period ?? ""), periodDays: Number(body.period_days ?? 1), currency: String(body.currency ?? ""),
+        spentPeriod: body.spent_period, fromWorkshop: Number(body.external?.radars?.spent ?? 0), rubPerUsd: Number(body.exchange_rate_rub_per_usd ?? 100), window: body.window };
+    } }) });
   // F: shared Workshop knowledge — docs/, the passport and decisions by section, plus agents' notes with provenance.
   const knowledge = new WorkshopKnowledge({ store, root: repoRoot });
   await scheduler.init();
@@ -277,6 +292,10 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       // No force: admission refuses conflicts and resource pressure without owner approval.
       await supervisor.startLocalRuntime("ollama").catch(() => undefined);
     };
+    scheduler.register({ id: "secretary.cycle", title: "Секретарь: цели, этапы, обсуждения, сводки Foreman", owner: "app:secretary", cadence: { everyMs: 5000 }, class: "light",
+      note: "Один проход событий Секретаря; повторный вызов ждёт идущий.", run: () => secretary.tick() });
+    scheduler.register({ id: "secretary.digest", title: "Секретарь: утренняя сводка владельцу", owner: "app:secretary", cadence: { dailyAt: "09:00" }, class: "light",
+      note: "Одна сводка в день; после перезапуска пропущенная приходит один раз.", run: () => secretary.maybeDigest() });
     scheduler.register({ id: "local.wake", title: "Поднять Ollama в свободное окно, если подписки недоступны", owner: "system", cadence: { everyMs: 10 * 60_000 }, class: "light",
       note: "Только сервер Ollama; веса грузятся по резерву GPU задачи. Режим владельца и admission решают.", run: wakeLocal });
     scheduler.start();
@@ -519,11 +538,9 @@ async function pickLocalTextModel(prompt: string, preferred?: string): Promise<L
 function observedScheduleSources(): ScheduleSource[] {
   return [
     { id: "agent-ops.queue", title: "Очередь задач, Приёмщик и перепроверки Foreman", owner: "system", cadence: "каждые 2 с", where: "apps/server/src/agent-ops/tasks.ts", kind: "in_process", managedBy: "AgentTaskService.kick" },
-    { id: "secretary.cycle", title: "Секретарь: цели, этапы, обсуждения, сводка в 09:00 МСК", owner: "app:secretary", cadence: "каждые 30 с; сводка ежедневно", where: "apps/server/src/secretary/service.ts", kind: "in_process", managedBy: "SecretaryService.tick", plannedMove: "сводка — в общий реестр вместе с переносом цикла Секретаря" },
     { id: "buzha.recovery", title: "Бужа: восстановление канонического inbox и задач", owner: "app:buzha", cadence: "каждые 3 с", where: "apps/server/src/buzha/service.ts", kind: "in_process", managedBy: "BuzhaAgentService.poll" },
-    { id: "sentinel", title: "Смотритель: пульс плиток, подъём Шорька/Фабрики/Бужи, passport-check", owner: "system", cadence: "каждые 5 мин; проверка паспорта ежедневно", where: "apps/server/src/services/sentinel-runtime.ts", kind: "in_process", managedBy: "sentinel-runtime" },
-    { id: "pricing.refresh", title: "Обновление цен моделей", owner: "system", cadence: "ежедневно (cron)", where: "apps/server/src/billing/model-pricing-refresh-scheduler.ts", kind: "in_process", managedBy: "model-pricing-refresh-scheduler" },
-    { id: "tech-radar", title: "Техрадар: очередь исследований", owner: "system", cadence: "интервал радара", where: "apps/server/src/services/radar.ts", kind: "in_process", managedBy: "radar" },
+    { id: "pricing.refresh", title: "Обновление цен моделей", owner: "system", cadence: "ежедневно (cron), только в облачном режиме; на этом компьютере не запускается", where: "apps/server/src/billing/model-pricing-refresh-scheduler.ts", kind: "in_process", managedBy: "model-pricing-refresh-scheduler" },
+    { id: "tech-radar", title: "Техрадар: очередь исследований", owner: "system", cadence: "cron радара, сверка раз в минуту", where: "apps/server/src/services/radar.ts", kind: "in_process", managedBy: "radar", plannedMove: "остаётся: совпадение cron по минуте требует собственного минутного шага, общий такт с шагом 60–65 с мог бы пропустить минуту" },
     { id: "chatgpt.buzha", title: "ChatGPT Automations Бужи (ежечасный цикл и ежедневная сводка)", owner: "app:buzha", cadence: "каждый час; ежедневно", where: "ChatGPT → SnarkBridge route buzha", kind: "external", managedBy: "ChatGPT", plannedMove: "E3: только по docs/buzha-schedule-handoff.md со сверкой обеих сторон; локальная копия выключена (localEnabled=false)" },
     { id: "tove.shilo", title: "Шорёк: мотивация Shilo и собственный цикл", owner: "app:tove", cadence: "внутренний цикл приложения", where: "Y:\\Приложения\\Tove", kind: "external", managedBy: "Tove" },
     { id: "factory", title: "Фабрика: поиск и развитие источников дохода", owner: "app:factory", cadence: "внутренний цикл приложения", where: "Y:\\Приложения\\Factory", kind: "external", managedBy: "Factory" },

@@ -63,4 +63,32 @@ describe("E1: one Workshop clock", () => {
     expect(scheduler.list().sources.map(s => s.id)).toEqual(["chatgpt"]);
     f.setMode("free"); f.advance(1000); await scheduler.tick(); await scheduler.drain(); expect(heavy).toBe(1);
   });
+
+  it("waits firstDelayMs after every restart even when a persisted run is overdue", async () => {
+    const f = await fixture();
+    let runs = 0;
+    const job = { id: "sentinel", title: "sentinel", owner: "system", cadence: { everyMs: 5 * 60_000 }, firstDelayMs: 30_000, class: "light" as const, run: async () => { runs++; } };
+    const one = f.make(); one.register(job);
+    await one.tick(); expect(runs).toBe(0);
+    f.advance(30_000); await one.tick(); await one.drain(); expect(runs).toBe(1);
+    await f.store.flush(); f.advance(10 * 60_000); // overdue when the server comes back
+    const two = f.make(); two.register(job);
+    await two.tick(); await two.drain(); expect(runs).toBe(1);
+    f.advance(30_000); await two.tick(); await two.drain(); expect(runs).toBe(2);
+  });
+
+  it("writes a fast loop's state when its result changes and at most once a minute otherwise", async () => {
+    const f = await fixture(), scheduler = f.make();
+    let fail = false;
+    scheduler.register({ id: "cycle", title: "cycle", owner: "app:secretary", cadence: { everyMs: 5000 }, class: "light", run: async () => { if (fail) throw new Error("down"); } });
+    const saved = async () => { await f.store.flush(); return (await f.store.readState<Record<string, { runs: number; lastOk?: boolean }>>("schedules", {})).cycle; };
+    await scheduler.tick(); await scheduler.drain(); expect((await saved()).runs).toBe(1);
+    for (let i = 0; i < 3; i++) { f.advance(5000); await scheduler.tick(); await scheduler.drain(); }
+    expect((await saved()).runs).toBe(1); // unchanged and within the minute: not rewritten
+    fail = true; f.advance(5000); await scheduler.tick(); await scheduler.drain();
+    expect(await saved()).toMatchObject({ lastOk: false });
+    fail = false; f.advance(5000); await scheduler.tick(); await scheduler.drain();
+    expect(await saved()).toMatchObject({ lastOk: true, runs: 5 });
+    expect(scheduler.list().jobs[0].runs).toBe(5);
+  });
 });

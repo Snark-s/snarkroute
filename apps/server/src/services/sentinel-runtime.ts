@@ -75,6 +75,8 @@ export function runPassportCheck(root = repoRoot()): Promise<PassportCheckResult
 export function attachSentinel(app: FastifyInstance, options: {
   dataDir?: string; firstRunMs?: number; intervalMs?: number; sentinel?: Sentinel;
   tiles?: () => SentinelTile[]; passportCheck?: () => Promise<PassportCheckResult>; now?: () => Date;
+  /** E2: hands the pulse to the Workshop clock. Resolves false when that clock is unavailable; then the own timer runs. */
+  clock?: (job: { everyMs: number; firstDelayMs: number; run: () => Promise<unknown> }) => Promise<boolean>;
 } = {}): { runNow: () => Promise<SentinelRunResult>; latest: () => SentinelRunResult | null } {
   const dir = options.dataDir ?? sentinelDataDir();
   const now = options.now ?? (() => new Date());
@@ -114,16 +116,25 @@ export function attachSentinel(app: FastifyInstance, options: {
 
   app.get("/api/sentinel", async () => ({ ok: true, enabled: process.env.SNARKROUTE_SENTINEL !== "0", latest }));
 
-  if (process.env.SNARKROUTE_SENTINEL !== "0") {
-    let interval: ReturnType<typeof setInterval> | undefined;
-    const first = setTimeout(() => {
+  let first: ReturnType<typeof setTimeout> | undefined;
+  let interval: ReturnType<typeof setInterval> | undefined;
+  let closed = false;
+  const ownTimer = () => {
+    if (closed) return;
+    first = setTimeout(() => {
       void runNow().catch(error => app.log.warn({ error }, "sentinel run failed"));
       interval = setInterval(() => { void runNow().catch(error => app.log.warn({ error }, "sentinel run failed")); },
         options.intervalMs ?? SENTINEL_INTERVAL_MS);
       interval.unref?.();
     }, options.firstRunMs ?? SENTINEL_FIRST_RUN_MS);
     first.unref?.();
-    app.addHook("onClose", async () => { clearTimeout(first); if (interval) clearInterval(interval); sentinel.stop(); });
+  };
+  if (process.env.SNARKROUTE_SENTINEL !== "0") {
+    // Hooks cannot be added once the server listens, so one hook covers a fallback timer started later.
+    app.addHook("onClose", async () => { closed = true; if (first) clearTimeout(first); if (interval) clearInterval(interval); sentinel.stop(); });
+    if (!options.clock) ownTimer();
+    else void options.clock({ everyMs: options.intervalMs ?? SENTINEL_INTERVAL_MS, firstDelayMs: options.firstRunMs ?? SENTINEL_FIRST_RUN_MS, run: runNow })
+      .catch(() => false).then(handed => { if (!handed) { app.log.warn("sentinel: Workshop clock unavailable, own timer"); ownTimer(); } });
   }
   return { runNow, latest: () => latest };
 }

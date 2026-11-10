@@ -257,7 +257,7 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
   }, async input => run(async (ops, identity) => ops.knowledge.note(identity, input))());
 
   server.registerTool("agent_money_status", {
-    description: "The Workshop's one money envelope (R-04, stage E4): the owner's limit for the period in rubles, spent, reserved, remaining, your reservations and the money rules it unifies. Limit 0 means no spending is authorized yet.",
+    description: "The Workshop's one money envelope (R-04, stage E4): the owner's limit for the period in rubles (his answer to the «Решения» sheet, row 41 — the same limit Tove spends from), spent here and by Tove, reserved, remaining, your reservations and the money rules it unifies. An unreadable or ambiguous decision closes spending (limit 0); note says why.",
     inputSchema: {}, annotations: readOnly
   }, async () => run(async (ops, identity) => ops.money.status(identity))());
 

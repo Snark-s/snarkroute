@@ -15,6 +15,8 @@ export type ScheduleJob = {
   /** e.g. the owner stopped the agent: the job is shown as paused and does not run. */
   enabled?: () => boolean | Promise<boolean>;
   note?: string;
+  /** Not before this long after registration (after every restart), even if a persisted run is overdue. */
+  firstDelayMs?: number;
 };
 export type ScheduleSource = { id: string; title: string; owner: string; cadence: string; where: string; kind: "in_process" | "external"; managedBy: string; plannedMove?: string };
 export type ScheduleState = { lastStartedAt?: string; lastFinishedAt?: string; lastOk?: boolean; lastError?: string; lastSkipped?: string; runs: number; failures: number; nextDueAt?: string };
@@ -36,6 +38,8 @@ export function cadenceLabel(cadence: ScheduleCadence): string {
 
 export class WorkshopScheduler {
   private jobs = new Map<string, ScheduleJob>();
+  private notBefore = new Map<string, number>();
+  private persistedAt = new Map<string, number>();
   private sources = new Map<string, ScheduleSource>();
   private running = new Map<string, Promise<void>>();
   private state: Record<string, ScheduleState> = {};
@@ -50,6 +54,7 @@ export class WorkshopScheduler {
     if ("dailyAt" in job.cadence && !/^([01]\d|2[0-3]):[0-5]\d$/.test(job.cadence.dailyAt)) throw new Error(`dailyAt — ЧЧ:ММ по Москве: ${job.id}`);
     if ("everyMs" in job.cadence && !(job.cadence.everyMs >= 1000)) throw new Error(`everyMs не меньше секунды: ${job.id}`);
     this.jobs.set(job.id, job);
+    if (job.firstDelayMs) this.notBefore.set(job.id, this.now() + job.firstDelayMs);
   }
   observe(source: ScheduleSource): void { this.sources.set(source.id, source); }
 
@@ -72,6 +77,7 @@ export class WorkshopScheduler {
     for (const job of this.jobs.values()) {
       const state = this.state[job.id] ??= { runs: 0, failures: 0 };
       if (this.running.has(job.id)) continue;
+      if ((this.notBefore.get(job.id) ?? 0) > now) continue;
       if (state.nextDueAt && Date.parse(state.nextDueAt) > now) continue;
       this.running.set(job.id, this.execute(job, state).finally(() => this.running.delete(job.id)));
     }
@@ -90,6 +96,7 @@ export class WorkshopScheduler {
 
   private async execute(job: ScheduleJob, state: ScheduleState, manual = false): Promise<void> {
     const started = this.now();
+    const previousOk = state.lastOk;
     try {
       if (job.enabled && !(await job.enabled())) { state.lastSkipped = "приостановлено владельцем"; return; }
       if (job.class === "heavy") {
@@ -104,6 +111,12 @@ export class WorkshopScheduler {
     } finally {
       if (state.lastStartedAt && Date.parse(state.lastStartedAt) >= started) state.lastFinishedAt = new Date(this.now()).toISOString();
       if (!manual || !state.nextDueAt) state.nextDueAt = new Date(nextDue(job.cadence, started)).toISOString();
+      // Fast loops (seconds) are written when their result changes and at least once a minute, not every pass.
+      const fast = "everyMs" in job.cadence && job.cadence.everyMs < 60_000;
+      const unchanged = state.lastOk === true && previousOk === true;
+      const written = this.persistedAt.get(job.id) ?? 0;
+      if (fast && unchanged && !manual && this.now() - written < 60_000) return;
+      this.persistedAt.set(job.id, this.now());
       await this.deps.store.updateState<Record<string, ScheduleState>>("schedules", {}, saved => ({ ...saved, [job.id]: state }));
     }
   }

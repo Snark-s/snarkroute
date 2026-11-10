@@ -2,6 +2,7 @@ import { buildServer } from "./app";
 import type { FastifyInstance } from "fastify";
 import { localServicePort } from "./services/local-service-endpoints";
 import { attachSentinel } from "./services/sentinel-runtime";
+import { agentOpsInstance } from "./agent-ops";
 // Local mode has one port authority. API_PORT may only confirm, never override it.
 const declaredPort = localServicePort("snarkroute");
 if (process.env.API_PORT?.trim() && Number(process.env.API_PORT) !== declaredPort) {
@@ -15,7 +16,15 @@ export const host = "127.0.0.1";
 export function startServer() {
   const app = buildServer();
   if (!attachLauncherLifetime(app)) return app;
-  attachSentinel(app);
+  attachSentinel(app, { clock: async job => {
+    // E2: the Sentinel pulse runs on the Workshop clock (agent_schedules: sentinel).
+    const ops = await agentOpsInstance()?.catch(() => undefined);
+    if (!ops) return false;
+    ops.scheduler.register({ id: "sentinel", title: "Смотритель: пульс плиток, подъём Шорька/Фабрики/Бужи, passport-check", owner: "system",
+      cadence: { everyMs: job.everyMs }, firstDelayMs: job.firstDelayMs, class: "light",
+      note: "Проверка паспорта — раз в сутки внутри прохода. Без общего такта Смотритель идёт по своему таймеру.", run: job.run });
+    return true;
+  } });
   void listenWithPortRetry(app, { port, host }).catch((error) => {
     app.log.error(error);
     process.exit(1);

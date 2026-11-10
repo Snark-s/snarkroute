@@ -36,6 +36,8 @@ describe("F: Workshop knowledge base", () => {
     await mkdir(join(f.dir, "docs"), { recursive: true }); await writeFile(join(f.dir, "docs", "a.md"), "# Ollama\nЛокальный сервер моделей.\n");
     await expect(f.kb.note(f.anonymous, { kind: "lesson", title: "x", text: "y" })).rejects.toThrow(/идентифицированный/);
     await expect(f.kb.note(f.codex, { kind: "decision", title: "x", text: "y" })).rejects.toThrow(/реестр решений/);
+    // D-06: skills are functions, not a parallel catalog in the knowledge base.
+    await expect(f.kb.note(f.codex, { kind: "skill", title: "Навык публикации", text: "шаги" })).rejects.toThrow(/lesson, fact или howto/);
     await expect(f.kb.note(f.codex, { kind: "fact", title: "Ollama port", text: "11434" })).rejects.toThrow(/источника/);
     await expect(f.kb.note(f.codex, { kind: "fact", title: "О владельце", text: "Сергей живёт по адресу …", evidence: ["chat"] })).rejects.toThrow(/PersonaCore/);
     const lesson = await f.kb.note(f.codex, { kind: "lesson", title: "Ollama падает при нехватке RAM", text: "Перед локальной проверкой смотреть свободную RAM: при 1.5 ГБ резерв Ollama отказывает.", tags: ["ollama", "ram"], taskId: "t-20261110-0123abcd" });

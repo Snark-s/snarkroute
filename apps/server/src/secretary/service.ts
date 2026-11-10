@@ -81,6 +81,7 @@ export class SecretaryService {
     this.identity();
   }
 
+  /** Only for standalone use; inside the server the Workshop clock calls tick() (agent_schedules: secretary.cycle). */
   start(intervalMs = 5000): void {
     this.timer = setInterval(() => void this.tick(), intervalMs);
     this.timer.unref?.();
@@ -148,7 +149,7 @@ export class SecretaryService {
 
   private async advanceAll(): Promise<void> {
     await this.discussions.tick();
-    await this.maybeDigest();
+    // The 09:00 digest is its own job on the Workshop clock (agent_schedules: secretary.digest).
     let proofReports = false;
     for (const task of this.deps.tasks.list({ limit: 10000 }).filter(t => t.spec.foreman && t.foreman)) {
       const status = task.foreman!.status;
