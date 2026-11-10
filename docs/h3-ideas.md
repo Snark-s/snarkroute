@@ -25,8 +25,10 @@
 | 12 | H3 backend без ComfyUI | H3 worker/API, headless-пайплайн, маршрутизация через SnarkRoute, а не зависимость от интерфейса ComfyUI | Базовая архитектура; фактическое состояние требует проверки |
 | 13 | Turbo → Max → Base → 2K | Многоступенчатый пайплайн быстрых превью, уточнения и финализации; проверить реальную совместимость | К исследованию |
 | 14 | Модели и режимы | Base local, Max hosted, Turbo experimental; выбор режима через единый backend abstraction | Базовая архитектура; фактическое состояние требует проверки |
+| 15 | Pruna P-H3-Image | Проверить локальную генерацию и редактирование изображений на базе MiniMax H3 через ComfyUI и возможность вызова из SnarkRoute (без обязательной установки отдельной LLM). Целевой компьютер: NVIDIA GeForce RTX 3080 Laptop 16 ГБ VRAM, ~32 ГБ RAM. Начать с оптимизированных весов, небольшого разрешения и, при необходимости, offload в RAM; измерить пик VRAM/RAM, скорость, качество и стабильность; отдельно проверить условия лицензии для коммерческого применения. Это кандидат, установка и реальная генерация не проверены. | К исследованию; добавлено 04.11.2026 |
 
 ## Источники
+- Pruna P-H3-Image: https://www.pruna.ai/blog/oss-p-h3-image-launch
 - AudioFirst X2 Stream: https://github.com/sepiablue-ai/ComfyUI-H3-AudioFirst-X2-Stream
 - LBH X2 Stream: https://github.com/sepiablue-ai/ComfyUI-H3-LBH-X2-Stream
 - Ранее обсуждавшиеся локальные материалы: `docs/minimax-h3.md`, `workers/minimax-h3/README.md`, `docs/h3-latent-chaining-experiment.md` (наличие и актуальность материалов требуют проверки).

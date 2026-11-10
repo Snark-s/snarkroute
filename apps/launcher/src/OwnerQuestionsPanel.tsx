@@ -45,12 +45,12 @@ export function OwnerQuestionsPanel({ apiBase, onPendingChange }: { apiBase: str
   }
   if (!questions?.length && !error) return null;
   return <section className="secretaryWorkspace ownerQuestions">
-    <header className="secretaryHeader"><div><h2>Вопросы агентов</h2><p>Задачи очереди, которые остановились и ждут именно твоего решения.</p></div></header>
+    <header className="secretaryHeader"><div><h2>Вопросы агентов</h2><p>Только решения и действия, которые действительно требуют твоего участия. Недоступные исполнители остаются в технической очереди.</p></div></header>
     {error ? <div className="errorBanner" role="alert">{error}</div> : null}
     {notice ? <div className="successBanner" role="status">{notice}</div> : null}
     {(questions ?? []).map(question => <article key={question.id} className="secretaryQuestion">
       <div className="secretaryMeta"><strong>{question.title}</strong><span>{agentName(question.agentId)} · {question.id} · {new Date(question.updatedAt).toLocaleString("ru-RU")}</span></div>
-      <p className="secretaryContext"><b>Что нужно:</b> {ownerQuestionBudgetText(question)}</p>
+      <p className="secretaryContext"><b>{question.ownerReason === "external_barrier" ? "Нужно твоё действие:" : "Нужно решение:"}</b> {ownerQuestionBudgetText(question)}</p>
       <DecisionDialogue key={question.discussionKey ?? question.id} apiBase={apiBase} questionKey={question.discussionKey ?? `task:${question.id}`} question={question.reason} why={question.goal} options={question.nextStep} onDecision={() => void load()} decisionExtras={<>
         {question.budget ? <button type="button" className="secretaryButton primary" disabled={Boolean(busy)} onClick={() => void act(question, "extend")}>{busy === `${question.id}:extend` ? <LoaderCircle className="spin" /> : <Plus />} Продлить</button> : null}
         <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void act(question, "stop")}>{busy === `${question.id}:stop` ? <LoaderCircle className="spin" /> : <Square />} Остановить</button>

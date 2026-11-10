@@ -7,7 +7,7 @@ const task = { agentId: "app:buzha", spec: { actor: "buzha", tools: BUZHA_TOOLS 
 function fixture(account = "buzha.studio@gmail.com", telegramLogin = true) {
   let url = "";
   const calls: string[] = [];
-  const tools = new BuzhaTools({ bridge: async (name, args) => {
+  const tools = new BuzhaTools({ gmail: { inbox: async () => account === "buzha.studio@gmail.com" ? { available: true, account, channel: "gmail", transport: "api", idStrategy: "gmail-message-id", messages: [{ id: "gmail-msg-1", threadId: "thread-1", summary: "Banner request" }] } : { available: false, reason: "account_mismatch", messages: [] } } as any, bridge: async (name, args) => {
     calls.push(name);
     if (name === "browser_sessions") return { sessions: [{ id: "default", profile_directory: "Profile 13", available: true }] };
     if (name === "browser_tab_action") { url = String(args.url); return { action: "created", tab_id: "88" }; }
@@ -34,13 +34,13 @@ describe("Buzha has explicit work communication tools", () => {
     const result = await readBrowserInbox("gmail", { observe: async () => ({ title: "Gmail - buzha.studio@gmail.com", text: "Входящие", observerTabId: "88" }), find: async () => ({ matches: [] }) });
     expect(result).toMatchObject({ available: false, reason: "inbox_list_unconfirmed" });
   });
-  it("reads her Gmail through Profile 13 with stable visible message fingerprints", async () => {
+  it("reads Gmail via API without touching Profile 13", async () => {
     const f = fixture(); const result = await f.tools.invoke(task, "mail_inbox", {});
     expect(result).toMatchObject({ available: true, account: "buzha.studio@gmail.com", channel: "gmail" });
-    expect(result.messages[0]).toMatchObject({ selector: "#message", summary: expect.stringContaining("Banner request") });
-    expect(result.messages[0].id).toMatch(/^[a-f0-9]{64}$/);
+    expect(result.messages[0]).toMatchObject({ threadId: "thread-1", summary: expect.stringContaining("Banner request") });
+    expect(result.messages[0].id).toBe("gmail-msg-1");
     expect(BUZHA_READ_TOOLS).toContain("mail_inbox");
-    expect(f.calls).not.toContain("browser_click");
+    expect(f.calls).toHaveLength(0);
   });
   it("does not read another Gmail account or call a login screen connected", async () => {
     expect(await fixture("owner@example.com").tools.invoke(task, "mail_inbox", {})).toMatchObject({ available: false, reason: "account_mismatch", messages: [] });

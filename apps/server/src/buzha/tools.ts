@@ -10,11 +10,12 @@ import type { AgentTask, TaskCheck, CheckResult } from "../agent-ops/types";
 import { smsGateway } from "../services/sms-gateway";
 import { agentOpsDataDirectory } from "../agent-ops/ledger-instance";
 import { readBrowserInbox } from "./channel-tools";
+import { createBuzhaGmailApi } from "./gmail-api";
 
 const BRIDGE_READ_TOOLS = ["bridge_status", "bridge_capabilities", "browser_sessions", "browser_tabs", "browser_snapshot", "browser_find", "browser_observe_url", "browser_prepare_action", "browser_wait"];
-export const BUZHA_READ_TOOLS = [...BRIDGE_READ_TOOLS,"material_read", "mail_inbox", "telegram_inbox", "sms_status", "sms_inbox"];
+export const BUZHA_READ_TOOLS = [...BRIDGE_READ_TOOLS,"material_read", "mail_inbox", "mail_thread", "mail_sent", "telegram_inbox", "sms_status", "sms_inbox"];
 export const BUZHA_ACTION_TOOLS = ["browser_navigate", "browser_tab_action", "browser_fill", "browser_click", "browser_upload"];
-export const BUZHA_TOOLS = [...BUZHA_READ_TOOLS, ...BUZHA_ACTION_TOOLS, "material_list", "memory_read", "workspace_read", "workspace_write", "delegate"];
+export const BUZHA_TOOLS = [...BUZHA_READ_TOOLS, ...BUZHA_ACTION_TOOLS, "mail_reply", "material_list", "memory_read", "workspace_read", "workspace_write", "delegate", "sms_reply"];
 type ToolEffect = (task: AgentTask, key: string, phase: "begin" | "reconcile" | "refused", tool: string, reason?: string) => Promise<{ execute: boolean; state: string; result?: unknown }>;
 const admissionRefusals = ["Protected form or unaccepted legal consent requires the owner directly", "Credentials, verification and payment fields require the owner directly", "Payment, security, legal, identity and account deletion actions require the owner directly", "Sensitive browser action requires an owner-issued one-use approval"];
 /** Tools the task may actually call: its fixed toolset narrowed by every tool_scope check of the owner's contract. */
@@ -41,6 +42,7 @@ export function buzhaBridgeUrl(port: (name: "snarkbridge_local" | "snarkbridge_m
  * SnarkBridge authority evaluates every routine or protected browser action. */
 export class BuzhaTools {
   private client?: Promise<Client>;
+  private readonly gmail: ReturnType<typeof createBuzhaGmailApi>;
   // One observer tab per site. With observerFile (the server, scripts) it is persisted, so restarts and one-off
   // runs reuse it instead of opening more tabs; without it (tests) it lives in memory.
   private observerMemory: Record<string, string> = {};
@@ -51,7 +53,7 @@ export class BuzhaTools {
     set: (origin: string, tab: string) => this.observerTabs.write({ ...this.observerTabs.read(), [origin]: tab }),
     delete: (origin: string) => { const all = { ...this.observerTabs.read() }; delete all[origin]; this.observerTabs.write(all); }
   };
-  constructor(private readonly deps: { bridge?: (name: string, args: Record<string, unknown>) => Promise<unknown>; memory?: typeof buzhaMemory; delegate?: (task: AgentTask, args: Record<string, unknown>) => Promise<unknown>; effect?: ToolEffect; observerFile?: string; smsInbox?: (options: { since?: string; sender?: string; limit?: number }) => Promise<unknown>; smsStatus?: () => Promise<unknown> } = {}) {}
+  constructor(private readonly deps: { bridge?: (name: string, args: Record<string, unknown>) => Promise<unknown>; memory?: typeof buzhaMemory; delegate?: (task: AgentTask, args: Record<string, unknown>) => Promise<unknown>; effect?: ToolEffect; observerFile?: string; smsInbox?: (options: { since?: string; sender?: string; limit?: number }) => Promise<unknown>; smsStatus?: () => Promise<unknown>; smsReply?: (messageId: string, text: string) => Promise<{ accepted: boolean; requestId: string }>; gmail?: ReturnType<typeof createBuzhaGmailApi> } = {}) { this.gmail = deps.gmail ?? createBuzhaGmailApi(); }
   private async bridge(name: string, args: Record<string, unknown>): Promise<any> {
     if (![...BRIDGE_READ_TOOLS, ...BUZHA_ACTION_TOOLS].includes(name)) throw new Error("Транспорт инструмента не подключён.");
     if (this.deps.bridge) return this.deps.bridge(name, args);
@@ -79,7 +81,8 @@ export class BuzhaTools {
     let tabId: string | undefined = this.observerTabs.get(url.origin);
     if(tabId) {
       try { const navigation=await this.bridge("browser_navigate",{tab_id:tabId,url:url.href,session_id:"default"}); if(!navigation?.action) throw new Error("Неподтверждённая навигация наблюдателя."); }
-      catch(error) { if(!/operation_refused_or_unknown|tab_changed|not found|closed|Неподтверждённая навигация|numeric|Unknown tab/i.test(String(error))) throw error; this.observerTabs.delete(url.origin); tabId=undefined; }
+      catch(error) { if (/operation_refused_or_unknown/i.test(String(error))) throw error;
+        if(!/tab_changed|not found|closed|Неподтверждённая навигация|numeric|Unknown tab/i.test(String(error))) throw error; this.observerTabs.delete(url.origin); tabId=undefined; }
     }
     if (!tabId) {
       // The marker keeps the bridge from handing a caller's working tab to the observer (it reloads its tab).
@@ -91,7 +94,8 @@ export class BuzhaTools {
     // document. Retry only bounded READS, never click/fill/upload/send.
     for(let n=0;n<7;n++) {
       try { observed=await this.bridge("browser_snapshot",{session_id:"default",tab_id:tabId,max_chars:16000,element_limit:100}); if(observed?.readyState!=="loading") break; }
-      catch(error) { if(!/operation_refused_or_unknown|tab_changed|page_changed|Invalid URL/i.test(String(error))) throw error; lastError=error; }
+      catch(error) { if (/operation_refused_or_unknown/i.test(String(error))) throw error;
+        if(!/tab_changed|page_changed|Invalid URL/i.test(String(error))) throw error; lastError=error; }
       await new Promise(resolve=>setTimeout(resolve,Math.min(100*(n+1),500)));
     }
     if(!observed && lastError) throw lastError;
@@ -124,14 +128,42 @@ export class BuzhaTools {
     if (!scopedTools(task).includes(name)) throw new Error(`Инструмент ${name} вне области этого контракта (tool_scope); вызов не выполнялся.`);
     if (name === "bridge_status" || name === "bridge_capabilities") return this.bridge(name, {});
     if (name === "sms_status") return (this.deps.smsStatus ?? (() => smsGateway(agentOpsDataDirectory()).status()))();
-    if (name === "mail_inbox" || name === "telegram_inbox") {
+    if (name === "mail_inbox") return this.gmail.inbox(typeof args.limit === "number" ? args.limit : undefined);
+    if (name === "mail_thread") return this.gmail.thread(String(args.threadId ?? ""));
+    if (name === "mail_sent") return this.gmail.sent(String(args.threadId ?? ""));
+    if (name === "mail_reply") {
+      const threadId = String(args.threadId ?? ""), text = String(args.text ?? "");
+      if (!threadId || !text.trim() || text.length > 10000) throw new Error("Для ответа нужен threadId и текст до 10 000 символов.");
+      if (!this.deps.effect) throw new Error("Журнал внешних действий недоступен; письмо не отправлено.");
+      const key = "gmail:reply:" + createHash("sha256").update(JSON.stringify([threadId, text.trim()])).digest("hex");
+      const state = await this.deps.effect(task, key, "begin", name);
+      if (!state.execute) throw new Error("Отправка уже зарезервирована; повтор запрещён до независимой проверки Sent.");
+      return { ...await this.gmail.reply(threadId, text, key.slice("gmail:reply:".length)), effectKey: key };
+    }
+    if (name === "telegram_inbox") {
       const sessions = await this.bridge("browser_sessions", {});
       if (!sessions?.sessions?.some((session: any) => session.id === "default" && session.profile_directory === "Profile 13" && session.available)) throw new Error("Рабочая сессия Бужи Chrome Profile 13 не подтверждена; другой профиль не используется.");
-      return readBrowserInbox(name === "mail_inbox" ? "gmail" : "telegram", {
+      return readBrowserInbox("telegram", {
         observe: url => this.observeUrl({ url }),
         find: input => this.bridge("browser_find", { ...input, session_id: "default" }),
         snapshot: tabId => this.bridge("browser_snapshot", { tab_id: tabId, session_id: "default", max_chars: 16000, element_limit: 100 })
       });
+    }
+    if (name === "sms_reply") {
+      // Only a paired owner's number, replying to a real inbox message; never arbitrary recipients or OTPs.
+      if (!this.deps.effect) throw new Error("Журнал внешних действий недоступен; SMS не отправлена.");
+      if (typeof args.messageId !== "string" || !args.messageId || args.messageId.length > 160 ||
+          typeof args.text !== "string" || !args.text.trim() || args.text.length > 320)
+        throw new Error("Нужны messageId входящей SMS и текст ответа до 320 символов.");
+      const configured = await (this.deps.smsStatus ?? (() => smsGateway(agentOpsDataDirectory()).status()))();
+      if (!(configured as any)?.ownerNumberConfigured) throw new Error("Номер владельца не привязан. Привяжи его через owner-only настройки SMSGate.");
+      const key = "smsreply:" + createHash("sha256").update(JSON.stringify([args.messageId, args.text])).digest("hex");
+      const reservation = await this.deps.effect(task, key, "begin", "sms_reply");
+      if (!reservation.execute)
+        throw new Error("Повтор SMS запрещён: действие уже зарезервировано или отправлено; проверь исходящее независимо.");
+      // Never retry on timeout, unknown delivery or transport failure.
+      const sent = await (this.deps.smsReply ?? ((id: string, text: string) => smsGateway(agentOpsDataDirectory()).replyToOwner(id, text)))(args.messageId, args.text);
+      return { ...sent, effectKey: key, businessResultVerified: false, next: "Принято шлюзом, но доставка абоненту не доказана; проверь отправленные SMS отдельно." };
     }
     if (name.startsWith("browser_")) {
       if((name==="browser_upload"||name==="browser_prepare_action"&&args.action==="upload")&&

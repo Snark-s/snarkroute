@@ -25,6 +25,7 @@ ChatGPT, свои агенты). Прочитай его целиком пере
 - D-08 Фабрика непрерывно ищет и развивает источники дохода.
 - D-09 Джабервок — независимый постоянный агент, не оболочка чата.
 - D-10 Реестр моделей, исполнителей и ресурсов уже есть в SnarkRoute — встраивать, не изобретать.
+- D-13 Бужа может иметь собственные занятия, но её общение с внешними агентами допускается только в изолированном контуре без рабочего Chrome/секретов; бюджет сейчас 0 ₽, социальный контур пока не активирован (`docs/buzha-social-isolation.md`).
 
 ## Слои
 
@@ -44,7 +45,7 @@ ChatGPT, свои агенты). Прочитай его целиком пере
 | Секретарь | Постоянный сервис app:secretary внутри SnarkRoute | MCP secretary_message/reports, отчёты и решения Мастерской | `apps/server/src/secretary` |
 | Шорёк (Tove) | Работает, порт 4890 | `http://127.0.0.1:4890`, ящик `mailbox/` | `Y:\Приложения\Tove` |
 | Фабрика | Работает, порт 4891 | `Y:\Приложения\Factory\docs\API.md` | `Y:\Приложения\Factory` |
-| Бужа | Постоянный агент, порт 8796; Gmail и SMS читаются, Telegram ждёт первого входа | MCP `buzha_message/status/task/control`; входящие → общая очередь | `Y:\Приложения\Бужа`, `docs/buzha-agent.md` |
+| Бужа | Постоянный агент, порт 8796; SMS читаются; Gmail через Gmail API ждёт OAuth владельца (`docs/buzha-gmail-api.md`); Telegram ждёт первого входа | MCP `buzha_message/status/task/control`; входящие → общая очередь | `Y:\Приложения\Бужа`, `docs/buzha-agent.md` |
 | Джабервок | Пока механизм маршрутов, не агент (этап D) | MCP `jabberwock_*` | `docs/jabberwock-route-runner.md` |
 | Смотритель | Пульс плиток каждые 5 минут, поднимает упавших Шорька, Фабрику и Бужу, раз в сутки `passport-check --git` | `data/sentinel/latest.json`, `tickets.jsonl` | SnarkRoute |
 | Codex, Claude Code | Исполнители очереди | `agent_delegate_submit` | `docs/agent-capabilities-and-delegation.md` |
@@ -115,7 +116,7 @@ Foreman 2.4 — расширение того же Приёмщика, отде�
 - `docs/decisions/REGISTRY.md` — реестр решений.
 - `Y:\Приложения\Tove\docs\SHILO.md` — мотивация Шорька.
 - `I:\PersonaCore\README.md` — память о владельце.
-
+- [Пилот Tesseract 0.6.0](../research/mirage-tesseract-2026-11-09/REPORT.md): изолированный CLI, 3D-проекты и реальные рендеры; [предметный 4K-тест](../research/mirage-tesseract-2026-11-09/projects/D-photoreal/REPORT.md) с сопоставимым Cycles. Подключение к каталогу только предложено, глобальные настройки агентов не менялись.
 ## Ловушки (уже стоили поломок)
 
 - Папку задачи (agent-ops/worktrees/ID задачи) не удалять `rd /s` по `\\?\`:

@@ -64,7 +64,12 @@ describe("Buzha tools use the central bridge authority", () => {
   it("waits through transient loading reads, without replaying a browser mutation", async () => {
     let reads=0,creates=0;
     const tool=new BuzhaTools({bridge:async name=>{if(name==="browser_sessions") return session;if(name==="browser_tab_action"){creates++;return {action:"create",tab_id:"99"};}if(name==="browser_snapshot"){reads++;if(reads<3) throw new Error("Browser command operation_refused_or_unknown; inspect the page before another attempt");return {url:"https://www.fl.ru/users/buzhastudio/portfolio/",readyState:"complete",text:"Бужа Студия",elements:[]};}throw new Error("unexpected command");}});
-    const result=await tool.invoke(task,"browser_observe_url",{url:"https://www.fl.ru/users/buzhastudio/portfolio/"}); expect(result.independentReload).toBe(true);expect(reads).toBe(3);expect(creates).toBe(1);
+    // An unknown/refused bridge operation is not retried: the task stops for independent reconciliation.
+    await expect(tool.invoke(task,"browser_observe_url",{url:"https://www.fl.ru/users/buzhastudio/portfolio/"})).rejects.toThrow(/operation_refused_or_unknown/);expect(reads).toBe(1);expect(creates).toBe(1);
+    // A transient page change during loading is still read again, without another mutation.
+    let pageReads=0,pageCreates=0;
+    const retrying=new BuzhaTools({bridge:async name=>{if(name==="browser_sessions") return session;if(name==="browser_tab_action"){pageCreates++;return {action:"create",tab_id:"99"};}if(name==="browser_snapshot"){pageReads++;if(pageReads<3) throw new Error("page_changed");return {url:"https://www.fl.ru/users/buzhastudio/portfolio/",readyState:"complete",text:"Бужа Студия",elements:[]};}throw new Error("unexpected command");}});
+    const result=await retrying.invoke(task,"browser_observe_url",{url:"https://www.fl.ru/users/buzhastudio/portfolio/"}); expect(result.independentReload).toBe(true);expect(pageReads).toBe(3);expect(pageCreates).toBe(1);
   });
   it("keeps one marked observer tab per site across restarts instead of opening new tabs", async () => {
     const { mkdtemp } = await import("node:fs/promises"); const { tmpdir } = await import("node:os");

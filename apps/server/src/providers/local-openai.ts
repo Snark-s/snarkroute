@@ -96,6 +96,10 @@ export function localOpenAiConfigs(env: NodeJS.ProcessEnv = process.env): LocalO
       });
     }
   }
+  // Discover only already-installed Ollama text models. No implicit downloads or paid APIs.
+  if (primary.baseUrl !== ollamaUrl && !additional.some(config => config.baseUrl === ollamaUrl) && additional.length < 4) {
+    additional.push({ ...primary, baseUrl: ollamaUrl, fallbackModelId: "qwen3:8b", modelIds: undefined, optionalDiscovery: true });
+  }
   return [primary, ...additional];
 }
 

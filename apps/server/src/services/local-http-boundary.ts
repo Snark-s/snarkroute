@@ -24,9 +24,12 @@ export function registerLocalHttpBoundary(app: FastifyInstance): void {
     }
     // A CEP WebSocket still authenticates with a one-use pairing credential or
     // the existing owner token. Its file origin never gains general API access.
+    // CEP (Chromium) sends `Origin: file://` for its file-origin panel, older builds send `null`;
+    // pairing already treats both as the same local-file origin.
+    const cepOrigin = request.headers.origin === 'null' || /^file:\/\//i.test(request.headers.origin ?? '');
     const cepSocket = request.method === 'GET' && request.url.split('?')[0] === '/api/ae-bridge'
       && request.headers.upgrade?.toLowerCase() === 'websocket'
-      && request.headers.origin === 'null';
+      && cepOrigin;
     if ((!localBrowserOriginAllowed(request.headers.origin) && !cepSocket)
         || (request.headers['sec-fetch-site'] === 'cross-site' && !cepSocket)) {
       return reply.code(403).send({ code: 'LOCAL_ORIGIN_REJECTED', error: 'External browser origins cannot access the local API.' });

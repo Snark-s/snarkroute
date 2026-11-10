@@ -114,6 +114,14 @@ export class AgentTaskService {
     await this.reconcileAfterRestart();
     // Migrate CLI authentication outages mistakenly parked as owner questions by older versions.
     for (const task of this.tasks.values()) {
+      const root = this.tasks.get(task.chain.rootTaskId) ?? task;
+      if (task.state === "blocked" && root.agentId !== "owner" && task.ownerReason === "owner_decision"
+        && /Бюджет подписочных модельных шагов задачи исчерпан|Достигнут потолок подписочных запусков/.test(task.reason ?? "")) {
+        // Legacy tasks were escalated despite a technical per-task/chain allocation. Do not
+        // replay already exhausted attempts or spend more quota merely to clear an owner card.
+        task.ownerReason = undefined;
+        await this.giveUp(task, "Технический бюджет подписочных шагов исчерпан; владельцу решение не требуется. Родительская задача может продолжить другим разрешённым способом.");
+      }
       if (task.state === "blocked" && task.ownerReason === "external_barrier" && /Нужен вход по подписке, других исполнителей нет/.test(task.reason ?? "")) {
         task.ownerReason = undefined;
         await this.waitForExecutor(task, "CLI требует авторизации; повторно проверяю исполнителей без обращения к владельцу.");
@@ -966,6 +974,15 @@ export class AgentTaskService {
       await this.blockBudget(task, outcome.budgetExhausted); return;
     }
     if (outcome.waitForResources) { attempt.outcome = "unknown"; attempt.resourceWait = !attempt.modelCalls?.some(call => call.ok) && !attempt.toolCalls?.length; task.nextAttemptAt = this.retryAt(task, 30000); this.deps.locks.releaseOwner(task.id); task.lockKeys = []; await this.setState(task, "waiting_resources", outcome.waitForResources, "resource_wait"); await this.recordWaiting(task); return; }
+    if (!outcome.ok && outcome.failureClass === "verification" && /operation_refused_or_unknown/.test(outcome.message)) {
+      attempt.outcome = "failed"; attempt.failureClass = "verification"; attempt.error = outcome.message;
+      if (!(await this.reconcileEffects(task))) {
+        await this.setState(task, "unknown_outcome", "Браузерная операция с неизвестным исходом; независимая сверка необходима, повтор запрещён.");
+      } else {
+        await this.giveUp(task, `Технический отказ браузерного транспорта: ${outcome.message}`);
+      }
+      return;
+    }
     if (outcome.waitForTaskIds?.length) {
       attempt.outcome = "unknown"; task.dependsOn = outcome.waitForTaskIds; task.nextStep = outcome.message;
       this.deps.locks.releaseOwner(task.id); task.lockKeys = [];
@@ -1207,7 +1224,17 @@ export class AgentTaskService {
     await this.persist(task, "acceptor_decision", `Приёмщик: ${review.decision} — ${review.reason}`, { review });
   }
   /** Only the owner's own ceilings stop a task here (owner_decision); paid envelopes would be needs_money (stage E4). */
-  private async blockBudget(task: AgentTask, reason: string, ownerReason: OwnerReason = "owner_decision"): Promise<void> { task.reviewPending = false; await this.saveReview(task, makeReview(task, task.reviews?.at(-1)?.criteria ?? [], "blocked", reason, ownerReason === "needs_money" ? "Нужно решение о деньгах: расширить общий бюджет подписочных шагов; задача не выполнена." : "Поручителю нужно пересмотреть бюджет времени или ресурсов; задача не выполнена.", this.iso())); await this.block(task, ownerReason, reason, "budget"); }
+  private async blockBudget(task: AgentTask, reason: string, ownerReason: OwnerReason = "owner_decision"): Promise<void> {
+    // Per-task technical limits are not owner decisions for autonomous agents.
+    // Preserve spend caps and retry guards: fail with a diagnosis, never silently refill.
+    if (ownerReason === "owner_decision" && task.agentId !== "owner") {
+      await this.giveUp(task, `Технический бюджет задачи исчерпан: ${reason}`);
+      return;
+    }
+    task.reviewPending = false;
+    await this.saveReview(task, makeReview(task, task.reviews?.at(-1)?.criteria ?? [], "blocked", reason, ownerReason === "needs_money" ? "Нужно решение о деньгах: расширить общий бюджет подписочных шагов; задача не выполнена." : "Поручителю нужно пересмотреть бюджет времени или ресурсов; задача не выполнена.", this.iso()));
+    await this.block(task, ownerReason, reason, "budget");
+  }
   /**
    * C4 (D-03): subscription runs are a flat-fee quota, not money. When a task or its chain runs out of its
    * allocation while the quota ledger still has a usable subscription executor, the allocation grows by

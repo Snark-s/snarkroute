@@ -346,9 +346,10 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   app.get(`${ROOT}/sms`, handle(async (_ops, identity) => { ownerOnly(identity, "SMS-шлюз"); return { ok: true, sms: await smsGateway(agentOpsDataDirectory()).status() }; }));
   app.post(`${ROOT}/sms`, handle(async (_ops, identity, request) => {
     ownerOnly(identity, "SMS-шлюз");
-    const body = (request.body ?? {}) as { url?: unknown; username?: unknown; password?: unknown; disconnect?: boolean; test?: boolean };
+    const body = (request.body ?? {}) as { url?: unknown; username?: unknown; password?: unknown; ownerPhone?: string; disconnect?: boolean; test?: boolean };
     const gateway = smsGateway(agentOpsDataDirectory());
     if (body.disconnect) return { ok: true, sms: await gateway.disconnect() };
+    if (body.ownerPhone !== undefined) return { ok: true, sms: await gateway.pairOwnerNumber(body.ownerPhone) };
     if (body.test) { const { messages } = await gateway.inbox({ limit: 3 }); return { ok: true, sms: await gateway.status(), sample: messages.map(message => ({ sender: message.sender, receivedAt: message.receivedAt })) }; }
     try { return { ok: true, sms: await gateway.configure(body) }; }
     catch (error) { throw new AgentOpsError("SMS_GATEWAY", error instanceof Error ? error.message : String(error), {}, 400); }

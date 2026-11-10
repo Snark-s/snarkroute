@@ -63,7 +63,14 @@ export class AgentRegistry {
 
   list(): AgentRecord[] { return [...this.records.values()].sort((a, b) => b.lastSeenAt.localeCompare(a.lastSeenAt)); }
   policy(id: string): AgentPolicy { return this.policies.policies[id] ?? this.policies.policies.agent; }
-  policyForAgent(id: string): AgentPolicy { return this.policy(this.policies.assignments[id] ?? this.records.get(id)?.policyId ?? (id === "owner" ? "owner" : id.startsWith("task:") ? "child" : "agent")); }
+  policyForAgent(id: string): AgentPolicy {
+    const policy = this.policy(this.policies.assignments[id] ?? this.records.get(id)?.policyId ?? (id === "owner" ? "owner" : id.startsWith("task:") ? "child" : "agent"));
+    // Buzha's routine tool conversations must not require owner clicks every six model turns.
+    // This only raises a per-chain allocation ceiling; provider quota percentages and retry guards still apply.
+    return id === "app:buzha" && policy.id === "agent"
+      ? { ...policy, chainBudget: { ...policy.chainBudget, subscriptionRuns: 24 } }
+      : policy;
+  }
   policyDocument(): AgentPolicies { return structuredClone(this.policies); }
 
   owner(via = "workshop"): AgentIdentity { return this.touch("owner", "owner", "Владелец (Мастерская)", via); }

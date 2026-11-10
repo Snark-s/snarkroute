@@ -20,6 +20,16 @@ describe("D-02 access levels", () => {
     expect(restored.policy("limited").level).toBe(1);
   });
 
+  it("gives Buzha additional automatic model steps without enlarging other agents' budgets", () => {
+    expect(registry.policyForAgent("app:buzha").chainBudget.subscriptionRuns).toBe(24);
+    expect(registry.policyForAgent("app:secretary").chainBudget.subscriptionRuns).toBe(6);
+    expect(registry.policyForAgent("app:tove").chainBudget.subscriptionRuns).toBe(6);
+    // Policies persisted before this change still receive Buzha's safe per-agent override.
+    const restored = new AgentRegistry([]);
+    restored.restore({ policies: { policies: { agent: { ...restored.policy("agent"), chainBudget: { tasks: 8, wallMinutes: 180, subscriptionRuns: 6 } } } } });
+    expect(restored.policyForAgent("app:buzha").chainBudget.subscriptionRuns).toBe(24);
+  });
+
   it("tells the agent its level in the brief", () => {
     expect(agentBrief(registry.mcpClient("brief-test"))).toContain("Access level 3 of 4");
   });

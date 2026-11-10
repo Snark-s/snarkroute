@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createHash, createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -11,8 +11,8 @@ import { join } from "node:path";
  * Docs: https://docs.sms-gate.app/features/reading-messages/
  */
 export type SmsMessage = { id: string; sender: string; text: string; receivedAt: string; sim?: number };
-type Stored = { url: string; username: string; iv: string; tag: string; data: string; savedAt: string };
-export type SmsStatus = { configured: boolean; url?: string; username?: string; savedAt?: string; lastOkAt?: string; lastError?: string | null; lastCount?: number };
+type Stored = { url: string; username: string; iv: string; tag: string; data: string; savedAt: string; ownerNumber?: string };
+export type SmsStatus = { configured: boolean; url?: string; username?: string; savedAt?: string; lastOkAt?: string; lastError?: string | null; lastCount?: number; ownerNumberConfigured?: boolean; ownerNumberLast4?: string };
 
 /** Only addresses on this computer, the home network or Tailscale: the phone's password never leaves the LAN. */
 export function privateGatewayUrl(value: string): string {
@@ -23,6 +23,12 @@ export function privateGatewayUrl(value: string): string {
   const privateHost = /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(host) || host === "localhost" || host.endsWith(".local") || host.endsWith(".ts.net");
   if (!privateHost) throw new Error("Телефон должен быть в домашней сети (192.168.x.x, 10.x.x.x) или в Tailscale: пароль от шлюза наружу не уходит.");
   return `${url.protocol}//${url.host}`;
+}
+
+function normalizeSmsNumber(raw: string): string | undefined {
+  const compact = String(raw).replace(/[\s()\-]/g, "");
+  const value = /^8\d{10}$/.test(compact) ? "+7" + compact.slice(1) : compact;
+  return /^\+[1-9]\d{6,14}$/.test(value) ? value : undefined;
 }
 
 export class SmsGateway {
@@ -51,7 +57,7 @@ export class SmsGateway {
 
   async status(): Promise<SmsStatus> {
     const stored = existsSync(this.file()) ? JSON.parse(await readFile(this.file(), "utf8")) as Stored : undefined;
-    return stored ? { configured: true, url: stored.url, username: stored.username, savedAt: stored.savedAt, lastOkAt: this.lastOkAt, lastError: this.lastError, lastCount: this.lastCount } : { configured: false };
+    return stored ? { configured: true, url: stored.url, username: stored.username, savedAt: stored.savedAt, lastOkAt: this.lastOkAt, lastError: this.lastError, lastCount: this.lastCount, ownerNumberConfigured: Boolean(stored.ownerNumber), ownerNumberLast4: stored.ownerNumber?.slice(-4) } : { configured: false };
   }
 
   /** Saves only after the phone answered with these credentials. */
@@ -68,6 +74,53 @@ export class SmsGateway {
     const stored: Stored = { url, username, iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: data.toString("base64"), savedAt: new Date(this.now()).toISOString() };
     await writeFile(this.file(), JSON.stringify(stored, null, 1), { encoding: "utf8", mode: 0o600 });
     return this.status();
+  }
+
+
+  /** Pair only a phone number that is already visible as a real incoming SMS sender. Owner-only API calls this. */
+  async pairOwnerNumber(value: string): Promise<SmsStatus> {
+    const number = normalizeSmsNumber(value);
+    if (!number) throw new Error("Нужен номер владельца в международном формате +7...");
+    const stored = await this.load();
+    if (!stored) throw new Error("Сначала подключи SMSGate.");
+    const recent = await this.inbox({ limit: 100 });
+    if (!recent.messages.some(message => normalizeSmsNumber(message.sender) === number))
+      throw new Error("Нет входящих SMS с этого номера. Сначала отправь контрольную SMS с телефона владельца.");
+    const { password: _password, ...saved } = stored;
+    await writeFile(this.file(), JSON.stringify({ ...saved, ownerNumber: number }, null, 1), { encoding: "utf8", mode: 0o600 });
+    return this.status();
+  }
+
+  /** Reply to a *real* previously received message, never an arbitrary model-supplied recipient.
+   * The owner's phone must first be paired via the owner-only route.
+   * Caller must reserve a durable external effect before invoking this operation. */
+  async replyToOwner(messageId: string, text: string): Promise<{ accepted: boolean; requestId: string }> {
+    const stored = await this.load();
+    if (!stored || !stored.ownerNumber) throw new Error("Номер владельца не привязан к SMSGate.");
+    if (!messageId || typeof messageId !== "string" || messageId.length > 160)
+      throw new Error("Нужен идентификатор конкретной входящей SMS.");
+    if (typeof text !== "string" || !text.trim() || text.length > 320)
+      throw new Error("Ответ должен содержать от 1 до 320 символов.");
+    const recent = await this.inbox({ limit: 100 });
+    const original = recent.messages.find(message => message.id === messageId);
+    if (!original || normalizeSmsNumber(original.sender) !== stored.ownerNumber)
+      throw new Error("Ответ разрешён только на недавнюю SMS с привязанного номера владельца.");
+    if (/(?:^|\W)(?:otp|verification code|код подтверждения|пароль|одноразовый код)(?:\W|$)/iu.test(original.text))
+      throw new Error("Ответ на SMS с кодом подтверждения запрещён.");
+    const requestId = "buzha-" + createHash("sha256").update(messageId + "\n" + text).digest("hex").slice(0, 32);
+    let response: Response;
+    try {
+      response = await (this.deps.fetchImpl ?? fetch)(stored.url + "/message", {
+        method: "POST",
+        headers: { authorization: "Basic " + Buffer.from(stored.username + ":" + stored.password).toString("base64"), "Content-Type": "application/json" },
+        body: JSON.stringify({ id: requestId, textMessage: { text: text.trim() }, phoneNumbers: [stored.ownerNumber], ttl: 180 }),
+        signal: AbortSignal.timeout(10_000)
+      });
+    } catch {
+      throw new Error("Неизвестный исход отправки SMS: повтор запрещён без независимой сверки.");
+    }
+    if (!response.ok) throw new Error("SMSGate отклонил отправку: HTTP " + response.status + ". Автоматически не повторять.");
+    return { accepted: true, requestId };
   }
 
   async disconnect(): Promise<SmsStatus> {

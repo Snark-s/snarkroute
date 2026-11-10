@@ -72,7 +72,7 @@ describe("read-only Codex subscription quota", () => {
     const ledger = new QuotaLedger({ now: () => 1000 });
     ledger.recordQuotaReport("codex_cli", { exhausted: true, resetsAt: new Date(1000000).toISOString(), source: "provider" });
     expect(ledger.availability("codex_cli", "subscription").usable).toBe(false);
-    ledger.recordQuotaReport("codex_cli", { usedPercent: 10, source: "provider live" });
+    ledger.recordQuotaReport("codex_cli", { usedPercent: 10, source: "provider live", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 10 }, { id: "week", label: "Неделя", usedPercent: 10 }] });
     expect(ledger.availability("codex_cli", "subscription").usable).toBe(true);
   });
 });

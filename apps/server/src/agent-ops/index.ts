@@ -189,7 +189,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       subscriptionRunsLeft: task => { const usage = tasks!.budgetUsage(task); return Math.min(usage.subscriptionRunsLimit - usage.subscriptionRunsUsed, tasks!.chainBudget(task.chain.rootTaskId).subscriptionRunsLeft); },
       approvedTask: id => tasks!.get(id) }),
     reviewer: new CatalogAcceptanceReviewer({ adapters, registry, ledger, dispatcher, store,
-      local: new LocalRouteExecutor({ pickModel: prompt => pickLocalTextModel(prompt, process.env.AGENT_OPS_REVIEW_MODEL ?? "qwen"), runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }) }) });
+      // Injected adapters (tests, controlled runs) never pick a live model of this machine.
+      local: new LocalRouteExecutor({ pickModel: prompt => options.adapters ? Promise.resolve(undefined) : pickLocalTextModel(prompt, process.env.AGENT_OPS_REVIEW_MODEL ?? "qwen"), runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }) }) });
   await tasks.init();
   const taskService = tasks;
   const goals = new GoalService({ store, tasks: taskService });
@@ -235,7 +236,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   // This maintenance reader has no process outside this server; after a restart its old
   // read-only lease is an orphan. Actual task locks remain suspect until reconciled.
   locks.releaseOwner(inboxObserver);
-  const inboxTask = { agentId: "app:buzha", spec: { actor: "buzha", tools: ["mail_inbox", "telegram_inbox", "sms_status", "sms_inbox"] } } as unknown as import("./types").AgentTask;
+  const inboxTask = { agentId: "app:buzha", spec: { actor: "buzha", tools: ["mail_inbox", "mail_thread", "mail_sent", "telegram_inbox", "sms_status", "sms_inbox"] } } as unknown as import("./types").AgentTask;
   const communications: BuzhaCommunications = new BuzhaCommunications({ store, read: async channel => {
     if (channel === "sms") {
       const status = await buzhaTools.invoke(inboxTask, "sms_status", {});
@@ -243,9 +244,10 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       const result = await buzhaTools.invoke(inboxTask, "sms_inbox", { limit: 100 });
       return { available: true, source: result.source, observedAt: result.observedAt, messages: result.messages.map((message: any) => ({ id: createHash("sha256").update(JSON.stringify([message.id, message.sender, message.receivedAt, message.text])).digest("hex"), summary: `SMS от ${message.sender}`, receivedAt: message.receivedAt })) };
     }
+    if (channel === "gmail") return await buzhaTools.invoke(inboxTask, "mail_inbox", {}) as InboxObservation;
     const lock = locks.tryAcquire([BUZHA_BROWSER_LOCK], { taskId: inboxObserver, agentId: "app:buzha" });
     if (!lock.ok) return { available: false, reason: "browser_busy", messages: [] };
-    try { return await buzhaTools.invoke(inboxTask, channel === "gmail" ? "mail_inbox" : "telegram_inbox", {}) as InboxObservation; }
+    try { return await buzhaTools.invoke(inboxTask, "telegram_inbox", {}) as InboxObservation; }
     finally { locks.releaseOwner(inboxObserver); }
   }, submit: (content, requestKey) => buzha.submit(registry.app("buzha", "Бужа"), { content, requestKey }) });
   const buzha: BuzhaAgentService = new BuzhaAgentService({ tasks: taskService, registry, runtimeVersion, communications });
