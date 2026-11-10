@@ -95,7 +95,7 @@ function fixedRequest(action: SocialAction): FixedRequest {
   }
   return Object.freeze({
     url, method,
-    headers: Object.freeze(method === "POST" ? { "Content-Type": "application/json", Accept: "application/json" } : { Accept: "application/json" }),
+    headers: Object.freeze<Record<string, string>>(method === "POST" ? { "Content-Type": "application/json", Accept: "application/json" } : { Accept: "application/json" }),
     ...(body === undefined ? {} : { body }),
     redirect: "manual" as const, credentials: "omit" as const,
   });
