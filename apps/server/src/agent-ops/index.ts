@@ -523,9 +523,9 @@ function observedScheduleSources(): ScheduleSource[] {
     { id: "pricing.refresh", title: "Обновление цен моделей", owner: "system", cadence: "ежедневно (cron)", where: "apps/server/src/billing/model-pricing-refresh-scheduler.ts", kind: "in_process", managedBy: "model-pricing-refresh-scheduler" },
     { id: "tech-radar", title: "Техрадар: очередь исследований", owner: "system", cadence: "интервал радара", where: "apps/server/src/services/radar.ts", kind: "in_process", managedBy: "radar" },
     { id: "chatgpt.buzha", title: "ChatGPT Automations Бужи (ежечасный цикл и ежедневная сводка)", owner: "app:buzha", cadence: "каждый час; ежедневно", where: "ChatGPT → SnarkBridge route buzha", kind: "external", managedBy: "ChatGPT", plannedMove: "E3: только по docs/buzha-schedule-handoff.md со сверкой обеих сторон; локальная копия выключена (localEnabled=false)" },
-    { id: "tove.shilo", title: "Шорёк: мотивация Shilo и собственный цикл", owner: "app:tove", cadence: "внутренний цикл приложения", where: "Y:\Приложения\Tove", kind: "external", managedBy: "Tove" },
-    { id: "factory", title: "Фабрика: поиск и развитие источников дохода", owner: "app:factory", cadence: "внутренний цикл приложения", where: "Y:\Приложения\Factory", kind: "external", managedBy: "Factory" },
-    { id: "snarkbridge.watchdog", title: "SnarkBridge: сторож, recovery supervisor, event worker", owner: "system", cadence: "постоянно", where: "I:\SnarkBridge", kind: "external", managedBy: "SnarkBridge" }
+    { id: "tove.shilo", title: "Шорёк: мотивация Shilo и собственный цикл", owner: "app:tove", cadence: "внутренний цикл приложения", where: "Y:\\Приложения\\Tove", kind: "external", managedBy: "Tove" },
+    { id: "factory", title: "Фабрика: поиск и развитие источников дохода", owner: "app:factory", cadence: "внутренний цикл приложения", where: "Y:\\Приложения\\Factory", kind: "external", managedBy: "Factory" },
+    { id: "snarkbridge.watchdog", title: "SnarkBridge: сторож, recovery supervisor, event worker", owner: "system", cadence: "постоянно", where: "I:\\SnarkBridge", kind: "external", managedBy: "SnarkBridge" }
   ];
 }
 
