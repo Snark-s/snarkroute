@@ -121,6 +121,11 @@ describe("Goldfish review in the shared Acceptor", () => {
     expect(goldfishRuns(done).length).toBe(2 + 2 * 3); // two local calibrations + two lenses in three rounds
     // Goldfish runs have their own cap and never spend the executor chain's subscription runs (stage G pilot).
     expect(f.service.chainBudget(done.chain.rootTaskId).subscriptionRunsUsed).toBe(f.executorRuns());
+    // Nor the task's own allocation, even when the reviewer runs on a subscription executor (pilot G, run 2).
+    const ownBefore = f.service.budgetUsage(done).subscriptionRunsUsed;
+    (done.reviewRuns ??= []).push({ ...goldfishRuns(done)[0], executor: "codex_cli" });
+    expect(f.service.budgetUsage(done).subscriptionRunsUsed).toBe(ownBefore);
+    expect(ownBefore).toBe(f.executorRuns());
     for (const { prompt, workdir } of f.prompts) {
       expect(prompt).not.toContain("SECRET-ELEPHANT-REASONING");
       expect(prompt).not.toContain("RESOLUTION-REASON-XYZ");

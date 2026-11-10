@@ -293,7 +293,8 @@ export class AgentTaskService {
   budgetUsage(task: AgentTask) {
     const until = TERMINAL_STATES.has(task.state) ? Date.parse(task.finishedAt ?? task.updatedAt) : this.now();
     const wall = Math.max(0, (until - Date.parse(task.createdAt)) / 60000), limit = task.spec.budget?.wallMinutes ?? DEFAULT_WALL_MINUTES;
-    const runs = task.attempts.reduce((sum, attempt) => sum + (attempt.modelCalls ? attempt.modelCalls.filter(call => call.tier === "subscription").length : this.adapter(attempt.executor)?.profile.costTier === "subscription" ? 1 : 0), 0) + (task.reviewRuns ?? []).filter(run => this.adapter(run.executor)?.profile.costTier === "subscription").length;
+    // Same rule as chainBudget: Goldfish has its own cap (check.maxRuns), so its runs never spend the task's executor runs.
+    const runs = task.attempts.reduce((sum, attempt) => sum + (attempt.modelCalls ? attempt.modelCalls.filter(call => call.tier === "subscription").length : this.adapter(attempt.executor)?.profile.costTier === "subscription" ? 1 : 0), 0) + (task.reviewRuns ?? []).filter(run => run.purpose !== "goldfish" && this.adapter(run.executor)?.profile.costTier === "subscription").length;
     const active = this.activeMinutes(task), activeLimit = (task.spec.budget?.activeMinutes ?? limit) + (task.ownerExtraMinutes ?? 0);
     const interval = task.waiting ? Math.max(0,(this.now()-Date.parse(task.waiting.since))/60000) : 0;
     const resourceWait = task.attempts.filter(a=>a.resourceWait && !a.modelCalls?.some(call=>call.ok) && !a.toolCalls?.length).reduce((sum,a)=>sum+Math.max(0,(Date.parse(a.endedAt??a.startedAt)-Date.parse(a.startedAt))/60000),0);
