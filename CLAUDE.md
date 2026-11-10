@@ -25,6 +25,8 @@ Profile 13 lock and the separate ChatGPT schedule handoff.
 Before connecting anything new (provider, local worker, MCP tools, agent), read
 @docs/CONNECTING-NEW-ENTITY.md — it holds the owner's standing rules.
 
+Tesseract: `tesseract_status`, `tesseract_project`, `tesseract_render` (editable native 3D, local PNG/MP4; shared GPU lease; offline no-denoise by default). Discover `tools:tesseract`; read [docs/tesseract-local.md](docs/tesseract-local.md) and project-scoped skill paths returned by status. No global skill activation.
+
 What you can drive right now through the `snarkroute` MCP server
 (http://127.0.0.1:4317/mcp): `image_generate`, `image_job`, `image_cancel`,
 `image_view` via the Model Gateway, with two local providers: `flux3_native`

@@ -473,7 +473,7 @@ async function readDiscoveredRuntimeStatus(runtime: RegisteredLocalRuntime): Pro
       state: reported.state,
       online: reported.online,
       busy: reported.busy ?? false,
-      resourceClaim: "none",
+      resourceClaim: reported.resourceClaim ?? "none",
       demand: runtime.demand,
       claimsOnStart: runtime.claimsOnStart,
       control: { canStart: !reported.online && reported.state !== "error" && Boolean(controller.start), canStop: reported.online && Boolean(controller.stop) },

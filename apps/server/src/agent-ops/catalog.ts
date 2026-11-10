@@ -39,7 +39,7 @@ export type CatalogDetail = CatalogEntry & { details: Record<string, unknown> };
 export type ModelGroupSource = () => Promise<Array<{ type: string; label: string; models: Array<{ id: string; provider: string; providerModelId: string; name: string; local: boolean; available: boolean }> }>>;
 export type RuntimeSource = () => Promise<Array<{ id: string; label: string; online: boolean; discovered?: boolean; demand: string; state: string; detail?: string; recommendedFreeVramMiB?: number; endpoint?: string }>>;
 export type AgentAppSource = () => Promise<Array<{ id: string; title: string; summary: string; running: boolean | null; state?: string; invoke: string }>>;
-export type ToolGroup = { id: string; title: string; summary: string; tools: string[]; available: () => Promise<boolean | null>; cost: CatalogEntry["cost"]; resources?: string };
+export type ToolGroup = { id: string; title: string; summary: string; tools: string[]; available: () => Promise<boolean | null>; probe?: () => Promise<CatalogStatus>; cost: CatalogEntry["cost"]; resources?: string };
 
 export type CatalogDeps = {
   adapters: ExecutorAdapter[];
@@ -154,10 +154,11 @@ export class CapabilityCatalog {
 
   private async toolGroups(): Promise<CatalogEntry[]> {
     return Promise.all(this.deps.toolGroups.map(async group => {
-      const available = await group.available().catch(() => null);
+      const probed = group.probe ? await group.probe().catch(() => undefined) : undefined;
+      const available = probed?.available ?? await group.available().catch(() => null);
       return {
         id: `tools:${group.id}`, kind: "tool_group" as const, title: group.title, summary: group.summary,
-        status: { registered: true, discovered: available === null ? null : true, available, verified: null, checkedAt: new Date().toISOString(),
+        status: probed ?? { registered: true, discovered: available === null ? null : true, available, verified: null, checkedAt: new Date().toISOString(),
           source: available === null ? "зарегистрирован; доступность проверяется при вызове" : "живая проверка" },
         permitted: true, cost: group.cost, resources: group.resources, invoke: group.tools.slice(0, 6).join(", ")
       };

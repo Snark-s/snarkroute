@@ -7,6 +7,7 @@ import { AgentRegistry, agentBrief, type AgentRecord } from "./agents";
 import { ActivityMonitor, assessOwnerActivity, type OwnerActivity } from "./activity";
 import { CallerAttribution } from "./caller-process";
 import { CapabilityCatalog, type ToolGroup } from "./catalog";
+import { registerTesseractRuntime, tesseractService } from "../services/tesseract-local";
 import { defaultComputerModeState, effectiveComputerMode, validateScheduleRule, type ComputerModeState, type ManualMode, type ModeLimits, type ScheduleRule } from "./computer-mode";
 import { currentOpsContext, opsContext } from "./context";
 import { GoldfishReviewService } from "./goldfish";
@@ -68,6 +69,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     runtimeVersion.gitRevision=git(["rev-parse","HEAD"]);runtimeVersion.branch=git(["branch","--show-current"]);
     runtimeVersion.dirtySourceFiles=git(["diff","--name-only","--","src","apps/server/src"]).split(/\r?\n/).filter(Boolean).slice(0,50);
   }catch{/* Git metadata unavailable does not imply another loaded revision. */}
+  registerTesseractRuntime();
   const supervisor = await import("../services/local-runtime-supervisor");
   const registryModule = await import("../services/local-runtime-registry");
 
@@ -353,7 +355,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     const demand = registryModule.getRegisteredLocalRuntime(runtimeId)?.demand ?? "unknown";
     const holder = `inline:${randomUUID()}`;
     const decision = await dispatcher.acquire({ holder, agentId: context.agentId, origin: context.origin, purpose: `${runtimeId}${modelId ? ` · ${modelId}` : ""} (${context.agentId})`,
-      class: demand === "none" || demand === "light" ? "light" : "heavy", runtimeId, modelId, ttlMs: 30 * 60_000 });
+      class: demand === "none" || demand === "light" ? "light" : "heavy", runtimeId, modelId, ramMiB: registryModule.getRegisteredLocalRuntime(runtimeId)?.recommendedRamMiB, ttlMs: 30 * 60_000 });
     if (!decision.granted) throw new ResourceLeaseDeniedError(decision.reason, decision.waitFor, runtimeId);
     inlineHolders.add(holder);
     const heartbeat = setInterval(() => dispatcher.heartbeat(decision.lease.id), 60_000);
@@ -600,6 +602,7 @@ async function loadAgentApps() {
 
 function defaultToolGroups(): ToolGroup[] {
   return [
+    { id: "tesseract", title: "Tesseract · редактируемые 3D-сцены", summary: "Локальный CLI: проект, native JSON-правки, PNG и MP4. Без облачной генерации; проекты сохраняются.", cost: "local", resources: "GPU через общий диспетчер; профиль 7 GiB VRAM", tools: ["tesseract_status", "tesseract_project", "tesseract_render"], available: async () => (await tesseractService.status()).installed === true, probe: () => tesseractService.catalogStatus() },
     { id: "acceptor", title: "Приёмщик", summary: "Долговечная приёмка по критериям и независимым доказательствам; продолжение через общую очередь, пауза, отмена, журнал внешних действий. Модельная проверка может ждать ресурсов.", cost: "mixed",
       tools: ["agent_acceptor_inspect", "agent_acceptor_status", "agent_delegate_verify", "agent_delegate_pause", "agent_delegate_resume", "agent_task_effect", "agent_task_amend", "agent_task_context", "agent_foreman_registry"], available: async () => true },
     { id: "buzha", title: "Бужа · постоянный агент", summary: "Общая очередь, SQLite, Profile 13, рабочая почта Gmail, отдельный Telegram и SMS через существующие инструменты. Новые входящие создают задачи; статус каналов в buzha_status.communications. Telegram требует первого входа. Общий Приёмщик; передача ChatGPT-расписаний отдельно, пока не активна.", cost: "mixed", tools: ["buzha_message", "buzha_status", "buzha_task", "buzha_control","buzha_schedule_trigger"], available: async () => true },

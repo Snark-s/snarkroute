@@ -28,12 +28,14 @@ export class LockManager {
   list(): LockRecord[] { return [...this.locks.values()]; }
 
   /** All-or-nothing; re-acquiring keys the owner already holds is allowed. */
-  tryAcquire(keys: string[], owner: { taskId: string; agentId: string }): { ok: true; fencing: number } | { ok: false; conflicts: LockConflict[] } {
+  tryAcquire(keys: string[], owner: { taskId: string; agentId: string; parentTaskId?: string }): { ok: true; fencing: number } | { ok: false; conflicts: LockConflict[] } {
     const normalized = [...new Set(keys.map(normalizeLockKey))];
     const conflicts: LockConflict[] = [];
     for (const key of normalized) {
       for (const lock of this.locks.values()) {
-        if (lock.ownerTaskId !== owner.taskId && lockKeysOverlap(key, lock.key)) conflicts.push({ key: lock.key, heldBy: lock.ownerTaskId, ownerAgentId: lock.ownerAgentId, state: lock.state });
+        // Trusted in-process tools may take narrower locks under the current task's
+        // workspace reservation. Their distinct operation ids still exclude siblings.
+        if (lock.ownerTaskId !== owner.taskId && lock.ownerTaskId !== owner.parentTaskId && lockKeysOverlap(key, lock.key)) conflicts.push({ key: lock.key, heldBy: lock.ownerTaskId, ownerAgentId: lock.ownerAgentId, state: lock.state });
       }
     }
     if (conflicts.length) return { ok: false, conflicts };

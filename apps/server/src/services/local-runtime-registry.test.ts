@@ -3,12 +3,18 @@ import {
   clearRegisteredLocalRuntimesForTests,
   listRegisteredLocalRuntimes,
   registerLocalRuntimeEndpoint,
+  registerLocalCommandRuntime,
   registerLocalRuntimesFromModels
 } from "./local-runtime-registry";
 
 afterEach(() => clearRegisteredLocalRuntimesForTests());
 
 describe("local runtime registry", () => {
+  it("registers a CLI workload without inventing a listening port", () => {
+    const runtime=registerLocalCommandRuntime({id:"tesseract",label:"Tesseract CLI",demand:"heavy",recommendedFreeVramMiB:7168});
+    expect(runtime).toMatchObject({endpoint:"",origin:"command:tesseract",claimsOnStart:false,demand:"heavy"});
+    expect(listRegisteredLocalRuntimes()).toHaveLength(1);
+  });
   it("auto-registers a loopback provider from model metadata", () => {
     registerLocalRuntimesFromModels([{
       provider: "local_openai",

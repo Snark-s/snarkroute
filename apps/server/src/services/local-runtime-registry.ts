@@ -9,6 +9,7 @@ export type RegisteredLocalRuntime = {
   demand: RegisteredRuntimeDemand;
   claimsOnStart: boolean;
   recommendedFreeVramMiB?: number;
+  recommendedRamMiB?: number;
   source: "builtin" | "provider-metadata";
   modelIds: string[];
 };
@@ -17,7 +18,7 @@ export type LocalRuntimeController = {
   start?: () => Promise<unknown>;
   stop?: () => Promise<unknown>;
   /** Optional application-level state (e.g. from an identity-checked health endpoint) instead of a bare port probe. */
-  status?: () => Promise<{ online: boolean; state: "stopped" | "starting" | "loading" | "ready" | "busy" | "error"; busy?: boolean; detail?: string }>;
+  status?: () => Promise<{ online: boolean; state: "stopped" | "starting" | "loading" | "ready" | "busy" | "error"; busy?: boolean; resourceClaim?: "none"|"active"|"resident"|"unknown"; detail?: string }>;
 };
 
 type RuntimeModelLike = {
@@ -30,6 +31,17 @@ type RuntimeModelLike = {
 const runtimes = new Map<string, RegisteredLocalRuntime>();
 const runtimeIdByOrigin = new Map<string, string>();
 const controllers = new Map<string, LocalRuntimeController>();
+
+/** A process invoked per operation, with no listening port or resident weights. */
+export function registerLocalCommandRuntime(input: { id: string; label: string; demand: RegisteredRuntimeDemand; recommendedFreeVramMiB?: number; recommendedRamMiB?:number }): RegisteredLocalRuntime {
+  const id = sanitizeId(input.id);
+  if (!id || id !== input.id) throw new Error("Invalid command runtime id");
+  const existing = runtimes.get(id);
+  if (existing && existing.origin !== `command:${id}`) throw new Error("Runtime id already belongs to an endpoint");
+  const runtime: RegisteredLocalRuntime = { ...input, id, endpoint: "", origin: `command:${id}`, claimsOnStart: false, source: "builtin", modelIds: [] };
+  runtimes.set(id, runtime);
+  return runtime;
+}
 
 export function registerLocalRuntimeEndpoint(input: {
   id?: string;

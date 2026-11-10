@@ -116,7 +116,7 @@ Foreman 2.4 — расширение того же Приёмщика, отде�
 - `docs/decisions/REGISTRY.md` — реестр решений.
 - `Y:\Приложения\Tove\docs\SHILO.md` — мотивация Шорька.
 - `I:\PersonaCore\README.md` — память о владельце.
-- [Пилот Tesseract 0.6.0](../research/mirage-tesseract-2026-11-09/REPORT.md): изолированный CLI, 3D-проекты и реальные рендеры; [предметный 4K-тест](../research/mirage-tesseract-2026-11-09/projects/D-photoreal/REPORT.md) с сопоставимым Cycles. Подключение к каталогу только предложено, глобальные настройки агентов не менялись.
+- [Tesseract CLI 0.6.0](tesseract-local.md): `tools:tesseract`, MCP `tesseract_status/project/render`, редактируемые `.tsrct`, PNG/MP4; общий GPU-диспетчер и блокировки, без нового порта/очереди. [Исследование](../research/mirage-tesseract-2026-11-09/REPORT.md), [предметный 4K-тест](../research/mirage-tesseract-2026-11-09/projects/D-photoreal/REPORT.md). Навыки project-scoped, глобальные настройки агентов не менялись.
 ## Ловушки (уже стоили поломок)
 
 - Папку задачи (agent-ops/worktrees/ID задачи) не удалять `rd /s` по `\\?\`:

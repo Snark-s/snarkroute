@@ -10,6 +10,7 @@ import { registerJabberwockTools, type JabberwockMcpContext } from "./jabberwock
 import { registerLocalRuntimeTools } from "./local-runtime-tools";
 import { IMAGE_TOOL_INSTRUCTIONS, registerImageTools } from "./image-tools";
 import { COZYCLAY_TOOL_INSTRUCTIONS, registerCozyClayTools } from "./cozyclay-tools";
+import { TESSERACT_TOOL_INSTRUCTIONS, registerTesseractTools } from "./tesseract-tools";
 import { TECH_RADAR_INSTRUCTIONS, registerTechRadarTools } from "./tech-radar-tools";
 import { MODEL_EXPOSURE_INSTRUCTIONS, registerModelExposureTools } from "./model-exposure-tools";
 import { AGENT_OPS_INSTRUCTIONS, registerAgentOpsTools } from "./agent-ops-tools";
@@ -58,12 +59,13 @@ async function handleExisting(request: FastifyRequest, reply: FastifyReply): Pro
 }
 
 export function createAeMcpServer(bridge: AeBridgeService = aeBridgeService, jabberwock?: JabberwockMcpContext): McpServer {
-  const server = new McpServer({ name: "snarkroute-after-effects", version: "0.1.0" }, { capabilities: { logging: {} }, instructions: instructions + buzhaInstructions + IMAGE_TOOL_INSTRUCTIONS + MODEL_EXPOSURE_INSTRUCTIONS + COZYCLAY_TOOL_INSTRUCTIONS + TECH_RADAR_INSTRUCTIONS + AGENT_OPS_INSTRUCTIONS + (jabberwock ? " Jabberwock routes use the jabberwock_* tools and persistent Supervisor API. Create one route; it runs without per-step client calls. Never transport route operations or results through a ChatGPT web composer." : "") });
+  const server = new McpServer({ name: "snarkroute-after-effects", version: "0.1.0" }, { capabilities: { logging: {} }, instructions: instructions + buzhaInstructions + IMAGE_TOOL_INSTRUCTIONS + MODEL_EXPOSURE_INSTRUCTIONS + COZYCLAY_TOOL_INSTRUCTIONS + TESSERACT_TOOL_INSTRUCTIONS + TECH_RADAR_INSTRUCTIONS + AGENT_OPS_INSTRUCTIONS + (jabberwock ? " Jabberwock routes use the jabberwock_* tools and persistent Supervisor API. Create one route; it runs without per-step client calls. Never transport route operations or results through a ChatGPT web composer." : "") });
   registerAeTools(server, bridge);
   registerLocalRuntimeTools(server);
   registerImageTools(server);
   registerModelExposureTools(server);
   registerCozyClayTools(server);
+  registerTesseractTools(server);
   registerTechRadarTools(server);
   registerAgentOpsTools(server, ops => ops.registry.mcpClient(server.server.getClientVersion()?.name, server.server.getClientVersion()?.title as string | undefined));
   registerBuzhaTools(server, ops => ops.registry.mcpClient(server.server.getClientVersion()?.name, server.server.getClientVersion()?.title as string | undefined));
