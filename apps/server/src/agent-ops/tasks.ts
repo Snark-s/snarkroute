@@ -763,9 +763,10 @@ export class AgentTaskService {
     return adapter ? adapter.resourceRequest(task, this.probes.get(adapter.id)).class === "heavy" : false;
   }
 
-  rank(task: AgentTask, preference = this.deps.preferredTier?.()): RouteCandidate[] {
+  /** ignorePin: the preferred local executor is waiting for GPU/RAM, so the other allowed executors compete on equal terms. */
+  rank(task: AgentTask, preference = this.deps.preferredTier?.(), ignorePin = false): RouteCandidate[] {
     const policy = this.deps.registry.policyForAgent(task.agentId);
-    return rankExecutors({ spec: task.spec, policy, adapters: this.deps.adapters, probes: this.probes, preference, availability: (id, tier) => this.deps.ledger.availability(id, tier) });
+    return rankExecutors({ spec: ignorePin ? { ...task.spec, executor: "auto" } : task.spec, policy, adapters: this.deps.adapters, probes: this.probes, preference, availability: (id, tier) => this.deps.ledger.availability(id, tier) });
   }
 
   private async tryStart(task: AgentTask, subscriptionFallback = false): Promise<void> {
@@ -802,7 +803,7 @@ export class AgentTaskService {
     if (timeLeft.ms <= 0) { await this.blockBudget(task, timeLeft.reason); return; }
 
     const preference = subscriptionFallback ? "subscription" : this.deps.preferredTier?.() ?? "local";
-    const candidates = this.rank(task, preference);
+    const candidates = this.rank(task, preference, subscriptionFallback);
     task.routing = { checkedAt: this.iso(), preference, candidates, ...(subscriptionFallback ? { resourceReason: task.routing?.resourceReason } : {}) };
     const suitable = candidates.filter(candidate => candidate.suitable);
     const subscriptionReady = candidates.some(c => c.tier === "subscription" && c.suitable && c.available);
@@ -918,7 +919,10 @@ export class AgentTaskService {
       // Never hold the working copy while waiting for GPU/RAM or the work window.
       this.deps.locks.releaseOwner(task.id);
       task.lockKeys = [];
-      if (!subscriptionFallback && chosen.tier === "local" && (!task.spec.executor || task.spec.executor === "auto") && budget.subscriptionRunsLeft > 0 && candidates.some(c => c.suitable && c.available && c.tier === "subscription" && !task.excludedExecutors[c.executorId])) {
+      // A preferred executor named together with other allowed ones is a preference, not a pin: on 11.11.2026 an
+      // owner's SMS waited for the GPU behind Stable Diffusion while the permitted subscription stood idle.
+      const softPin = !task.spec.executor || task.spec.executor === "auto" || Boolean(task.spec.allowedExecutors?.some(id => id !== task.spec.executor));
+      if (!subscriptionFallback && chosen.tier === "local" && softPin && budget.subscriptionRunsLeft > 0 && candidates.some(c => c.suitable && c.available && c.tier === "subscription" && !task.excludedExecutors[c.executorId])) {
         task.routing.resourceReason = decision.reason;
         await this.event(task, "routing_resource_fallback", `Локальный исполнитель ждёт ресурсов: ${decision.reason}. Проверяю доступную подписку.`);
         await this.tryStart(task, true); return;
