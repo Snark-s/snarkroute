@@ -247,11 +247,13 @@ function gb(mib: number) { return (mib / 1024).toFixed(1); }
 
 export function AgentOpsCard({ apiBase }: { apiBase: string }) {
   const { status, error } = useAgentOpsStatus(apiBase);
-  return <div className="appCard cyan"><button className="cardMain" title="Открыть диспетчер задач агентов" onClick={() => { location.href = "/agent-ops"; }}>
+  return <div className="appCard cyan opsDispatcherCard"><button className="cardMain" title="Открыть диспетчер задач агентов" onClick={() => { location.href = "/agent-ops"; }}>
     <span className="cardGlow" /><span className="appIcon"><ListChecks /></span>
-    <span className="appCopy"><strong>Диспетчер задач агентов</strong><small>Очередь, Приёмщик, доказательства и ресурсы</small></span>
-    <span className="cardFooter"><span className={status ? "status on" : "status"}>{status ? `${status.queue.active} незавершённых` : error ? "недоступен" : "подключается"}</span><ArrowUpRight /></span>
-  </button></div>;
+    <span className="appCopy"><strong>Диспетчер задач агентов</strong><small>Очередь и лимиты подписок</small></span>
+  </button>
+    {status?.automationPolicy ? <AutomationPolicyPanel compact apiBase={apiBase} owner={status.identity?.kind === "owner"} initialPolicy={status.automationPolicy} /> : <p className="opsQuotaSave">{error ? "Лимиты недоступны" : "Лимиты загружаются…"}</p>}
+    <button type="button" className="cardFooter opsCardDetails" title="Открыть диспетчер задач агентов" onClick={() => { location.href = "/agent-ops"; }}><span className={status ? "status on" : "status"}>{status ? `${status.queue.active} незавершённых` : error ? "недоступен" : "подключается"}</span><ArrowUpRight /></button>
+  </div>;
 }
 
 export function AgentOpsPage({ apiBase }: { apiBase: string }) {

@@ -369,6 +369,22 @@ button:disabled { opacity: .5; cursor: wait; } .spin { animation: spin 1s linear
 @media (max-width: 680px) { .modelsOverlay { padding: 12px; } .modelsDialog { padding: 16px; } .modelsList { padding-left: 12px; } .modelsList code { display: none; } .modelsCount { margin-left: 0; flex-basis: 100%; padding-left: 34px; } .modelsSave { margin-left: 0; } }
 
 /* Agent operations: top status bar and the Agents dispatcher panel. */
+.opsDispatcherCard .cardMain { flex: none; }
+.opsQuotaControls { position: relative; z-index: 2; padding: 0 16px 8px; color: #cbd2e2; font-size: 12px; font-variant-numeric: tabular-nums; }
+.opsQuotaControls fieldset { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.opsQuotaSubscription { display: grid; gap: 5px; }
+.opsQuotaEnable { display: flex; align-items: center; gap: 6px; font-weight: 700; cursor: pointer; }
+.opsQuotaEnable input { margin: 0; accent-color: #54d2e1; }
+.opsQuotaSlider { display: grid; grid-template-columns: 46px minmax(0, 1fr) 32px; align-items: center; gap: 5px; }
+.opsQuotaSlider label { color: #8f98ac; font-size: 11px; }
+.opsQuotaSlider input { width: 100%; min-width: 0; margin: 0; accent-color: #54d2e1; cursor: pointer; }
+.opsQuotaSlider strong { text-align: right; font-size: 12px; }
+.opsQuotaSave { margin: 8px 0 0; color: #8f98ac; font-size: 10px; }
+.opsQuotaError { margin: 6px 0 0; color: #ff9c8a; font-size: 11px; overflow-wrap: anywhere; }
+.opsQuotaError button { margin-left: 6px; border: 1px solid #343b50; border-radius: 6px; background: #181d2b; color: inherit; cursor: pointer; }
+.opsCardDetails { position: relative; z-index: 1; width: 100%; padding: 8px 16px 12px; border: 0; background: transparent; text-align: left; cursor: pointer; }
+.opsCardDetails:hover { color: #e0dcff; }
+.opsCardDetails:focus-visible { outline: 2px solid #a79bff; outline-offset: -4px; border-radius: 10px; }
 .opsBar { display:flex; align-items:center; gap:6px; flex-wrap:wrap; max-width:100%; padding:5px 8px; border:1px solid #30384b; border-radius:14px; background:#101522e8; color:#aeb7ca; font-size:12px; }
 .opsBar.mode-owner_busy { border-color:#7e3b54; }
 .opsBar.mode-free { border-color:#3b7e5a; }

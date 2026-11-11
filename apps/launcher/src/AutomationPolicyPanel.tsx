@@ -8,7 +8,7 @@ function merge(a: AutomationPolicyUpdate, b: AutomationPolicyUpdate): Automation
 }
 const date = (value: string | null) => value ? new Date(value).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" }) : "неизвестно";
 
-export function AutomationPolicyPanel({ apiBase, owner, initialPolicy }: { apiBase: string; owner: boolean; initialPolicy?: AutomationPolicy }) {
+export function AutomationPolicyPanel({ apiBase, owner, initialPolicy, compact = false }: { apiBase: string; owner: boolean; initialPolicy?: AutomationPolicy; compact?: boolean }) {
   const [policy, setPolicy] = useState(initialPolicy), [edits, setEdits] = useState<AutomationPolicyUpdate>({});
   const [saving, setSaving] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
   const alive = useRef(true), busy = useRef(false), pending = useRef<AutomationPolicyUpdate>({}), timer = useRef<ReturnType<typeof setTimeout>>(), revision = useRef(initialPolicy?.revision ?? -1), flushRef = useRef<() => void>(() => undefined);
@@ -46,6 +46,24 @@ export function AutomationPolicyPanel({ apiBase, owner, initialPolicy }: { apiBa
     clearTimeout(timer.current); timer.current = setTimeout(() => flushRef.current(), immediate ? 0 : 350);
   }
   if (!policy) return <section className="automationPolicy"><h3>Лимиты подписочных агентов</h3><p role="status">{error || "Загружаю сохранённую политику…"}</p></section>;
+  if (compact) return <section className="opsQuotaControls" aria-label="Настройка лимитов подписочных агентов">
+    <fieldset disabled={!owner || saving}>
+      {(["codex", "claude"] as const).map(family => {
+        const current = policy.subscriptions[family], draft = edits.subscriptions?.[family], title = family === "codex" ? "Codex CLI" : "Claude Code";
+        return <div className="opsQuotaSubscription" key={family}>
+          <label className="opsQuotaEnable"><input type="checkbox" aria-label={`Разрешить автоматическую работу ${title}`} checked={draft?.enabled ?? current.enabled} onChange={event => change({ subscriptions: { [family]: { enabled: event.target.checked } } }, true)} />{family === "codex" ? "Codex" : "Claude"}</label>
+          {([{ key: "fiveHourPercent", id: "five_hour", label: "5 часов", name: "Пятчасовой лимит" }, { key: "weeklyPercent", id: "week", label: "Неделя", name: "Недельный лимит" }] as const).map(window => {
+            const value = draft?.[window.key] ?? current[window.key], id = `card-automation-${family}-${window.id}`;
+            return <div className="opsQuotaSlider" key={window.id}>
+              <label htmlFor={id}>{window.label}</label><input id={id} aria-label={`${title}: ${window.name}`} type="range" min={0} max={100} step={1} value={value} onChange={event => change({ subscriptions: { [family]: { [window.key]: Number(event.target.value) } } })} /><strong>{value}%</strong>
+            </div>;
+          })}
+        </div>;
+      })}
+    </fieldset>
+    <p className="opsQuotaSave" role="status">{saving ? "Сохраняю…" : !owner ? "Войдите как владелец" : notice ? "Сохранено" : "Сохраняется автоматически"}</p>
+    {error ? <p className="opsQuotaError" role="alert">{error}{owner && Object.keys(pending.current).length ? <button type="button" disabled={saving} onClick={() => void flush()}>Повторить</button> : null}</p> : null}
+  </section>;
   return <section id="automation-policy" className="automationPolicy" aria-label="Управление лимитами подписочных агентов">
     <h3>Лимиты подписочных агентов</h3>
     <p className="secretaryContext">Максимальная доля реального лимита, доступная автоматическим агентам. 100% снимает дополнительный резерв SnarkRoute; ограничения провайдера сохраняются.</p>
