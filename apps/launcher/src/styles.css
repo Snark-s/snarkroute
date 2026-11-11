@@ -109,6 +109,18 @@ body::before { content: ""; position: fixed; inset: 0; pointer-events: none; bac
 .dialogueSources small { color: #7d879f; }
 .automationPolicy { border: 1px solid #343b50; border-radius: 16px; padding: 20px; background: #111522; }
 .automationPolicy h3 { margin: 0 0 12px; color: #e0dcff; }
+.providerMoneyCard .cardMain { flex: none; }
+.providerMoneySummary { position: relative; z-index: 1; display: grid; gap: 6px; padding: 0 16px 10px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.providerMoneySummary dl { display: grid; gap: 6px; margin: 0; }
+.providerMoneySummary dl > div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.providerMoneySummary dt { min-width: 0; color: #8f98ac; }
+.providerMoneySummary dd { margin: 0; color: #e8ebf5; text-align: right; }
+.providerMoneySummary dd.warning { color: #ff9c8a; }
+.providerMoneySummary small { color: #7d879f; font-size: 11px; }
+.providerMoneyBudget { padding-top: 8px; border-top: 1px solid #ffffff16; }
+.providerMoneyDetails { position: relative; z-index: 1; width: 100%; padding: 8px 16px 12px; border: 0; background: transparent; text-align: left; font-size: 12px; cursor: pointer; }
+.providerMoneyDetails:hover { color: #e0dcff; }
+.providerMoneyDetails:focus-visible { outline: 2px solid #a79bff; outline-offset: -4px; border-radius: 10px; }
 .providerMoneyDialog { width: min(1400px, calc(100% - 32px)); max-height: calc(100dvh - 64px); padding: 0; border: 1px solid #343b50; border-radius: 18px; background: #111522; color: #cfd5e6; box-shadow: 0 30px 80px #000a; }
 .providerMoneyDialog::backdrop { background: #04060bcc; backdrop-filter: blur(6px); }
 .providerMoney { padding: 20px; }

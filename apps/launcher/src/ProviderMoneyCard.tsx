@@ -34,6 +34,11 @@ export function weekText(week: Week): string {
   return `за неделю ${used.toLocaleString("ru-RU", { maximumFractionDigits: 2 })} $ из ${money(week.limit.amount, week.limit.currency)}`;
 }
 
+function ProviderBillingLink({ provider }: { provider: Pick<Provider, "id" | "label"> }) {
+  const url = BILLING_URLS[provider.id];
+  return url ? <a className="providerBillingLink" href={url} target="_blank" rel="noopener noreferrer" title={`Оплата и пополнение ${provider.label} (новая вкладка)`}><strong>{provider.label}</strong><ArrowUpRight aria-hidden="true" /></a> : <strong>{provider.label}</strong>;
+}
+
 export function ProviderMoneyCard({ apiBase }: { apiBase: string }) {
   const [view, setView] = useState<View>(), [error, setError] = useState(""), [loading, setLoading] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({}), [saving, setSaving] = useState("");
@@ -68,13 +73,32 @@ export function ProviderMoneyCard({ apiBase }: { apiBase: string }) {
     finally { setSaving(""); }
   }
 
+  const connected = view?.providers.filter(provider => provider.configured) ?? [];
+  const limited = connected.filter(provider => provider.week.limit !== null);
+  const balances = connected.filter(provider => provider.state === "ok" || provider.state === "error").slice(0, 3);
+  const spentUsd = connected.reduce((sum, provider) => sum + provider.week.spentUsd, 0);
+  const reservedUsd = connected.reduce((sum, provider) => sum + provider.week.reservedUsd, 0);
+  const limitUsd = limited.reduce((sum, provider) => sum + provider.week.limitUsd, 0);
+  const remainingUsd = limited.reduce((sum, provider) => sum + provider.week.remainingUsd, 0);
+
   return <>
-    <div className="appCard amber">
+    <div className="appCard amber providerMoneyCard">
       <button type="button" className="cardMain" onClick={() => setOpen(true)} aria-haspopup="dialog">
         <span className="cardGlow" /><span className="appIcon"><Wallet /></span>
-        <span className="appCopy"><strong>Деньги провайдеров</strong><small>{view ? `${view.providers.length} провайдеров · остатки и недельные лимиты` : error || "Читаю остатки…"}</small></span>
-        <span className="cardFooter"><span>Лимиты и пополнение</span>{loading && !view ? <LoaderCircle className="spin" /> : <ArrowUpRight />}</span>
+        <span className="appCopy"><strong>Деньги провайдеров</strong><small>{view ? `Лимиты заданы: ${limited.length} из ${connected.length} подключённых` : error || "Читаю остатки…"}</small></span>
       </button>
+      {view ? <div className="providerMoneySummary">
+        <dl className="providerMoneyBalances" aria-label="Остатки на счетах API">{balances.map(provider => <div key={provider.id}>
+          <dt><ProviderBillingLink provider={provider} /></dt><dd className={provider.state === "error" || (provider.amount ?? 0) <= 0 ? "warning" : ""} title={provider.detail}>{balanceText(provider)}</dd>
+        </div>)}</dl>
+        {connected.length > balances.length ? <small>Ещё {connected.length - balances.length} — в подробностях</small> : null}
+        <dl className="providerMoneyBudget" aria-label="Недельные лимиты в долларах">
+          <div title="Расход / недельный лимит, в долларах"><dt>За неделю</dt><dd>{money(spentUsd, "USD")} / {money(limitUsd, "USD")}</dd></div>
+          {reservedUsd > 0 ? <div><dt>В резерве</dt><dd>{money(reservedUsd, "USD")}</dd></div> : null}
+          <div><dt>Доступно агентам</dt><dd>{money(remainingUsd, "USD")}</dd></div>
+        </dl>
+      </div> : null}
+      <button type="button" className="cardFooter providerMoneyDetails" onClick={() => setOpen(true)} aria-haspopup="dialog"><span>Подробности и лимиты</span>{loading && !view ? <LoaderCircle className="spin" /> : <ArrowUpRight />}</button>
     </div>
     {open ? <dialog ref={dialog} className="providerMoneyDialog" aria-labelledby="provider-money-title" onClose={() => setOpen(false)} onClick={event => {
       if (event.target !== event.currentTarget) return;
@@ -97,7 +121,7 @@ export function ProviderMoneyCard({ apiBase }: { apiBase: string }) {
         const draft = drafts[provider.id] ?? { amount: provider.week.limit ? String(provider.week.limit.amount) : "", currency: provider.week.limit?.currency ?? (provider.currency === "RUB" ? "RUB" : "USD") };
         const edit = (patch: Partial<Draft>) => setDrafts(current => ({ ...current, [provider.id]: { ...draft, ...patch } }));
         return <tr key={provider.id} className={provider.state === "ok" && (provider.amount ?? 0) <= 0 ? "empty" : provider.state}>
-          <td>{BILLING_URLS[provider.id] ? <a className="providerBillingLink" href={BILLING_URLS[provider.id]} target="_blank" rel="noopener noreferrer" title={`Оплата и пополнение ${provider.label} (новая вкладка)`}><strong>{provider.label}</strong><ArrowUpRight aria-hidden="true" /></a> : <strong>{provider.label}</strong>}</td>
+          <td><ProviderBillingLink provider={provider} /></td>
           <td title={provider.detail}>{balanceText(provider)}{provider.state === "error" && provider.detail ? <small>{provider.detail}</small> : null}</td>
           <td>{weekText(provider.week)}</td>
           <td>{view.canEdit && provider.configured ? <span className="providerLimit">
