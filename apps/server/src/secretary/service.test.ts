@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createAgentOps, type AgentOps } from "../agent-ops";
 import { ActivityMonitor } from "../agent-ops/activity";
 import type { ExecutorAdapter, ExecutorProfile } from "../agent-ops/executors";
-import { parsePlan } from "./service";
+import { parsePlan, SecretaryService } from "./service";
 
 const profile: ExecutorProfile = { kinds: ["text", "analysis", "code_edit", "agent_tool"], editsFiles: true, shell: true, maxContextTokens: 100_000, quality: "high", pause: "none", costTier: "subscription", order: 1 };
 const idleExecutor: ExecutorAdapter = {
@@ -105,6 +105,83 @@ describe("D2: Secretary", () => {
     expect(digest?.text).toMatch(/^Сводка на \d{4}-\d{2}-\d{2}: целей в работе \d+\./);
     // Without the daily flag (tests, MCP-only setups) the timer never produces one by itself.
     expect(await ops.secretary.maybeDigest()).toBeUndefined();
+  });
+
+  it("includes the D-08 Factory metric in the morning digest", async () => {
+    const secretary = new SecretaryService({ store: ops.store, tasks: ops.tasks, goals: ops.goals, registry: ops.registry,
+      sandbox: join(directory, "digest-sandbox"), factoryMetric: async () => ({ ok: true, confirmedRevenueUsd: 125.5,
+        publishedProducts: 7, acceptedProductsInCatalog: 7, observedAt: new Date().toISOString(), source: "test", problems: [] }) });
+    await secretary.init();
+    const digest = await secretary.maybeDigest(true);
+    expect(digest?.text).toContain("Фабрика (D-08): подтверждённая выручка 125.5 USD, опубликовано 7 товаров");
+  });
+
+  it("keeps valid D-08 display values when an additional validation problem exists", async () => {
+    const problem = "Метрика Фабрики содержит проблему";
+    const secretary = new SecretaryService({ store: ops.store, tasks: ops.tasks, goals: ops.goals, registry: ops.registry,
+      sandbox: join(directory, "digest-problem-sandbox"), factoryMetric: async () => ({ ok: true, confirmedRevenueUsd: 125.5,
+        publishedProducts: 7, acceptedProductsInCatalog: 7, observedAt: new Date().toISOString(), source: "test", problems: [problem] }) });
+    await secretary.init();
+    const digest = await secretary.maybeDigest(true);
+    expect(digest?.text).toContain("Фабрика (D-08): подтверждённая выручка 125.5 USD, опубликовано 7 товаров");
+  });
+
+  it("sends only one daily digest when the Factory metric is unavailable", async () => {
+    let factoryReads = 0;
+    const factoryMetric = async () => {
+      factoryReads += 1;
+      throw new Error("connection refused");
+    };
+    const secretary = new SecretaryService({ store: ops.store, tasks: ops.tasks, goals: ops.goals, registry: ops.registry,
+      sandbox: join(directory, "digest-unavailable-sandbox"), dailyDigest: true, now: () => Date.UTC(2030, 0, 1, 7), factoryMetric });
+    await secretary.init();
+    expect((await secretary.maybeDigest())?.text).toContain("Фабрика (D-08): метрика недоступна — connection refused");
+    expect(await secretary.maybeDigest()).toBeUndefined();
+    expect(factoryReads).toBe(1);
+  });
+
+  it("publishes one digest and reads Factory once when ticks run concurrently", async () => {
+    let factoryReads = 0;
+    const reports: unknown[] = [];
+    const secretary = new SecretaryService({ store: ops.store, tasks: ops.tasks, goals: ops.goals, registry: ops.registry,
+      sandbox: join(directory, "digest-concurrent-sandbox"), dailyDigest: true, now: () => Date.UTC(2030, 0, 2, 7),
+      onReport: report => reports.push(report), factoryMetric: async () => {
+        factoryReads += 1;
+        await Promise.resolve();
+        return { ok: true, confirmedRevenueUsd: 1, publishedProducts: 2, acceptedProductsInCatalog: 2,
+          observedAt: new Date().toISOString(), source: "test", problems: [] };
+      } });
+    await secretary.init();
+    const results = await Promise.all([secretary.maybeDigest(), secretary.maybeDigest()]);
+    // A concurrent call joins the running digest: the same single report, not a second one.
+    expect(results[0]).toBeTruthy(); expect(results[1]).toBe(results[0]);
+    expect(reports).toHaveLength(1);
+    expect(factoryReads).toBe(1);
+  });
+
+  it.each([
+    [null, 7, "подтверждённая выручка: отсутствует корректное подтверждённое значение"],
+    [125.5, null, "опубликованные товары: отсутствует подтверждённое числовое значение"]
+  ])("renders an unavailable D-08 metric when a required value is missing", async (confirmedRevenueUsd, publishedProducts, problem) => {
+    const secretary = new SecretaryService({ store: ops.store, tasks: ops.tasks, goals: ops.goals, registry: ops.registry,
+      sandbox: join(directory, "digest-invalid-sandbox"), factoryMetric: async () => ({ ok: true, confirmedRevenueUsd,
+        publishedProducts, acceptedProductsInCatalog: 7, observedAt: new Date().toISOString(), source: "test", problems: [problem] }) });
+    await secretary.init();
+    const digest = await secretary.maybeDigest(true);
+    expect(digest?.text).toContain(`Фабрика (D-08): метрика недоступна — ${problem}`);
+    expect(digest?.text).not.toContain("нет данных");
+  });
+
+  it.each([
+    [5, "Опубликованные товары расходятся: метрика 7, каталог 5"],
+    [null, "Каталог товаров отсутствует или имеет неверный формат"]
+  ])("keeps valid D-08 display values when catalog validation fails: %s", async (acceptedProductsInCatalog, problem) => {
+    const secretary = new SecretaryService({ store: ops.store, tasks: ops.tasks, goals: ops.goals, registry: ops.registry,
+      sandbox: join(directory, "digest-catalog-sandbox"), factoryMetric: async () => ({ ok: true, confirmedRevenueUsd: 125.5,
+        publishedProducts: 7, acceptedProductsInCatalog, observedAt: new Date().toISOString(), source: "test", problems: [problem] }) });
+    await secretary.init();
+    const digest = await secretary.maybeDigest(true);
+    expect(digest?.text).toContain("Фабрика (D-08): подтверждённая выручка 125.5 USD, опубликовано 7 товаров");
   });
 
   it("does not take goals from anonymous callers", async () => {
