@@ -292,7 +292,7 @@ export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: 
       const family = executor.id === "codex_cli" ? "codex" : "claude";
       const paused = (status as AgentOpsStatus & { ledgerLimits?: { ownerPaused?: Record<string, { since: string }> } }).ledgerLimits?.ownerPaused?.[family];
       const label = family === "codex" ? "Codex" : "Claude";
-      const title = `${executorTitle(executor, state.reason)}\nУправление: Агенты → Лимиты подписочных агентов.`;
+      const title = `${executorTitle(executor, state.reason)}\nУправление: Система → Диспетчер задач агентов → Лимиты подписочных агентов.`;
       const content = <>{label} {paused ? "⛔" : state.usable ? null : "⏸"}{paused ? " выкл." : executorHint(executor, state.usable)} <QuotaGauge executor={executor} /></>;
       return <a href="/agent-ops#automation-policy" key={executor.id} className={`opsMetric ${paused ? "paused" : state.usable ? "" : "warn"}`} title={title}>{content}</a>;
     })}

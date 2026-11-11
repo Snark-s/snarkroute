@@ -141,7 +141,7 @@ function Launcher() {
       hidden={activeTab !== tab.id}>
       {tab.id === "secretary" ? <><OwnerQuestionsPanel apiBase={apiBase} onPendingChange={setAgentQuestions} /><SecretaryPanel apiBase={apiBase} onPendingChange={updateSecretaryPending} bridgePending={bridgePending} /><BridgePanel apiBase={apiBase} onPendingChange={setBridgePending} /><SmsGatewayPanel apiBase={apiBase} /></> : null}
       {tab.id === "goals" ? <GoalsPanel apiBase={apiBase} /> : null}
-      {tab.id === "agents" ? <AgentOpsCard apiBase={apiBase} /> : null}
+      {tab.id === "system" ? <AgentOpsCard apiBase={apiBase} /> : null}
       {tab.id === "agents" && livingCanvas ? <TechRadarCard running={livingCanvas.running} busy={busy === "tech-radar"} index={0} onOpen={() => void openApp(livingCanvas, "/tech-radar")} /> : null}
       {tab.appIds.flatMap(id => apps.filter(app => app.id === id)).map((app, appIndex) => {
         const index = appIndex + (tab.id === "agents" ? 1 : 0);
