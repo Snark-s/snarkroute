@@ -14,7 +14,9 @@ export class BuzhaAgentService {
   private polling?: Promise<void>;
   private lastError = "";
   private pending = new Map<string, { content: string; run: Promise<any> }>();
-  constructor(private readonly deps: { tasks: AgentTaskService; registry: AgentRegistry; memory?: typeof buzhaMemory; workspace?: (id: number) => string;runtimeVersion?:Record<string,unknown>; communications?: BuzhaCommunications }) {}
+  constructor(private readonly deps: { tasks: AgentTaskService; registry: AgentRegistry; memory?: typeof buzhaMemory; workspace?: (id: number) => string;runtimeVersion?:Record<string,unknown>; communications?: BuzhaCommunications;
+    /** A step of a goal shows as its stage: the requester must be allowed to add stages to that goal. */
+    assertGoal?: (goalId: string, identity: AgentIdentity) => void }) {}
   private memory(path?: string, body?: unknown) { return (this.deps.memory ?? buzhaMemory)(path, body); }
   start() { this.deps.registry.app("buzha", "Бужа"); this.timer = setInterval(() => { if (!this.polling) this.polling = this.poll().catch(e => { this.lastError = String(e); }).finally(() => { this.polling = undefined; }); }, 3000); this.timer.unref?.(); }
   close() { if (this.timer) clearInterval(this.timer); this.deps.communications?.close(); }
@@ -101,15 +103,16 @@ export class BuzhaAgentService {
   }
   private memoryTask(task: AgentTask) { const links=this.view(task).links,base=task.state==="verified"?task.reviews?.at(-1)?.reason??task.result?.summary:task.result?.summary;const summary=links.length?`Независимо наблюдаемые ссылки · ${task.state==="verified"?"задача принята":"приёмка не завершена"}:\n${links.map(link=>link.url).join("\n")}\n${base??""}`:base; return { id: task.id, state: task.state, reason: task.reason.slice(0, 3000), nextStep: task.nextStep?.slice(0, 3000), attempts: task.attempts.slice(-1).map(a => ({ model: a.model, provider: a.provider, executor: a.executor })), result: { summary: summary?.slice(0, 12000) }, reviews: task.reviews?.slice(-1).map(r => ({ decision: r.decision, criteria: r.criteria.map(c => ({ criterionId: c.criterionId, status: c.status })) })), evidence: task.evidence?.slice(-10).map(e => ({ id: e.id })) }; }
 
-  async submit(identity: AgentIdentity, input: { content: string; requestKey: string; quality?: "normal" | "high"; demo?: boolean; contract?: Partial<TaskSpec>; existingMessageId?: number }) {
+  async submit(identity: AgentIdentity, input: { content: string; requestKey: string; quality?: "normal" | "high"; demo?: boolean; goalId?: string; contract?: Partial<TaskSpec>; existingMessageId?: number }) {
     if (!input.requestKey?.trim() || !input.content?.trim() || input.content.length > 40000) throw new AgentOpsError("BAD_REQUEST", "Нужны поручение и устойчивый requestKey.");
     const key = `${identity.id}:${input.requestKey}`, active = this.pending.get(key); if (active) { if (active.content !== input.content) throw new AgentOpsError("IDEMPOTENCY_CONFLICT", "Один requestKey нельзя использовать для другого поручения."); return active.run; }
     const run = this.submitOnce(identity, input).finally(() => this.pending.delete(key)); this.pending.set(key, { content: input.content, run }); return run;
   }
-  private async submitOnce(identity: AgentIdentity, input: { content: string; requestKey: string; quality?: "normal" | "high"; demo?: boolean; contract?: Partial<TaskSpec>; existingMessageId?: number }) {
+  private async submitOnce(identity: AgentIdentity, input: { content: string; requestKey: string; quality?: "normal" | "high"; demo?: boolean; goalId?: string; contract?: Partial<TaskSpec>; existingMessageId?: number }) {
     // Never accept another agent's proposed permission expansion as an owner's setting.
     if (input.contract && identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Произвольный контракт Бужи задаёт только владелец; другим агентам доступен ограниченный рабочий контур.", {}, 403);
     if (input.existingMessageId && identity.kind !== "owner" && identity.id !== "app:buzha") throw new AgentOpsError("NOT_OWNER", "Привязка существующей переписки разрешена только Буже и владельцу.", {}, 403);
+    if (input.goalId) { if (!this.deps.assertGoal) throw new AgentOpsError("BAD_REQUEST", "Привязка к цели недоступна."); this.deps.assertGoal(input.goalId, identity); }
     const record = await this.memory("/api/agent/inbox", { ...input, requesterId: identity.id });
     const requester = JSON.parse(record.payload).requesterId;
     if (requester && requester !== identity.id && identity.kind !== "owner" && identity.id !== "app:buzha") throw new AgentOpsError("IDEMPOTENCY_CONFLICT", "Этот requestKey принадлежит другому отправителю.", {}, 403);
@@ -117,7 +120,7 @@ export class BuzhaAgentService {
     const workspace = (this.deps.workspace ?? buzhaWorkspace)(record.user_message_id); await mkdir(workspace, { recursive: true });
     const quality = input.quality === "high" || input.demo ? "high" : "normal";
     const spec: TaskSpec = {
-      title: input.content.split(/\r?\n/)[0].slice(0, 100), actor: "buzha", goal: input.content,
+      title: input.content.split(/\r?\n/)[0].slice(0, 100), actor: "buzha", goal: input.content, ...(input.goalId ? { goalId: input.goalId } : {}),
       inputs: [`requested-by:${JSON.parse(record.payload).requesterId ?? identity.id}`],
       expectedResult: "Проверяемый ответ на исходное поручение с фактическими наблюдениями, источниками и явно указанными ограничениями в answer.md.",
       tools: BUZHA_TOOLS, workspace, permissions: { fileWrite: true, shell: "tests", network: false },

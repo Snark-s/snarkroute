@@ -283,7 +283,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     try { return await buzhaTools.invoke(inboxTask, "telegram_inbox", {}) as InboxObservation; }
     finally { locks.releaseOwner(inboxObserver); }
   }, submit: (content, requestKey) => buzha.submit(registry.app("buzha", "Бужа"), { content, requestKey }) });
-  const buzha: BuzhaAgentService = new BuzhaAgentService({ tasks: taskService, registry, runtimeVersion, communications });
+  const buzha: BuzhaAgentService = new BuzhaAgentService({ tasks: taskService, registry, runtimeVersion, communications, assertGoal: (goalId, identity) => goals.assertCanAttach(goalId, identity) });
   if (!options.adapters) buzha.start();
   // E1: one clock for recurring agent work; E2: every other schedule source is listed beside it.
   const scheduler = new WorkshopScheduler({ store, mode });
