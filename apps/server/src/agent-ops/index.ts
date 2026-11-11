@@ -27,6 +27,7 @@ import { GoalService } from "./goals";
 import { AgentMail } from "./mail";
 import { factorySource, personaSource, toveSource, WorkRegistry } from "./registry";
 import { localServicePort } from "../services/local-service-endpoints";
+import { readFactoryMetric } from "../services/factory-metric";
 import { SecretaryService } from "../secretary/service";
 import type { DiscussionInbox } from "../secretary/discussions";
 import { SecretaryTelegram } from "../secretary/telegram";
@@ -215,6 +216,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   } });
   const notifyKinds = new Set(["needs_owner", "goal_accepted", "goal_stalled", "daily_digest"]);
   const secretary = new SecretaryService({ store, tasks: taskService, goals, registry, mail, work, inbox: options.secretaryInbox, sandbox: join(directory, "sandbox"), dailyDigest: !options.adapters,
+    ...(!options.adapters ? { factoryMetric: readFactoryMetric } : {}),
     workSummary: async () => {
       const { items, sources } = await work.list();
       const asks = items.filter(item => item.state === "needs_owner");

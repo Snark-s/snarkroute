@@ -9,6 +9,7 @@ import type { AgentIdentity, TaskKind } from "../agent-ops/types";
 import { SecretaryDiscussions, type DiscussionInbox, type DiscussionState } from "./discussions";
 import type { AgentMail } from "../agent-ops/mail";
 import type { WorkRegistry } from "../agent-ops/registry";
+import type { FactoryMetric } from "../services/factory-metric";
 
 /**
  * D2: the Secretary as a persistent agent of the queue (app:secretary). It takes goals from the
@@ -68,7 +69,7 @@ export class SecretaryService {
   private lastError = "";
   discussions!: SecretaryDiscussions;
 
-  constructor(private readonly deps: { store: AgentOpsStore; tasks: AgentTaskService; goals: GoalService; registry: AgentRegistry; sandbox: string; mail?: AgentMail; work?: WorkRegistry; inbox?: DiscussionInbox; now?: () => number; onReport?: (report: SecretaryReport) => void; workSummary?: () => Promise<{ needsOwner: number; stalled: number; active: number; needsOwnerItems?: Array<{ where: string; title: string; what: string; url?: string }> }>; dailyDigest?: boolean }) {}
+  constructor(private readonly deps: { store: AgentOpsStore; tasks: AgentTaskService; goals: GoalService; registry: AgentRegistry; sandbox: string; mail?: AgentMail; work?: WorkRegistry; inbox?: DiscussionInbox; now?: () => number; onReport?: (report: SecretaryReport) => void; workSummary?: () => Promise<{ needsOwner: number; stalled: number; active: number; needsOwnerItems?: Array<{ where: string; title: string; what: string; url?: string }> }>; factoryMetric?: () => Promise<FactoryMetric>; dailyDigest?: boolean }) {}
 
   private iso(): string { return new Date(this.deps.now?.() ?? Date.now()).toISOString(); }
   private identity(): AgentIdentity { return this.deps.registry.app(SECRETARY.id, SECRETARY.label); }
@@ -129,16 +130,31 @@ export class SecretaryService {
   }
 
   /** A short morning report once a day (09:00 Moscow): goals in work, what waits for the owner, what is stuck elsewhere. */
-  async maybeDigest(force = false): Promise<SecretaryReport | undefined> {
+  private digesting?: Promise<SecretaryReport | undefined>;
+  /** One digest at a time, held in memory: a concurrent call waits for the same run, and the day is marked
+   * done only together with the stored report, so a failure cannot silently drop that day's digest. */
+  maybeDigest(force = false): Promise<SecretaryReport | undefined> {
+    this.digesting ??= this.runDigest(force).finally(() => { this.digesting = undefined; });
+    return this.digesting;
+  }
+
+  private async runDigest(force: boolean): Promise<SecretaryReport | undefined> {
     const moscow = new Date((this.deps.now?.() ?? Date.now()) + 3 * 3600_000);
     const day = moscow.toISOString().slice(0, 10);
     if (!force && (!this.deps.dailyDigest || moscow.getUTCHours() < 9 || this.state.lastDigest === day)) return undefined;
     const goals = this.deps.goals.list(this.identity(), { states: ["active"], limit: 50 });
     const lines = goals.map(goal => `• ${goal.title} — ${goal.progress.percent}%${goal.progress.needsOwner ? ", нужен ты" : goal.progress.status === "stalled" ? ", застряла" : ""}`);
     const elsewhere = this.deps.workSummary ? await this.deps.workSummary().catch(() => undefined) : undefined;
+    const factory = this.deps.factoryMetric ? await this.deps.factoryMetric().catch(error => ({ ok: false, problems: [error instanceof Error ? error.message : String(error)] } as FactoryMetric)) : undefined;
+    const factoryAvailable = factory?.ok === true
+      && factory.confirmedRevenueUsd !== null
+      && factory.publishedProducts !== null;
+    const factoryLine = factory ? factoryAvailable
+      ? `Фабрика (D-08): подтверждённая выручка ${factory.confirmedRevenueUsd ?? "нет данных"} USD, опубликовано ${factory.publishedProducts ?? "нет данных"} товаров`
+      : `Фабрика (D-08): метрика недоступна — ${factory.problems[0] ?? "неизвестная причина"}` : "";
     // Every "нужен ты" names what and where, otherwise the owner cannot act on it.
     const asks = (elsewhere?.needsOwnerItems ?? []).map(item => `• ${item.where}: «${item.title}» — ${item.what}${item.url ? ` (${item.url})` : ""}`);
-    const text = [`Сводка на ${day}: целей в работе ${goals.length}.`, ...lines,
+    const text = [`Сводка на ${day}: целей в работе ${goals.length}.`, ...lines, factoryLine,
       asks.length ? `Нужен ты у других агентов (${asks.length}):` : "", ...asks,
       elsewhere ? `Ещё у других агентов: застряло — ${elsewhere.stalled}, в работе — ${elsewhere.active}. Подробности: Мастерская → «Задачи» → «Работа других агентов».` : ""].filter(Boolean).join("\n");
     this.state.lastDigest = day;

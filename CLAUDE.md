@@ -82,8 +82,10 @@ Details: `docs/foreman-integration.md`; smoke: `node scripts/foreman-smoke.mjs`.
 Independent review (Elephant-Goldfish Model): add a `goldfish_review` check to a task
 contract (design doc, or code against an approved spec). History-free reviewers of different
 model families from the shared catalog review it; it passes after two consecutive clean rounds.
-Findings come back as continuation, with no owner gates. For non-trivial work use
-`agent_review_cycle_submit`; results via `agent_goldfish_reviews`. Details: `docs/goldfish-review.md`.
+Findings come back as continuation, with no owner gates. Owner decision D-16: use Goldfish review and
+`agent_review_cycle_submit` ONLY for large work (an architectural decision, a new subsystem, a change
+across several modules, or one that is hard to undo); small and medium tasks go through
+`agent_delegate_submit` with the project's tests. Results via `agent_goldfish_reviews`. Details: `docs/goldfish-review.md`.
 
 Stage E/F: one clock for recurring agent work (`agent_schedules`; never start your own timer),
 one money envelope (`agent_money_status/reserve/settle`: reserve before any spend, above it

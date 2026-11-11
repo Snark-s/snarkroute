@@ -34,7 +34,9 @@
     { "text": "Ни один агент не пишет владельцу напрямую", "why": "D-04: Бужа может писать владельцу напрямую" },
     { "text": "local orders bureau with manual records", "why": "Бужа — постоянный агент app:buzha (docs/buzha-agent.md)" },
     { "text": "is the local orders bureau", "why": "Бужа — постоянный агент app:buzha (docs/buzha-agent.md)" },
-    { "text": "Future executor questions must go through Secretary", "why": "D-04 и D-03" }
+    { "text": "Future executor questions must go through Secretary", "why": "D-04 и D-03" },
+    { "text": "For non-trivial work use", "why": "D-16: ревью Goldfish и agent_review_cycle_submit только для крупных задач" },
+    { "text": "development cycle for non-trivial work", "why": "D-16: ревью Goldfish и agent_review_cycle_submit только для крупных задач" }
   ],
   "staleClaimScan": ["AGENTS.md", "CLAUDE.md", "docs/CONNECTING-NEW-ENTITY.md", "apps/server/src/mcp"]
 }
