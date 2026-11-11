@@ -545,6 +545,21 @@ button:disabled { opacity: .5; cursor: wait; } .spin { animation: spin 1s linear
 .goalCard .secretaryMeta strong { display: inline-flex; align-items: center; gap: 0.4rem; }
 .goalCard .secretaryMeta svg { width: 1rem; height: 1rem; }
 .goalCard.needs_owner { border-color: rgba(230, 140, 40, 0.7); }
+.goalTable { display: grid; gap: 6px; }
+.goalRow { display: grid; grid-template-columns: minmax(0, 1.3fr) 7.5rem minmax(0, 2fr) minmax(0, 1.1fr); gap: 0.4rem 1rem; align-items: start; padding: 0.7rem 0.9rem; overflow-wrap: anywhere; }
+.goalRow small { display: block; opacity: 0.7; font-size: 0.8rem; }
+.goalRow em { opacity: 0.55; }
+.goalRow .goalProgress { display: block; }
+.goalHead { padding-block: 0.2rem; color: #9ba3b7; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.goalRowBox { border: 1px solid #293044; border-radius: 12px; background: #131722; }
+.goalRowBox > summary { cursor: pointer; list-style: none; }
+.goalRowBox > summary::-webkit-details-marker { display: none; }
+.goalRowBox.needs_owner { border-color: rgba(230, 140, 40, 0.7); }
+.goalRowBox.stalled { border-color: rgba(200, 80, 80, 0.6); }
+.goalLate { color: #e06a5a; }
+.goalRowBody { display: grid; gap: 0.5rem; padding: 0.7rem 0.9rem 0.9rem; border-top: 1px solid #293044; }
+.goalDetails { white-space: pre-wrap; }
+@media (max-width: 760px) { .goalRow { grid-template-columns: 1fr; } .goalHead { display: none; } }
 .goalProgress { height: 6px; border-radius: 3px; background: rgba(127, 127, 127, 0.2); overflow: hidden; margin: 0.4rem 0; }
 .goalProgress span { display: block; height: 100%; background: #3fa66b; transition: width 0.4s ease; }
 .goalStages { display: grid; gap: 0.3rem; margin: 0.4rem 0; }

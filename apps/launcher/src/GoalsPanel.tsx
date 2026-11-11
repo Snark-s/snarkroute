@@ -33,6 +33,22 @@ async function call<T>(apiBase: string, path: string, method = "GET", body?: unk
   return data;
 }
 
+/** The confirmation criterion is the line «Критерий: …» of the goal text; the rest is detail shown on demand. */
+export function splitGoalText(description?: string): { criterion?: string; details: string } {
+  const lines = (description ?? "").split("\n");
+  const index = lines.findIndex(line => /^\s*Критерий( успеха| подтверждения)?\s*:/i.test(line));
+  if (index < 0) return { details: (description ?? "").trim() };
+  return { criterion: lines[index]!.replace(/^[^:]*:\s*/, "").trim(), details: lines.filter((_, at) => at !== index).join("\n").trim() };
+}
+export function deadlineText(deadline: string | undefined, now = Date.now()): { date: string; left: string; late: boolean } | undefined {
+  const at = deadline ? Date.parse(deadline) : NaN;
+  if (!Number.isFinite(at)) return undefined;
+  const days = Math.ceil(Math.abs(at - now) / 86_400_000);
+  return { date: new Date(at).toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" }), late: at < now,
+    left: at < now ? `просрочено на ${days} дн.` : days <= 1 ? "меньше суток" : `осталось ${days} дн.` };
+}
+const byDeadline = (a: Goal, b: Goal) => (Date.parse(a.deadline ?? "") || Infinity) - (Date.parse(b.deadline ?? "") || Infinity) || a.createdAt.localeCompare(b.createdAt);
+
 /** D6: one picture of what is in work — goals with their stages, and every active task of the shared queue. */
 export function GoalsPanel({ apiBase }: { apiBase: string }) {
   const [goals, setGoals] = useState<Goal[]>();
@@ -95,27 +111,32 @@ export function GoalsPanel({ apiBase }: { apiBase: string }) {
     return dismiss ? `Вопрос «${item.title}» снят: Шорёк закроет его в ближайший цикл.` : `Ответ отправлен Шорьку: применит в ближайший цикл.`;
   });
 
-  const active = (goals ?? []).filter(goal => goal.state === "active");
+  const active = (goals ?? []).filter(goal => goal.state === "active").sort(byDeadline);
   const closed = (goals ?? []).filter(goal => goal.state !== "active");
   const loose = tasks.filter(task => !task.spec.goalId && !TERMINAL.has(task.state));
 
   return <section className="secretaryWorkspace goalsPanel">
     <header className="secretaryHeader">
-      <div><h2>Задачи</h2><p>Скажи цель — Секретарь разложит её на этапы и раздаст очереди. Процент считается только по этапам, которые принял Приёмщик.</p></div>
+      <div><h2>Задачи</h2><p>Цели по порядку срока: что должно получиться, к какому числу, чем подтверждается и сколько принято Приёмщиком.</p></div>
       <button type="button" className="secretaryButton" onClick={() => void refresh()} disabled={Boolean(busy)}><RefreshCw /> Обновить</button>
     </header>
     {error ? <div className="errorBanner" role="alert">{error}</div> : null}
     {notice ? <div className="successBanner" role="status">{notice}</div> : null}
+    <details className="secretaryArchive goalNew"><summary>Поставить новую цель</summary>
+    <p className="secretaryContext">Секретарь разложит её на этапы и раздаст очереди. Строка «Критерий: …» в подробностях станет критерием подтверждения.</p>
     <form className="secretaryForm goalForm" onSubmit={event => { event.preventDefault(); void create(); }}>
       <input placeholder="Новая цель: что должно получиться" value={title} maxLength={200} onChange={event => setTitle(event.target.value)} disabled={Boolean(busy)} />
       <textarea placeholder="Подробности, ограничения, критерий «готово» (необязательно)" value={description} rows={2} onChange={event => setDescription(event.target.value)} disabled={Boolean(busy)} />
       <button type="submit" className="secretaryButton primary" disabled={Boolean(busy) || !title.trim()}>{busy === "create" ? <LoaderCircle className="spin" /> : <Plus />} Поставить цель</button>
-    </form>
+    </form></details>
     <p className="secretarySummary"><strong>{active.length}</strong> целей в работе · <strong>{loose.length}</strong> задач вне целей</p>
     {resources ? <p className="secretaryContext goalResources">Ресурсы: {resources.mode?.label ?? "режим неизвестен"} · GPU {gb(resources.resources?.gpu?.usedMiB)}/{gb(resources.resources?.gpu?.totalMiB)} ГБ · RAM {gb(resources.resources?.memory?.usedMiB)}/{gb(resources.resources?.memory?.totalMiB)} ГБ
       {resources.leases?.length ? ` · заняты: ${resources.leases.map(lease => `${lease.agentId}${lease.purpose ? ` (${lease.purpose})` : ""}${lease.vramMiB ? `, ${gb(lease.vramMiB)} ГБ VRAM` : ""}`).join("; ")}` : " · резервов нет"}</p> : null}
     {goals && !active.length ? <div className="secretaryEmpty"><CheckCircle2 /> Активных целей нет.</div> : null}
-    {active.map(goal => <GoalCard key={goal.id} goal={goal} busy={busy} onClose={state => void close(goal, state)} />)}
+    {active.length ? <div className="goalTable">
+      <div className="goalRow goalHead"><span>Цель</span><span>Срок</span><span>Критерий подтверждения</span><span>Прогресс</span></div>
+      {active.map(goal => <GoalRow key={goal.id} goal={goal} busy={busy} onClose={state => void close(goal, state)} />)}
+    </div> : null}
     <SecretaryBotPanel apiBase={apiBase} />
     {letters.length ? <details className="secretaryArchive" open>
       <summary>Письма тебе ({letters.length})</summary>
@@ -125,14 +146,14 @@ export function GoalsPanel({ apiBase }: { apiBase: string }) {
         <div className="secretaryForm"><button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void act(letter.id, async () => { await call(apiBase, `/mail/${letter.id}/ack`, "POST", {}); return "Получение подтверждено."; })}><CheckCircle2 /> Прочитано</button></div>
       </article>)}</div>
     </details> : null}
-    {reports.length ? <details className="secretaryArchive" open>
+    {reports.length ? <details className="secretaryArchive">
       <summary>Отчёты Секретаря ({reports.length})</summary>
       <div className="secretaryArchiveList">{reports.slice(0, 30).map(report => <div key={report.id} className={`goalStage report-${report.kind}`}>
         <span className="goalStageState">{new Date(report.at).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
         <span className="goalStageTitle">{report.text}</span>
       </div>)}</div>
     </details> : null}
-    {work.items.length || Object.keys(work.sources).length ? <details className="secretaryArchive" open>
+    {work.items.length || Object.keys(work.sources).length ? <details className="secretaryArchive">
       <summary>Работа других агентов ({work.items.length}){Object.values(work.sources).some(source => !source.ok) ? ` · недоступно: ${Object.values(work.sources).filter(source => !source.ok).map(source => source.label).join(", ")}` : ""}</summary>
       <div className="secretaryArchiveList">{work.items.map(item => <div key={`${item.system}/${item.externalId}`} className={`goalStage state-${item.state === "needs_owner" ? "blocked" : item.state}`}>
         <span className="goalStageState">{PROJECTED[item.state] ?? item.state}</span>
@@ -156,11 +177,34 @@ export function GoalsPanel({ apiBase }: { apiBase: string }) {
   </section>;
 }
 
+/** One line per active goal: what, by when, how it is confirmed, how much is accepted. Everything else opens on demand. */
+function GoalRow({ goal, busy, onClose }: { goal: Goal; busy: string; onClose: (state: "done" | "cancelled") => void }) {
+  const { progress } = goal, { criterion, details } = splitGoalText(goal.description), due = deadlineText(goal.deadline), counted = progress.total - progress.cancelled;
+  const state = !counted ? "не начата" : `${STATUS[progress.status] ?? progress.status}: принято ${progress.verified} из ${counted}${progress.failed ? `, не вышло ${progress.failed}` : ""}${progress.needsOwner ? `, ждут тебя ${progress.needsOwner}` : ""}`;
+  return <details className={`goalRowBox ${progress.status}`}>
+    <summary className="goalRow">
+      <strong>{goal.title}</strong>
+      <span className={due?.late ? "goalLate" : undefined}>{due ? <>{due.date}<small>{due.left}</small></> : <em>срок не задан</em>}</span>
+      <span>{criterion ?? <em>критерий не задан</em>}</span>
+      <span><span className="goalProgress" role="progressbar" aria-valuenow={progress.percent} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${progress.percent}%` }} /></span><small>{state}</small></span>
+    </summary>
+    <div className="goalRowBody">
+      {details ? <p className="secretaryContext goalDetails">{details}</p> : null}
+      <p className="secretaryContext">{SOURCE[goal.source] ?? goal.source} · {goal.assignee} · поставлена {new Date(goal.createdAt).toLocaleDateString("ru-RU")} · {goal.id}</p>
+      {goal.stages.length ? <div className="goalStages">{goal.stages.map(stage => <StageRow key={stage.id} stage={stage} />)}</div> : null}
+      <div className="secretaryForm">
+        <button type="button" className="secretaryButton" disabled={Boolean(busy) || progress.active > 0} title={progress.active ? "Есть незавершённые этапы" : undefined} onClick={() => onClose("done")}><CheckCircle2 /> Достигнута</button>
+        <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => onClose("cancelled")}><X /> Отменить</button>
+      </div>
+    </div>
+  </details>;
+}
+
 function GoalCard({ goal, busy, onClose }: { goal: Goal; busy: string; onClose?: (state: "done" | "cancelled") => void }) {
   const { progress } = goal;
   return <article className={`secretaryQuestion goalCard ${progress.status}`}>
     <div className="secretaryMeta"><strong><Flag /> {goal.title}</strong><span>{SOURCE[goal.source] ?? goal.source} · {goal.assignee} · {new Date(goal.createdAt).toLocaleDateString("ru-RU")}</span></div>
-    {goal.description ? <p className="secretaryContext">{goal.description}</p> : null}
+    {goal.description ? <details><summary className="secretaryContext">Постановка</summary><p className="secretaryContext goalDetails">{goal.description}</p></details> : null}
     <div className="goalProgress" role="progressbar" aria-valuenow={progress.percent} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${progress.percent}%` }} /></div>
     <p className="secretaryContext">{goal.state === "active" ? STATUS[progress.status] ?? progress.status : goal.state === "done" ? "достигнута" : "отменена"} · принято {progress.verified} из {progress.total - progress.cancelled}{progress.failed ? ` · не вышло ${progress.failed}` : ""}{progress.needsOwner ? ` · ждут тебя ${progress.needsOwner}` : ""}{goal.note ? ` · ${goal.note}` : ""}</p>
     {goal.stages.length ? <div className="goalStages">{goal.stages.map(stage => <StageRow key={stage.id} stage={stage} />)}</div> : null}
