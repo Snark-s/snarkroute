@@ -51,3 +51,16 @@ build сервера и адаптера, typecheck лаунчера, прове
 Описание: [docs/stable-diffusion.md](docs/stable-diffusion.md).
 Плагины и коммиты: [docs/stable-diffusion-extensions.md](docs/stable-diffusion-extensions.md).
 Воспроизводимый тест: `node apps/server/scripts/stable-diffusion-gateway-smoke.mjs <уникальный-ключ> --cold`.
+
+## Дополнение: плашка в «Инструментах»
+
+По уточнению владельца добавлена обычная плашка Stable Diffusion в раздел «Инструменты».
+Иконка владельца скопирована без изменений в `apps/snarkroute/public/stable-diffusion-icon.png`;
+SHA-256 оригинала и копии совпадает: `d27d3a8648dfaa85bf902dbfd9bed7ff157690d3fca7e1011b819afd84663b3c`.
+Плашка использует прежний каталог приложений и рантайм stable_diffusion. Запуск сохраняет
+авторизацию владельца, проходит admission и резерв ресурсов и ждёт полной готовности WebUI.
+Кнопка «Терминал» на плашке открывает вкладку Stable Diffusion WebUI в общей панели терминалов,
+доступную и при остановленном SD. Ошибка запуска также открывает этот журнал.
+
+Проверки: 5 новых тестов запуска плашки и 3 теста готовности WebUI; typecheck сервера,
+production build лаунчера и passport-check пройдены. Новый запуск GPU для этой правки не выполнялся.

@@ -1,6 +1,6 @@
 # Паспорт Мастерской
 
-Версия паспорта: 2026-11-11.2 · Stable Diffusion; лестница эскалации и деньги провайдеров (D-17) · проверка: `node scripts/passport-check.mjs`
+Версия паспорта: 2026-11-11.3 · плашка Stable Diffusion; лестница эскалации и деньги провайдеров (D-17) · проверка: `node scripts/passport-check.mjs`
 
 Мастерская — система агентов Сергея Козинцева, которая доводит задачи до проверенного
 результата без его участия. Это первый документ для любого агента (Codex, Claude Code,
@@ -116,7 +116,7 @@ Foreman 2.4 — расширение того же Приёмщика, отде�
 - `Y:\Приложения\Tove\docs\SHILO.md` — мотивация Шорька.
 - `I:\PersonaCore\README.md` — память о владельце.
 - [Tesseract CLI 0.6.0](tesseract-local.md): `tools:tesseract`, MCP `tesseract_status/project/render`, редактируемые `.tsrct`, PNG/MP4; общий GPU-диспетчер и блокировки, без нового порта/очереди. [Исследование](../research/mirage-tesseract-2026-11-09/REPORT.md), [предметный 4K-тест](../research/mirage-tesseract-2026-11-09/projects/D-photoreal/REPORT.md). Навыки project-scoped, глобальные настройки агентов не менялись.
-- [Stable Diffusion WebUI](stable-diffusion.md): установка `I:\AI\stable-diffusion`, общие веса `I:\AI\models`, рантайм/провайдер `stable_diffusion`. Запуск/остановка и журнал — в Мастерской; каталог читает реальные checkpoints; `image_generate(provider=stable_diffusion, model=<providerModelId>)` идёт через Model Gateway и общий резерв GPU. [45 расширений и обновления](stable-diffusion-extensions.md). При обычном старте установщики отключены, Hugging Face работает из локального кэша. RAM-кэш checkpoints выключен: прежние три копии весов не оставляли памяти диспетчеру.
+- [Stable Diffusion WebUI](stable-diffusion.md): установка `I:\AI\stable-diffusion`, общие веса `I:\AI\models`, рантайм/провайдер `stable_diffusion`. Плашка с иконкой владельца — «Инструменты»; её кнопка «Терминал» открывает общий терминал SD. Каталог читает реальные checkpoints; `image_generate(provider=stable_diffusion, model=<providerModelId>)` идёт через Model Gateway и общий резерв GPU. [45 расширений и обновления](stable-diffusion-extensions.md). При обычном старте установщики отключены, Hugging Face работает из локального кэша. RAM-кэш checkpoints выключен: прежние три копии весов не оставляли памяти диспетчеру.
 ## Ловушки (уже стоили поломок)
 
 - Папку задачи (agent-ops/worktrees/ID задачи) не удалять `rd /s` по `\\?\`:

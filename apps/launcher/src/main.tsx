@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowLeft, ArrowRight, ArrowUpRight, Brain, CheckCircle2, Circle, Clock3, FolderOpen, Hexagon, LoaderCircle, Music, Paperclip, Play, Plus, Route, Send, Sparkles, Square, Trash2, Wand2, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, Brain, CheckCircle2, Circle, Clock3, FolderOpen, Hexagon, LoaderCircle, Music, Paperclip, Play, Plus, Route, Send, Sparkles, Square, SquareTerminal, Trash2, Wand2, X } from "lucide-react";
 import { ApiRequestError, codexRetryFromError, confirmedCodexNotice, type CodexHandoffRetry, type CodexHandoffSuccess } from "./codexHandoff";
 import { parsePersonaModelPreferences, type AutoStrategy } from "./personaModelPreferences";
 import "./styles.css";
@@ -47,7 +47,7 @@ const workshopTabs = [
   { id: "secretary", label: "Секретарь", appIds: [] },
   { id: "goals", label: "Задачи", appIds: [] },
   { id: "agents", label: "Агенты", appIds: ["tove", "factory", "buzha", "persona"] },
-  { id: "tools", label: "Инструменты", appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "beamish", "cozyclay"] },
+  { id: "tools", label: "Инструменты", appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "stable_diffusion", "beamish", "cozyclay"] },
   { id: "system", label: "Система", appIds: ["snarkroute"] }
 ];
 
@@ -97,7 +97,7 @@ function Launcher() {
       window.setTimeout(() => void refresh(), 1400);
     } catch (reason) {
       popup?.close(); setError(message(reason));
-      if (app.id === "cozyclay") showTerminal("cozyclay");
+      if (app.id === "cozyclay" || app.id === "stable_diffusion") showTerminal(app.id);
     } finally { setBusy(""); }
   }
 
@@ -148,13 +148,14 @@ function Launcher() {
         if (app.controllable) return <AutonomousAppCard key={app.id} app={app.id === "buzha" ? { ...app, description: "Поручения, постоянная память, инструменты и Приёмщик" } : app} apiBase={apiBase} index={index} openPath={app.id === "buzha" ? "/buzha" : undefined} />;
         const Icon = iconMap[app.icon as keyof typeof iconMap] ?? Sparkles;
         return <div key={app.id} className={`appCard ${app.accent}`} style={{ animationDelay: `${index * 55}ms` }}>
-          <button className="cardMain" onClick={() => void openApp(app)}>
+          <button className="cardMain" onClick={() => void openApp(app)} disabled={app.id === "stable_diffusion" && busy === app.id}>
           <span className="cardGlow" /><span className={`appIcon ${app.icon.startsWith("/") ? "branded" : ""}`}>{app.icon.startsWith("/") ? <img src={app.icon} alt="" /> : <Icon />}</span>
           <span className="appCopy"><strong>{app.name}</strong><small>{app.description}</small></span>
           <span className="cardFooter">{app.external && typeof app.pending === "number"
             ? <span className={app.pending > 0 ? "status ask" : "status on"} title={app.error ? `Не удалось обновить: ${app.error}` : undefined}>{app.pending > 0 ? <span className="askCount">{app.pending}</span> : <CheckCircle2 />}{app.pending > 0 ? `${pendingWord(app.pending)} ответа` : "всё отвечено"}</span>
-            : <span className={app.running ? "status on" : "status"}>{app.running ? <CheckCircle2 /> : <Circle />}{app.id === "cozyclay" ? (app.status === "error" || app.status === "occupied" ? "ошибка" : app.status === "unavailable" ? "нет установки" : app.status === "starting" ? "запускается" : app.running ? "работает" : "готово") : app.id === "yue2" ? yueStatus(app) : app.external ? "claude.ai" : app.running ? "открыто" : "готово"}</span>}{busy === app.id ? <LoaderCircle className="spin" /> : <ArrowUpRight />}</span>
+            : <span className={app.running ? "status on" : "status"}>{app.running ? <CheckCircle2 /> : <Circle />}{app.id === "cozyclay" ? (app.status === "error" || app.status === "occupied" ? "ошибка" : app.status === "unavailable" ? "нет установки" : app.status === "starting" ? "запускается" : app.running ? "работает" : "готово") : app.id === "stable_diffusion" ? (app.status === "starting" ? "запускается" : app.status === "error" ? "ошибка" : app.running ? "работает" : "готово") : app.id === "yue2" ? yueStatus(app) : app.external ? "claude.ai" : app.running ? "открыто" : "готово"}</span>}{busy === app.id ? <LoaderCircle className="spin" /> : <ArrowUpRight />}</span>
           </button>
+          {app.id === "stable_diffusion" ? <span className="cardActions"><button title="Показать терминал Stable Diffusion" onClick={() => showTerminal(app.id)}><SquareTerminal /> Терминал</button></span> : null}
           {app.id === "yue2" ? <span className="cardActions"><button title="Открыть результаты" onClick={() => void yueAction("outputs")} disabled={!app.running}><FolderOpen /> Результаты</button><button title="Остановить YuE2" onClick={() => void yueAction("stop")} disabled={!app.running}><Square /> Остановить</button></span> : null}
         </div>;
       })}

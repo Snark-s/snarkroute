@@ -12,7 +12,7 @@ import { launcherControlRequest } from "../services/launcher-restart";
 import { isLoopbackAddress, isLoopbackHost } from "./after-effects";
 import { timingSafeEqual } from "node:crypto";
 import { appMode } from "../services/env";
-import { localServiceHome, localServicePort } from "../services/local-service-endpoints";
+import { localServiceHome, localServicePort, localServiceUrl } from "../services/local-service-endpoints";
 import { autonomousApps, isAutonomousAppId, readAutonomousAppStatus, registerAutonomousApps, startAutonomousApp, stopAutonomousApp } from "../services/autonomous-apps";
 import { admissionForLocalRuntime, isLocalRuntimeId, LocalRuntimeAdmissionError, readLocalRuntimeSnapshot, startLocalRuntime, stopLocalRuntime } from "../services/local-runtime-supervisor";
 import { readSnarkBridgeLogs, readSnarkBridgeStatus, restartSnarkBridge } from "../services/snarkbridge-local";
@@ -28,7 +28,8 @@ import { registerSecretaryRoutes } from "./secretary";
 import { registerBuzhaModelGateway } from "./buzha-model-gateway";
 import { registerModelExposureRoutes } from "./model-exposure";
 import { stopAllLocalRuntimes } from "../services/local-runtime-stop-all";
-import { agentOpsInstance } from "../agent-ops";
+import { agentOpsInstance, withLocalRuntimeLease } from "../agent-ops";
+import { ensureStableDiffusionOnline, readStableDiffusionStatus } from "../services/stable-diffusion-local";
 import { resolveHttpIdentity } from "./agent-ops";
 import { AgentOpsError } from "../agent-ops/tasks";
 
@@ -42,7 +43,7 @@ type SystemAppDefinition = {
   accent: string;
   icon: string;
   /** "external": a page outside this computer (e.g. a claude.ai artifact); opened by URL, never started. */
-  service?: "yue2" | "imaginarium" | "autonomous" | "external" | "cozyclay";
+  service?: "yue2" | "imaginarium" | "autonomous" | "external" | "cozyclay" | "stable_diffusion";
 };
 
 /** Секретарь: the owner's decision inbox — a claude.ai page over the «Решения» sheet of the agent registry. */
@@ -61,6 +62,7 @@ export const systemAppCatalog: readonly SystemAppDefinition[] = [
   { id: "h3", name: "H3", description: "Пространственная студия", url: `http://127.0.0.1:${studioPort}/h3`, port: studioPort, packageName: "@snarkroute/studio", accent: "cyan", icon: "/h3-studio-icon.png" },
   { id: "persona", name: "Jabberwock", description: "Продолжение задач с общей памятью", url: `http://127.0.0.1:${launcherPort}/persona`, port: launcherPort, packageName: "@snarkroute/launcher", accent: "rose", icon: "/jabberwock-icon.png" },
   { id: "yue2", name: "YuE2", description: "Локальная генерация музыки", url: yue2Config.url, port: yue2Config.port, accent: "cyan", icon: "/yue2-icon.png", service: "yue2" },
+  { id: "stable_diffusion", name: "Stable Diffusion", description: "Генерация изображений · AUTOMATIC1111 WebUI", url: localServiceUrl("stable_diffusion"), port: localServicePort("stable_diffusion"), accent: "rose", icon: "/stable-diffusion-icon.png", service: "stable_diffusion" },
   { id: "beamish", name: "Бимиш", description: "Snark’s Imaginarium · живая графика на JavaScript", url: `http://127.0.0.1:${imaginariumPort}`, port: imaginariumPort, accent: "amber", icon: "/beamish-icon.png", service: "imaginarium" },
   { id: "cozyclay", name: "CozyClay", description: "3D-постановка сцен и камеры для AI-видео", url: cozyClayUrl(), port: localServicePort("cozyclay"), accent: "amber", icon: "hexagon", service: "cozyclay" },
   { id: "secretary", name: "Секретарь", description: "Вопросы агентов, которым нужен твой ответ", url: SECRETARY_URL, port: 0, accent: "amber", icon: "/secretary-icon.png", service: "external" },
@@ -354,6 +356,10 @@ export async function registerSystemRoutes(app: FastifyInstance) {
         const state = await readAutonomousAppStatus(entry.id);
         return { ...entry, running: state.running, status: state.state, mode: state.mode, current: state.current, generating: state.state === "working", error: state.error, controllable: true, ...(entry.id === "buzha" ? { automation: false } : {}) };
       }
+      if (service === "stable_diffusion") {
+        const state = await readStableDiffusionStatus();
+        return { ...entry, running: state.online, status: state.state, error: state.error, generating: false };
+      }
       if (service === "cozyclay") {
         const state = await readCozyClayStatus();
         return { ...entry, running: state.running, status: state.status, error: state.error, managed: state.managed, generating: false };
@@ -371,6 +377,22 @@ export async function registerSystemRoutes(app: FastifyInstance) {
     const target = request.params.appId === "launcher" ? launcherApp : systemAppCatalog.find((entry) => entry.id === request.params.appId);
     if (!target) return reply.code(404).send({ ok: false, error: "Unknown local application." });
     if (target.service === "external") return { ok: true, url: target.url, started: false, status: "external" };
+    if (target.service === "stable_diffusion") {
+      if (!local(request)) return reply.code(403).send({ ok: false, error: "Local workshop client required" });
+      try {
+        const before = await readStableDiffusionStatus();
+        if (!before.online) {
+          await readLocalRuntimeSnapshot(); // Register the existing runtime before reserving its resources.
+          await withLocalRuntimeLease("stable_diffusion", undefined, async () => {
+            await startLocalRuntime("stable_diffusion");
+            await ensureStableDiffusionOnline();
+          });
+        }
+        return { ok: true, url: target.url, started: !before.online, status: "ready" };
+      } catch (error) {
+        return reply.code(503).send({ ok: false, error: errorMessage(error) });
+      }
+    }
     if (target.service === "cozyclay") {
       if (!local(request)) return reply.code(403).send({ ok: false, error: "Local workshop client required" });
       try {

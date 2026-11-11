@@ -20,7 +20,11 @@ It deliberately does not pass `--listen`. Readiness requires valid responses fro
 `Startup time:` marker: WebUI exposes its APIs before initializing extension arguments.
 An occupied port is not success. Output is
 captured in `apps/server/data/stable-diffusion-runtime.log`, exposed by the Workshop terminal.
-The generic runtime deck supplies launch, stop, open, and terminal actions.
+The generic runtime deck supplies launch, stop, open, and terminal actions. The Workshop's
+«Инструменты» tab also has a Stable Diffusion launch tile with the owner's supplied icon.
+Its «Терминал» button opens the existing Stable Diffusion WebUI tab in the common terminal
+panel, including when SD is stopped. The launch tile reserves resources through the dispatcher
+and waits for full WebUI readiness before opening it; failures also open its terminal.
 
 The migrated configuration uses `sd_checkpoint_cache=0` and `sd_checkpoints_limit=1`.
 The old value of three cached checkpoints exhausted host RAM and the dispatcher refused
