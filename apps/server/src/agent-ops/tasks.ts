@@ -28,6 +28,25 @@ import { changedPaths, createWorktree, gitTopLevel, killProcessTree, processAliv
  * only "tool:" was accepted, so sms_reply and mail_reply were refused before sending — every time.
  */
 export const BUZHA_EFFECT_KEY = /^(tool|smsreply|gmail:reply):[\w-]{1,64}$/;
+/**
+ * A wall: the same tool refused with the same text in each of the last `limit` attempts and has not succeeded once
+ * in the whole task. On 11.11.2026 sms_reply returned one refusal nine times while the task went through three
+ * approaches and eleven subscription runs. A tool that worked earlier in the task is not a wall (a refused click
+ * after successful ones is a matter of approach), and one refusal is not a pattern.
+ */
+export function toolWall(attempts: Attempt[], limit = 2): { tool: string; error: string; attempts: number } | undefined {
+  const refusals = (attempt: Attempt) => new Map((attempt.toolCalls ?? []).filter(call => !call.ok).map(call => {
+    const raw = call.result && typeof call.result === "object" ? (call.result as { error?: unknown }).error : call.result;
+    const error = String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+    return [`${call.tool}|${error.replace(/\d+/g, "#")}`, { tool: call.tool, error }] as const;
+  }));
+  const recent = attempts.filter(attempt => attempt.toolCalls?.length).slice(-Math.max(2, limit));
+  if (recent.length < Math.max(2, limit)) return undefined;
+  const worked = new Set(attempts.flatMap(attempt => attempt.toolCalls ?? []).filter(call => call.ok).map(call => call.tool));
+  const [first, ...rest] = recent.map(refusals);
+  for (const [key, value] of first!) if (value.error && !worked.has(value.tool) && rest.every(map => map.has(key))) return { ...value, attempts: recent.length };
+  return undefined;
+}
 const OWNER_REASON_LABEL: Record<OwnerReason, string> = {
   needs_money: "Нужны деньги или квота сверх бюджета",
   owner_decision: "Решение владельца",
@@ -1205,6 +1224,16 @@ export class AgentTaskService {
         review.nextStep = `Изменить стратегию (${task.strategy}): повтор без новых данных или изменения результата запрещён. Сначала выяснить причину и получить новое доказательство. ${nextStep}`;
         // Prefer another suitable executor if one exists; one controlled strategy change is still allowed with a single executor.
         if (this.hasUsableAlternativeExecutor(task, task.executor)) { task.excludedExecutors[task.executor!] = "Повтор без прогресса; требуется другой исполнитель"; task.spec.executor = "auto"; }
+      }
+      // D-03: the limit is on repeating a useless way. A tool that refuses identically and has never worked is a
+      // broken tool: neither a new approach nor a stronger model gets past it, so the ladder is not climbed.
+      const wall = ownerReason ? undefined : toolWall(task.attempts, task.spec.retry?.sameFailureLimit ?? 2);
+      if (wall) {
+        review.nextStep = `Остановлено: инструмент ${wall.tool} не работает. Починить инструмент и поставить задачу заново.`;
+        await this.saveReview(task, review); task.reviewPending = false;
+        await this.event(task, "tool_wall", `Инструмент ${wall.tool} ${wall.attempts} попытки подряд вернул один и тот же отказ и ни разу не сработал.`, wall);
+        await this.finish(task, "failed", `Инструмент ${wall.tool} ${wall.attempts} попытки подряд вернул один и тот же отказ и ни разу не сработал: «${wall.error}». Это поломка инструмента или среды: смена способа или исполнителя её не обходит, новые попытки не запускаются. Нужна починка инструмента, а не решение владельца.`);
+        return;
       }
       if (!(await this.reconcileEffects(task)) || task.spec.permissions?.network && !task.effects?.length) { review.decision = "blocked"; review.nextStep = "Сначала восстановить исход внешних действий; неизвестный результат запрещает повтор."; await this.saveReview(task, review); await this.setState(task, "unknown_outcome", review.nextStep); return; }
       await this.saveReview(task, review);
