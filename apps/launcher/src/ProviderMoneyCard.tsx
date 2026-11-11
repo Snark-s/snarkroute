@@ -1,5 +1,5 @@
-import { LoaderCircle, RefreshCw, Wallet } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ArrowUpRight, LoaderCircle, RefreshCw, Wallet, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { ownerHeaders } from "./AgentOpsPanel";
 
 // D-17: what is left on each paid API account and the owner's weekly limit per provider.
@@ -10,6 +10,17 @@ type View = { weekStart: string; rubPerUsd: number; canEdit: boolean; providers:
 type Draft = { amount: string; currency: "USD" | "RUB" };
 
 const SIGN = { USD: "$", RUB: "₽", credits: "кр." } as const;
+const BILLING_URLS: Record<string, string> = {
+  openrouter: "https://openrouter.ai/settings/credits",
+  polza: "https://polza.ai/dashboard/billing",
+  kie: "https://kie.ai/billing",
+  openai: "https://platform.openai.com/settings/organization/billing/overview",
+  replicate: "https://replicate.com/account/billing",
+  gemini: "https://aistudio.google.com/billing",
+  minimax: "https://platform.minimax.io/user-center/payment/balance",
+  rutronix: "https://rutronix.ai/dashboard/billing",
+  jev: "https://console.typesafe.ai/billing"
+};
 export const money = (amount: number, currency: keyof typeof SIGN) => `${amount.toLocaleString("ru-RU", { maximumFractionDigits: 2 })} ${SIGN[currency]}`;
 export function balanceText(provider: Pick<Provider, "state" | "amount" | "currency" | "detail">): string {
   if (provider.state === "ok" && provider.amount !== undefined && provider.currency) return money(provider.amount, provider.currency);
@@ -26,6 +37,9 @@ export function weekText(week: Week): string {
 export function ProviderMoneyCard({ apiBase }: { apiBase: string }) {
   const [view, setView] = useState<View>(), [error, setError] = useState(""), [loading, setLoading] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({}), [saving, setSaving] = useState("");
+  const [open, setOpen] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { if (open) dialog.current?.showModal(); }, [open]);
 
   async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const response = await fetch(`${apiBase}/api/agent-ops${path}`, { ...init, headers: { ...await ownerHeaders(), ...(init?.body ? { "Content-Type": "application/json" } : {}) }, signal: AbortSignal.timeout(30_000) });
@@ -54,20 +68,36 @@ export function ProviderMoneyCard({ apiBase }: { apiBase: string }) {
     finally { setSaving(""); }
   }
 
-  return <section className="providerMoney" aria-label="Деньги провайдеров API">
+  return <>
+    <div className="appCard amber">
+      <button type="button" className="cardMain" onClick={() => setOpen(true)} aria-haspopup="dialog">
+        <span className="cardGlow" /><span className="appIcon"><Wallet /></span>
+        <span className="appCopy"><strong>Деньги провайдеров</strong><small>{view ? `${view.providers.length} провайдеров · остатки и недельные лимиты` : error || "Читаю остатки…"}</small></span>
+        <span className="cardFooter"><span>Лимиты и пополнение</span>{loading && !view ? <LoaderCircle className="spin" /> : <ArrowUpRight />}</span>
+      </button>
+    </div>
+    {open ? <dialog ref={dialog} className="providerMoneyDialog" aria-labelledby="provider-money-title" onClose={() => setOpen(false)} onClick={event => {
+      if (event.target !== event.currentTarget) return;
+      const bounds = event.currentTarget.getBoundingClientRect();
+      if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) event.currentTarget.close();
+    }}>
+    <section className="providerMoney" aria-label="Деньги провайдеров API">
     <header>
-      <h3><Wallet /> Деньги провайдеров</h3>
+      <h3 id="provider-money-title"><Wallet /> Деньги провайдеров</h3>
       <p>Остаток на счетах API и недельный лимит платных вызовов агентов. Платная модель включается только на верхних ступенях лестницы, когда подписки недоступны. Без лимита провайдер для агентов закрыт.</p>
-      <button type="button" title="Перечитать остатки у провайдеров" onClick={() => void load(true)} disabled={loading}>{loading ? <LoaderCircle className="spin" /> : <RefreshCw />}</button>
+      <div className="providerMoneyActions">
+        <button type="button" title="Перечитать остатки у провайдеров" onClick={() => void load(true)} disabled={loading}>{loading ? <LoaderCircle className="spin" /> : <RefreshCw />}</button>
+        <button type="button" title="Закрыть (Esc)" onClick={() => dialog.current?.close()}><X /></button>
+      </div>
     </header>
     {error ? <p className="providerMoneyError" role="alert">{error}</p> : null}
-    {!view ? <p role="status">{error ? "" : "Читаю остатки…"}</p> : <table>
+    {!view ? <p role="status">{error ? "" : "Читаю остатки…"}</p> : <div className="providerMoneyTable"><table>
       <thead><tr><th>Провайдер</th><th>Остаток</th><th>Неделя (с {new Date(view.weekStart).toLocaleDateString("ru-RU", { timeZone: "Europe/Moscow", day: "numeric", month: "long" })})</th><th>Недельный лимит</th></tr></thead>
       <tbody>{view.providers.map(provider => {
         const draft = drafts[provider.id] ?? { amount: provider.week.limit ? String(provider.week.limit.amount) : "", currency: provider.week.limit?.currency ?? (provider.currency === "RUB" ? "RUB" : "USD") };
         const edit = (patch: Partial<Draft>) => setDrafts(current => ({ ...current, [provider.id]: { ...draft, ...patch } }));
         return <tr key={provider.id} className={provider.state === "ok" && (provider.amount ?? 0) <= 0 ? "empty" : provider.state}>
-          <td><strong>{provider.label}</strong></td>
+          <td>{BILLING_URLS[provider.id] ? <a className="providerBillingLink" href={BILLING_URLS[provider.id]} target="_blank" rel="noopener noreferrer" title={`Оплата и пополнение ${provider.label} (новая вкладка)`}><strong>{provider.label}</strong><ArrowUpRight aria-hidden="true" /></a> : <strong>{provider.label}</strong>}</td>
           <td title={provider.detail}>{balanceText(provider)}{provider.state === "error" && provider.detail ? <small>{provider.detail}</small> : null}</td>
           <td>{weekText(provider.week)}</td>
           <td>{view.canEdit && provider.configured ? <span className="providerLimit">
@@ -77,6 +107,8 @@ export function ProviderMoneyCard({ apiBase }: { apiBase: string }) {
           </span> : provider.configured ? "задаёт владелец" : "—"}</td>
         </tr>;
       })}</tbody>
-    </table>}
-  </section>;
+    </table></div>}
+    </section>
+    </dialog> : null}
+  </>;
 }

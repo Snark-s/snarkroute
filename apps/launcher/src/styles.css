@@ -109,13 +109,21 @@ body::before { content: ""; position: fixed; inset: 0; pointer-events: none; bac
 .dialogueSources small { color: #7d879f; }
 .automationPolicy { border: 1px solid #343b50; border-radius: 16px; padding: 20px; background: #111522; }
 .automationPolicy h3 { margin: 0 0 12px; color: #e0dcff; }
-.providerMoney { grid-column: 1 / -1; border: 1px solid #343b50; border-radius: 16px; padding: 20px; background: #111522; color: #cfd5e6; overflow-x: auto; }
+.providerMoneyDialog { width: min(1400px, calc(100% - 32px)); max-height: calc(100dvh - 64px); padding: 0; border: 1px solid #343b50; border-radius: 18px; background: #111522; color: #cfd5e6; box-shadow: 0 30px 80px #000a; }
+.providerMoneyDialog::backdrop { background: #04060bcc; backdrop-filter: blur(6px); }
+.providerMoney { padding: 20px; }
 .providerMoney header { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; align-items: start; margin-bottom: 12px; }
 .providerMoney h3 { margin: 0; color: #e0dcff; display: flex; align-items: center; gap: 8px; }
 .providerMoney h3 svg { width: 18px; height: 18px; }
 .providerMoney header p { grid-column: 1; margin: 0; color: #8f99b3; font-size: 13px; max-width: 78ch; }
-.providerMoney header button { grid-column: 2; grid-row: 1 / span 2; background: none; border: 1px solid #343b50; border-radius: 10px; color: #cfd5e6; padding: 8px; cursor: pointer; }
+.providerMoneyActions { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 6px; }
+.providerMoney header button { background: none; border: 1px solid #343b50; border-radius: 10px; color: #cfd5e6; padding: 8px; cursor: pointer; }
 .providerMoney header button svg { width: 16px; height: 16px; display: block; }
+.providerMoneyTable { overflow-x: auto; }
+.providerBillingLink { display: inline-flex; align-items: center; gap: 4px; color: #c4b8ff; text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
+.providerBillingLink:hover { color: #fff; }
+.providerBillingLink:focus-visible { outline: 2px solid #a79bff; outline-offset: 3px; border-radius: 3px; }
+.providerBillingLink svg { width: 13px; height: 13px; flex: none; }
 .providerMoney table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
 .providerMoney th { text-align: left; font-weight: 500; color: #7d879f; font-size: 12px; padding: 6px 12px 6px 0; border-bottom: 1px solid #262c3d; white-space: nowrap; }
 .providerMoney td { padding: 9px 12px 9px 0; border-bottom: 1px solid #1c2130; vertical-align: middle; }
