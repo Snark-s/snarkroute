@@ -146,4 +146,4 @@ Foreman 2.4 — расширение того же Приёмщика, отде�
   использует прежний watchdog, SHA256 обновления и health-gated rollback; удалённого shell нет.
 - Исторические хранилища других приложений остаются проекциями; глобальная миграция не выполнена. Секретарь уже работает внутри сервера.
 - Этап E: один такт `agent_schedules` и конверт `agent_money_*` с лимитом «Решения» №41, общим с Шорьком; E3 согласован
-  10.11 (ChatGPT → SnarkBridge `buzha-schedule` → Бужа): [E3](buzha-schedule-handoff.md). Этап G — испытание на страже D-08: [G](workshop-pilot-g.md).
+  10.11 (ChatGPT → SnarkBridge `buzha-schedule` → Бужа): [E3](buzha-schedule-handoff.md). Этап G пройден 11.11: страж D-08 в `main`, выводы — [G](workshop-pilot-g.md).
