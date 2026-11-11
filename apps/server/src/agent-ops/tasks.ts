@@ -23,6 +23,11 @@ import {
 } from "./types";
 import { changedPaths, createWorktree, gitTopLevel, killProcessTree, processAlive, processImage, runCheck, snapshotWorkspace } from "./workspace";
 
+/**
+ * Keys of Buzha's write-ahead effects: browser actions (tool:), her SMS reply and her Gmail reply. Until 11.11.2026
+ * only "tool:" was accepted, so sms_reply and mail_reply were refused before sending — every time.
+ */
+export const BUZHA_EFFECT_KEY = /^(tool|smsreply|gmail:reply):[\w-]{1,64}$/;
 const OWNER_REASON_LABEL: Record<OwnerReason, string> = {
   needs_money: "Нужны деньги или квота сверх бюджета",
   owner_decision: "Решение владельца",
@@ -456,7 +461,7 @@ export class AgentTaskService {
   /** Write-ahead external-effect receipt. A duplicate reservation never grants execution. */
   async toolEffect(taskId: string, tool: string, key: string, action: "begin" | "reconcile" | "refused", reason?: string) {
     const task = this.require(taskId);
-    if (task.agentId !== "app:buzha" || task.spec.actor !== "buzha" || !task.spec.tools?.includes(tool) || !task.executor?.startsWith("buzha_") || !key.startsWith("tool:")) throw new AgentOpsError("BAD_EFFECT", "Действие должно принадлежать действующему инструментальному исполнителю.");
+    if (task.agentId !== "app:buzha" || task.spec.actor !== "buzha" || !task.spec.tools?.includes(tool) || !task.executor?.startsWith("buzha_") || !BUZHA_EFFECT_KEY.test(key)) throw new AgentOpsError("BAD_EFFECT", "Действие должно принадлежать действующему инструментальному исполнителю.");
     let record = task.effects?.find(effect => effect.key === key);
     if (action === "begin" && !record) {
       if (task.effects?.some(effect => ["started", "unknown"].includes(effect.state))) throw new AgentOpsError("UNKNOWN_EFFECT", "Есть внешнее действие с неизвестным исходом. Сначала независимая сверка; новые действия не запускаются.");

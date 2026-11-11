@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { BuzhaTools, BUZHA_TOOLS } from "./tools";
 import type { AgentTask } from "../agent-ops/types";
+import { BUZHA_EFFECT_KEY } from "../agent-ops/tasks";
 
 describe("Buzha SMS reply action", () => {
   const task = { id: "owner-inbound", agentId: "app:buzha", spec: { actor: "buzha", tools: BUZHA_TOOLS } } as AgentTask;
@@ -21,6 +22,10 @@ describe("Buzha SMS reply action", () => {
     const result = await tools.invoke(task, "sms_reply", { messageId: "owner-msg", text: "Привет!" });
     expect(result.accepted).toBe(true);
     expect(result.effectKey).toMatch(/^smsreply:/);
+    // The real effect journal must accept this key: with a mocked journal the refusal went unnoticed until a live SMS.
+    expect(BUZHA_EFFECT_KEY.test(result.effectKey)).toBe(true);
+    expect(BUZHA_EFFECT_KEY.test("gmail:reply:" + "a".repeat(64))).toBe(true);
+    expect(BUZHA_EFFECT_KEY.test("other:" + "a".repeat(64))).toBe(false);
     expect(order).toEqual(["begin", "sms"]);
     await expect(tools.invoke(task, "sms_reply", { messageId: "owner-msg", text: "Привет!" })).rejects.toThrow(/Повтор SMS запрещён/);
     expect(smsReply).toHaveBeenCalledTimes(1);
