@@ -84,8 +84,11 @@ export class BuzhaTools {
     let tabId: string | undefined = this.observerTabs.get(url.origin);
     if(tabId) {
       try { const navigation=await this.bridge("browser_navigate",{tab_id:tabId,url:url.href,session_id:"default"}); if(!navigation?.action) throw new Error("Неподтверждённая навигация наблюдателя."); }
-      catch(error) { if (/operation_refused_or_unknown/i.test(String(error))) throw error;
-        if(!/tab_changed|not found|closed|Неподтверждённая навигация|numeric|Unknown tab/i.test(String(error))) throw error; this.observerTabs.delete(url.origin); tabId=undefined; }
+      catch {
+        // The remembered observer tab may be gone (closed window, reconnected extension). Reloading our own read-only
+        // tab has no outside effect, so any failure here means "open a fresh observer tab", never "give up": on
+        // 11.11.2026 one stale tab id refused every independent read of fl.ru until the server was restarted.
+        this.observerTabs.delete(url.origin); tabId=undefined; }
     }
     if (!tabId) {
       // The marker keeps the bridge from handing a caller's working tab to the observer (it reloads its tab).
@@ -216,6 +219,11 @@ export class BuzhaTools {
     if (name === "material_list" || name === "material_read") {
       const root = await realpath(buzhaHome());
       const names = (await readdir(root)).filter(file => /^(identity\.md|accounts\.json|fl-profile-persona-.*\.md|registration-avatar-guidelines\.md|outreach-queue-2026-10-29\.json|ЛИД-.*\.md|lead-.*\.md)$/.test(file));
+      // Manifests of works prepared for publication (titles, descriptions, upload paths): without them a publishing
+      // task could not read the text it was told to publish.
+      const publish = join(root, "portfolio-publish");
+      for (const folder of await readdir(publish).catch(() => [] as string[])) for (const file of await readdir(join(publish, folder)).catch(() => [] as string[]))
+        if (/^[\w.-]+$/.test(folder) && /^[\w.-]*manifest\.json$/.test(file)) names.push(`portfolio-publish/${folder}/${file}`);
       if (name === "material_list") return { files: names, source: "Canonical Buzha home, read-only prepared materials; secrets are not tool inputs" };
       if (typeof args.name !== "string" || !names.includes(args.name)) throw new Error("Выбери существующий подготовленный материал из material_list.");
       const path = await realpath(join(root, args.name)), rel = relative(root, path); if (rel.startsWith("..") || isAbsolute(rel) || (await stat(path)).size > 100000) throw new Error("Материал вне разрешённой области или слишком большой.");

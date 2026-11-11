@@ -123,7 +123,7 @@ export class BuzhaAgentService {
       tools: BUZHA_TOOLS, workspace, permissions: { fileWrite: true, shell: "tests", network: false },
       requirements: { kind: "agent_tool", quality }, allowedExecutors: ["buzha_local", "buzha_codex", "buzha_claude", "codex_cli", "claude_code"], executor: quality === "normal" ? "buzha_local" : "buzha_codex",
       checks: [{ type: "file_content", path: "answer.md" }, { type: "tool_observations" }, { type: "tool_scope", allowed: BUZHA_TOOLS }], criteria: [{ id: "answer", description: input.content, review: "model", checkIndexes: [0, 1, 2] }],
-      review: { forceStrong: quality === "high", maxRuns: 8 }, retry: { maxAttempts: 4, sameFailureLimit: 2, delayMs: 2000, maxDelayMs: 30000 }, budget: { wallMinutes: 180, activeMinutes: 30, subscriptionRuns: 6, maxTurns: 8, providerCost: 0 }
+      review: { forceStrong: quality === "high", maxRuns: 8 }, retry: { maxAttempts: 4, sameFailureLimit: 2, delayMs: 2000, maxDelayMs: 30000 }, budget: { wallMinutes: 180, activeMinutes: 30, subscriptionRuns: 6, maxTurns: quality === "high" ? 16 : 8, providerCost: 0 }
     };
     if (input.demo) {
       spec.review = { forceStrong: false, maxRuns: 8 };

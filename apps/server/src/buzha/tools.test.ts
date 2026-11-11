@@ -61,6 +61,22 @@ describe("Buzha tools use the central bridge authority", () => {
     await expect(f.invoke(task, "browser_click", { tab_id: "12", selector: "button" })).rejects.toThrow(/Protected form/);
     expect(actions).toBe(1);
   });
+  it("a remembered observer tab that no longer answers is replaced by a fresh one instead of refusing every later read", async () => {
+    let creates = 0, navigations = 0;
+    const tool = new BuzhaTools({ bridge: async (name, args) => {
+      if (name === "browser_sessions") return session;
+      if (name === "browser_tab_action") { creates++; return { action: "created", tab_id: String(100 + creates) }; }
+      // The first tab died with the extension reconnect: reloading it is refused for good.
+      if (name === "browser_navigate") { navigations++; throw new Error("Browser command operation_refused_or_unknown; inspect the page before another attempt"); }
+      if (name === "browser_snapshot") return { url: "https://www.fl.ru/users/buzhastudio/portfolio/", readyState: "complete", text: `tab ${args.tab_id}`, elements: [] };
+      throw new Error("unexpected command");
+    } });
+    const url = "https://www.fl.ru/users/buzhastudio/portfolio/";
+    expect((await tool.invoke(task, "browser_observe_url", { url })).observerTabId).toBe("101");
+    const again = await tool.invoke(task, "browser_observe_url", { url });
+    expect(again.observerTabId).toBe("102"); expect(again.independentReload).toBe(true);
+    expect(navigations).toBe(1); expect(creates).toBe(2);
+  });
   it("waits through transient loading reads, without replaying a browser mutation", async () => {
     let reads=0,creates=0;
     const tool=new BuzhaTools({bridge:async name=>{if(name==="browser_sessions") return session;if(name==="browser_tab_action"){creates++;return {action:"create",tab_id:"99"};}if(name==="browser_snapshot"){reads++;if(reads<3) throw new Error("Browser command operation_refused_or_unknown; inspect the page before another attempt");return {url:"https://www.fl.ru/users/buzhastudio/portfolio/",readyState:"complete",text:"Бужа Студия",elements:[]};}throw new Error("unexpected command");}});
