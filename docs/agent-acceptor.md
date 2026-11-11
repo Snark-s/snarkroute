@@ -179,7 +179,7 @@ Foreman 2.4 встроен в этот же Приёмщик как механи
 
 Независимое ревью документа или кода по принятой спецификации — проверка `goldfish_review`
 этого же Приёмщика: рецензенты без истории исполнителя, разных семейств моделей, два чистых
-раунда подряд. Описание: [goldfish-review.md](goldfish-review.md).
+раунда подряд. Только для крупных задач (D-16). Описание: [goldfish-review.md](goldfish-review.md).
 
 MCP: `agent_acceptor_inspect`, `agent_acceptor_status`, `agent_goldfish_reviews`, `agent_review_cycle_submit`, `agent_delegate_verify`, `agent_delegate_pause`,
 `agent_delegate_resume`, `agent_delegate_cancel`, `agent_task_effect`, `agent_task_amend`.
