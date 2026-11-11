@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AgentOpsError, type AgentTaskService } from "./tasks";
 import type { AgentOpsStore } from "./store";
-import { TERMINAL_STATES, type AgentIdentity, type AgentTask } from "./types";
+import { OWNER_REASONS, TERMINAL_STATES, type AgentIdentity, type AgentTask, type OwnerReason } from "./types";
 
 /**
  * D1: the goal layer. A goal is what the owner (or an agent on his behalf) wants achieved; tasks of
@@ -25,6 +25,10 @@ export type Goal = {
   updatedAt: string;
   closedAt?: string;
   note?: string;
+  /** The goal waits for the owner (D-03 reasons only). Without this a decision asked in a chat never reaches him. */
+  ownerQuestion?: { reason: OwnerReason; text: string; at: string; by: string };
+  /** The owner's last answers, newest first; the driving agent reads them here and in its mailbox. */
+  ownerAnswers?: Array<{ question: string; answer: string; at: string }>;
 };
 export type GoalProgress = {
   total: number; verified: number; failed: number; cancelled: number; active: number; needsOwner: number;
@@ -49,7 +53,9 @@ export function goalProgress(stages: AgentTask[]): GoalProgress {
 export class GoalService {
   private goals = new Map<string, Goal>();
 
-  constructor(private readonly deps: { store: AgentOpsStore; tasks: AgentTaskService; now?: () => number }) {}
+  constructor(private readonly deps: { store: AgentOpsStore; tasks: AgentTaskService; now?: () => number;
+    /** Delivery of a goal question to the owner and of his answer to the driving agent (Secretary letter, Telegram). */
+    onOwnerQuestion?: (goal: Goal) => void; onOwnerAnswer?: (goal: Goal, answer: string) => void }) {}
 
   private iso(): string { return new Date(this.deps.now?.() ?? Date.now()).toISOString(); }
 
@@ -114,7 +120,9 @@ export class GoalService {
 
   view(goal: Goal): GoalView {
     const stages = this.stages(goal.id);
-    return { ...goal, progress: goalProgress(stages), stages: stages.map(task => ({ id: task.id, title: task.title, state: task.state, reason: task.reason, after: task.spec.after ?? [], agentId: task.agentId, updatedAt: task.updatedAt })) };
+    const progress = goalProgress(stages);
+    if (goal.state === "active" && goal.ownerQuestion) progress.status = "needs_owner";
+    return { ...goal, progress, stages:stages.map(task => ({ id: task.id, title: task.title, state: task.state, reason: task.reason, after: task.spec.after ?? [], agentId: task.agentId, updatedAt: task.updatedAt })) };
   }
 
   list(identity: AgentIdentity, filter: { states?: GoalState[]; limit?: number } = {}): GoalView[] {
@@ -123,6 +131,40 @@ export class GoalService {
       .sort((a, b) => Number(b.state === "active") - Number(a.state === "active") || b.priority - a.priority || b.createdAt.localeCompare(a.createdAt))
       .slice(0, Math.min(500, filter.limit ?? 100))
       .map(goal => this.view(goal));
+  }
+
+  /**
+   * The driving agent needs the owner for this goal. Only the four D-03 reasons are accepted; the question
+   * is shown on the goal («нужен ты») and delivered through the Secretary. Asking again replaces the question.
+   */
+  async ask(id: string, identity: AgentIdentity, input: { reason?: unknown; text?: unknown }): Promise<GoalView> {
+    const goal = this.require(id, identity);
+    if (!this.canDrive(goal, identity) && identity.policy.level < 3) throw new AgentOpsError("NOT_YOUR_GOAL", "Спросить владельца по цели может её автор, исполнитель или доверенный агент.", {}, 403);
+    if (goal.state !== "active") throw new AgentOpsError("GOAL_CLOSED", `Цель ${id} уже закрыта.`);
+    if (!OWNER_REASONS.includes(input.reason as OwnerReason)) throw new AgentOpsError("BAD_OWNER_REASON", `Причина обращения к владельцу: ${OWNER_REASONS.join(", ")}.`, {}, 400);
+    const text = typeof input.text === "string" ? input.text.trim().slice(0, 2000) : "";
+    if (!text) throw new AgentOpsError("BAD_GOAL", "Нужен вопрос: что решить и какие есть варианты.", {}, 400);
+    const at = this.iso();
+    const same = goal.ownerQuestion?.text === text;
+    Object.assign(goal, { ownerQuestion: { reason: input.reason as OwnerReason, text, at: same ? goal.ownerQuestion!.at : at, by: identity.id }, updatedAt: at });
+    await this.save();
+    if (!same) try { this.deps.onOwnerQuestion?.(goal); } catch { /* delivery is best-effort; the question stays on the goal */ }
+    return this.view(goal);
+  }
+
+  /** The owner's answer clears the question, stays on the goal and goes to the driving agent. */
+  async answer(id: string, identity: AgentIdentity, answer: unknown): Promise<GoalView> {
+    const goal = this.require(id, identity);
+    if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "На вопрос по цели отвечает владелец.", {}, 403);
+    const text = typeof answer === "string" ? answer.trim().slice(0, 4000) : "";
+    if (!goal.ownerQuestion || !text) throw new AgentOpsError("BAD_GOAL", goal.ownerQuestion ? "Нужен текст ответа." : "У цели нет открытого вопроса.", {}, 400);
+    const at = this.iso();
+    goal.ownerAnswers = [{ question: goal.ownerQuestion.text, answer: text, at }, ...(goal.ownerAnswers ?? [])].slice(0, 10);
+    delete goal.ownerQuestion;
+    goal.updatedAt = at;
+    await this.save();
+    try { this.deps.onOwnerAnswer?.(goal, text); } catch { /* the answer is already stored on the goal */ }
+    return this.view(goal);
   }
 
   /** done needs every stage finished (or the owner's word); cancel also cancels unfinished stages. */

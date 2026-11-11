@@ -557,6 +557,11 @@ button:disabled { opacity: .5; cursor: wait; } .spin { animation: spin 1s linear
 .goalRowBox.needs_owner { border-color: rgba(230, 140, 40, 0.7); }
 .goalRowBox.stalled { border-color: rgba(200, 80, 80, 0.6); }
 .goalLate { color: #e06a5a; }
+.goalNeedsOwner, .secretarySummary strong.goalNeedsOwner { color: #e08a28; }
+.goalRow small.goalNeedsOwner { opacity: 1; font-weight: 600; }
+.goalAsk { display: grid; gap: 0.4rem; padding: 0.7rem 0.8rem; border: 1px solid rgba(230, 140, 40, 0.7); border-radius: 10px; background: rgba(230, 140, 40, 0.08); }
+.goalAsk p { margin: 0; }
+.goalAsk input { flex: 1 1 16rem; min-width: 0; padding: 0.5rem 0.65rem; border-radius: 6px; border: 1px solid rgba(127, 127, 127, 0.4); background: transparent; color: inherit; font: inherit; }
 .goalRowBody { display: grid; gap: 0.5rem; padding: 0.7rem 0.9rem 0.9rem; border-top: 1px solid #293044; }
 .goalDetails { white-space: pre-wrap; }
 @media (max-width: 760px) { .goalRow { grid-template-columns: 1fr; } .goalHead { display: none; } }

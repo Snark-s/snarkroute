@@ -182,6 +182,12 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
     inputSchema: { goalId: z.string().min(1).max(40), state: z.enum(["done", "cancelled"]), note: z.string().max(2000).optional() }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
   }, async input => run(async (ops, identity) => ops.goals.close(input.goalId, identity, input.state, input.note))());
 
+  server.registerTool("agent_goal_ask", {
+    description: "Your goal cannot move without the owner: put the question ON THE GOAL instead of leaving it in a chat. Allowed reasons (D-03): needs_money, owner_decision, external_barrier, unobtainable_info; a failing tool is a repair task, not a question. The goal shows «нужен ты» in the Workshop Tasks tab, the Secretary sends a letter and a Telegram note; the owner's answer arrives in your mailbox and in goal.ownerAnswers.",
+    inputSchema: { goalId: z.string().min(1).max(40), reason: z.enum(["needs_money", "owner_decision", "external_barrier", "unobtainable_info"]), text: z.string().min(1).max(2000).describe("What to decide and the options, in plain words; first option is your recommendation.") },
+    annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }
+  }, async input => run(async (ops, identity) => ops.goals.ask(input.goalId, identity, input))());
+
   server.registerTool("agent_delegate_submit", {
     description: "Submit a durable task to the best suitable permitted executor (local route, Codex CLI, Claude Code; never paid APIs). Returns a task id at once; it never reports completion on submission. Waiting for resources, the work window or an executor is shown with a reason. Use an idempotencyKey; after a dropped connection call agent_delegate_status instead of resubmitting.",
     inputSchema: taskSpecShape, annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }

@@ -298,6 +298,9 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     return { ok: true, goal: await ops.goals.close((request.params as { id: string }).id, identity, body.state, body.note) };
   }));
 
+  app.post(`${ROOT}/goals/:id/ask`, handle(async (ops, identity, request) => ({ ok: true, goal: await ops.goals.ask((request.params as { id: string }).id, identity, (request.body ?? {}) as { reason?: unknown; text?: unknown }) })));
+  app.post(`${ROOT}/goals/:id/answer`, handle(async (ops, identity, request) => ({ ok: true, goal: await ops.goals.answer((request.params as { id: string }).id, identity, ((request.body ?? {}) as { answer?: unknown }).answer) })));
+
   // D4: work kept in other systems (Tove, Factory, …), projected read-only; a system may push its own items.
   app.get(`${ROOT}/registry`, handle(async (ops, identity, request) => {
     if (identity.kind !== "owner" && identity.policy.level < 3) throw new AgentOpsError("OWNER_ONLY", "Общий реестр видят владелец и доверенные агенты.", {}, 403);

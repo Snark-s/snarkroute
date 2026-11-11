@@ -212,7 +212,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       local: new LocalRouteExecutor({ pickModel: prompt => options.adapters ? Promise.resolve(undefined) : pickLocalTextModel(prompt, process.env.AGENT_OPS_REVIEW_MODEL ?? "qwen"), runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }) }) });
   await tasks.init();
   const taskService = tasks;
-  const goals = new GoalService({ store, tasks: taskService });
+  let goalQuestionSink: ((goal: import("./goals").Goal) => void) | undefined, goalAnswerSink: ((goal: import("./goals").Goal, answer: string) => void) | undefined;
+  const goals = new GoalService({ store, tasks: taskService, onOwnerQuestion: goal => goalQuestionSink?.(goal), onOwnerAnswer: (goal, answer) => goalAnswerSink?.(goal, answer) });
   await goals.init();
   const mail = new AgentMail({ store });
   await mail.init();
@@ -250,6 +251,15 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     const body = `${task.reason ?? "Нужно решение владельца."}\n\nЗадача ${task.id} (${task.agentId}): ${title}\n\nОтветить: Мастерская → Секретарь → «Вопросы агентов».`;
     void mail.send(registry.app("secretary", "Секретарь"), { to: "owner", subject: `Нужен ты: ${title.slice(0, 120)}`, body, taskId: task.id }).catch(() => undefined);
     telegram.notify(`Нужен ты\n${title}\n${task.reason ?? ""}\nОтветить: Мастерская → Секретарь → «Вопросы агентов».`);
+  };
+  // A goal may need the owner before any stage exists (a choice, money, an outside barrier): same path, same window.
+  goalQuestionSink = goal => {
+    const body = `${goal.ownerQuestion?.text ?? "Нужно решение владельца."}\n\nЦель ${goal.id}: ${goal.title}\n\nОтветить: Мастерская → Задачи → строка цели.`;
+    void mail.send(registry.app("secretary", "Секретарь"), { to: "owner", subject: `Нужен ты: ${goal.title.slice(0, 120)}`, body, goalId: goal.id }).catch(() => undefined);
+    telegram.notify(`Нужен ты\n${goal.title}\n${goal.ownerQuestion?.text ?? ""}\nОтветить: Мастерская → Задачи.`);
+  };
+  goalAnswerSink = (goal, answer) => {
+    void mail.send(registry.owner("workshop"), { to: goal.assignee, subject: `Ответ владельца по цели: ${goal.title.slice(0, 120)}`, body: answer, goalId: goal.id }).catch(() => undefined);
   };
   // The Secretary's loop and digest run on the Workshop clock below, not on their own timer.
   if (!options.adapters) await telegram.init();
