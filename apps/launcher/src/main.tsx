@@ -34,7 +34,7 @@ type ImageAttachment = { id: string; name: string; mimeType: string; dataBase64:
 type ProgressEvent = { at: string; kind: string; message: string };
 type RunJob = { jobId: string; taskId: string; status: "running" | "complete" | "failed" | "cancelled"; events: ProgressEvent[]; updatedAt: string; startedAt?: string; result?: { state?: Task }; error?: string };
 type BonsaiStatus = { service: "Bonsai 2 27B"; status: "stopped" | "starting" | "loading" | "ready" | "error"; model_loaded: boolean; endpoint: string; model_id?: string; error?: string };
-type LocalRuntime = { id: string; label: string; state: "stopped" | "starting" | "loading" | "ready" | "busy" | "error"; online: boolean; busy: boolean; resourceClaim: "none" | "resident" | "active" | "unknown"; control: { canStart: boolean; canStop: boolean }; detail?: string; discovered?: boolean };
+type LocalRuntime = { id: string; label: string; state: "stopped" | "starting" | "loading" | "ready" | "busy" | "error"; online: boolean; busy: boolean; resourceClaim: "none" | "resident" | "active" | "unknown"; control: { canStart: boolean; canStop: boolean }; detail?: string; discovered?: boolean; endpoint?: string };
 type CozyClayControl = { ok: boolean; status: string; running: boolean; managed: boolean; error?: string };
 type LocalRuntimeSnapshot = { capturedAt: string; gpu?: { name: string; totalMiB: number; usedMiB: number; freeMiB: number; utilizationPercent: number }; memory: { totalMiB: number; usedMiB: number; freeMiB: number }; runtimes: LocalRuntime[]; pressure: { level: "idle" | "busy" | "critical"; summary: string } };
 type LocalRuntimeDecision = { allowed: boolean; requiresConfirmation: boolean; blockers: string[]; warnings: string[]; summary: string };
@@ -336,6 +336,7 @@ function LocalRuntimeControl() {
         return <span className={`runtimeMini ${runtime.state}`} key={runtime.id} title={`${detail} · правый клик: терминал`} data-service-id={runtime.id} data-service-label={runtime.label} data-log-alert={alerts.has(runtime.id) || undefined}>
           <span className="runtimeMiniDot" />
           <span>{runtime.label}{runtime.discovered ? " · auto" : ""}</span>
+          {runtime.id === "stable_diffusion" && runtime.online ? <a href={runtime.endpoint} target="_blank" rel="noreferrer" title="Открыть Stable Diffusion">Открыть</a> : null}
           {catalogText ? <span className="runtimeMiniCatalog">{catalogText}</span> : null}
           <button type="button" aria-label={`${actionLabel} ${runtime.label}`} title={canAct ? `${actionLabel} ${runtime.label}` : `${actionLabel} ${runtime.label} сейчас недоступно`} onClick={() => void change(runtime, nextAction)} disabled={working || !canAct}>{working ? <LoaderCircle className="spin" /> : nextAction === "stop" ? <Square /> : <Play />}</button>
         </span>;

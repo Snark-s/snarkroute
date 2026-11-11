@@ -2,6 +2,9 @@ import { createExperientialTextNodeRunner } from "../providers/experiential";
 import { createLocalOpenAiTextNodeRunner } from "../providers/local-openai";
 import { createNativeFlux3NodeRunner, FLUX3_NATIVE_MODEL_ID } from "../providers/flux3-native";
 import { createQwenEditNodeRunner, QWEN_EDIT_MODEL_ID, QWEN_EDIT_PROVIDER } from "../providers/qwen-edit-local";
+import { createStableDiffusionNodeRunner, STABLE_DIFFUSION_PROVIDER } from "@snarkroute/stable-diffusion";
+import { ensureStableDiffusionOnline, stableDiffusionConfig } from "../services/stable-diffusion-local";
+import { withLocalRuntimeLease } from "../agent-ops";
 import { createClaudeSubscriptionTextNodeRunner } from "../providers/claude-subscription";
 import { CLAUDE_SUBSCRIPTION_PROVIDER, isClaudeSubscriptionModelRef } from "../services/claude-subscription";
 import { createChatGptSubscriptionTextNodeRunner } from "../providers/chatgpt-subscription";
@@ -163,11 +166,19 @@ export function createRemoteImageNodeRunner(modelResolver: ReturnType<typeof cre
   const polzaRunner = guardProviderRunner("polza", createPolzaImageNodeRunner());
   const localFlux3Runner = createNativeFlux3NodeRunner();
   const localQwenEditRunner = createQwenEditNodeRunner();
+  const stableDiffusionRunner = createStableDiffusionNodeRunner({ baseUrl: stableDiffusionConfig().baseUrl });
   return async (input) => {
     const executionProvider = stringValue(input.params.executionProvider ?? input.params.provider);
     const providerModelId = stringValue(input.params.providerModelId) ?? stringValue(input.params.model) ?? "image.nano-banana";
     if (executionProvider === "flux3_native" || providerModelId === FLUX3_NATIVE_MODEL_ID) return localFlux3Runner(input);
     if (executionProvider === QWEN_EDIT_PROVIDER || providerModelId === QWEN_EDIT_MODEL_ID) return localQwenEditRunner(input);
+    if (executionProvider === STABLE_DIFFUSION_PROVIDER) {
+      await assertModelInvocationPolicy(STABLE_DIFFUSION_PROVIDER, providerModelId, input.params, input.node.type);
+      return withLocalRuntimeLease("stable_diffusion", providerModelId, async () => {
+        await ensureStableDiffusionOnline();
+        return stableDiffusionRunner({ ...input, params: { ...input.params, providerModelId, model: providerModelId } });
+      });
+    }
     if (executionProvider === "kie") {
       const model = listDocumentedKieModels().find((entry) => entry.id === providerModelId);
       const hasImages = Array.isArray(input.params.images) && input.params.images.length > 0 || Array.isArray(input.inputs.images) && input.inputs.images.length > 0;

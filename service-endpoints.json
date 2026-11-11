@@ -162,6 +162,12 @@
                                        "healthPath":  "/sdcpp/v1/capabilities",
                                        "watch":  "when_running"
                                    },
+                     "stable_diffusion":  {
+                                              "port":  7860,
+                                              "protocol":  "http",
+                                              "healthPath":  "/sdapi/v1/options",
+                                              "watch":  "when_running"
+                                          },
                      "yue2":  {
                                   "port":  7862,
                                   "protocol":  "http",

@@ -1,6 +1,6 @@
 # Паспорт Мастерской
 
-Версия паспорта: 2026-11-10.2 · такт, конверт и база знаний (E, F) · проверка: `node scripts/passport-check.mjs`
+Версия паспорта: 2026-11-11.1 · Stable Diffusion; такт, конверт и база знаний (E, F) · проверка: `node scripts/passport-check.mjs`
 
 Мастерская — система агентов Сергея Козинцева, которая доводит задачи до проверенного
 результата без его участия. Это первый документ для любого агента (Codex, Claude Code,
@@ -81,7 +81,7 @@ Foreman 2.4 — расширение того же Приёмщика, отде�
 | PersonaCore мост | 8766 |
 | Шорёк / Фабрика / Бужа | 4890 / 4891 / 8796 |
 | Ollama / Bonsai | 11434 / 8092 |
-| FLUX.3 / Qwen-edit / апскейл / YuE2 / H3 | 8093 / 8094 / 8091 / 7862 / 18080 |
+| FLUX.3 / Qwen-edit / Stable Diffusion / апскейл / YuE2 / H3 | 8093 / 8094 / 7860 / 8091 / 7862 / 18080 |
 
 ## Репозитории
 
@@ -93,8 +93,7 @@ Foreman 2.4 — расширение того же Приёмщика, отде�
 | PersonaCore | `I:\PersonaCore` | `main` |
 | SnarkBridge | `I:\SnarkBridge` | `main`, локальный git |
 
-Правило: работа в ветке `build/<дата>-<тема>`, готовую проверенную ветку сразу влить в
-`main`, перезапустить службы и удалить ветку (R-06). Бой всегда = `main`.
+Правило: работа в ветке `build/<дата>-<тема>`, готовую проверенную ветку сразу влить в `main`, перезапустить службы и удалить ветку (R-06). Бой всегда = `main`.
 
 ## С чего начинать любую задачу
 
@@ -117,6 +116,7 @@ Foreman 2.4 — расширение того же Приёмщика, отде�
 - `Y:\Приложения\Tove\docs\SHILO.md` — мотивация Шорька.
 - `I:\PersonaCore\README.md` — память о владельце.
 - [Tesseract CLI 0.6.0](tesseract-local.md): `tools:tesseract`, MCP `tesseract_status/project/render`, редактируемые `.tsrct`, PNG/MP4; общий GPU-диспетчер и блокировки, без нового порта/очереди. [Исследование](../research/mirage-tesseract-2026-11-09/REPORT.md), [предметный 4K-тест](../research/mirage-tesseract-2026-11-09/projects/D-photoreal/REPORT.md). Навыки project-scoped, глобальные настройки агентов не менялись.
+- [Stable Diffusion WebUI](stable-diffusion.md): установка `I:\AI\stable-diffusion`, общие веса `I:\AI\models`, рантайм/провайдер `stable_diffusion`. Запуск/остановка и журнал — в Мастерской; каталог читает реальные checkpoints; `image_generate(provider=stable_diffusion, model=<providerModelId>)` идёт через Model Gateway и общий резерв GPU. [45 расширений и обновления](stable-diffusion-extensions.md). При обычном старте установщики отключены, Hugging Face работает из локального кэша. RAM-кэш checkpoints выключен: прежние три копии весов не оставляли памяти диспетчеру.
 ## Ловушки (уже стоили поломок)
 
 - Папку задачи (agent-ops/worktrees/ID задачи) не удалять `rd /s` по `\\?\`:

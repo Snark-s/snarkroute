@@ -8,6 +8,7 @@ import { h3LocalLogPath, h3LocalWslStatus, startH3LocalWsl, stopH3LocalWsl } fro
 import { localUpscaleLogPath, localUpscaleRuntimeConfig, readLocalUpscaleStatus, startLocalUpscale, stopLocalUpscale } from "./local-upscale-local";
 import { flux3WorkerConfig, flux3WorkerLogPath, readFlux3WorkerStatus, startFlux3Worker, stopFlux3Worker } from "./flux3-native-local";
 import { qwenEditConfig, qwenEditLogPath, readQwenEditStatus, startQwenEdit, stopQwenEdit } from "./qwen-edit-local";
+import { readStableDiffusionStatus, stableDiffusionConfig, stableDiffusionLogPath, startStableDiffusion, stopStableDiffusion } from "./stable-diffusion-local";
 import { ollamaLogSources, readOllamaStatus, startOllama, stopOllama } from "./ollama-local";
 import { readYue2Status, startYue2, stopYue2, yue2Config, yue2LogSources } from "./yue2-local";
 import { readSnarkBridgeStatus, snarkBridgeConfig, snarkBridgeLogSources, startSnarkBridge, stopSnarkBridge, type SnarkBridgeStatus } from "./snarkbridge-local";
@@ -362,6 +363,16 @@ function ensureRuntimeRegistrations(): void {
     const upscale = localUpscaleRuntimeConfig();
     registerLocalRuntimeEndpoint({ id: "upscale", label: "Upscale", endpoint: upscale.baseUrl, demand: "heavy", claimsOnStart: false, recommendedFreeVramMiB: 8192, source: "builtin" });
     registerLocalRuntimeController("upscale", { start: startLocalUpscale, stop: stopLocalUpscale });
+  } catch {}
+
+  try {
+    const sd = stableDiffusionConfig();
+    registerLocalRuntimeEndpoint({ id: "stable_diffusion", label: "Stable Diffusion WebUI", endpoint: sd.baseUrl, provider: "stable_diffusion", demand: "heavy", claimsOnStart: true, recommendedFreeVramMiB: 6144, recommendedRamMiB: 2048, source: "builtin" });
+    registerLocalRuntimeController("stable_diffusion", {
+      start: startStableDiffusion, stop: stopStableDiffusion,
+      status: async () => { const s = await readStableDiffusionStatus(); return { online: s.online, state: s.state, resourceClaim: s.online ? "resident" : s.state === "starting" ? "active" : "none", ...(s.error ? { detail: s.error } : {}) }; }
+    });
+    registerServiceLogProvider({ id: "stable_diffusion", label: "Stable Diffusion WebUI", sources: () => [{ id: "runtime", title: "AUTOMATIC1111", path: stableDiffusionLogPath(), owner: "managed" as const }] });
   } catch {}
 
   // FLUX.3 Klein persistent worker: loads lazily, unloads VRAM when idle.

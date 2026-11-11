@@ -10,6 +10,11 @@ import {
 afterEach(() => clearRegisteredLocalRuntimesForTests());
 
 describe("local runtime registry", () => {
+  it("keeps a declared RAM requirement when checkpoint metadata is merged", () => {
+    registerLocalRuntimeEndpoint({ id: "stable_diffusion", endpoint: "http://127.0.0.1:7860", source: "builtin", recommendedRamMiB: 2048 });
+    registerLocalRuntimeEndpoint({ endpoint: "http://127.0.0.1:7860", modelIds: ["actual-checkpoint"] });
+    expect(listRegisteredLocalRuntimes()[0]).toMatchObject({ id: "stable_diffusion", recommendedRamMiB: 2048, modelIds: ["actual-checkpoint"] });
+  });
   it("registers a CLI workload without inventing a listening port", () => {
     const runtime=registerLocalCommandRuntime({id:"tesseract",label:"Tesseract CLI",demand:"heavy",recommendedFreeVramMiB:7168});
     expect(runtime).toMatchObject({endpoint:"",origin:"command:tesseract",claimsOnStart:false,demand:"heavy"});

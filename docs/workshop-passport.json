@@ -1,5 +1,5 @@
 {
-  "passportVersion": "2026-11-10.2",
+  "passportVersion": "2026-11-11.1",
   "verifiedAt": "2026-11-02",
   "document": "docs/WORKSHOP-PASSPORT.md",
   "decisions": "docs/decisions/REGISTRY.md",
@@ -18,6 +18,7 @@
     "bonsai_inference": 8092,
     "flux3_native": 8093,
     "qwen_edit": 8094,
+    "stable_diffusion": 7860,
     "local_upscale": 8091,
     "yue2": 7862,
     "h3_worker": 18080

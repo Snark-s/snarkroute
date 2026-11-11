@@ -18,17 +18,19 @@ const RAW_PREVIEW_LIMIT = 4 * 1024 * 1024;
 
 export const LOCAL_IMAGE_PROVIDERS = {
   flux3_native: { modelId: "flux3_native:flux-3-image-klein", providerModelId: "flux-3-image-klein", runtimeId: "flux3", maxReferences: 10, minReferences: 0, defaultSize: 512 },
-  qwen_edit_local: { modelId: "qwen_edit_local:qwen-image-edit-2511", providerModelId: "qwen-image-edit-2511", runtimeId: "qwen_edit", maxReferences: 3, minReferences: 1, defaultSize: undefined }
+  qwen_edit_local: { modelId: "qwen_edit_local:qwen-image-edit-2511", providerModelId: "qwen-image-edit-2511", runtimeId: "qwen_edit", maxReferences: 3, minReferences: 1, defaultSize: undefined },
+  stable_diffusion: { modelId: "", providerModelId: "", runtimeId: "stable_diffusion", maxReferences: 0, minReferences: 0, defaultSize: 512 }
 } as const;
 type LocalImageProvider = keyof typeof LOCAL_IMAGE_PROVIDERS;
 
 export const IMAGE_TOOL_INSTRUCTIONS = " Image tools: image_generate submits a local job through the Model Gateway (zero API cost, heavy GPU). Providers: flux3_native (FLUX.3 Klein) for generating new images and style; qwen_edit_local (Qwen-Image-Edit-2511) for precise edits of an existing image (pass it in references; 'change X, keep everything else'), text on images, keeping a character consistent; it tends to spread an edit beyond the target, so name explicitly what must NOT change (e.g. 'recolor ONLY the tail; the body stays orange'). Both are heavy and cannot share the 16 GB GPU: before starting, check local_runtime_admission with the provider's runtimeId (flux3 or qwen_edit) and surface warnings; the owner's interactive GPU work (TouchDesigner, Mixar) has priority. Always look at the returned preview and compare it with the brief before reporting success; iterate with a corrected prompt or seed when it misses. Use image_view to inspect any local image (sources, references, earlier versions).";
 
+export const STABLE_DIFFUSION_IMAGE_INSTRUCTIONS = " AUTOMATIC1111: image_generate(provider=stable_diffusion, model=<real providerModelId from models_list>) uses the managed local SD runtime and checkpoint. Supports negativePrompt, samplerName, cfg and alwaysonScripts for installed extensions such as ControlNet/ADetailer. Runtime starts on demand; GPU admission/runtimeId is stable_diffusion. Never invent checkpoint names.";
 const dim = z.number().int().min(256).max(2048).refine(v => v % 16 === 0, "must be a multiple of 16");
 
 export function registerImageTools(server: McpServer, jobs: JobService = modelGatewayJobService, sleep = defaultSleep): void {
   server.registerTool("image_generate", {
-    description: "Generate or edit an image locally through SnarkRoute's Model Gateway. provider=flux3_native (default): new images, style, up to 10 guiding references. provider=qwen_edit_local: precise edit of the first reference image (1-3 absolute local paths required); output size follows the source unless width/height are given. Waits up to waitSeconds and returns the job plus a preview image when done; otherwise poll with image_job. Qwen-Edit cold start can take minutes (model preload).",
+    description: "Generate or edit an image through SnarkRoute's Model Gateway. flux3_native (default): new images/style, up to 10 references. qwen_edit_local: precise edit of 1-3 references; cold start may take minutes. stable_diffusion: AUTOMATIC1111 txt2img; model must be a real checkpoint providerModelId from models_list, optional negativePrompt and alwaysonScripts for installed extensions. Returns a preview when ready; otherwise poll image_job. Local runtimes start on demand.",
     inputSchema: {
       prompt: z.string().min(1).max(20000),
       references: z.array(z.string().min(1)).max(10).optional(),
@@ -36,7 +38,11 @@ export function registerImageTools(server: McpServer, jobs: JobService = modelGa
       height: dim.optional(),
       steps: z.number().int().min(1).max(50).optional(),
       seed: z.number().int().min(0).max(2147483647).optional(),
-      provider: z.enum(["flux3_native", "qwen_edit_local"]).optional(),
+      provider: z.enum(["flux3_native", "qwen_edit_local", "stable_diffusion"]).optional(),
+      model: z.string().min(1).optional(),
+      negativePrompt: z.string().max(20000).optional(),
+      samplerName: z.string().min(1).optional(),
+      alwaysonScripts: z.record(z.object({ args: z.array(z.unknown()) })).optional(),
       cfg: z.number().min(0.5).max(10).optional(),
       waitSeconds: z.number().int().min(0).max(600).optional()
     }
@@ -44,6 +50,8 @@ export function registerImageTools(server: McpServer, jobs: JobService = modelGa
     try {
       const providerId: LocalImageProvider = input.provider ?? "flux3_native";
       const provider = LOCAL_IMAGE_PROVIDERS[providerId];
+      if (providerId === "stable_diffusion" && !input.model?.trim()) throw new Error("stable_diffusion requires model: use a real checkpoint providerModelId from models_list.");
+      const providerModelId = providerId === "stable_diffusion" ? input.model!.trim() : provider.providerModelId;
       const references = await validatedImagePaths(input.references ?? []);
       if (references.length < provider.minReferences) throw new Error(`${providerId} needs at least ${provider.minReferences} reference image (the image to edit).`);
       if (references.length > provider.maxReferences) throw new Error(`${providerId} accepts at most ${provider.maxReferences} references.`);
@@ -53,14 +61,15 @@ export function registerImageTools(server: McpServer, jobs: JobService = modelGa
         seed: input.seed ?? Math.floor(Math.random() * 2147483647),
         ...(input.width ?? size ? { width: input.width ?? size } : {}),
         ...(input.height ?? size ? { height: input.height ?? size } : {}),
-        ...(input.cfg ? { cfg: input.cfg } : {})
+        ...(input.cfg ? (providerId === "stable_diffusion" ? { cfgScale: input.cfg } : { cfg: input.cfg }) : {}),
+        ...(providerId === "stable_diffusion" ? { negativePrompt: input.negativePrompt ?? "", samplerName: input.samplerName, alwaysonScripts: input.alwaysonScripts } : {})
       };
       const request: GenerationJobRequest = {
         capability: references.length ? "image.edit" : "image.generate",
         nodeType: "ai.image.generate",
         outputMediaType: "image",
-        modelId: provider.modelId,
-        providerModelId: provider.providerModelId,
+        modelId: providerId === "stable_diffusion" ? `stable_diffusion:${providerModelId}` : provider.modelId,
+        providerModelId,
         provider: providerId,
         prompt: input.prompt,
         parameters,

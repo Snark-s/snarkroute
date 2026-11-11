@@ -11,7 +11,7 @@ import { createLocalUpscaleWorkerClient } from "@snarkroute/local-upscale";
 import { videoUpscaleCatalog } from "../services/video-upscale";
 import { createH3WorkerClient } from "@snarkroute/h3";
 import type { ModelOptionForNodeV1, ModelOutputTypeV1, ModelProviderRouteV1, ModelRoleV1, SuppliedModelInputsV1 } from "@snarkroute/model-catalog/dist/v1/index.js";
-import { normalizeProviderModelToV1Input } from "@snarkroute/model-catalog/dist/v1/index.js";
+import { normalizeProviderModelToV1Input, providerParameterDefinitionsV1, providerParameterIOContractV1 } from "@snarkroute/model-catalog/dist/v1/index.js";
 import { openRouterCatalogCachePath } from "../server-paths";
 import { isPolzaEnabled } from "../services/env";
 import { providerNodeManifests } from "../providers/provider-node-manifests";
@@ -19,6 +19,7 @@ import { assembleModelCatalogV1, canonicalModelCatalogV1, configuredUnavailableM
 import { selectSemanticModelOptionV1, type SemanticModelSelectionInputV1 } from "../services/semantic-model-selection";
 import type { DecisionExecutor } from "@snarkroute/core";
 import { registerLocalRuntimesFromModels } from "../services/local-runtime-registry";
+import { listStableDiffusionModels, readStableDiffusionStatus, stableDiffusionConfig } from "../services/stable-diffusion-local";
 
 interface ModelCatalogQuery {
   provider?: string;
@@ -205,7 +206,7 @@ function legacyModelFromV1(model: ReturnType<typeof assembleModelCatalogV1>[numb
 
 export async function loadLiveModelCatalogV1(nodeType?: string) {
   const polzaTypes = polzaTypesForCatalogV1(nodeType);
-  const [localOpenAiModels, experientialModels, openRouterModels, polzaModels, localUpscaleModels, localVideoUpscaleModels, h3Models, claudeSubscriptionModels, chatGptSubscriptionModels] = await Promise.all([
+  const [localOpenAiModels, experientialModels, openRouterModels, polzaModels, localUpscaleModels, localVideoUpscaleModels, h3Models, claudeSubscriptionModels, chatGptSubscriptionModels, stableDiffusionModels] = await Promise.all([
     nodeType === undefined || nodeType === "ai.text" ? discoverLocalOpenAiModels() : Promise.resolve([]),
     experientialConfigured() && (nodeType === undefined || nodeType === "ai.text") ? createExperientialClient().getModels().catch(() => []) : Promise.resolve([]),
     nodeType?.startsWith("polza.") ? Promise.resolve([]) : loadOpenRouterModelsForCatalogV1(),
@@ -214,7 +215,8 @@ export async function loadLiveModelCatalogV1(nodeType?: string) {
     nodeType === undefined || nodeType === "local_video_upscale" ? loadLocalVideoUpscaleModelsForCatalogV1().catch(() => []) : Promise.resolve([]),
     nodeType === undefined || nodeType === "ai.video.generate" || nodeType === "minimax.h3.generate" ? loadH3ModelsForCatalogV1().catch(() => []) : Promise.resolve([]),
     nodeType === undefined || nodeType === "ai.text" ? claudeSubscriptionModelsForCatalogV1().catch(() => []) : Promise.resolve([]),
-    nodeType === undefined || nodeType === "ai.text" ? chatGptSubscriptionModelsForCatalogV1().catch(() => []) : Promise.resolve([])
+    nodeType === undefined || nodeType === "ai.text" ? chatGptSubscriptionModelsForCatalogV1().catch(() => []) : Promise.resolve([]),
+    nodeType === undefined || nodeType === "ai.image.generate" ? loadStableDiffusionModelsForCatalogV1().catch(() => []) : Promise.resolve([])
   ]);
   const kieModels = nodeType === undefined || nodeType === "ai.text" || nodeType === "ai.image.generate" || nodeType === "ai.video.generate"
     ? documentedKieModelsForCatalogV1()
@@ -228,10 +230,37 @@ export async function loadLiveModelCatalogV1(nodeType?: string) {
     localVideoUpscaleModels,
     kieModels,
     rutronixModels: nodeType === undefined || nodeType === "ai.text" ? documentedRuTronixModels() : [],
-    fallbackModels: [...fallbackProviderModelsForCatalogV1(), ...h3Models, ...claudeSubscriptionModels, ...chatGptSubscriptionModels]
+    fallbackModels: [...fallbackProviderModelsForCatalogV1(), ...h3Models, ...claudeSubscriptionModels, ...chatGptSubscriptionModels, ...stableDiffusionModels]
   });
   registerLocalRuntimesFromModels(catalog);
   return catalog;
+}
+
+async function loadStableDiffusionModelsForCatalogV1(): Promise<import("@snarkroute/model-catalog/dist/v1/index.js").ProviderModelInfoV1[]> {
+  const config = stableDiffusionConfig();
+  if (!config.enabled) return [];
+  if (!(await readStableDiffusionStatus()).online) return [];
+  const models = await listStableDiffusionModels();
+  const parameters = {
+    prompt: { type: "string", required: true }, negativePrompt: { type: "string" },
+    width: { type: "integer", default: 512, min: 64, max: 2048, step: 8 }, height: { type: "integer", default: 512, min: 64, max: 2048, step: 8 },
+    steps: { type: "integer", default: 20, min: 1, max: 150 }, cfgScale: { type: "number", default: 7, min: 1, max: 30 },
+    seed: { type: "integer", default: -1 }, samplerName: { type: "string" },
+    alwaysonScripts: { type: "object", description: "Installed WebUI extension arguments, for example ControlNet." }
+  };
+  return models.map(model => normalizeProviderModelToV1Input({
+    provider: "stable_diffusion",
+    providerModelId: model.title,
+    displayName: model.modelName || model.title,
+    inputTypes: ["text"],
+    outputTypes: ["image"],
+    capabilities: ["image.generate"],
+    availability: { status: "available", source: "live", configured: true },
+    ioContract: providerParameterIOContractV1(parameters, ["text"], ["image"]),
+    metadata: { provider: "stable_diffusion", local: true, filename: model.filename, hash: model.hash,
+      providerParameterDefinitions: providerParameterDefinitionsV1(parameters),
+      localRuntime: { id: "stable_diffusion", endpoint: config.baseUrl, demand: "heavy", claimsOnStart: true } }
+  }));
 }
 
 async function loadH3ModelsForCatalogV1(): Promise<import("@snarkroute/model-catalog/dist/v1/index.js").ProviderModelInfoV1[]> {

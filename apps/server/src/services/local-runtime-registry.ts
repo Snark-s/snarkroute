@@ -52,6 +52,7 @@ export function registerLocalRuntimeEndpoint(input: {
   claimsOnStart?: boolean;
   recommendedFreeVramMiB?: number;
   source?: RegisteredLocalRuntime["source"];
+  recommendedRamMiB?: number;
   modelIds?: string[];
 }): RegisteredLocalRuntime | null {
   const normalized = normalizeLoopbackEndpoint(input.endpoint);
@@ -75,6 +76,7 @@ export function registerLocalRuntimeEndpoint(input: {
       demand: incomingWinsIdentity || existing.demand === "unknown" ? input.demand ?? existing.demand : existing.demand,
       claimsOnStart: incomingWinsIdentity ? input.claimsOnStart ?? existing.claimsOnStart : existing.claimsOnStart,
       recommendedFreeVramMiB: input.recommendedFreeVramMiB ?? existing.recommendedFreeVramMiB,
+      recommendedRamMiB: validPositiveNumber(input.recommendedRamMiB) ? input.recommendedRamMiB : existing.recommendedRamMiB,
       source: incomingWinsIdentity ? source : existing.source,
       modelIds: unique([...(existing.modelIds ?? []), ...(input.modelIds ?? [])])
     };
@@ -100,6 +102,7 @@ export function registerLocalRuntimeEndpoint(input: {
     demand: input.demand ?? "unknown",
     claimsOnStart: input.claimsOnStart ?? false,
     ...(validPositiveNumber(input.recommendedFreeVramMiB) ? { recommendedFreeVramMiB: input.recommendedFreeVramMiB } : {}),
+    ...(validPositiveNumber(input.recommendedRamMiB) ? { recommendedRamMiB: input.recommendedRamMiB } : {}),
     source,
     modelIds: unique(input.modelIds ?? [])
   };

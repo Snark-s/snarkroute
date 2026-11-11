@@ -75,6 +75,13 @@ describe("image MCP tools", () => {
     expect((await client.callTool({ name: "image_view", arguments: { path: "C:\\Windows\\win.ini" } })).isError).toBe(true);
   });
 
+  it("requires a real SD checkpoint and passes extension arguments to the gateway", async () => {
+    const { client, created } = await harness();
+    expect((await client.callTool({ name: "image_generate", arguments: { provider: "stable_diffusion", prompt: "owl" } })).isError).toBe(true);
+    await client.callTool({ name: "image_generate", arguments: { provider: "stable_diffusion", model: "Deliberate_v6.safetensors [hash]", prompt: "owl", cfg: 7, negativePrompt: "blur", alwaysonScripts: { ControlNet: { args: [] } }, waitSeconds: 30 } });
+    expect(created[0]).toMatchObject({ provider: "stable_diffusion", providerModelId: "Deliberate_v6.safetensors [hash]", parameters: { cfgScale: 7, negativePrompt: "blur", alwaysonScripts: { ControlNet: { args: [] } } } });
+  });
+
   it("views a local image", async () => {
     const { client, resultPath } = await harness();
     const result = await client.callTool({ name: "image_view", arguments: { path: resultPath } }) as { content: Array<{ type: string }> };

@@ -29,11 +29,13 @@ Tesseract: `tesseract_status`, `tesseract_project`, `tesseract_render` (editable
 
 What you can drive right now through the `snarkroute` MCP server
 (http://127.0.0.1:4317/mcp): `image_generate`, `image_job`, `image_cancel`,
-`image_view` via the Model Gateway, with two local providers: `flux3_native`
+`image_view` via the Model Gateway, with local providers: `flux3_native`
 (FLUX.3 Klein: new images, style) and `qwen_edit_local` (Qwen-Image-Edit-2511:
 precise edits of a given image, "change X, keep the rest"; pass the image in
-`references`); `local_runtime_*` (GPU admission and runtimes: `flux3`,
-`qwen_edit`), `jabberwock_*` (routes), `ae_*` (After Effects).
+`references`), and `stable_diffusion` (AUTOMATIC1111 txt2img with live checkpoint
+names from the Model Catalog); `local_runtime_*` (GPU admission and runtimes:
+`flux3`, `qwen_edit`, `stable_diffusion`), `jabberwock_*` (routes), `ae_*` (After Effects).
+Stable Diffusion setup and boundaries: `docs/stable-diffusion.md`.
 
 Text through the owner's Claude Pro/Max plan: provider `claude_subscription`,
 models `subscriptions/anthropic/{opus,sonnet,haiku}` in the shared catalog, run by
