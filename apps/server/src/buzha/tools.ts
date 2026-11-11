@@ -13,7 +13,7 @@ import { readBrowserInbox } from "./channel-tools";
 import { createBuzhaGmailApi } from "./gmail-api";
 
 const BRIDGE_READ_TOOLS = ["bridge_status", "bridge_capabilities", "browser_sessions", "browser_tabs", "browser_snapshot", "browser_find", "browser_observe_url", "browser_prepare_action", "browser_wait"];
-export const BUZHA_READ_TOOLS = [...BRIDGE_READ_TOOLS,"material_read", "mail_inbox", "mail_thread", "mail_sent", "telegram_inbox", "sms_status", "sms_inbox"];
+export const BUZHA_READ_TOOLS = [...BRIDGE_READ_TOOLS,"material_read", "mail_inbox", "mail_thread", "mail_sent", "telegram_inbox", "sms_status", "sms_inbox", "sms_sent"];
 /** Owner, 10.11.2026: «С телеграммом пока останови». Telegram stays paused (no browser reads, no inbound tasks)
  * until BUZHA_TELEGRAM_ENABLED=1 is set in the server's .env. Her Telegram has not had its first sign-in yet. */
 export const buzhaTelegramPaused = (env: NodeJS.ProcessEnv = process.env) => env.BUZHA_TELEGRAM_ENABLED !== "1";
@@ -56,7 +56,7 @@ export class BuzhaTools {
     set: (origin: string, tab: string) => this.observerTabs.write({ ...this.observerTabs.read(), [origin]: tab }),
     delete: (origin: string) => { const all = { ...this.observerTabs.read() }; delete all[origin]; this.observerTabs.write(all); }
   };
-  constructor(private readonly deps: { bridge?: (name: string, args: Record<string, unknown>) => Promise<unknown>; memory?: typeof buzhaMemory; delegate?: (task: AgentTask, args: Record<string, unknown>) => Promise<unknown>; effect?: ToolEffect; observerFile?: string; smsInbox?: (options: { since?: string; sender?: string; limit?: number }) => Promise<unknown>; smsStatus?: () => Promise<unknown>; smsReply?: (messageId: string, text: string) => Promise<{ accepted: boolean; requestId: string }>; gmail?: ReturnType<typeof createBuzhaGmailApi> } = {}) { this.gmail = deps.gmail ?? createBuzhaGmailApi(); }
+  constructor(private readonly deps: { bridge?: (name: string, args: Record<string, unknown>) => Promise<unknown>; memory?: typeof buzhaMemory; delegate?: (task: AgentTask, args: Record<string, unknown>) => Promise<unknown>; effect?: ToolEffect; observerFile?: string; smsInbox?: (options: { since?: string; sender?: string; limit?: number }) => Promise<unknown>; smsStatus?: () => Promise<unknown>; smsSent?: (options: { messageId?: string; limit?: number }) => Promise<unknown>; smsReply?: (messageId: string, text: string) => Promise<{ accepted: boolean; requestId: string }>; gmail?: ReturnType<typeof createBuzhaGmailApi> } = {}) { this.gmail = deps.gmail ?? createBuzhaGmailApi(); }
   private async bridge(name: string, args: Record<string, unknown>): Promise<any> {
     if (![...BRIDGE_READ_TOOLS, ...BUZHA_ACTION_TOOLS].includes(name)) throw new Error("Транспорт инструмента не подключён.");
     if (this.deps.bridge) return this.deps.bridge(name, args);
@@ -202,6 +202,11 @@ export class BuzhaTools {
       if (!result || typeof result !== "object" || typeof result.action !== "string" || /unknown|refused|error|failed/i.test(result.status ?? "") || result.matched === false || result.ok === false) throw new Error(`SnarkBridge не подтвердил фактический результат действия ${key}; исход неизвестен, повтор запрещён. ${JSON.stringify(result).slice(0,1000)}`);
       return { ...result, effectKey: key, businessResultVerified: false, next: "Это квитанция действия. Проверь результат свежим чтением после сохранения/отправки; принятая команда не является приёмкой." };
     }
+    if (name === "sms_sent") {
+      // Read-only: her own outgoing replies with the phone's delivery state; no numbers and no texts.
+      const read = this.deps.smsSent ?? ((options: { messageId?: string; limit?: number }) => smsGateway(agentOpsDataDirectory()).sent(options));
+      return read({ messageId: typeof args.messageId === "string" && args.messageId ? args.messageId : undefined, limit: typeof args.limit === "number" ? args.limit : undefined });
+    }
     if (name === "sms_inbox") {
       // Read-only: received SMS on the owner's phone (registration codes, replies). Sending SMS is not a Buzha tool.
       const read = this.deps.smsInbox ?? ((options: { since?: string; sender?: string; limit?: number }) => smsGateway(agentOpsDataDirectory()).inbox(options));
@@ -255,7 +260,7 @@ export class BuzhaTools {
     try {
       const reads = task.attempts.at(-1)?.toolCalls?.filter(call => call.ok && BUZHA_READ_TOOLS.includes(call.tool)) ?? [];
       const finalPages = reads.filter(call => call.tool === "browser_observe_url");
-      const channelReads = reads.filter(call => ["mail_inbox", "telegram_inbox", "sms_status", "sms_inbox"].includes(call.tool));
+      const channelReads = reads.filter(call => ["mail_inbox", "telegram_inbox", "sms_status", "sms_inbox", "sms_sent"].includes(call.tool));
       const calls = [...(finalPages.length ? finalPages : reads.filter(call => ["bridge_status", "browser_sessions", "browser_snapshot", "browser_find"].includes(call.tool))), ...channelReads];
       const distinct = new Map(calls.map(call => [`${call.tool}:${JSON.stringify(call.arguments)}`, call]));
       if (distinct.size > 6) throw new Error("Для независимой проверки больше шести разных источников нужен отдельный контракт.");

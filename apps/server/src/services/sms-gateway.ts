@@ -12,7 +12,9 @@ import { join } from "node:path";
  */
 export type SmsMessage = { id: string; sender: string; text: string; receivedAt: string; sim?: number };
 type Stored = { url: string; username: string; iv: string; tag: string; data: string; savedAt: string; ownerNumber?: string };
-export type SmsStatus = { configured: boolean; url?: string; username?: string; savedAt?: string; lastOkAt?: string; lastError?: string | null; lastCount?: number; ownerNumberConfigured?: boolean; ownerNumberLast4?: string };
+type SentRecord = { messageId: string; requestId: string; startedAt: string; state: "started" | "accepted" | "rejected" };
+export type SentReply = { messageId: string; requestId: string; startedAt: string; gatewayState: SentRecord["state"]; phoneState: string; delivered: boolean; error?: string };
+export type SmsStatus ={ configured: boolean; url?: string; username?: string; savedAt?: string; lastOkAt?: string; lastError?: string | null; lastCount?: number; ownerNumberConfigured?: boolean; ownerNumberLast4?: string };
 
 /** Only addresses on this computer, the home network or Tailscale: the phone's password never leaves the LAN. */
 export function privateGatewayUrl(value: string): string {
@@ -105,9 +107,13 @@ export class SmsGateway {
     const original = recent.messages.find(message => message.id === messageId);
     if (!original || normalizeSmsNumber(original.sender) !== stored.ownerNumber)
       throw new Error("Ответ разрешён только на недавнюю SMS с привязанного номера владельца.");
-    if (/(?:^|\W)(?:otp|verification code|код подтверждения|пароль|одноразовый код)(?:\W|$)/iu.test(original.text))
+    if (/(?:^|\W)(?:otp|verification code|код подтверждения|пароль|одноразовый код)(?:\W|$)/iu.test(original.text) || /(?:код|code|pin|пин)[^\d\n]{0,25}\d{4,8}(?!\d)/iu.test(original.text))
       throw new Error("Ответ на SMS с кодом подтверждения запрещён.");
     const requestId = "buzha-" + createHash("sha256").update(messageId + "\n" + text).digest("hex").slice(0, 32);
+    // One answer per incoming SMS: a second text for the same message is a duplicate, whatever its wording.
+    const earlier = (await this.sentLog()).find(record => record.messageId === messageId && record.state !== "rejected");
+    if (earlier) throw new Error("На эту SMS ответ уже отправлялся (" + earlier.requestId + ", " + earlier.state + "). Повтор запрещён; проверь его состояние через sms_sent.");
+    await this.logSent({ messageId, requestId, startedAt: new Date(this.now()).toISOString(), state: "started" });
     let response: Response;
     try {
       response = await (this.deps.fetchImpl ?? fetch)(stored.url + "/message", {
@@ -119,8 +125,47 @@ export class SmsGateway {
     } catch {
       throw new Error("Неизвестный исход отправки SMS: повтор запрещён без независимой сверки.");
     }
-    if (!response.ok) throw new Error("SMSGate отклонил отправку: HTTP " + response.status + ". Автоматически не повторять.");
+    if (!response.ok) {
+      await this.logSent({ messageId, requestId, state: "rejected" });
+      throw new Error("SMSGate отклонил отправку: HTTP " + response.status + ". Автоматически не повторять.");
+    }
+    await this.logSent({ messageId, requestId, state: "accepted" });
     return { accepted: true, requestId };
+  }
+
+  private sentFile() { return join(this.deps.directory, "sms-sent.json"); }
+  private async sentLog(): Promise<SentRecord[]> {
+    try { const saved = JSON.parse(await readFile(this.sentFile(), "utf8")) as SentRecord[]; return Array.isArray(saved) ? saved : []; } catch { return []; }
+  }
+  /** Written before the request leaves: a lost reply still shows as "started", never as "nothing was sent". */
+  private async logSent(record: Partial<SentRecord> & { messageId: string; requestId: string; state: SentRecord["state"] }): Promise<void> {
+    const log = await this.sentLog(), index = log.findIndex(item => item.requestId === record.requestId);
+    if (index >= 0) log[index] = { ...log[index]!, ...record }; else log.push({ startedAt: new Date(this.now()).toISOString(), ...record });
+    await writeFile(this.sentFile(), JSON.stringify(log.slice(-500), null, 1), { encoding: "utf8", mode: 0o600 });
+  }
+
+  /**
+   * Buzha's own outgoing replies with the phone's delivery state, read fresh from the phone. No number, no text:
+   * this is what lets her (and the independent Acceptor) see whether an answer already went out and whether it left.
+   */
+  async sent(options: { messageId?: string; limit?: number } = {}): Promise<{ replies: SentReply[]; source: string; observedAt: string }> {
+    const config = await this.load();
+    if (!config) throw new Error("SMS-шлюз не подключён.");
+    const records = (await this.sentLog()).filter(record => !options.messageId || record.messageId === options.messageId).slice(-Math.min(Math.max(Math.trunc(options.limit ?? 10), 1), 30)).reverse();
+    const replies: SentReply[] = [];
+    for (const record of records) {
+      let phoneState = "unknown", error: string | undefined;
+      try {
+        const response = await (this.deps.fetchImpl ?? fetch)(`${config.url}/message/${encodeURIComponent(record.requestId)}`, { headers: { authorization: `Basic ${Buffer.from(`${config.username}:${config.password}`).toString("base64")}` }, signal: AbortSignal.timeout(10_000) });
+        if (response.ok) {
+          const body = await response.json() as { state?: unknown; recipients?: Array<{ state?: unknown; error?: unknown }> };
+          phoneState = String(body.recipients?.[0]?.state ?? body.state ?? "unknown");
+          const failure = body.recipients?.[0]?.error; if (typeof failure === "string" && failure) error = failure.slice(0, 200);
+        } else phoneState = response.status === 404 ? "not_found_on_phone" : `http_${response.status}`;
+      } catch { phoneState = "phone_unreachable"; }
+      replies.push({ messageId: record.messageId, requestId: record.requestId, startedAt: record.startedAt, gatewayState: record.state, phoneState, delivered: /^(sent|delivered)$/i.test(phoneState), ...(error ? { error } : {}) });
+    }
+    return { replies, source: `SMS Gateway (Local Server) ${config.url}`, observedAt: new Date(this.now()).toISOString() };
   }
 
   async disconnect(): Promise<SmsStatus> {
