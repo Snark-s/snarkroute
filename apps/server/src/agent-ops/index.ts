@@ -32,6 +32,9 @@ import { SecretaryService } from "../secretary/service";
 import type { DiscussionInbox } from "../secretary/discussions";
 import { SecretaryTelegram } from "../secretary/telegram";
 import { AgentTaskService } from "./tasks";
+import { CouncilService, estimateTextCostUsd, type AdvisorModel } from "./ladder";
+import { ProviderSpendService } from "./provider-spend";
+import { modelFamily } from "./goldfish";
 import { CatalogAcceptanceReviewer } from "./acceptor-reviewer";
 import type { QuotaLedger } from "./quota-ledger";
 import { processAlive } from "./workspace";
@@ -52,7 +55,7 @@ import type { AgentIdentity, ComputerMode } from "./types";
 
 export type AgentOps = Awaited<ReturnType<typeof createAgentOps>>;
 
-type TextRunner = (model: LocalTextModel, prompt: string, signal: AbortSignal, options?: { title?: string; maxTokens?: number }) => Promise<BuzhaTextResult>;
+type TextRunner = (model: LocalTextModel, prompt: string, signal: AbortSignal, options?: { title?: string; maxTokens?: number; allowPaid?: boolean }) => Promise<BuzhaTextResult & { costUsd?: number }>;
 let textRunner: TextRunner | undefined;
 
 /** The route executor lives in the Fastify app; the local executor reaches it through this hook. */
@@ -180,7 +183,20 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
 
   // F: shared Workshop knowledge — docs/, the passport and decisions by section, plus agents' notes with provenance.
   const knowledge = new WorkshopKnowledge({ store, root: repoRoot });
-  tasks = new AgentTaskService({ store, registry, ledger, locks, dispatcher, adapters, mode, apiUrl: options.apiUrl ?? "http://127.0.0.1:4317",
+  // D-17: weekly limits of paid API providers and the escalation ladder's advisers (council, top model).
+  const providerSpend = new ProviderSpendService({ store });
+  let toolCatalog: { list: CapabilityCatalog["list"] } | undefined;
+  const council = new CouncilService({ spend: providerSpend,
+    candidates: (task, mode) => listAdvisorModels(`${task.title} ${task.spec.goal.slice(0, 600)}`, mode),
+    subscriptionUsable: provider => ledger.availability(provider === "chatgpt_subscription" ? "codex_cli" : "claude_code", "subscription").usable,
+    runText: async (model, prompt, call) => {
+      if (!textRunner) return { ok: false, error: "Model Gateway ещё не подключён." };
+      const result = await textRunner({ provider: model.provider, providerModelId: model.providerModelId, displayName: model.displayName, runtimeId: "", contextTokens: 32_000 }, prompt, AbortSignal.timeout(10 * 60_000), call);
+      return { ok: result.ok, text: result.text, error: result.error, costUsd: result.costUsd };
+    } });
+  tasks = new AgentTaskService({ store, registry, ledger, locks, dispatcher, adapters, mode,
+    // Injected adapters (tests, controlled runs) never call live models or read the live catalog.
+    ...(options.adapters ? {} : { council, toolHints: async (task: import("./types").AgentTask) => toolCatalog ? toolHintText(await toolCatalog.list(registry.owner("ladder tool search"), { availableOnly: true }), `${task.title} ${task.spec.goal}`) : undefined }), apiUrl: options.apiUrl ?? "http://127.0.0.1:4317",
     worktreeRoot: join(directory, "worktrees"), tickMs: options.tickMs,
     preferredTier: () => routingPreference(modeState.schedule, ledger.limits.preferLocalInFreeSchedule !== false),
     prepareLocal: options.adapters ? undefined : async () => workspaceProofs.prepare(await pickLocalTextModel("Scoped local agent: read files, patch code, run package tests"), tasks!, registry, directory),
@@ -433,7 +449,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
 
   function close(): void { scheduler.close(); clearInterval(sampler); clearInterval(appPidTimer); activityMonitor.stop(); secretary.close(); telegram.stop(); taskService.close(); buzha.close(); void buzhaTools.close(); }
 
-  return { apiUrl, callers, scheduler, money, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
+  toolCatalog = catalog;
+  return { apiUrl, callers, scheduler, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
     modeState: () => modeState };
 }
 
@@ -540,6 +557,45 @@ async function pickLocalTextModel(prompt: string, preferred?: string): Promise<L
   const contextTokens = Number((option?.metadata as Record<string, unknown> | undefined)?.contextLength ?? 8192);
   return { provider: "local_openai", providerModelId: result.selectedProviderModelId, displayName: option?.displayName ?? result.selectedProviderModelId,
     runtimeId: runtime?.id ?? "ollama", contextTokens: Number.isFinite(contextTokens) ? contextTokens : 8192 };
+}
+
+/** D-17 rung 1: Workshop tools, services and agents whose description shares words with the task. Hints, not orders. */
+export function toolHintText(entries: Array<{ id: string; kind: string; title: string; summary: string }>, text: string): string | undefined {
+  const tokens = (value: string) => value.toLowerCase().match(/[a-zа-яё][a-zа-яё0-9_-]{3,}/g) ?? [];
+  const words = new Set(tokens(text));
+  const scored = entries.filter(entry => entry.kind !== "executor" && entry.kind !== "model_group")
+    .map(entry => ({ entry, score: new Set(tokens(`${entry.id} ${entry.title} ${entry.summary}`).filter(word => words.has(word))).size }))
+    .filter(item => item.score >= 2).sort((a, b) => b.score - a.score).slice(0, 5);
+  if (!scored.length) return undefined;
+  return `Инструменты Мастерской, которые могут решить задачу без модели или ускорить её (каталог agent_capabilities; подсказка, не указание):\n${scored.map(({ entry }) => `- ${entry.id}: ${entry.title} — ${entry.summary.slice(0, 200)}`).join("\n")}`;
+}
+
+/**
+ * D-17 rungs 3–4: advisers ranked by the existing semantic model selection over the shared catalog. The selector goes
+ * subscription → free → paid; a chosen family is removed before the next pick, so the list holds different families.
+ */
+async function listAdvisorModels(prompt: string, mode: "council" | "top"): Promise<AdvisorModel[]> {
+  const [{ loadLiveModelCatalogV1 }, { modelOptionsForNodeV1 }, { selectSemanticModelOptionV1 }, { modelCostTier }] = await Promise.all([
+    import("../routes/models"), import("../services/model-catalog-v1"), import("../services/semantic-model-selection"), import("../services/model-routing-policy")
+  ]);
+  let options = modelOptionsForNodeV1("ai.text", await loadLiveModelCatalogV1("ai.text"));
+  const familyOf = (option: { id: string; displayName: string }) => modelFamily("", `${option.id} ${option.displayName}`);
+  const out: AdvisorModel[] = [];
+  for (let pick = 0; pick < (mode === "top" ? 3 : 6) && options.length; pick += 1) {
+    const result = await selectSemanticModelOptionV1(options, { nodeType: "ai.text", prompt, preferences: { quality: "high", reasoning: "high" },
+      routingPolicy: { allowPaid: true, localModels: "exclude", subscriptionModels: "allow" } });
+    const option = result.models.find(model => model.id === result.selectedModelId);
+    if (result.status !== "ok" || !option || !result.selectedProvider || !result.selectedProviderModelId) break;
+    const route = option.providerRoutes?.find(entry => entry.provider === result.selectedProvider && entry.providerModelId === result.selectedProviderModelId);
+    const pricing = route?.pricing ?? option.pricing;
+    const tier = modelCostTier(result.selectedProvider, result.selectedProviderModelId, { ...(option.metadata ?? {}), ...(route?.metadata ?? {}) }, pricing, route?.outputTypes ?? option.outputTypes);
+    const family = familyOf(option);
+    if (tier !== "local") out.push({ provider: result.selectedProvider, providerModelId: result.selectedProviderModelId, displayName: option.displayName, family,
+      tier: tier === "subscription" ? "subscription" : tier === "free" ? "free" : "paid",
+      ...(tier === "paid_or_unknown" ? { estimateUsd: estimateTextCostUsd(pricing, Math.ceil(prompt.length / 3) + 2500, 1200) } : {}) });
+    options = options.filter(item => familyOf(item) !== family);
+  }
+  return out;
 }
 
 /** E2: schedules that run elsewhere. Listed, not taken over: each move is its own verified step. */

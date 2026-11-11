@@ -87,6 +87,10 @@ Findings come back as continuation, with no owner gates. Owner decision D-16: us
 across several modules, or one that is hard to undo); small and medium tasks go through
 `agent_delegate_submit` with the project's tests. Results via `agent_goldfish_reviews`. Details: `docs/goldfish-review.md`.
 
+Escalation ladder (D-17): an unaccepted task climbs tool → stronger executor → council of model families → top model;
+paid API only on the two upper rungs, with no usable subscription, inside the provider's weekly limit set by the owner
+(Workshop: System → «Деньги провайдеров»; `/api/agent-ops/provider-money`). Details: `docs/escalation-ladder.md`.
+
 Stage E/F: one clock for recurring agent work (`agent_schedules`; never start your own timer),
 one money envelope (`agent_money_status/reserve/settle`: reserve before any spend, above it
 needs_money; the limit is the owner's answer in «Решения» №41, shared with Tove), and shared knowledge

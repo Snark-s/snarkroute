@@ -14,6 +14,7 @@ import { BUZHA_BROWSER_LOCK } from "../buzha/channel-tools";
 import type { QuotaLedger } from "./quota-ledger";
 import type { Lease, ResourceDispatcher } from "./resources";
 import { rankExecutors, type RouteCandidate } from "./router";
+import { DEFAULT_MAX_STRATEGIES, LADDER, RUNG_LABEL, ladderRung } from "./ladder";
 import type { AgentOpsStore } from "./store";
 import {
   TERMINAL_STATES, WAITING_STATES,
@@ -67,6 +68,10 @@ export type TaskServiceDeps = {
   onAccepted?: (task: AgentTask) => void | Promise<void>;
   /** Short knowledge hints appended to a large-context executor's prompt; never instructions, never owner decisions. */
   knowledgeHints?: (task: AgentTask) => Promise<string | undefined>;
+  /** D-17 rung 1: Workshop tools and specialists that match the task, named in the executor's prompt. */
+  toolHints?: (task: AgentTask) => Promise<string | undefined>;
+  /** D-17 rungs 3–4: advice from several model families, or from the strongest available model. */
+  council?: { advise(task: AgentTask, why: string, mode: "council" | "top"): Promise<import("./ladder").CouncilAdvice> };
   preferredTier?: () => "local" | "subscription";
   prepareLocal?: (task: AgentTask) => Promise<{ id: string; state: TaskState } | undefined>;
 };
@@ -952,11 +957,12 @@ export class AgentTaskService {
     });
     // F: 2–3 knowledge sections as hints, only for executors whose context is large enough (not 8k local models).
     const hints = (adapter.profile.maxContextTokens ?? 0) >= 32_000 ? await this.deps.knowledgeHints?.(task).catch(() => undefined) : undefined;
-    const prompt = buildTaskPrompt(task, partial) + (hints ? `\n\n${hints}` : "") + this.designConstraints(task);
+    const tools = (adapter.profile.maxContextTokens ?? 0) >= 32_000 ? await this.deps.toolHints?.(task).catch(() => undefined) : undefined;
+    const prompt = buildTaskPrompt(task, partial) + (hints ? `\n\n${hints}` : "") + (tools ? `\n\n${tools}` : "") + this.designConstraints(task);
     const outcome = opsContext.run(context, () => adapter.run({
       task: structuredClone(task), workdir: task.workdir, prompt, brief, signal: controller.signal,
       env: { SNARKROUTE_AGENT_TOKEN: token, SNARKROUTE_TASK_ID: task.id, SNARKROUTE_API_URL: this.deps.apiUrl },
-      timeoutMs: wallMinutes * 60_000, maxTurns: task.spec.budget?.maxTurns ?? 40, expectedModel: this.probes.get(adapter.id)?.model, log,
+      timeoutMs: wallMinutes * 60_000, maxTurns: task.spec.budget?.maxTurns ?? 40, expectedModel: this.probes.get(adapter.id)?.model, log, modelTier: task.modelTier,
       remainingSubscriptionRuns: budget.subscriptionRunsLeft,
       onToolCall: async call => { (attempt.toolCalls ??= []).push(call); await this.persist(task, "tool_result", `${call.tool}: ${call.ok ? "получен результат" : "ошибка"}`, { callId: call.id, tool: call.tool, ok: call.ok }); },
       onModelCall: async call => { const existing = call.id && attempt.modelCalls?.find(c => c.id === call.id); if (existing) Object.assign(existing, call); else (attempt.modelCalls ??= []).push(call); attempt.requestedModel = call.model; if (call.ok) { attempt.model = call.model; attempt.provider = call.provider; } await this.persist(task, "model_call", `${call.provider} · ${call.model}: ${call.ok ? "ответ" : "запрос или ошибка"}`); },
@@ -1417,15 +1423,26 @@ export class AgentTaskService {
   /** Opens the next approach; false when every allowed approach is spent. */
   private async rotateStrategy(task: AgentTask, why: string): Promise<boolean> {
     const rotations = task.strategyRotations ?? 0;
-    if (rotations + 1 >= (task.spec.retry?.maxStrategies ?? 3)) return false;
+    if (rotations + 1 >= (task.spec.retry?.maxStrategies ?? DEFAULT_MAX_STRATEGIES)) return false;
     task.strategyRotations = rotations + 1;
     task.strategy = `approach-${rotations + 2}`;
     task.strategyStartAttempt = task.attempts.at(-1)?.n ?? 0;
-    if (task.executor && this.hasUsableAlternativeExecutor(task, task.executor)) {
+    // D-17: each new approach is the next rung of the escalation ladder.
+    const rung = ladderRung(task.strategyRotations);
+    task.ladder = { rung, at: this.iso() };
+    if (rung === "council" || rung === "top") {
+      // The advice changes the way, so executors closed only for "the same way again" may take the task once more.
+      for (const [id, reason] of Object.entries(task.excludedExecutors)) if (/^Способ исчерпан|^Повтор/.test(reason)) delete task.excludedExecutors[id];
+      if (rung === "top") task.modelTier = "top";
+      const advice = await this.deps.council?.advise(task, why, rung).catch(() => undefined);
+      if (advice) task.ladder.advice = advice;
+    } else if (task.executor && this.hasUsableAlternativeExecutor(task, task.executor)) {
       task.excludedExecutors[task.executor] = "Способ исчерпан; следующий способ — у другого исполнителя";
       task.spec.executor = "auto";
     }
-    const nextStep = `Новый способ (${task.strategy}): ${why}. Не повторять прежние действия: по журналу попыток выяснить причину неудачи и выбрать другой путь, инструмент или исполнителя.`;
+    await this.event(task, "ladder_rung", `Ступень ${LADDER.indexOf(rung) + 1} из ${LADDER.length}: ${RUNG_LABEL[rung]}.`, { rung, advisers: task.ladder.advice?.members.map(member => ({ model: member.model, tier: member.tier, ok: member.ok, ...(member.reason ? { reason: member.reason } : {}), ...(member.usd !== undefined ? { usd: member.usd } : {}) })) });
+    const advised = task.ladder.advice?.text ? `\n${task.ladder.advice.text}` : "";
+    const nextStep = `Новый способ (${task.strategy}, ступень «${RUNG_LABEL[rung]}»): ${why}. Не повторять прежние действия: по журналу попыток выяснить причину неудачи и выбрать другой путь, инструмент или исполнителя.${advised}`;
     await this.saveReview(task, makeReview(task, task.reviews?.at(-1)?.criteria ?? [], "change_approach", why, nextStep, this.iso()));
     return true;
   }

@@ -51,6 +51,8 @@ export type ExecutorRunContext = {
   timeoutMs: number;
   maxTurns: number;
   expectedModel?: string;
+  /** D-17 top rung: run the executor's strongest model instead of its everyday one. */
+  modelTier?: "top";
   remainingSubscriptionRuns?: number;
   onToolCall?: (call: AgentToolCall) => Promise<void>;
   onModelCall?: (call: ModelCall) => Promise<void>;
@@ -111,7 +113,7 @@ export class CodexExecutor implements ExecutorAdapter {
     const nativeToolWrites:Promise<void>[]=[];
     try {
       const result: CodexExecResult = await (this.deps.run ?? runCodexExec)({
-        model: this.deps.model?.(),
+        model: context.modelTier === "top" ? process.env.AGENT_OPS_CODEX_TOP_MODEL?.trim() || this.deps.model?.() : this.deps.model?.(),
         images:context.images,
         prompt: context.prompt,
         systemPrompt: context.brief,
@@ -183,7 +185,7 @@ export class ClaudeCodeExecutor implements ExecutorAdapter {
   async run(context: ExecutorRunContext): Promise<ExecutorOutcome> {
     try {
       const result: ClaudeCodeResult = await (this.deps.run ?? runClaudeCode)({
-        model: this.deps.model?.() ?? "sonnet",
+        model: context.modelTier === "top" ? process.env.AGENT_OPS_CLAUDE_TOP_MODEL?.trim() || "opus" : this.deps.model?.() ?? "sonnet",
         prompt: context.prompt,
         systemPrompt: context.brief,
         timeoutMs: context.timeoutMs,

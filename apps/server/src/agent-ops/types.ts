@@ -224,6 +224,10 @@ export type AgentTask = {
   /** Approaches opened after the first one, and the attempt number where the current one began. */
   strategyRotations?: number;
   strategyStartAttempt?: number;
+  /** D-17: the escalation rung of the current approach and what the council or the top model advised. */
+  ladder?: { rung: import("./ladder").LadderRung; at: string; advice?: import("./ladder").CouncilAdvice };
+  /** Set on the top rung: executors run their strongest model. */
+  modelTier?: "top";
   /** Set only while the task is "blocked": why the owner, and nobody else, is needed. */
   ownerReason?: OwnerReason;
   /** Stable owner-question episode across unrelated budget/status writes. */

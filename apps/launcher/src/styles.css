@@ -109,6 +109,24 @@ body::before { content: ""; position: fixed; inset: 0; pointer-events: none; bac
 .dialogueSources small { color: #7d879f; }
 .automationPolicy { border: 1px solid #343b50; border-radius: 16px; padding: 20px; background: #111522; }
 .automationPolicy h3 { margin: 0 0 12px; color: #e0dcff; }
+.providerMoney { grid-column: 1 / -1; border: 1px solid #343b50; border-radius: 16px; padding: 20px; background: #111522; color: #cfd5e6; overflow-x: auto; }
+.providerMoney header { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; align-items: start; margin-bottom: 12px; }
+.providerMoney h3 { margin: 0; color: #e0dcff; display: flex; align-items: center; gap: 8px; }
+.providerMoney h3 svg { width: 18px; height: 18px; }
+.providerMoney header p { grid-column: 1; margin: 0; color: #8f99b3; font-size: 13px; max-width: 78ch; }
+.providerMoney header button { grid-column: 2; grid-row: 1 / span 2; background: none; border: 1px solid #343b50; border-radius: 10px; color: #cfd5e6; padding: 8px; cursor: pointer; }
+.providerMoney header button svg { width: 16px; height: 16px; display: block; }
+.providerMoney table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.providerMoney th { text-align: left; font-weight: 500; color: #7d879f; font-size: 12px; padding: 6px 12px 6px 0; border-bottom: 1px solid #262c3d; white-space: nowrap; }
+.providerMoney td { padding: 9px 12px 9px 0; border-bottom: 1px solid #1c2130; vertical-align: middle; }
+.providerMoney td small { display: block; color: #7d879f; font-size: 12px; }
+.providerMoney tr.empty td:nth-child(2), .providerMoney tr.error td:nth-child(2) { color: #ff9c8a; }
+.providerMoney tr.not_configured td, .providerMoney tr.not_reported td:nth-child(2) { color: #7d879f; }
+.providerMoneyError { color: #ff9c8a; margin: 0 0 10px; font-size: 13px; }
+.providerLimit { display: inline-flex; gap: 6px; align-items: center; }
+.providerLimit input { width: 84px; background: #0b0e17; border: 1px solid #343b50; border-radius: 8px; color: #e8ebf5; padding: 6px 8px; font: inherit; }
+.providerLimit select, .providerLimit button { background: #0b0e17; border: 1px solid #343b50; border-radius: 8px; color: #e8ebf5; padding: 6px 8px; font: inherit; cursor: pointer; }
+.providerLimit button:disabled { opacity: .45; cursor: default; }
 .automationControls { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 16px; }
 .automationSubscriptions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr)); gap: 16px; }
 .automationSubscription { background: #0c1019; border: 1px solid #293044; border-radius: 12px; padding: 16px; min-width: 0; }

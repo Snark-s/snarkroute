@@ -6,6 +6,7 @@ import { opsContext } from "../agent-ops/context";
 import { isModelWorkRequest } from "../agent-ops/caller-process";
 import { rankExecutors } from "../agent-ops/router";
 import { AgentOpsError, normalizeSpec } from "../agent-ops/tasks";
+import { readProviderBalances } from "../services/provider-balances";
 import type { GoalState } from "../agent-ops/goals";
 import type { AgentIdentity, FailureClass, TaskSpec, TaskState } from "../agent-ops/types";
 import { SUBSCRIPTION_PROVIDERS } from "../services/model-routing-policy";
@@ -130,13 +131,17 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
       routeVersion: "0.1", route: { id: `agent-ops-${randomUUID()}`, title: options?.title ?? "Agent ops · text", author: { name: "SnarkRoute" } },
       nodes: [{ id: "answer", type: "ai.text", params: { model: model.providerModelId, providerModelId: model.providerModelId, executionProvider: model.provider,
         promptBase64: Buffer.from(prompt, "utf8").toString("base64"), max_tokens: options?.maxTokens ?? 2048,
-        routingPolicy: { allowPaid: false, subscriptionModels: subscription ? "allow" : "exclude" } } }], edges: []
+        // D-17: paid only when the ladder asked for it after reserving the provider's weekly limit (provider-spend).
+        routingPolicy: { allowPaid: options?.allowPaid === true, subscriptionModels: subscription ? "allow" : "exclude" } } }], edges: []
     } } });
     const result = response.json() as Record<string, any>;
     const node = result.nodeResults?.answer ?? {};
     const text = node.output?.text;
     if (response.statusCode !== 200 || result.status !== "succeeded" || typeof text !== "string") return { ok: false, error: errorMessage(node.error ?? result.error ?? `HTTP ${response.statusCode}`), errorCode: node.errorDetails?.code ?? node.errorCode };
-    return { ok: true, text, usage: node.output?.actualUsage ?? undefined, actualModel: node.output?.model ?? node.provenance?.model ?? model.providerModelId, actualProvider: node.provenance?.provider ?? model.provider, runId: result.runId, sessionId: node.output?.sessionId };
+    const cost = typeof node.actualProviderCost === "number" && Number.isFinite(node.actualProviderCost) && node.actualProviderCost >= 0 ? node.actualProviderCost : undefined;
+    const currency = String(node.actualProviderCostCurrency ?? "USD").toUpperCase();
+    const costUsd = cost === undefined ? undefined : currency === "USD" ? cost : currency === "RUB" ? cost / 100 : undefined;
+    return { ok: true, text, ...(costUsd !== undefined ? { costUsd } : {}), usage: node.output?.actualUsage ?? undefined, actualModel: node.output?.model ?? node.provenance?.model ?? model.providerModelId, actualProvider: node.provenance?.provider ?? model.provider, runId: result.runId, sessionId: node.output?.sessionId };
   });
 
   const handle = (fn: (ops: AgentOps, identity: AgentIdentity, request: FastifyRequest, reply: FastifyReply) => Promise<unknown>) =>
@@ -231,6 +236,17 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   });
   app.post(`${ROOT}/money/reservations`, handle(async (ops, identity, request) => ({ ok: true, ...(await ops.money.reserve(identity, (request.body ?? {}) as { key: unknown; amount: unknown; purpose: unknown; taskId?: unknown })) })));
   app.post(`${ROOT}/money/reservations/:id/settle`, handle(async (ops, identity, request) => ({ ok: true, ...(await ops.money.settle(identity, { ...((request.body ?? {}) as object), id: (request.params as { id: string }).id } as { id: unknown; outcome: unknown; actual?: unknown; note?: unknown })) })));
+  // D-17: what is left on each paid API account and the owner's weekly limit per provider. Reading is for the owner
+  // and trusted agents; only the owner sets a limit. These limits bound model calls, not the №41 envelope.
+  app.get(`${ROOT}/provider-money`, handle(async (ops, identity, request) => {
+    if (identity.kind !== "owner" && identity.policy.level < 3) throw new AgentOpsError("OWNER_ONLY", "Деньги провайдеров видят владелец и доверенные агенты.", {}, 403);
+    const balances = await readProviderBalances({ force: (request.query as { refresh?: string }).refresh === "1" && identity.kind === "owner" });
+    const spend = await ops.providerSpend.status(balances.map(balance => balance.id));
+    return { ok: true, weekStart: spend.weekStart, rubPerUsd: spend.rubPerUsd, canEdit: identity.kind === "owner",
+      providers: balances.map(balance => ({ ...balance, week: spend.providers.find(item => item.provider === balance.id)! })) };
+  }));
+  app.put(`${ROOT}/provider-money/:provider/limit`, { bodyLimit: 4096 }, handle(async (ops, identity, request) =>
+    ({ ok: true, week: await ops.providerSpend.setLimit(identity, (request.params as { provider: string }).provider, (request.body ?? {}) as { amount?: unknown; currency?: unknown }) })));
   app.get(`${ROOT}/catalog`, handle(async (ops, identity, request) => {
     const query = request.query as { kind?: string; query?: string; availableOnly?: string };
     return { ok: true, entries: await ops.catalog.list(identity, { kind: query.kind as never, query: query.query, availableOnly: query.availableOnly === "1" }) };

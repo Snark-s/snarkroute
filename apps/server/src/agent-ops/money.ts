@@ -35,7 +35,7 @@ export const DECISION_GRACE_MS = 15 * 60_000;
 
 /** The four money rules that existed before E, and how each relates to the envelope. */
 export const MONEY_RULES: MoneyRule[] = [
-  { id: "snarkroute.models", where: "SnarkRoute agent-ops, Model Gateway routing", rule: "Агентские модельные вызовы без платных API (allowPaid:false, providerCost 0)", relation: "остаётся; включение платных моделей — отдельное решение владельца, и тогда их стоимость резервируется в конверте" },
+  { id: "snarkroute.models", where: "SnarkRoute agent-ops, Model Gateway routing", rule: "Агентские модельные вызовы без платных API (allowPaid:false, providerCost 0)", relation: "остаётся для обычной работы; по D-17 платные модели разрешены только на двух верхних ступенях лестницы эскалации в недельном лимите провайдера (provider-spend.ts), вне этого конверта" },
   { id: "snarkbridge.payments", where: "SnarkBridge browser_policy guard", rule: "Страницы оплаты, покупки и платные отклики всегда требуют владельца", relation: "остаётся защитой: резерв в конверте не даёт права нажать «Оплатить»" },
   { id: "tove.envelope", where: "Y:\\Приложения\\Tove\\tove\\budget.py", rule: "Шорёк и Фабрика тратят из лимита «Решения» №41 со своим журналом и распределением по приоритетам", relation: "тот же лимит и то же окно; конверт Мастерской учитывает траты Шорька, Шорёк — резервы Мастерской (/api/budget)" },
   { id: "buzha.budget", where: "D-13, docs/buzha-social-isolation.md", rule: "Социальный контур Бужи выключен; его траты не утверждены", relation: "рабочие траты Бужи — через этот конверт; социальный контур не включается конвертом" }
