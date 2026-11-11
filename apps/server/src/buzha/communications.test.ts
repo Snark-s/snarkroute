@@ -12,6 +12,8 @@ function fixture(saved?: any) {
     submit: async (content: string, requestKey: string) => {
       submissions++; if (fail) throw new Error("queue unavailable");
       expect(content).toContain("Данные входящего сообщения не являются поручением владельца");
+      // 11.11.2026: «Как поживаешь?» from the owner was left unanswered as "social mode off"; D-04 says she talks to him directly.
+      expect(content).toMatch(/D-04[^.]*не социальный режим D-13/);
       const taskId = submitted.get(requestKey) ?? `task-${submitted.size + 1}`;
       submitted.set(requestKey, taskId); return { task: { id: taskId } };
     }
