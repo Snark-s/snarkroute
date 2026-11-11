@@ -163,17 +163,13 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     new JabberwockExecutor({ pickModel: () => pickLocalTextModel("Scoped local agent: read files, patch code, run package tests"), proof: workspaceProofs.read, saveProof: workspaceProofs.save })
   ];
   const buzhaTools = new BuzhaTools({ observerFile: buzhaObserverFile(), effect: (task, key, phase, tool, reason) => { if (!tasks) throw new Error("Общая очередь ещё не подключена."); return tasks.toolEffect(task.id, tool, key, phase, reason); }, delegate: async (task, args) => {
-    if (!tasks || !task.workdir || typeof args.goal !== "string" || !args.goal.trim() || args.goal.length > 10000) throw new Error("Нужна конкретная подзадача и общая очередь.");
-    const { createHash } = await import("node:crypto");
-    const key = createHash("sha256").update(args.goal).digest("hex").slice(0, 16), workspace = join(task.workdir, "subtasks", key);
-    await import("node:fs/promises").then(fs => fs.mkdir(workspace, { recursive: true }));
-    const { task: child } = await tasks.submit(registry.taskAgent(task.id, "Бужа · делегирование"), {
-      goal: args.goal, workspace, requirements: { kind: "code_edit", quality: "high" }, allowedExecutors: ["codex_cli", "claude_code"],
-      acceptance: Array.isArray(args.acceptance) ? args.acceptance.filter((v): v is string => typeof v === "string").slice(0, 15) : [args.goal],
-      checks: [{ type: "file_content", path: "answer.md" }], permissions: { fileWrite: true, shell: "tests", network: false },
-      constraints: ["Работай только внутри этой папки. Запиши проверяемый результат и конкретную сводку в answer.md. Не отправляй сообщения и не меняй аккаунты."],
-      review: { forceStrong: true }, budget: { wallMinutes: 10, subscriptionRuns: 2, maxTurns: 15 }, idempotencyKey: `buzha:${task.id}:subtask:${key}`
-    });
+    if (!tasks || !task.workdir) throw new Error("Нужна конкретная подзадача и общая очередь.");
+    // A sub-task that changes code works in the real folder (git: its own worktree) with a test check; see delegate-spec.ts.
+    const [{ buzhaDelegateSpec }, { gitTopLevel }] = await Promise.all([import("../buzha/delegate-spec"), import("./workspace")]);
+    const target = typeof args.workspace === "string" && args.workspace.trim() ? args.workspace.trim() : undefined;
+    const { spec, workspace, createFolder } = buzhaDelegateSpec({ id: task.id, workdir: task.workdir }, args, Boolean(target && await gitTopLevel(target).catch(() => undefined)));
+    if (createFolder) await import("node:fs/promises").then(fs => fs.mkdir(workspace, { recursive: true }));
+    const { task: child } = await tasks.submit(registry.taskAgent(task.id, "Бужа · делегирование"), spec);
     return { taskId: child.id, state: child.state, workdir: workspace, result: child.state === "verified" ? child.result : undefined, next: child.state === "verified" ? "Результат принят общим Приёмщиком." : "Общая очередь ждёт независимой приёмки подзадачи." };
   } });
   if (!options.adapters) for (const tier of ["local", "codex", "claude"] as const) adapters.push(new BuzhaExecutor(tier, {

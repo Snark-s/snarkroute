@@ -227,3 +227,11 @@ SnarkBridge открывает вкладки по правилу «сначал
 Диагностика из ChatGPT: `browser_tab_sources`, `browser_policy_explain`, `browser_extension_status`.
 Живая проверка: `apps/server/scripts/snarkbridge-tabs-smoke.ts`; отчёт:
 `Y:\Приложения\Бужа\SNARKBRIDGE-TABS-ROOT-CAUSE-FIX-2026-10-30.md`.
+
+## Делегирование разработки (11.11.2026)
+
+Инструмент `delegate` принимает `workspace` — абсолютный путь папки с кодом. Git-репозиторий подзадача получает
+отдельным рабочим деревом, обычную папку — как есть; в обоих случаях обязательна проверка-команда в `checks`
+(тесты проекта). Без `workspace` подзадача, как раньше, получает пустую папку и может только написать текст в
+`answer.md`. Прежде любая подзадача получала пустую папку, поэтому поручения на разработку (SMSGate, Social Guard)
+не могли дойти до исходников. Код: `apps/server/src/buzha/delegate-spec.ts`, страж: `delegate-spec.test.ts`.
