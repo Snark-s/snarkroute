@@ -39,7 +39,7 @@ export class BuzhaAgentService {
       configuredModelNote: memory?.model?.startsWith("openrouter:") ? "Исторический выбор OpenRouter сохранён. Постоянный исполнитель сейчас использует подходящие локальные модели и разрешённые подписки; этот API не включён в его роли. Платный API автоматически не используется." : "Маршрутизатор учитывает сложность, доступность и права. Локальная подходящая модель имеет приоритет; фактическая модель показана отдельно.",
       executor: current?.executor ?? null, reason: routingReason ?? (this.lastError || "Ожидает поручение"), executors, tools: BUZHA_TOOLS, browser: { sessionId: "default", profile: "Profile 13", policy: "existing-central-SnarkBridge-work-policy; write-ahead shared effects" },
       limitations: ["Текстовый провайдер управляет структурированным циклом инструментов; native tool calling не объявляется.", "Рабочие профили, загрузки и адресная переписка проходят существующую централизованную политику SnarkBridge. Пароли, безопасность, юридические согласия, идентификация, платежи, удаление аккаунта и CAPTCHA остаются за владельцем.", "Квитанция команды не подтверждает публикацию или отправку: Приёмщик независимо читает фактический результат. При неизвестном исходе действие не повторяется.", "Локальная модель может ожидать GPU/RAM; неизвестная квота не считается свободной, платные API не используются."],
-      messages: canSeeAll ? memory?.messages?.slice(-100) ?? [] : [], schedules: settings, communications: this.deps.communications?.status() ?? null, tasks: tasks.map(task => this.view(task)), error: this.lastError || null };
+      messages: canSeeAll ? memory?.messages?.slice(-100) ?? [] : [], schedules: settings, communications: this.deps.communications?.status() ?? null, tasks: tasks.map(task => this.view(task, true)), error: this.lastError || null };
   }
   task(id: string, identity: AgentIdentity): AgentTask { const task = this.deps.tasks.get(id); if (!task || task.agentId !== "app:buzha") throw new AgentOpsError("TASK_NOT_FOUND", "Задача Бужи не найдена.", {}, 404); if (identity.kind !== "owner" && identity.id !== "app:buzha" && !task.spec.inputs?.includes(`requested-by:${identity.id}`)) throw new AgentOpsError("NOT_OWNER", "Это поручение другого отправителя.", {}, 403); return task; }
   /** Read-only projection for the original sender, including delegated executors.
@@ -95,11 +95,11 @@ export class BuzhaAgentService {
     const result=await this.submit(identity,{content:input.content,quality:input.quality??"normal",requestKey:occurrence.requestKey});
     return {...occurrence,accepted:true,owner:"chatgpt",localEnabled:false,...result};
   }
-  view(task: AgentTask) {
+  view(task: AgentTask, compact = false) {
     const observed=new Set(task.attempts.flatMap(a=>a.toolCalls??[]).filter(call=>call.ok&&call.tool==="browser_observe_url").map(call=>String(call.arguments.url??"")));
     for(const check of task.result?.checks??[])if(check.ok&&check.check.type==="tool"&&check.check.tool==="browser_observe_url"&&check.source==="SnarkBridge/MCP:browser_observe_url"&&check.content){try{const proof=JSON.parse(check.content);if(proof.independentReload===true&&typeof proof.url==="string")observed.add(proof.url);}catch{}}
     const links=[...observed].flatMap(url=>{try{const target=new URL(url);if(target.protocol!=="https:"||target.username||target.password)return[];if(target.hostname==="www.fl.ru"&&target.pathname.startsWith("/users/buzhastudio/"))return[{url,label:"Профиль / работа на FL.ru",verified:task.state==="verified"}];if(target.hostname==="mail.google.com"&&/#(?:sent|all)\//.test(target.hash))return[{url,label:"Подтверждение в рабочей почте",verified:task.state==="verified"}];return[];}catch{return[];}});
-    return { ...task,links, taskBudget: this.deps.tasks.budgetUsage(task), chainBudget: this.deps.tasks.chainBudget(task.chain.rootTaskId) };
+    return { ...(compact ? compactTaskView(task) : task),links, taskBudget: this.deps.tasks.budgetUsage(task), chainBudget: this.deps.tasks.chainBudget(task.chain.rootTaskId) };
   }
   private memoryTask(task: AgentTask) { const links=this.view(task).links,base=task.state==="verified"?task.reviews?.at(-1)?.reason??task.result?.summary:task.result?.summary;const summary=links.length?`Независимо наблюдаемые ссылки · ${task.state==="verified"?"задача принята":"приёмка не завершена"}:\n${links.map(link=>link.url).join("\n")}\n${base??""}`:base; return { id: task.id, state: task.state, reason: task.reason.slice(0, 3000), nextStep: task.nextStep?.slice(0, 3000), attempts: task.attempts.slice(-1).map(a => ({ model: a.model, provider: a.provider, executor: a.executor })), result: { summary: summary?.slice(0, 12000) }, reviews: task.reviews?.slice(-1).map(r => ({ decision: r.decision, criteria: r.criteria.map(c => ({ criterionId: c.criterionId, status: c.status })) })), evidence: task.evidence?.slice(-10).map(e => ({ id: e.id })) }; }
 
@@ -167,4 +167,16 @@ export class BuzhaAgentService {
     }
     // E1: new inbound mail/Telegram/SMS are polled by the Workshop scheduler (agent-ops/schedules.ts), not by this heartbeat.
   }
+}
+
+/**
+ * 13.11.2026: buzha_status weighed 16 MB for 12 tasks — every browser snapshot of every tool call (7 MB) and every
+ * evidence body (9 MB) went out in full, so agents calling it hit their output limit and the Workshop panel
+ * downloaded it on every refresh. The view keeps what the panel shows; full records stay on disk and in buzha_task.
+ */
+export function compactTaskView(task: AgentTask, limits = { evidence: 20, toolCalls: 30, text: 2000 }): AgentTask {
+  const clip = (value: unknown) => { const text = typeof value === "string" ? value : JSON.stringify(value) ?? ""; return text.length > limits.text ? `${text.slice(0, limits.text)}… (${text.length} симв.)` : value; };
+  return { ...task,
+    attempts: task.attempts.map(attempt => ({ ...attempt, baseline: undefined, toolCalls: attempt.toolCalls?.slice(-limits.toolCalls).map(call => ({ ...call, result: clip(call.result) })) })),
+    evidence: task.evidence?.slice(-limits.evidence).map(item => ({ ...item, content: typeof item.content === "string" ? String(clip(item.content)) : item.content, detail: String(clip(item.detail)) })) } as AgentTask;
 }
