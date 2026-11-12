@@ -73,6 +73,13 @@ describe("goal driver (Tove pushes every goal)", () => {
     expect(goalRoute({ title: "4. Профиль Бужи на FL.ru" })).toBe("outside");
     expect(goalRoute({ title: "7. Бужа отвечает на письмо в Gmail" })).toBe("outside");
     expect(goalRoute({ title: "8. Прогресс цели виден во вкладке «Задачи»", description: "этап показывается во вкладке" })).toBe("code");
+    // 12.11: goal 13 went to Buzha because of «Telegram» in its description; it is Workshop code.
+    expect(goalRoute({ title: "13. Вопросы владельцу — только через Секретаря", description: "приходит в Telegram от Секретаря; во вкладке «Задачи»" })).toBe("code");
+    expect(goalRoute({ title: "11. Задача останавливается, когда пропала среда", description: "пропал браузер Бужи; подтверждено тестом и живым прогоном" })).toBe("code");
+    const m = (label: string, done: boolean) => ({ id: label, label, done, checkedAt: "", source: "s", by: "x" });
+    expect(goalRoute({ title: "14. Мост: клик", description: "тестом расширения и живым прохождением на FL.ru", measures: [m("Отказ клика с кодом страницы", true), m("Живое прохождение мастера добавления работы на FL.ru до конца", false)] })).toBe("outside");
+    expect(goalRoute({ title: "4. Профиль Бужи на FL.ru", measures: [m("аватар", true), m("3 работы", false)] })).toBe("outside");
+    expect(stagePrompt(goal("o"), "outside")).toMatch(/бот Секретаря работает/);
     expect(stagePrompt(goal("c"), "code")).toMatch(/отдельном рабочем дереве/);
     expect(stagePrompt(goal("o"), "outside")).toMatch(/делай сама своими инструментами/);
   });

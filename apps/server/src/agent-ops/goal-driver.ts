@@ -32,8 +32,21 @@ const OUTSIDE = /fl\.ru|gmail|почт|письм|telegram|sms|смс|etsy|adobe
 /** Factory drives its own income goals (D-08); pushing it needs a way into Factory, not Buzha publishing for it. */
 const FACTORY = /фабрик/i;
 
-export function goalRoute(goal: Pick<Goal, "title" | "description">): GoalRoute {
-  return OUTSIDE.test(`${goal.title}\n${goal.description ?? ""}`) ? "outside" : "code";
+/** Work on the Workshop itself: its code, tabs, Secretary, Acceptor, tests. */
+const CODE = /тест|вкладк|секретар|мастерск|приёмщик|приемщик|репозитор|\bкод\b/i;
+
+/**
+ * 12.11.2026: goal 13 («вопросы через Секретаря») went to Buzha because its description mentions Telegram, and
+ * Buzha may not delegate into the repository. So: a goal with measures is routed by what is still not done (goal 14:
+ * the code is done, the live FL.ru wizard is left); otherwise a title about the outside world wins, then any sign of
+ * work on the Workshop itself, then the outside world in the description.
+ */
+export function goalRoute(goal: Pick<Goal, "title" | "description"> & { measures?: Goal["measures"] }): GoalRoute {
+  const open = goal.measures?.filter(measure => !measure.done).map(measure => measure.label).join("\n");
+  if (open) return OUTSIDE.test(open) && !CODE.test(open) ? "outside" : CODE.test(open) ? "code" : goalRoute({ title: goal.title, description: goal.description });
+  if (OUTSIDE.test(goal.title)) return "outside";
+  if (CODE.test(`${goal.title}\n${goal.description ?? ""}`)) return "code";
+  return OUTSIDE.test(goal.description ?? "") ? "outside" : "code";
 }
 
 const BASE_PAUSE_MS = 2 * 60 * 60_000, MAX_PAUSE_MS = 24 * 60 * 60_000, WAIT_PAUSE_MS = 12 * 60 * 60_000;
@@ -72,7 +85,7 @@ export function stagePrompt(goal: GoalView, route: GoalRoute = goalRoute(goal)):
     "5. Если цель ждёт даты, лимита или слова владельца, ничего не делай и напиши строку «ЖДЁТ: <что и до когда>».",
     "6. В answer.md: что сделано, чем подтверждено (URL, тест, ID задачи), что осталось, какой следующий шаг.",
     "",
-    "Ограничения: не вводи пароли и коды; не принимай юридические согласия; ничего не оплачивай; не создавай аккаунты; не публикуй личные данные владельца; Telegram на паузе по решению владельца; действие с неизвестным исходом не повторяй, а сначала проверь его результат."
+    "Ограничения: не вводи пароли и коды; не принимай юридические согласия; ничего не оплачивай; не создавай аккаунты; не публикуй личные данные владельца; свой Telegram Бужи на паузе по решению владельца (бот Секретаря работает, вопросы владельцу идут через него); действие с неизвестным исходом не повторяй, а сначала проверь его результат."
   ].filter(line => line !== "").join("\n").replace(/\n(?=Как работать:|Ограничения:)/g, "\n\n");
 }
 
