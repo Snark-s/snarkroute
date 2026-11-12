@@ -6,7 +6,16 @@ import { SecretaryBotPanel } from "./SecretaryBotPanel";
 type Stage = { id: string; title: string; state: string; reason: string; after: string[]; agentId: string; updatedAt: string };
 type Progress = { total: number; verified: number; failed: number; cancelled: number; active: number; needsOwner: number; percent: number; status: string };
 type Goal = { id: string; title: string; description?: string; source: string; createdBy: string; assignee: string; state: "active" | "done" | "cancelled"; priority: number; deadline?: string; createdAt: string; updatedAt: string; note?: string; progress: Progress; stages: Stage[];
-  ownerQuestion?: { reason: string; text: string; at: string; by: string }; ownerAnswers?: Array<{ question: string; answer: string; at: string }> };
+  ownerQuestion?: { reason: string; text: string; at: string; by: string }; ownerAnswers?: Array<{ question: string; answer: string; at: string }>;
+  measures?: Array<{ id: string; label: string; done: boolean; value?: string; checkedAt: string; source: string }> };
+
+/** Progress line: measured conditions of the criterion first; accepted stages only when nothing was measured. */
+export function goalStateText(goal: Pick<Goal, "progress" | "measures">): string {
+  const { progress, measures } = goal;
+  if (measures?.length) return `выполнено ${measures.filter(m => m.done).length} из ${measures.length}: ${measures.map(m => `${m.done ? "✓" : "✗"} ${m.label}${m.value ? ` (${m.value})` : ""}`).join(" · ")}`;
+  const counted = progress.total - progress.cancelled;
+  return !counted ? "не начата" : `${STATUS[progress.status] ?? progress.status}: принято ${progress.verified} из ${counted}${progress.failed ? `, не вышло ${progress.failed}` : ""}${progress.needsOwner ? `, ждут тебя ${progress.needsOwner}` : ""}`;
+}
 const OWNER_REASON: Record<string, string> = { needs_money: "нужны деньги", owner_decision: "нужно твоё решение", external_barrier: "внешний барьер", unobtainable_info: "нужны сведения" };
 type Projected = { system: string; externalId: string; title: string; state: string; detail?: string; progress?: string; updatedAt: string };
 const PROJECTED: Record<string, string> = { needs_owner: "нужен ты", stalled: "застряло", active: "в работе", waiting: "ждёт", failed: "не вышло", done: "готово" };
@@ -183,8 +192,8 @@ export function GoalsPanel({ apiBase }: { apiBase: string }) {
 /** One line per active goal: what, by when, how it is confirmed, how much is accepted. Everything else opens on demand. */
 function GoalRow({ goal, busy, onClose }: { goal: Goal; busy: string; onClose: (state: "done" | "cancelled") => void }) {
   const ask = goal.ownerQuestion;
-  const { progress } = goal, { criterion, details } = splitGoalText(goal.description), due = deadlineText(goal.deadline), counted = progress.total - progress.cancelled;
-  const state = !counted ? "не начата" : `${STATUS[progress.status] ?? progress.status}: принято ${progress.verified} из ${counted}${progress.failed ? `, не вышло ${progress.failed}` : ""}${progress.needsOwner ? `, ждут тебя ${progress.needsOwner}` : ""}`;
+  const { progress } = goal, { criterion, details } = splitGoalText(goal.description), due = deadlineText(goal.deadline);
+  const state = goalStateText(goal);
   return <details className={`goalRowBox ${progress.status}`} open={Boolean(ask) || undefined}>
     <summary className="goalRow">
       <strong>{goal.title}{ask ? <small className="goalNeedsOwner">нужен ты: {OWNER_REASON[ask.reason] ?? ask.reason}</small> : null}</strong>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deadlineText, splitGoalText } from "./GoalsPanel";
+import { deadlineText, goalStateText, splitGoalText } from "./GoalsPanel";
 
 describe("Tasks tab: a goal is one line with a deadline and a confirmation criterion", () => {
   it("the «Критерий:» line becomes the criterion, the rest stays as details", () => {
@@ -17,5 +17,16 @@ describe("Tasks tab: a goal is one line with a deadline and a confirmation crite
     expect(deadlineText("2026-11-09T21:00:00+03:00", now)).toMatchObject({ left: "просрочено на 2 дн.", late: true });
     expect(deadlineText(undefined, now)).toBeUndefined();
     expect(deadlineText("не дата", now)).toBeUndefined();
+  });
+});
+
+describe("Tasks tab: progress is what was measured, not how many stages were accepted", () => {
+  const progress = { total: 0, verified: 0, failed: 0, cancelled: 0, active: 0, needsOwner: 0, percent: 0, status: "no_stages" };
+  it("a goal with measured conditions shows them instead of «не начата»", () => {
+    const measures = [{ id: "avatar", label: "аватар", done: true, checkedAt: "", source: "fl.ru" }, { id: "title", label: "заголовок", done: true, checkedAt: "", source: "fl.ru" }, { id: "works", label: "3 работы", done: false, value: "0 из 3", checkedAt: "", source: "fl.ru" }];
+    expect(goalStateText({ progress, measures })).toBe("выполнено 2 из 3: ✓ аватар · ✓ заголовок · ✗ 3 работы (0 из 3)");
+  });
+  it("without measures and stages it is still honestly «не начата»", () => {
+    expect(goalStateText({ progress })).toBe("не начата");
   });
 });

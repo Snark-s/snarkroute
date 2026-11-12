@@ -456,6 +456,8 @@ export class AgentTaskService {
     }
     if (task.state !== "paused") throw new AgentOpsError("BAD_STATE", "Возобновить можно приостановленную задачу.");
     task.pauseRequestedAt = undefined;
+    // Resume means "now": a stale wait for an executor recheck does not survive it.
+    task.nextAttemptAt = undefined;
     // Unknown external effects must still be reconciled; resume is no authorization to repeat them.
     await this.setState(task, task.reviewPending ? "awaiting_verification" : "queued", "Возобновлена поручителем."); this.kick(); return task;
   }

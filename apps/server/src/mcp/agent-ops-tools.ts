@@ -188,6 +188,12 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
     annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }
   }, async input => run(async (ops, identity) => ops.goals.ask(input.goalId, identity, input))());
 
+  server.registerTool("agent_goal_measure", {
+    description: "Record the measured state of your goal's criterion, condition by condition (e.g. avatar visible: done; 3 works: 0 of 3). The Workshop Tasks tab shows progress from these measures, not from the number of accepted stages. Each condition needs the source of the observation (URL, command, task id); measure again after every change.",
+    inputSchema: { goalId: z.string().min(1).max(40), measures: z.array(z.object({ id: z.string().min(1).max(40), label: z.string().min(1).max(200), done: z.boolean(), value: z.string().max(200).optional(), source: z.string().min(1).max(500) })).min(1).max(20) },
+    annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }
+  }, async input => run(async (ops, identity) => ops.goals.measure(input.goalId, identity, input.measures))());
+
   server.registerTool("agent_delegate_submit", {
     description: "Submit a durable task to the best suitable permitted executor (local route, Codex CLI, Claude Code; never paid APIs). Returns a task id at once; it never reports completion on submission. Waiting for resources, the work window or an executor is shown with a reason. Use an idempotencyKey; after a dropped connection call agent_delegate_status instead of resubmitting.",
     inputSchema: taskSpecShape, annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }

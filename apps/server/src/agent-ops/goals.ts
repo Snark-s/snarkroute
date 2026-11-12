@@ -29,7 +29,14 @@ export type Goal = {
   ownerQuestion?: { reason: OwnerReason; text: string; at: string; by: string };
   /** The owner's last answers, newest first; the driving agent reads them here and in its mailbox. */
   ownerAnswers?: Array<{ question: string; answer: string; at: string }>;
+  /**
+   * The criterion split into observable conditions with their last measured state. Progress of a goal is what is
+   * true in the world, not how many queue stages were accepted: on 12.11.2026 the FL.ru profile already had its
+   * avatar and cover while the Tasks tab said «не начата».
+   */
+  measures?: GoalMeasure[];
 };
+export type GoalMeasure = { id: string; label: string; done: boolean; value?: string; checkedAt: string; source: string; by: string };
 export type GoalProgress = {
   total: number; verified: number; failed: number; cancelled: number; active: number; needsOwner: number;
   /** Accepted stages out of the stages that still count (cancelled ones do not). */
@@ -121,6 +128,12 @@ export class GoalService {
   view(goal: Goal): GoalView {
     const stages = this.stages(goal.id);
     const progress = goalProgress(stages);
+    if (goal.measures?.length) {
+      // Measured conditions decide the percentage; stages stay visible as the work log.
+      const done = goal.measures.filter(measure => measure.done).length;
+      progress.percent = Math.round(done / goal.measures.length * 100);
+      if (progress.status === "no_stages" || progress.status === "stalled") progress.status = done === goal.measures.length ? "all_accepted" : done ? "in_progress" : progress.status;
+    }
     if (goal.state === "active" && goal.ownerQuestion) progress.status = "needs_owner";
     return { ...goal, progress, stages:stages.map(task => ({ id: task.id, title: task.title, state: task.state, reason: task.reason, after: task.spec.after ?? [], agentId: task.agentId, updatedAt: task.updatedAt })) };
   }
@@ -149,6 +162,31 @@ export class GoalService {
     Object.assign(goal, { ownerQuestion: { reason: input.reason as OwnerReason, text, at: same ? goal.ownerQuestion!.at : at, by: identity.id }, updatedAt: at });
     await this.save();
     if (!same) try { this.deps.onOwnerQuestion?.(goal); } catch { /* delivery is best-effort; the question stays on the goal */ }
+    return this.view(goal);
+  }
+
+  /**
+   * Record what was actually observed for each condition of the criterion. Every entry names its source (a URL,
+   * a command, a task id): a measure without a source is an opinion. Conditions not mentioned keep their last value.
+   */
+  async measure(id: string, identity: AgentIdentity, input: unknown): Promise<GoalView> {
+    const goal = this.require(id, identity);
+    if (!this.canDrive(goal, identity) && identity.policy.level < 3) throw new AgentOpsError("NOT_YOUR_GOAL", "Отмечать состояние цели может её автор, исполнитель или доверенный агент.", {}, 403);
+    if (goal.state !== "active") throw new AgentOpsError("GOAL_CLOSED", `Цель ${id} уже закрыта.`);
+    const items = Array.isArray(input) ? input : [];
+    if (!items.length || items.length > 20) throw new AgentOpsError("BAD_GOAL", "Нужен список от 1 до 20 условий.", {}, 400);
+    const at = this.iso(), current = new Map((goal.measures ?? []).map(measure => [measure.id, measure]));
+    for (const raw of items) {
+      const item = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+      const key = typeof item.id === "string" ? item.id.trim() : "";
+      const label = typeof item.label === "string" ? item.label.trim().slice(0, 200) : current.get(key)?.label ?? "";
+      const source = typeof item.source === "string" ? item.source.trim().slice(0, 500) : "";
+      if (!/^[\w.-]{1,40}$/.test(key) || !label || typeof item.done !== "boolean" || !source) throw new AgentOpsError("BAD_GOAL", "Каждое условие: id, label, done (true/false) и source — откуда это известно.", {}, 400);
+      current.set(key, { id: key, label, done: item.done, ...(typeof item.value === "string" && item.value.trim() ? { value: item.value.trim().slice(0, 200) } : {}), checkedAt: at, source, by: identity.id });
+    }
+    if (current.size > 20) throw new AgentOpsError("BAD_GOAL", "У цели не больше 20 условий.", {}, 400);
+    Object.assign(goal, { measures: [...current.values()], updatedAt: at });
+    await this.save();
     return this.view(goal);
   }
 

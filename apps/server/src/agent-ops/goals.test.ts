@@ -23,6 +23,19 @@ async function fixture() {
   return { goals, store, tasks, agent, other, owner, goal, asked, answered };
 }
 
+describe("Goal progress is measured against its criterion", () => {
+  it("measured conditions set the percentage; each needs a source; a closed goal is not measured", async () => {
+    const f = await fixture();
+    const view = await f.goals.measure(f.goal.id, f.agent, [{ id: "avatar", label: "аватар", done: true, source: "https://www.fl.ru/users/x/portfolio/" }, { id: "works", label: "3 работы", done: false, value: "0 из 3", source: "https://www.fl.ru/users/x/portfolio/" }]);
+    expect(view.progress.percent).toBe(50); expect(view.progress.status).toBe("in_progress");
+    expect((await f.goals.measure(f.goal.id, f.agent, [{ id: "works", done: true, value: "3 из 3", source: "fl.ru" }])).progress).toMatchObject({ percent: 100, status: "all_accepted" });
+    expect(f.goals.view(f.goals.require(f.goal.id, f.owner)).measures?.find(m => m.id === "works")?.label).toBe("3 работы");
+    await expect(f.goals.measure(f.goal.id, f.agent, [{ id: "x", label: "без источника", done: true }])).rejects.toThrow(/source/);
+    await f.goals.close(f.goal.id, f.agent, "cancelled");
+    await expect(f.goals.measure(f.goal.id, f.agent, [{ id: "x", label: "y", done: true, source: "z" }])).rejects.toThrow(/закрыта/);
+  });
+});
+
 describe("A goal that needs the owner says so on the goal, not in a chat", () => {
   it("the question marks the goal «нужен ты» and is delivered once", async () => {
     const f = await fixture();
