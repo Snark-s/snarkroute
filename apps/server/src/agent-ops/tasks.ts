@@ -878,7 +878,7 @@ export class AgentTaskService {
       // A prior review can exclude Codex assuming Claude will take over. If Claude is disabled,
       // allow a bounded new strategy using the working CLI rather than parking forever.
       const stranded = Object.entries(task.excludedExecutors).find(([id, reason]) =>
-        /Повтор без прогресса; требуется другой исполнитель/.test(reason)
+        /Повтор без прогресса; требуется другой исполнитель|^Способ исчерпан; следующий способ — у другого исполнителя/.test(reason)
         && this.rank(task).some(candidate => candidate.executorId === id && candidate.suitable
           && candidate.installed && candidate.authenticated !== false
           && this.deps.ledger.availability(candidate.executorId, candidate.tier).usable)
@@ -1031,6 +1031,7 @@ export class AgentTaskService {
     if (outcome.budgetExhausted) {
       attempt.outcome = "failed"; attempt.failureClass = "budget"; attempt.error = outcome.budgetExhausted;
       if (/подписоч/i.test(outcome.budgetExhausted) && await this.reallocateSubscriptionRuns(task, outcome.budgetExhausted)) {
+        attempt.budgetContinued = true;
         this.deps.locks.releaseOwner(task.id); task.lockKeys = []; task.spec.onPartial = "continue";
         await this.setState(task, "queued", "Запас подписочных шагов расширен по журналу квот; продолжаю с текущего состояния.", "budget_reallocated"); return;
       }
@@ -1460,7 +1461,9 @@ export class AgentTaskService {
   /** Attempts of the current approach only: the limit is per approach, not per goal (D-03). */
   private attemptsOnStrategy(task: AgentTask): number {
     const from = task.strategyStartAttempt ?? 0;
-    return task.attempts.filter(attempt => !attempt.resourceWait && attempt.n > from).length;
+    // 12.11.2026: four Codex attempts that each ran out of the step allowance (and got it extended) were counted
+    // as a spent approach; the working executor was excluded and the task parked on Claude's reserve.
+    return task.attempts.filter(attempt => !attempt.resourceWait && !attempt.budgetContinued && attempt.n > from).length;
   }
 
   /** Opens the next approach; false when every allowed approach is spent. */
