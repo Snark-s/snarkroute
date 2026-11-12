@@ -254,9 +254,9 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   };
   // A goal may need the owner before any stage exists (a choice, money, an outside barrier): same path, same window.
   goalQuestionSink = goal => {
-    const body = `${goal.ownerQuestion?.text ?? "Нужно решение владельца."}\n\nЦель ${goal.id}: ${goal.title}\n\nОтветить: Мастерская → Задачи → строка цели.`;
+    const body = `${goal.ownerQuestion?.text ?? "Нужно решение владельца."}\n\nЦель ${goal.id}: ${goal.title}\n\nОтветить: Мастерская → Секретарь → «Вопросы агентов».`;
     void mail.send(registry.app("secretary", "Секретарь"), { to: "owner", subject: `Нужен ты: ${goal.title.slice(0, 120)}`, body, goalId: goal.id }).catch(() => undefined);
-    telegram.notify(`Нужен ты\n${goal.title}\n${goal.ownerQuestion?.text ?? ""}\nОтветить: Мастерская → Задачи.`);
+    telegram.notify(`Нужен ты\n${goal.title}\n${goal.ownerQuestion?.text ?? ""}\nОтветить: Мастерская → Секретарь → «Вопросы агентов».`);
   };
   goalAnswerSink = (goal, answer) => {
     void mail.send(registry.owner("workshop"), { to: goal.assignee, subject: `Ответ владельца по цели: ${goal.title.slice(0, 120)}`, body: answer, goalId: goal.id }).catch(() => undefined);

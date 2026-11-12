@@ -341,7 +341,10 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
       id: task.id, agentId: task.agentId, title: task.spec.goal.split(/\r?\n/)[0].slice(0, 240), goal: task.spec.goal.slice(0, 1200),
       reason: task.reason ?? "", ownerReason: task.ownerReason, nextStep: task.nextStep ?? "", updatedAt: task.updatedAt, rootTaskId: task.chain.rootTaskId, discussionKey: taskDiscussionKey(task),
       budget: /потолок|бюджет/i.test(task.reason ?? ""), usage: ops.tasks.chainBudget(task.chain.rootTaskId), taskUsage: ops.tasks.budgetUsage(task) }));
-    return { ok: true, questions };
+    // Goal questions belong to the same window: the owner is asked and answers at the Secretary, nowhere else (R-08).
+    const goalQuestions = ops.goals.list(identity, { states: ["active"], limit: 500 }).filter(goal => goal.ownerQuestion).map(goal => ({
+      goalId: goal.id, title: goal.title, reason: goal.ownerQuestion!.reason, text: goal.ownerQuestion!.text, at: goal.ownerQuestion!.at, by: goal.ownerQuestion!.by }));
+    return { ok: true, questions, goalQuestions };
   }));
   app.post(`${ROOT}/owner-questions/:id`, handle(async (ops, identity, request) => {
     ownerOnly(identity, "Вопросы агентов");

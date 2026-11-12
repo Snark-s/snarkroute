@@ -183,7 +183,7 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
   }, async input => run(async (ops, identity) => ops.goals.close(input.goalId, identity, input.state, input.note))());
 
   server.registerTool("agent_goal_ask", {
-    description: "Your goal cannot move without the owner: put the question ON THE GOAL instead of leaving it in a chat. Allowed reasons (D-03): needs_money, owner_decision, external_barrier, unobtainable_info; a failing tool is a repair task, not a question. The goal shows «нужен ты» in the Workshop Tasks tab, the Secretary sends a letter and a Telegram note; the owner's answer arrives in your mailbox and in goal.ownerAnswers.",
+    description: "Your goal cannot move without the owner: put the question ON THE GOAL instead of leaving it in a chat. Allowed reasons (D-03): needs_money, owner_decision, external_barrier, unobtainable_info; a failing tool is a repair task, not a question. The question comes to the owner from the Secretary (Workshop → Секретарь → «Вопросы агентов», plus a letter and a Telegram note) and is answered there; the Tasks tab only marks the goal as waiting. The answer arrives in your mailbox and in goal.ownerAnswers.",
     inputSchema: { goalId: z.string().min(1).max(40), reason: z.enum(["needs_money", "owner_decision", "external_barrier", "unobtainable_info"]), text: z.string().min(1).max(2000).describe("What to decide and the options, in plain words; first option is your recommendation.") },
     annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }
   }, async input => run(async (ops, identity) => ops.goals.ask(input.goalId, identity, input))());

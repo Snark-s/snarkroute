@@ -102,11 +102,6 @@ export function GoalsPanel({ apiBase }: { apiBase: string }) {
     return state === "done" ? `Цель «${goal.title}» закрыта как достигнутая.` : `Цель «${goal.title}» отменена вместе с незавершёнными этапами.`;
   });
 
-  const answerGoal = (goal: Goal, text: string) => act(goal.id, async () => {
-    await call(apiBase, `/goals/${goal.id}/answer`, "POST", { answer: text });
-    return `Ответ по цели «${goal.title}» записан и отправлен исполнителю.`;
-  });
-
   // Tove's open obstacles are questions to the owner: the answer travels as a letter to app:tove,
   // and Tove applies it on its next cycle (resolved, or dismissed for «снять»).
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -137,13 +132,13 @@ export function GoalsPanel({ apiBase }: { apiBase: string }) {
       <textarea placeholder="Подробности, ограничения, критерий «готово» (необязательно)" value={description} rows={2} onChange={event => setDescription(event.target.value)} disabled={Boolean(busy)} />
       <button type="submit" className="secretaryButton primary" disabled={Boolean(busy) || !title.trim()}>{busy === "create" ? <LoaderCircle className="spin" /> : <Plus />} Поставить цель</button>
     </form></details>
-    <p className="secretarySummary"><strong>{active.length}</strong> целей в работе · <strong className={waiting ? "goalNeedsOwner" : undefined}>{waiting}</strong> ждут твоего решения · <strong>{loose.length}</strong> задач вне целей</p>
+    <p className="secretarySummary"><strong>{active.length}</strong> целей в работе · <strong className={waiting ? "goalNeedsOwner" : undefined}>{waiting}</strong> ждут твоего ответа у Секретаря · <strong>{loose.length}</strong> задач вне целей</p>
     {resources ? <p className="secretaryContext goalResources">Ресурсы: {resources.mode?.label ?? "режим неизвестен"} · GPU {gb(resources.resources?.gpu?.usedMiB)}/{gb(resources.resources?.gpu?.totalMiB)} ГБ · RAM {gb(resources.resources?.memory?.usedMiB)}/{gb(resources.resources?.memory?.totalMiB)} ГБ
       {resources.leases?.length ? ` · заняты: ${resources.leases.map(lease => `${lease.agentId}${lease.purpose ? ` (${lease.purpose})` : ""}${lease.vramMiB ? `, ${gb(lease.vramMiB)} ГБ VRAM` : ""}`).join("; ")}` : " · резервов нет"}</p> : null}
     {goals && !active.length ? <div className="secretaryEmpty"><CheckCircle2 /> Активных целей нет.</div> : null}
     {active.length ? <div className="goalTable">
       <div className="goalRow goalHead"><span>Цель</span><span>Срок</span><span>Критерий подтверждения</span><span>Прогресс</span></div>
-      {active.map(goal => <GoalRow key={goal.id} goal={goal} busy={busy} onClose={state => void close(goal, state)} onAnswer={text => void answerGoal(goal, text)} />)}
+      {active.map(goal => <GoalRow key={goal.id} goal={goal} busy={busy} onClose={state => void close(goal, state)} />)}
     </div> : null}
     <SecretaryBotPanel apiBase={apiBase} />
     {letters.length ? <details className="secretaryArchive" open>
@@ -186,8 +181,7 @@ export function GoalsPanel({ apiBase }: { apiBase: string }) {
 }
 
 /** One line per active goal: what, by when, how it is confirmed, how much is accepted. Everything else opens on demand. */
-function GoalRow({ goal, busy, onClose, onAnswer }: { goal: Goal; busy: string; onClose: (state: "done" | "cancelled") => void; onAnswer: (text: string) => void }) {
-  const [reply, setReply] = useState("");
+function GoalRow({ goal, busy, onClose }: { goal: Goal; busy: string; onClose: (state: "done" | "cancelled") => void }) {
   const ask = goal.ownerQuestion;
   const { progress } = goal, { criterion, details } = splitGoalText(goal.description), due = deadlineText(goal.deadline), counted = progress.total - progress.cancelled;
   const state = !counted ? "не начата" : `${STATUS[progress.status] ?? progress.status}: принято ${progress.verified} из ${counted}${progress.failed ? `, не вышло ${progress.failed}` : ""}${progress.needsOwner ? `, ждут тебя ${progress.needsOwner}` : ""}`;
@@ -199,12 +193,11 @@ function GoalRow({ goal, busy, onClose, onAnswer }: { goal: Goal; busy: string; 
       <span><span className="goalProgress" role="progressbar" aria-valuenow={progress.percent} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${progress.percent}%` }} /></span><small>{state}</small></span>
     </summary>
     <div className="goalRowBody">
-      {ask ? <form className="goalAsk" onSubmit={event => { event.preventDefault(); if (reply.trim()) onAnswer(reply.trim()); }}>
-        <p><strong>Вопрос к тебе</strong> · {new Date(ask.at).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} · {ask.by}</p>
+      {/* R-08: the owner is asked and answers at the Secretary; here the goal only says that it is waiting. */}
+      {ask ? <div className="goalAsk">
+        <p><strong>Ждёт твоего ответа у Секретаря</strong> · вкладка «Секретарь» → «Вопросы агентов» · {new Date(ask.at).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</p>
         <p className="goalDetails">{ask.text}</p>
-        <div className="secretaryForm"><input placeholder="Твой ответ" value={reply} maxLength={4000} disabled={Boolean(busy)} onChange={event => setReply(event.target.value)} />
-          <button type="submit" className="secretaryButton primary" disabled={Boolean(busy) || !reply.trim()}>{busy === goal.id ? <LoaderCircle className="spin" /> : null} Ответить</button></div>
-      </form> : null}
+      </div> : null}
       {goal.ownerAnswers?.length ? <p className="secretaryContext goalDetails">Последний ответ ({new Date(goal.ownerAnswers[0]!.at).toLocaleDateString("ru-RU")}): {goal.ownerAnswers[0]!.answer}</p> : null}
       {details ?<p className="secretaryContext goalDetails">{details}</p> : null}
       <p className="secretaryContext">{SOURCE[goal.source] ?? goal.source} · {goal.assignee} · поставлена {new Date(goal.createdAt).toLocaleDateString("ru-RU")} · {goal.id}</p>
