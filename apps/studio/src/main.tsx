@@ -4279,6 +4279,9 @@ function App() {
   const [kieToken, setKieToken] = useState("");
   const [kieConfigured, setKieConfigured] = useState(false);
   const [kieMaskedKey, setKieMaskedKey] = useState("");
+  const [segmindToken, setSegmindToken] = useState("");
+  const [segmindConfigured, setSegmindConfigured] = useState(false);
+  const [segmindMaskedKey, setSegmindMaskedKey] = useState("");
   const [rutronixToken, setRutronixToken] = useState("");
   const [rutronixConfigured, setRutronixConfigured] = useState(false);
   const [rutronixMaskedKey, setRutronixMaskedKey] = useState("");
@@ -4903,6 +4906,8 @@ function App() {
       setPolzaMaskedKey(String(result.polza?.maskedApiKey ?? ""));
       setPolzaKeyFingerprint(String(result.polza?.apiKeyFingerprint ?? ""));
       setKieConfigured(Boolean(result.kie?.configured));
+      setSegmindConfigured(Boolean(result.segmind?.configured));
+      setSegmindMaskedKey(String(result.segmind?.maskedApiKey ?? ""));
       setKieMaskedKey(String(result.kie?.maskedApiKey ?? ""));
       setRutronixConfigured(Boolean(result.rutronix?.configured));
       setRutronixMaskedKey(String(result.rutronix?.maskedApiKey ?? ""));
@@ -5532,6 +5537,33 @@ function App() {
       setSettingsMessage(message);
       setLogs((current) => [`Settings error: ${message}`, ...current]);
     }
+  }
+
+  async function saveSegmindToken() {
+    const token = segmindToken.trim();
+    if (!/^SG_[a-f0-9]{16}$/i.test(token)) { setSettingsMessage("Invalid Segmind key: expected SG_ plus 16 hex characters."); return; }
+    try {
+      const response = await fetch(apiBase + "/api/settings/segmind-token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ segmindApiKey: token }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "Failed to save Segmind key.");
+      setSegmindConfigured(true);
+      setSegmindMaskedKey(String(result.segmind?.maskedApiKey ?? ""));
+      setSegmindToken("");
+      setSettingsMessage("Segmind API key saved.");
+      await loadModelOptionsForNodes();
+    } catch (error) { setSettingsMessage(error instanceof Error ? error.message : String(error)); }
+  }
+  async function removeSegmindToken() {
+    try {
+      const response = await fetch(apiBase + "/api/settings/segmind-token", { method: "DELETE" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "Failed to remove Segmind key.");
+      setSegmindConfigured(false);
+      setSegmindMaskedKey("");
+      setSegmindToken("");
+      setSettingsMessage("Segmind key removed.");
+      await loadModelOptionsForNodes();
+    } catch (error) { setSettingsMessage(error instanceof Error ? error.message : String(error)); }
   }
 
   async function saveKieToken() {
@@ -8837,6 +8869,18 @@ function App() {
             </div>
             <label className="settingsField"><span>RUTRONIX_API_KEY</span><input id="rutronix-api-key-input" type="password" value={rutronixToken} placeholder={rutronixConfigured ? "***************" : "Paste key"} onChange={(event) => setRutronixToken(event.target.value)} autoComplete="off" /></label>
             <div className="settingsActions"><button onClick={() => void saveRutronixToken()}><Save size={16} /> Save Key</button></div>
+          </div>
+          <div className="providerCard" id="segmind-settings-section">
+            <div className="providerHeader"><h4>Segmind</h4><span>Image, video and text through Model Gateway</span></div>
+            <div className={segmindConfigured ? "settingsStatus configured" : "settingsStatus"}><KeyRound size={14} /> Segmind: {segmindConfigured ? <>key configured ({segmindMaskedKey || "********"})</> : "not configured"}</div>
+            <div className="settingsLinks">
+              <a className="settingsLink" href="https://platform.segmind.com/api-keys" target="_blank" rel="noreferrer">Get API Key</a>
+              <a className="settingsLink" href="https://docs.segmind.com/docs/serverless-api" target="_blank" rel="noreferrer">Docs</a>
+              <a className="settingsLink" href="https://www.segmind.com/models" target="_blank" rel="noreferrer">Browse Models</a>
+            </div>
+            <label className="settingsField"><span>SEGMIND_API_KEY</span><input id="segmind-api-key-input" type="password" value={segmindToken} placeholder={segmindConfigured ? "***************" : "Paste key"} onChange={(event) => setSegmindToken(event.target.value)} autoComplete="off" /></label>
+            <div className="settingsActions"><button onClick={() => void saveSegmindToken()}><Save size={16} /> Save Key</button>{segmindConfigured ? <button onClick={() => void removeSegmindToken()}><Trash2 size={16} /> Remove Key</button> : null}</div>
+            <small className="settingsHint">Paid inference requires permission; saving a key never charges credits.</small>
           </div>
           <div className="providerCard" id="kie-settings-section">
             <div className="providerHeader"><h4>KIE.ai</h4><span>Image and video models through the shared Model Gateway</span></div>

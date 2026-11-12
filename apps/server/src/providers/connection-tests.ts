@@ -7,6 +7,7 @@ import {
 } from "@snarkroute/core";
 import { createGeminiProviderAdapter } from "@snarkroute/gemini";
 import { createKieClient, listDocumentedKieModels } from "@snarkroute/kie";
+
 import { createOpenRouterProviderAdapter } from "@snarkroute/openrouter";
 import { createPolzaClient } from "@snarkroute/polza";
 import { createReplicateProviderAdapter } from "@snarkroute/replicate";
@@ -25,6 +26,13 @@ export async function testProviderConnection(provider: string): Promise<Provider
       return runLiveTest("Experiential Labs", async () => {
         const models = await createExperientialClient().getModels();
         return verifiedProviderConnection("Experiential Labs credentials verified.", { modelCount: models.length });
+      });
+    case "segmind":
+      return runLiveTest("Segmind", async () => {
+        if (!process.env.SEGMIND_API_KEY?.trim()) return failedProviderConnection("Segmind", new Error("SEGMIND_API_KEY is not configured."));
+        const response = await fetch("https://api.segmind.com/v1/get-user-credits", { headers: { "x-api-key": process.env.SEGMIND_API_KEY.trim() } });
+        if (!response.ok) throw new Error("Segmind authorization failed (HTTP " + response.status + ").");
+        return verifiedProviderConnection("Segmind API credentials verified without billable inference.");
       });
     case "kie":
       return runLiveTest("KIE.ai", async () => {

@@ -127,6 +127,10 @@ export function isPolzaEnabled(): boolean {
   return Boolean(process.env.POLZA_AI_API_KEY?.trim());
 }
 
+export function isSegmindEnabled(): boolean {
+  return Boolean(process.env.SEGMIND_API_KEY?.trim());
+}
+
 export function isKieEnabled(): boolean {
   return Boolean(process.env.KIE_API_KEY?.trim());
 }

@@ -36,6 +36,7 @@ precise edits of a given image, "change X, keep the rest"; pass the image in
 names from the Model Catalog); `local_runtime_*` (GPU admission and runtimes:
 `flux3`, `qwen_edit`, `stable_diffusion`), `jabberwock_*` (routes), `ae_*` (After Effects).
 Stable Diffusion setup and boundaries: `docs/stable-diffusion.md`.
+Segmind AI Gateway provider: live public catalog and key stored in Settings (`SEGMIND_API_KEY`); image, video and text through provider-neutral Model Gateway nodes. Unknown-cost paid inference stays blocked unless routing/agent money policy explicitly permits it. Details: `docs/segmind.md`.
 
 Text through the owner's Claude Pro/Max plan: provider `claude_subscription`,
 models `subscriptions/anthropic/{opus,sonnet,haiku}` in the shared catalog, run by

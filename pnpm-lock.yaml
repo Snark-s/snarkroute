@@ -222,6 +222,9 @@ importers:
       '@snarkroute/replicate':
         specifier: workspace:*
         version: link:../../packages/adapters/replicate
+      '@snarkroute/segmind':
+        specifier: workspace:*
+        version: link:../../packages/adapters/segmind
       '@snarkroute/rutronix':
         specifier: workspace:*
         version: link:../../packages/adapters/rutronix
@@ -477,6 +480,16 @@ importers:
       '@snarkroute/core':
         specifier: workspace:*
         version: link:../../core
+      '@snarkroute/executor':
+        specifier: workspace:*
+        version: link:../../executor
+    devDependencies:
+      vitest:
+        specifier: ^1.6.0
+        version: 1.6.1(@types/node@20.19.39)(jsdom@24.1.3)
+
+  packages/adapters/segmind:
+    dependencies:
       '@snarkroute/executor':
         specifier: workspace:*
         version: link:../../executor

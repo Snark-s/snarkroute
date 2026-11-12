@@ -9,6 +9,7 @@ import { createClarityUpscalerNodeRunner, createReplicate3DNodeRunner, createRep
 import { createModelResolver, createOpenRouterVideoNodeRunner } from "@snarkroute/openrouter";
 import { createPolzaImageNodeRunner, createPolzaTextNodeRunner, createPolzaVideoNodeRunner } from "@snarkroute/polza";
 import { createKieNodeRunner } from "@snarkroute/kie";
+import { createSegmindNodeRunner } from "@snarkroute/segmind";
 import { createTripoRetopologyNodeRunner, createTripoSegmentNodeRunner, createTripoTextureNodeRunner, createTripoRigNodeRunner } from "@snarkroute/tripo";
 import { createRemoteImageNodeRunner, createRemoteTextNodeRunner, guardProviderRunner, loadModelRouteMappings } from "./model-gateway-runners";
 import { getCanvasActionsDirectory } from "../canvas-actions/service";
@@ -62,12 +63,14 @@ export async function createRouteExecutor() {
   const openRouterVideoRunner = guardProviderRunner("openrouter", createOpenRouterVideoNodeRunner());
   const polzaVideoRunner = guardProviderRunner("polza", createPolzaVideoNodeRunner());
   const kieVideoRunner = guardProviderRunner("kie", createKieNodeRunner("video.generate"));
+  const segmindVideoRunner = guardProviderRunner("segmind", createSegmindNodeRunner("video"));
   const h3VideoRunner = productionH3Runner;
   executor.registerNodeRunner("ai.video.generate", (input) => {
     const executionProvider = String(input.params.executionProvider ?? input.params.provider ?? "openrouter");
     const providerModelId = String(input.params.providerModelId ?? input.params.model ?? "");
     const forwarded = { ...input, params: { ...input.params, model: providerModelId, providerModelId } };
     if (executionProvider === "kie") return kieVideoRunner(forwarded);
+    if (executionProvider === "segmind") return segmindVideoRunner(forwarded);
     if (executionProvider === "polza") return polzaVideoRunner(forwarded);
     if (executionProvider === "minimax-h3") return h3VideoRunner({ ...forwarded, params: { ...forwarded.params, modelVariant: providerModelId } });
     return openRouterVideoRunner(forwarded);

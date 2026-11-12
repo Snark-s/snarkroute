@@ -27,6 +27,7 @@ import {
 import { createPolzaImageNodeRunner, createPolzaTextNodeRunner, estimatePolzaPricingQuote, POLZA_IMAGE_DEFAULT_MODEL, POLZA_TEXT_DEFAULT_MODEL, POLZA_VIDEO_DEFAULT_MODEL, type PolzaModelInfo } from "@snarkroute/polza";
 import { createRuTronixTextNodeRunner, estimateRuTronixPricingQuote } from "@snarkroute/rutronix";
 import { createKieNodeRunner, estimateKiePricingQuote, listDocumentedKieModels } from "@snarkroute/kie";
+import { createSegmindNodeRunner } from "@snarkroute/segmind";
 import { getEffectivePricingState } from "../billing/pricing-service";
 
 type ResolvedPricingQuote = Omit<PricingQuote, "confidence"> & {
@@ -72,6 +73,7 @@ export function createRemoteTextNodeRunner(modelResolver: ReturnType<typeof crea
   const rawOpenRouterRunner = guardProviderRunner("openrouter", createOpenRouterTextNodeRunner());
   const geminiRunner = guardProviderRunner("gemini", createGeminiLlmNodeRunner());
   const polzaRunner = guardProviderRunner("polza", createPolzaTextNodeRunner());
+  const segmindRunner = guardProviderRunner("segmind", createSegmindNodeRunner("text"));
   const rutronixRunner = guardProviderRunner("rutronix", createRuTronixTextNodeRunner());
   const localOpenAiRunner = createLocalOpenAiTextNodeRunner();
   const claudeSubscriptionRunner = guardProviderRunner(CLAUDE_SUBSCRIPTION_PROVIDER, createClaudeSubscriptionTextNodeRunner());
@@ -114,6 +116,7 @@ export function createRemoteTextNodeRunner(modelResolver: ReturnType<typeof crea
     if (executionProvider === "kie") return guardProviderRunner("kie", createKieNodeRunner("text.generate"))({ ...input, params: { ...params, model: providerModelId ?? params.model } });
     if (executionProvider === "openrouter" && providerModelId) return rawOpenRouterRunner({ ...input, params: { ...params, model: providerModelId, providerMode: "openrouter" } });
     if (executionProvider === "polza" && providerModelId) return polzaRunner({ ...input, params: { ...params, model: providerModelId } });
+    if (executionProvider === "segmind") return segmindRunner({ ...input, params: { ...params, model: providerModelId ?? params.model } });
     if (executionProvider === "gemini" && providerModelId) return geminiRunner({ ...input, params: { ...params, model: providerModelId } });
     const providerMode = providerModeParam(params.providerMode);
     const requestedModel = stringValue(params.model);
@@ -164,6 +167,7 @@ export function createRemoteImageNodeRunner(modelResolver: ReturnType<typeof cre
   const geminiRunner = guardProviderRunner("gemini", createNanoBanana2NodeRunner());
   const openRouterRunner = guardProviderRunner("openrouter", createOpenRouterImageNodeRunner({ modelResolver }));
   const polzaRunner = guardProviderRunner("polza", createPolzaImageNodeRunner());
+  const segmindRunner = guardProviderRunner("segmind", createSegmindNodeRunner("image"));
   const localFlux3Runner = createNativeFlux3NodeRunner();
   const localQwenEditRunner = createQwenEditNodeRunner();
   const stableDiffusionRunner = createStableDiffusionNodeRunner({ baseUrl: stableDiffusionConfig().baseUrl });
@@ -186,6 +190,7 @@ export function createRemoteImageNodeRunner(modelResolver: ReturnType<typeof cre
       return guardProviderRunner("kie", createKieNodeRunner(capability))({ ...input, params: { ...input.params, model: providerModelId, providerModelId } });
     }
     if (executionProvider === "polza") return polzaRunner({ ...input, params: { ...input.params, model: providerModelId } });
+    if (executionProvider === "segmind") return segmindRunner({ ...input, params: { ...input.params, model: providerModelId } });
     const providerMode = providerModeParam(input.params.providerMode);
     const modelId = providerModelId;
     const cachedCatalog = await readOpenRouterModelCatalogCache(openRouterCatalogCachePath);
@@ -297,6 +302,10 @@ export async function quoteModelExecutingNode(options: {
       return { selected: withResolvedPricing(quote, options.nodeType, params, pricingState.providerCatalog), alternatives: [], warnings: quote.warnings ?? [] };
     }
 
+    if (executionProvider === "segmind") {
+      const quote = unknownSelected(providerModelId, "segmind", providerModelId, "text.generate", params, "Segmind pricing is not quoted by this integration; average cost in credits is not a guaranteed price.");
+      return { selected: withResolvedPricing(quote, options.nodeType, params, pricingState.providerCatalog), alternatives: [], warnings: quote.warnings ?? [] };
+    }
     if (executionProvider === "kie") {
       const quote = estimateKiePricingQuote({ logicalModel: stringValue(params.model), provider: "kie", providerModel: providerModelId, capability: "text.generate", params, inputMetadata: {} });
       return { selected: withResolvedPricing(quote, options.nodeType, params, pricingState.providerCatalog), alternatives: [], warnings: quote.warnings ?? [] };

@@ -5,6 +5,7 @@ import { discoverLocalOpenAiModels } from "../providers/local-openai";
 import type { FastifyInstance } from "fastify";
 import { readOpenRouterModelCatalogCache, refreshOpenRouterModelCatalog } from "@snarkroute/openrouter";
 import { createPolzaClient } from "@snarkroute/polza";
+import { listSegmindModels } from "@snarkroute/segmind";
 import { listDocumentedKieModels } from "@snarkroute/kie";
 import { documentedRuTronixModels } from "@snarkroute/rutronix";
 import { createLocalUpscaleWorkerClient } from "@snarkroute/local-upscale";
@@ -13,7 +14,7 @@ import { createH3WorkerClient } from "@snarkroute/h3";
 import type { ModelOptionForNodeV1, ModelOutputTypeV1, ModelProviderRouteV1, ModelRoleV1, SuppliedModelInputsV1 } from "@snarkroute/model-catalog/dist/v1/index.js";
 import { normalizeProviderModelToV1Input, providerParameterDefinitionsV1, providerParameterIOContractV1 } from "@snarkroute/model-catalog/dist/v1/index.js";
 import { openRouterCatalogCachePath } from "../server-paths";
-import { isPolzaEnabled } from "../services/env";
+import { isPolzaEnabled, isSegmindEnabled } from "../services/env";
 import { providerNodeManifests } from "../providers/provider-node-manifests";
 import { assembleModelCatalogV1, canonicalModelCatalogV1, configuredUnavailableModelOptionsForNodeV1, fallbackProviderModelsForCatalogV1, modelCompatibilityDebugForNodeV1, modelFamily, modelOptionsForNodeV1, type RawProviderModelV1 } from "../services/model-catalog-v1";
 import { selectSemanticModelOptionV1, type SemanticModelSelectionInputV1 } from "../services/semantic-model-selection";
@@ -206,7 +207,7 @@ function legacyModelFromV1(model: ReturnType<typeof assembleModelCatalogV1>[numb
 
 export async function loadLiveModelCatalogV1(nodeType?: string) {
   const polzaTypes = polzaTypesForCatalogV1(nodeType);
-  const [localOpenAiModels, experientialModels, openRouterModels, polzaModels, localUpscaleModels, localVideoUpscaleModels, h3Models, claudeSubscriptionModels, chatGptSubscriptionModels, stableDiffusionModels] = await Promise.all([
+  const [localOpenAiModels, experientialModels, openRouterModels, polzaModels, localUpscaleModels, localVideoUpscaleModels, h3Models, claudeSubscriptionModels, chatGptSubscriptionModels, stableDiffusionModels, segmindModels] = await Promise.all([
     nodeType === undefined || nodeType === "ai.text" ? discoverLocalOpenAiModels() : Promise.resolve([]),
     experientialConfigured() && (nodeType === undefined || nodeType === "ai.text") ? createExperientialClient().getModels().catch(() => []) : Promise.resolve([]),
     nodeType?.startsWith("polza.") ? Promise.resolve([]) : loadOpenRouterModelsForCatalogV1(),
@@ -216,7 +217,10 @@ export async function loadLiveModelCatalogV1(nodeType?: string) {
     nodeType === undefined || nodeType === "ai.video.generate" || nodeType === "minimax.h3.generate" ? loadH3ModelsForCatalogV1().catch(() => []) : Promise.resolve([]),
     nodeType === undefined || nodeType === "ai.text" ? claudeSubscriptionModelsForCatalogV1().catch(() => []) : Promise.resolve([]),
     nodeType === undefined || nodeType === "ai.text" ? chatGptSubscriptionModelsForCatalogV1().catch(() => []) : Promise.resolve([]),
-    nodeType === undefined || nodeType === "ai.image.generate" ? loadStableDiffusionModelsForCatalogV1().catch(() => []) : Promise.resolve([])
+    nodeType === undefined || nodeType === "ai.image.generate" ? loadStableDiffusionModelsForCatalogV1().catch(() => []) : Promise.resolve([]),
+    isSegmindEnabled() && (nodeType === undefined || ["ai.text", "ai.image.generate", "ai.video.generate", "ai.audio.generate"].includes(nodeType))
+      ? withTimeout(listSegmindModels(), modelCatalogRequestTimeoutMs()).then(models => models.map(m => ({ id: m.id, title: m.title, inputTypes: m.inputTypes, outputTypes: m.outputTypes, capabilities: m.capabilities, availability: { status: "available" as const, source: "live" as const, configured: true }, metadata: { source: "segmind_live_catalog", averageCostCredits: m.averageCostCredits } }))).catch(() => [])
+      : Promise.resolve([])
   ]);
   const kieModels = nodeType === undefined || nodeType === "ai.text" || nodeType === "ai.image.generate" || nodeType === "ai.video.generate"
     ? documentedKieModelsForCatalogV1()
@@ -226,6 +230,7 @@ export async function loadLiveModelCatalogV1(nodeType?: string) {
     experientialModels,
     openRouterModels,
     polzaModels,
+    segmindModels,
     localUpscaleModels,
     localVideoUpscaleModels,
     kieModels,
