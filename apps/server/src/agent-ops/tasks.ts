@@ -321,8 +321,13 @@ export class AgentTaskService {
     const activeLimit = (root?.spec.budget?.activeMinutes ?? limits.wallMinutes) + (root?.ownerExtraMinutes ?? 0);
     const until = members.length && members.every(task => TERMINAL_STATES.has(task.state)) ? Math.max(...members.map(task => Date.parse(task.finishedAt ?? task.updatedAt))) : this.now();
     const wallMinutes = root ? (until - Date.parse(root.createdAt)) / 60_000 : 0;
+    // D-14, 12.11.2026: the run counter is gone for good. It was "only a starting allocation that grows", and every
+    // growth still ended an attempt; four of them closed a working Codex on the FL.ru task. Subscription work stops
+    // only by the quota ledger (5 h / week). The one cap left is a number the owner typed for his own task.
+    const ownerCap = root?.spec.budget?.subscriptionRuns !== undefined && (root.agentId === "owner"
+      || Boolean(root.budgetHistory?.some(entry => entry.by === "owner" && entry.next?.subscriptionRuns !== entry.previous?.subscriptionRuns)));
     return { limits, tasksUsed: members.length, tasksLeft: limits.tasks - members.length, subscriptionRunsUsed: subscriptionRuns,
-      subscriptionRunsLeft: limits.subscriptionRuns - subscriptionRuns, wallMinutesUsed: Math.round(wallMinutes), wallMinutesLeft: Math.round(limits.wallMinutes - wallMinutes), activeMinutesUsed: activeMinutes, activeMinutesLeft: Math.max(0, activeLimit-activeMinutes) };
+      subscriptionRunsLeft: ownerCap ? limits.subscriptionRuns - subscriptionRuns : Number.POSITIVE_INFINITY, wallMinutesUsed: Math.round(wallMinutes), wallMinutesLeft: Math.round(limits.wallMinutes - wallMinutes), activeMinutesUsed: activeMinutes, activeMinutesLeft: Math.max(0, activeLimit-activeMinutes) };
   }
 
   private activeMinutes(task: AgentTask) {
@@ -979,7 +984,7 @@ export class AgentTaskService {
     const childIdentity = this.deps.registry.taskAgent(task.id, `${adapter.label} · ${task.title}`);
     const token = this.deps.registry.issueTaskToken(task.id, (wallMinutes + 30) * 60_000);
     const brief = agentBrief(childIdentity, { taskId: task.id, chainDepth: task.chain.depth, apiUrl: this.deps.apiUrl,
-      budget: `${budget.tasksLeft} sub-tasks, ${budget.subscriptionRunsLeft} subscription runs, ${Math.round(budget.activeMinutesLeft)} active min` });
+      budget: `${budget.tasksLeft} sub-tasks, ${Number.isFinite(budget.subscriptionRunsLeft) ? `${budget.subscriptionRunsLeft} subscription runs (owner cap)` : "subscription runs by the quota ledger only"}, ${Math.round(budget.activeMinutesLeft)} active min` });
     const log = (line: string) => { void this.deps.store.appendLog(task.id, `${new Date(this.now()).toISOString()} ${line}\n`); };
     const context = { origin: "agent" as const, agentId: childIdentity.id, taskId: task.id, heldRuntimes: lease.runtimeId ? [lease.runtimeId] : [] };
     let timeout: NodeJS.Timeout | undefined;
@@ -1168,7 +1173,7 @@ export class AgentTaskService {
         // reserve of strong reviews beyond the ceiling; the subscription's own quota still decides availability.
         const strongReviewsUsed = (task.reviewRuns ?? []).filter(run => run.level === "strong" && run.purpose !== "goldfish").length;
         const reviewReserve = Math.max(0, REVIEW_RESERVE - strongReviewsUsed);
-        const subscriptionRunsLeft = () => { const budget = this.budgetUsage(task); return Math.max(reviewReserve, Math.min(this.chainBudget(task.chain.rootTaskId).subscriptionRunsLeft, budget.subscriptionRunsLimit - budget.subscriptionRunsUsed)); };
+        const subscriptionRunsLeft = () => { const chain = this.chainBudget(task.chain.rootTaskId).subscriptionRunsLeft; if (chain === Number.POSITIVE_INFINITY) return chain; const budget = this.budgetUsage(task); return Math.max(reviewReserve, Math.min(chain, budget.subscriptionRunsLimit - budget.subscriptionRunsUsed)); };
         let assessment = this.deps.reviewer ? await this.deps.reviewer.review({ task, evidence, verdicts, level, signal: controller.signal, save: () => this.deps.store.saveTask(task), subscriptionRunsLeft }) : { status: "waiting" as const, reason: "Проверяющая модель не подключена; задача сохранена, требуется доступная модель или независимая проверка владельцем." };
         if (controller.signal.aborted) return;
         // D-03: no local model at all is not a reason to wait; only a busy GPU (resourceWait) is.

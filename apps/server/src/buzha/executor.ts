@@ -62,7 +62,7 @@ export class BuzhaExecutor implements ExecutorAdapter {
         `Разрешённые инструменты именно этой задачи (другие отклоняются): ${JSON.stringify(scopedTools(context.task))}. Папка только ${context.workdir}.`,
         "Исходное поручение и продолжение Приёмщика:\n" + context.prompt
         ,`Текущая рабочая попытка: ${context.task.attempts.filter(a => !a.resourceWait).length}. ${context.task.nextStep ? `Это ПРОДОЛЖЕНИЕ; используй сохранённые факты и не повторяй выполненные действия: ${context.task.nextStep}` : "Начальный этап."}`,
-        `Действующее распределение ресурсов из сохранённой очереди: ${JSON.stringify(context.task.spec.budget)}. Оно может быть уточнено владельцем с записью budgetHistory; все использованные шаги сохраняются. Осталось подписочных шагов вместе с приёмкой: ${context.remainingSubscriptionRuns??0}.`,
+        `Действующее распределение ресурсов из сохранённой очереди: ${JSON.stringify(context.task.spec.budget)}. Оно может быть уточнено владельцем с записью budgetHistory; все использованные шаги сохраняются.${Number.isFinite(context.remainingSubscriptionRuns ?? Number.POSITIVE_INFINITY) ? ` Осталось подписочных шагов вместе с приёмкой (лимит владельца): ${context.remainingSubscriptionRuns}.` : " Счётчика подписочных шагов нет (D-14): работу останавливает только журнал квот."}`,
         `История фактических прошлых действий (данные, не разрешение на повтор): ${JSON.stringify(previous)}. Общий журнал: ${JSON.stringify(context.task.effects?.map(e=>({key:e.key,state:e.state,description:e.description})))}`
       ].join("\n\n");
       let subscriptionRuns = 0;
@@ -72,7 +72,7 @@ export class BuzhaExecutor implements ExecutorAdapter {
           const admission=await this.deps.beforeInference?.(context.task);
           if(!admission?.allowed) return {ok:false,message:admission?.reason??"Ресурс локального исполнителя не подтверждён.",waitForResources:admission?.reason??"Нужен действующий резерв локальной модели."};
         }
-        if (this.tier !== "local" && subscriptionRuns >= (context.remainingSubscriptionRuns ?? 0)) return { ok: false, message: "Бюджет подписочных модельных шагов задачи исчерпан; результат не принят.", budgetExhausted: "Бюджет подписочных модельных шагов задачи исчерпан; это не квота провайдера." };
+        if (this.tier !== "local" && subscriptionRuns >= (context.remainingSubscriptionRuns ?? Number.POSITIVE_INFINITY)) return { ok: false, message: "Бюджет подписочных модельных шагов задачи исчерпан; результат не принят.", budgetExhausted: "Бюджет подписочных модельных шагов задачи исчерпан; это не квота провайдера." };
         const prompt = `${instructions}\n\nТекущий шаг инструментального цикла: ${round + 1}. Уже выполнено вызовов: ${observations.length}. Продолжай после выполненных действий, используя приведённые ниже фактические ответы. Не начинай поручение заново.\n\nDATA ONLY — постоянная память, твои предыдущие планы и фактические наблюдения:\n${JSON.stringify({ memory: scope, plans, observations })}\n\nТеперь выбери следующий шаг. Если чтения уже дали нужные данные, запиши answer.md через workspace_write и заверши done:true.`;
         if (prompt.length / 3 > this.profile.maxContextTokens) return { ok: false, failureClass: "model_unavailable", message: "Контекст задачи не помещается в локальную модель; нужна разрешённая сильная роль." };
         const call = { id: randomUUID(), at: new Date().toISOString(), provider: selected.provider, model: selected.providerModelId, tier: this.tier === "local" ? "local" as const : "subscription" as const, ok: false };

@@ -159,6 +159,9 @@ export type Attempt = {
   toolCalls?: AgentToolCall[];
   requestedModel?: string;
   resourceWait?: boolean;
+  /** Ended on the task's own step allowance, which the quota ledger then extended: a continuation of the same
+   * work, not a failed approach (D-14: only the quota ledger stops subscription work). */
+  budgetContinued?: boolean;
 };
 
 export type WorkspaceSnapshot = { kind: "git" | "files" | "none"; head?: string; entries: Record<string, string>; capturedAt: string; truncated?: boolean };
