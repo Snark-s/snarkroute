@@ -43,7 +43,7 @@ ChatGPT, свои агенты). Прочитай его целиком пере
 | Агент | Состояние | Как вызвать | Код |
 | --- | --- | --- | --- |
 | Секретарь | Постоянный сервис app:secretary внутри SnarkRoute | MCP secretary_message/reports, отчёты и решения Мастерской | `apps/server/src/secretary` |
-| Шорёк (Tove) | Работает, порт 4890 | `http://127.0.0.1:4890`, ящик `mailbox/` | `Y:\Приложения\Tove` |
+| Шорёк (Tove) | Порт 4890; с 12.11 пинает все цели: такт `tove.goal-driver` раз в 20 мин ставит следующий шаг цели без идущего этапа (внешний мир — Буже, код — разработчику в worktree; после неудачи пауза 2/4/8… ч и другой способ; «НУЖЕН ВЛАДЕЛЕЦ» — вопрос через Секретаря). Выключается кнопкой «Остановить» у Шорька | `http://127.0.0.1:4890`, ящик `mailbox/`; `agent_schedules` | `Y:\Приложения\Tove`, `apps/server/src/agent-ops/goal-driver.ts` |
 | Фабрика | Работает, порт 4891 | `Y:\Приложения\Factory\docs\API.md` | `Y:\Приложения\Factory` |
 | Бужа | Постоянный агент, порт 8796; SMS читаются; Gmail через Gmail API ждёт OAuth владельца (`docs/buzha-gmail-api.md`); Telegram приостановлен владельцем 10.11 (`BUZHA_TELEGRAM_ENABLED=1` включает) | MCP `buzha_message/status/task/control`; входящие → общая очередь | `Y:\Приложения\Бужа`, `docs/buzha-agent.md` |
 | Джабервок | Пока механизм маршрутов, не агент (этап D) | MCP `jabberwock_*` | `docs/jabberwock-route-runner.md` |

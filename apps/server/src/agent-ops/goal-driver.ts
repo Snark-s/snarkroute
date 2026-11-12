@@ -1,0 +1,150 @@
+import type { Goal, GoalService, GoalView } from "./goals";
+import { OWNER_REASONS, TERMINAL_STATES, type AgentIdentity, type AgentTask, type OwnerReason } from "./types";
+
+/**
+ * The goal driver: Tove (Шорёк) pushes every goal, the one thing that starts work without a chat. On 12.11.2026
+ * nine active goals had zero stages: they were assigned to a chat, and a chat acts only while the owner writes
+ * to it. On every clock pass the driver takes the most urgent active goal that has no running stage and submits
+ * the next step as a stage of that goal, under Tove's identity, to whoever does that kind of work: the outside
+ * world (sites, mail, the browser) goes to Buzha, code goes to a developer (Codex / Claude Code) in its own worktree.
+ *
+ * A failed stage does not stop the goal: the next step carries its reason and has to try another method (D-03),
+ * after a growing pause, so one broken tool does not burn the quota. The owner is asked only through the goal
+ * question (Secretary, D-03 reasons), when the stage writes «НУЖЕН ВЛАДЕЛЕЦ». A goal that waits for the owner's
+ * word or a date and was never started is left alone.
+ */
+export type GoalDriverDeps = {
+  goals: GoalService;
+  /** Reads every goal: the owner's view. */
+  reader: AgentIdentity;
+  /** The identity that asks the owner on a goal (the driving agent). */
+  driver: AgentIdentity;
+  submit: (goal: GoalView, route: GoalRoute, content: string, requestKey: string) => Promise<{ taskId: string }>;
+  task: (id: string) => AgentTask | undefined;
+  /** answer.md of a finished stage, if any. */
+  answer: (task: AgentTask) => Promise<string | undefined>;
+  now?: () => number;
+};
+export type GoalDriverPass = { started?: { goalId: string; taskId: string; route: GoalRoute }; asked?: string[]; skipped: Array<{ goalId: string; why: string }> };
+/** outside: Buzha, the link to the outside world; code: a developer in a worktree of the repository. */
+export type GoalRoute = "outside" | "code";
+const OUTSIDE = /fl\.ru|gmail|почт|письм|telegram|sms|смс|etsy|adobe stock|illustrators|freelance|браузер|публичн|сайт|аккаунт|портфолио|отклик/i;
+/** Factory drives its own income goals (D-08); pushing it needs a way into Factory, not Buzha publishing for it. */
+const FACTORY = /фабрик/i;
+
+export function goalRoute(goal: Pick<Goal, "title" | "description">): GoalRoute {
+  return OUTSIDE.test(`${goal.title}\n${goal.description ?? ""}`) ? "outside" : "code";
+}
+
+const BASE_PAUSE_MS = 2 * 60 * 60_000, MAX_PAUSE_MS = 24 * 60 * 60_000, WAIT_PAUSE_MS = 12 * 60 * 60_000;
+/** A goal written to start on the owner's word or after a date waits until someone attaches its first stage. */
+const WAITS_FOR_OWNER = /по слову владельца|^\s*Ждёт:/im;
+const OWNER_LINE = /^\s*НУЖЕН ВЛАДЕЛЕЦ:\s*([a-z_]+)\s*:\s*(.+)$/im;
+const WAIT_LINE = /^\s*ЖДЁТ:\s*(.+)$/im;
+
+export function stageSummary(stage: GoalView["stages"][number]): string {
+  return `- ${stage.id} · ${stage.state} · ${stage.title.slice(0, 120)}${stage.state === "verified" ? "" : `\n  причина: ${stage.reason.replace(/\s+/g, " ").slice(0, 600)}`}`;
+}
+
+export function stagePrompt(goal: GoalView, route: GoalRoute = goalRoute(goal)): string {
+  const stages = goal.stages.slice(-8);
+  const failedInRow = trailingFailures(goal);
+  const how = route === "outside"
+    ? ["2. Работу в браузере, почте и на сайтах делай сама своими инструментами. Если нужен код, передай его через delegate исполнителю-разработчику с тестами и точной папкой репозитория."]
+    : ["2. Ты работаешь в отдельном рабочем дереве репозитория SnarkRoute. Измени код, добавь или обнови тесты, прогони сфокусированные проверки (vitest затронутых файлов, tsc) и закоммить результат в ветку задачи. Не сливай в main и не перезапускай службы.",
+       "   Если шаг требует внешнего мира (сайт, почта, браузер), не делай его сам: опиши в answer.md, что именно поручить Буже."];
+  return [
+    `Шорёк передаёт тебе следующий шаг цели владельца ${goal.id} «${goal.title}». Сделай ОДИН конкретный шаг к цели и докажи его.`,
+    "",
+    "Цель и критерий:",
+    goal.description ?? goal.title,
+    "",
+    stages.length ? `Этапы до сих пор (последние ${stages.length}):\n${stages.map(stageSummary).join("\n")}` : "Этапов ещё не было.",
+    goal.measures?.length ? `\nИзмерено:\n${goal.measures.map(m => `- ${m.done ? "да" : "нет"} · ${m.label}${m.value ? ` (${m.value})` : ""} · ${m.source}`).join("\n")}` : "",
+    goal.ownerAnswers?.length ? `\nОтветы владельца:\n${goal.ownerAnswers.slice(0, 3).map(a => `- на «${a.question.slice(0, 200)}»: ${a.answer.slice(0, 600)}`).join("\n")}` : "",
+    failedInRow ? `\nПодряд не принято этапов: ${failedInRow}. Не повторяй их способ: прочитай причины выше и выбери другой путь, инструмент или исполнителя (D-03).` : "",
+    "",
+    "Как работать:",
+    "1. Сначала прочитай фактическое состояние (публичную страницу, файл, тест, задачу по ID), чтобы не повторить уже сделанное.",
+    ...how,
+    "3. Один шаг — это одно проверяемое изменение мира или одно поручение разработчику, доведённое до ID задачи.",
+    "4. Если шаг упирается во владельца (деньги, его решение, внешний барьер вроде CAPTCHA или 2FA, недобываемые сведения), напиши в answer.md отдельной строкой: «НУЖЕН ВЛАДЕЛЕЦ: <owner_decision|needs_money|external_barrier|unobtainable_info>: <вопрос с вариантами>». Вопрос уйдёт через Секретаря.",
+    "5. Если цель ждёт даты, лимита или слова владельца, ничего не делай и напиши строку «ЖДЁТ: <что и до когда>».",
+    "6. В answer.md: что сделано, чем подтверждено (URL, тест, ID задачи), что осталось, какой следующий шаг.",
+    "",
+    "Ограничения: не вводи пароли и коды; не принимай юридические согласия; ничего не оплачивай; не создавай аккаунты; не публикуй личные данные владельца; Telegram на паузе по решению владельца; действие с неизвестным исходом не повторяй, а сначала проверь его результат."
+  ].filter(line => line !== "").join("\n").replace(/\n(?=Как работать:|Ограничения:)/g, "\n\n");
+}
+
+/** Stages not accepted since the last accepted one (cancelled ones do not count). */
+export function trailingFailures(goal: GoalView): number {
+  let count = 0;
+  for (const stage of [...goal.stages].reverse()) {
+    if (stage.state === "verified") break;
+    if (stage.state === "failed") count += 1;
+  }
+  return count;
+}
+
+export class GoalDriver {
+  /** Goals whose last finished stage reported «ЖДЁТ» (until when). Lost on restart: then it is simply asked again. */
+  private waiting = new Map<string, number>();
+  private handled = new Set<string>();
+  constructor(private readonly deps: GoalDriverDeps) {}
+  private now() { return this.deps.now?.() ?? Date.now(); }
+
+  /** Why this goal is not driven now, or undefined if it is. */
+  private hold(goal: GoalView): string | undefined {
+    if (goal.ownerQuestion) return "вопрос у Секретаря";
+    if (FACTORY.test(goal.title)) return "цель ведёт сама Фабрика (D-08)";
+    if (goal.measures?.length && goal.measures.every(measure => measure.done)) return "все условия выполнены";
+    if (goal.stages.some(stage => !TERMINAL_STATES.has(stage.state))) return "этап уже идёт";
+    if (!goal.stages.length && !goal.measures?.length && WAITS_FOR_OWNER.test(goal.description ?? "")) return "ждёт слова владельца или срока";
+    const until = this.waiting.get(goal.id);
+    if (until && until > this.now()) return "этап ответил «ЖДЁТ»";
+    const last = goal.stages.at(-1);
+    if (last && last.state !== "verified") {
+      const failures = Math.max(1, trailingFailures(goal));
+      const pause = Math.min(MAX_PAUSE_MS, BASE_PAUSE_MS * 2 ** (failures - 1));
+      if (Date.parse(last.updatedAt) + pause > this.now()) return `пауза после неудачи (${Math.round(pause / 3_600_000)} ч)`;
+    }
+    return undefined;
+  }
+
+  /** Reads what the last finished stage asked for: an owner question or a wait. */
+  private async readOutcome(goal: GoalView): Promise<"asked" | undefined> {
+    const last = goal.stages.at(-1);
+    if (!last || !TERMINAL_STATES.has(last.state) || this.handled.has(last.id)) return undefined;
+    this.handled.add(last.id);
+    const task = this.deps.task(last.id);
+    const text = task ? await this.deps.answer(task).catch(() => undefined) : undefined;
+    if (!text) return undefined;
+    const owner = OWNER_LINE.exec(text);
+    if (owner && OWNER_REASONS.includes(owner[1] as OwnerReason)) {
+      await this.deps.goals.ask(goal.id, this.deps.driver, { reason: owner[1], text: owner[2].trim() });
+      return "asked";
+    }
+    if (WAIT_LINE.test(text)) this.waiting.set(goal.id, this.now() + WAIT_PAUSE_MS);
+    return undefined;
+  }
+
+  /** One clock pass: at most one new stage, so the quota is spent on the most urgent goal first. */
+  async tick(): Promise<GoalDriverPass> {
+    const pass: GoalDriverPass = { skipped: [] };
+    const goals = this.deps.goals.list(this.deps.reader, { states: ["active"], limit: 500 })
+      .sort((a, b) => b.priority - a.priority || (a.deadline ?? "9999").localeCompare(b.deadline ?? "9999") || a.createdAt.localeCompare(b.createdAt));
+    for (const goal of goals) {
+      if (await this.readOutcome(goal).catch(() => undefined) === "asked") { (pass.asked ??= []).push(goal.id); continue; }
+      const why = this.hold(goal);
+      if (why) { pass.skipped.push({ goalId: goal.id, why }); continue; }
+      if (pass.started) { pass.skipped.push({ goalId: goal.id, why: "в этом такте уже начат другой шаг" }); continue; }
+      const requestKey = `goal-driver:${goal.id}:${goal.stages.length + 1}:${goal.stages.at(-1)?.id ?? "start"}`;
+      const route = goalRoute(goal);
+      const { taskId } = await this.deps.submit(goal, route, stagePrompt(goal, route), requestKey);
+      pass.started = { goalId: goal.id, taskId, route };
+    }
+    return pass;
+  }
+}
+
+export type { Goal };

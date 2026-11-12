@@ -1,0 +1,83 @@
+import { describe, expect, it } from "vitest";
+import { GoalDriver, goalRoute, stagePrompt, trailingFailures } from "./goal-driver";
+import type { GoalView } from "./goals";
+import type { AgentIdentity, AgentTask } from "./types";
+
+// 12.11.2026: nine active goals, zero stages, nobody to start them. The driver is Tove's push.
+const NOW = Date.parse("2026-11-12T20:00:00Z");
+const who = (id: string) => ({ id, kind: "app", policy: { level: 3 } }) as unknown as AgentIdentity;
+type Stage = GoalView["stages"][number];
+const stage = (id: string, state: AgentTask["state"], hoursAgo = 10, reason = "r"): Stage => ({ id, title: id, state, reason, after: [], agentId: "app:tove", updatedAt: new Date(NOW - hoursAgo * 3_600_000).toISOString() });
+const goal = (id: string, over: Partial<GoalView> = {}): GoalView => ({ id, title: `Цель ${id}`, description: "Критерий: тест проходит.", source: "agent", createdBy: "x", assignee: "x", state: "active", priority: 50,
+  createdAt: "2026-11-11T00:00:00Z", updatedAt: "2026-11-11T00:00:00Z", stages: [], progress: {} as never, ...over });
+
+function fixture(goals: GoalView[], answers: Record<string, string> = {}) {
+  const submitted: Array<{ goalId: string; route: string; content: string; key: string }> = [], asked: Array<{ id: string; input: any }> = [];
+  const driver = new GoalDriver({ reader: who("owner"), driver: who("app:tove"), now: () => NOW,
+    goals: { list: () => goals, ask: async (id: string, _i: AgentIdentity, input: unknown) => { asked.push({ id, input }); return goals[0]; } } as never,
+    task: id => ({ id, workdir: `w/${id}` }) as AgentTask, answer: async task => answers[task.id],
+    submit: async (g, route, content, key) => { submitted.push({ goalId: g.id, route, content, key }); return { taskId: `t-${g.id}` }; } });
+  return { driver, submitted, asked };
+}
+
+describe("goal driver (Tove pushes every goal)", () => {
+  it("starts one stage per pass, for the most urgent goal without a running stage", async () => {
+    const f = fixture([goal("low", { priority: 10 }), goal("busy", { priority: 90, stages: [stage("t1", "running")] }), goal("top", { priority: 70 })]);
+    const pass = await f.driver.tick();
+    expect(pass.started).toMatchObject({ goalId: "top", taskId: "t-top" });
+    expect(f.submitted).toHaveLength(1);
+    expect(pass.skipped).toEqual(expect.arrayContaining([{ goalId: "busy", why: "этап уже идёт" }, { goalId: "low", why: "в этом такте уже начат другой шаг" }]));
+  });
+
+  it("leaves alone a goal that waits for the owner's word and was never started, a Factory goal and an open question", async () => {
+    const f = fixture([goal("word", { description: "Очередь: запуск по слову владельца." }), goal("limit", { description: "Критерий…\nЖдёт: лимит Claude 17.11." }),
+      goal("factory", { title: "15. Фабрика сама находит источники дохода" }), goal("asked", { ownerQuestion: { reason: "owner_decision", text: "?", at: "", by: "" } })]);
+    const pass = await f.driver.tick();
+    expect(pass.started).toBeUndefined();
+    expect(pass.skipped.map(s => s.goalId).sort()).toEqual(["asked", "factory", "limit", "word"]);
+  });
+
+  it("a waiting goal that already has stages is driven: someone started it", async () => {
+    const f = fixture([goal("word", { description: "по слову владельца", stages: [stage("t1", "verified")] })]);
+    expect((await f.driver.tick()).started?.goalId).toBe("word");
+    const measured = fixture([goal("m", { description: "по слову владельца", measures: [{ id: "a", label: "аватар", done: true, checkedAt: "", source: "url", by: "x" }, { id: "b", label: "3 работы", done: false, checkedAt: "", source: "url", by: "x" }] })]);
+    expect((await measured.driver.tick()).started?.goalId).toBe("m");
+  });
+
+  it("after failures it pauses 2, 4, 8 hours and the next step must change the method", async () => {
+    const recent = fixture([goal("g", { stages: [stage("t1", "failed", 1)] })]);
+    expect((await recent.driver.tick()).skipped[0].why).toMatch(/пауза после неудачи \(2 ч\)/);
+    const two = fixture([goal("g", { stages: [stage("t1", "failed", 10), stage("t2", "failed", 3)] })]);
+    expect((await two.driver.tick()).skipped[0].why).toMatch(/\(4 ч\)/);
+    const later = fixture([goal("g", { stages: [stage("t1", "failed", 10), stage("t2", "failed", 5, "Browser action not dispatched")] })]);
+    await later.driver.tick();
+    expect(later.submitted[0].content).toMatch(/Подряд не принято этапов: 2/);
+    expect(later.submitted[0].content).toContain("Browser action not dispatched");
+    expect(later.submitted[0].key).toBe("goal-driver:g:3:t2");
+  });
+
+  it("asks the owner through the goal question when a stage wrote НУЖЕН ВЛАДЕЛЕЦ, and does not start another step", async () => {
+    const f = fixture([goal("g", { stages: [stage("t1", "verified")] })], { t1: "Сделано.\nНУЖЕН ВЛАДЕЛЕЦ: external_barrier: FL.ru просит SMS-код на номер владельца." });
+    const pass = await f.driver.tick();
+    expect(pass.asked).toEqual(["g"]);
+    expect(f.asked[0]).toEqual({ id: "g", input: { reason: "external_barrier", text: "FL.ru просит SMS-код на номер владельца." } });
+    expect(f.submitted).toHaveLength(0);
+  });
+
+  it("a stage that answered ЖДЁТ holds the goal for 12 hours", async () => {
+    const f = fixture([goal("g", { stages: [stage("t1", "verified")] })], { t1: "ЖДЁТ: тестовое письмо владельца." });
+    expect((await f.driver.tick()).skipped[0].why).toBe("этап ответил «ЖДЁТ»");
+  });
+
+  it("routes the outside world to Buzha and everything else to a developer", () => {
+    expect(goalRoute({ title: "4. Профиль Бужи на FL.ru" })).toBe("outside");
+    expect(goalRoute({ title: "7. Бужа отвечает на письмо в Gmail" })).toBe("outside");
+    expect(goalRoute({ title: "8. Прогресс цели виден во вкладке «Задачи»", description: "этап показывается во вкладке" })).toBe("code");
+    expect(stagePrompt(goal("c"), "code")).toMatch(/отдельном рабочем дереве/);
+    expect(stagePrompt(goal("o"), "outside")).toMatch(/делай сама своими инструментами/);
+  });
+
+  it("counts failures since the last accepted stage, cancelled ones aside", () => {
+    expect(trailingFailures(goal("g", { stages: [stage("a", "failed"), stage("b", "verified"), stage("c", "failed"), stage("d", "cancelled"), stage("e", "failed")] }))).toBe(2);
+  });
+});

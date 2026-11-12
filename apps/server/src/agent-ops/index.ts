@@ -24,6 +24,7 @@ import { LockManager } from "./locks";
 import { defaultCpuCount, ResourceDispatcher, type Decision, type Lease, type ResourceRequest, type Telemetry } from "./resources";
 import { AgentOpsStore } from "./store";
 import { GoalService } from "./goals";
+import { GoalDriver } from "./goal-driver";
 import { AgentMail } from "./mail";
 import { factorySource, personaSource, toveSource, WorkRegistry } from "./registry";
 import { localServicePort } from "../services/local-service-endpoints";
@@ -328,6 +329,27 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       note: "Одна сводка в день; после перезапуска пропущенная приходит один раз.", run: () => secretary.maybeDigest() });
     scheduler.register({ id: "local.wake", title: "Поднять Ollama в свободное окно, если подписки недоступны", owner: "system", cadence: { everyMs: 10 * 60_000 }, class: "light",
       note: "Только сервер Ollama; веса грузятся по резерву GPU задачи. Режим владельца и admission решают.", run: wakeLocal });
+    // Tove pushes every goal: one next step per pass, to Buzha for the outside world or to a developer for code.
+    const tove = registry.app("tove", "Шорёк");
+    const goalDriver = new GoalDriver({ goals, reader: registry.owner("workshop"), driver: tove, task: id => taskService.get(id),
+      answer: async task => task.workdir ? await import("node:fs/promises").then(fs => fs.readFile(join(task.workdir!, "answer.md"), "utf8")).catch(() => undefined) : undefined,
+      submit: async (goal, route, content, requestKey) => {
+        if (route === "outside") {
+          const { task } = await buzha.submit(tove, { content, requestKey, quality: "high", goalId: goal.id });
+          return { taskId: task.id };
+        }
+        const { task } = await taskService.submit(tove, { title: `Шаг цели: ${goal.title}`.slice(0, 100), goal: content, goalId: goal.id, workspace: repoRoot, isolation: "worktree",
+          requirements: { kind: "code_edit", quality: "high" }, allowedExecutors: ["codex_cli", "claude_code"], acceptance: [goal.description ?? goal.title],
+          checks: [{ type: "command", command: "pnpm", args: ["exec", "tsc", "--noEmit", "-p", "apps/server/tsconfig.json"], timeoutMs: 600_000 }],
+          permissions: { fileWrite: true, shell: "tests", network: false }, review: { forceStrong: true },
+          constraints: ["Меняй код в этом отдельном рабочем дереве и закоммить результат в ветку задачи. Не сливай в main, не перезапускай службы, не отправляй сообщения и не меняй аккаунты."],
+          budget: { wallMinutes: 60, subscriptionRuns: 4, maxTurns: 60 }, idempotencyKey: requestKey });
+        return { taskId: task.id };
+      } });
+    scheduler.register({ id: "tove.goal-driver", title: "Шорёк: следующий шаг каждой цели без идущего этапа", owner: "app:tove", cadence: { everyMs: 20 * 60_000 }, class: "light", firstDelayMs: 2 * 60_000,
+      note: "Один новый этап за проход: внешний мир — Буже, код — разработчику в отдельном worktree. После неудачи пауза 2/4/8… ч и другой способ (D-03). Останавливается кнопкой «Остановить» у Шорька или GOAL_DRIVER_ENABLED=0.",
+      enabled: async () => process.env.GOAL_DRIVER_ENABLED !== "0" && (await import("../services/autonomous-apps")).autonomousAppIntent("tove") !== "stopped",
+      run: () => goalDriver.tick() });
     scheduler.start();
   }
   const apiUrl = options.apiUrl ?? "http://127.0.0.1:4317";
