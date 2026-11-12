@@ -711,7 +711,23 @@ export class AgentTaskService {
         this.probes.set(adapter.id, { installed: false, authenticated: null, detail: error instanceof Error ? error.message : String(error), checkedAt: this.iso(), source: "probe-error" });
       }
     }));
+    // 13.11.2026: the ChatGPT window reopened at 02:03, the probes saw it within a minute, but every task waiting
+    // for an executor slept its 30-minute recheck. An executor that has just become usable wakes them now.
+    const returned = this.deps.adapters.filter(adapter => {
+      const probe = this.probes.get(adapter.id);
+      const usable = Boolean(probe?.installed && probe.authenticated !== false && this.deps.ledger.availability(adapter.id, adapter.profile.costTier).usable);
+      const was = this.usableExecutors.get(adapter.id);
+      this.usableExecutors.set(adapter.id, usable);
+      return usable && was === false;
+    });
+    if (returned.length) {
+      let woken = 0;
+      for (const task of this.tasks.values()) if (task.state === "waiting_executor" && task.nextAttemptAt && Date.parse(task.nextAttemptAt) > this.now()) { task.nextAttemptAt = undefined; woken += 1; }
+      if (woken) this.kick();
+    }
   }
+  /** Whether each executor was usable at the last probe pass; a change to usable wakes waiting tasks. */
+  private usableExecutors = new Map<string, boolean>();
 
   probeSnapshot(): Map<string, ExecutorProbe> { return new Map(this.probes); }
   async refreshExecutorProbes(force = true): Promise<void> { await this.refreshProbes(force); }
