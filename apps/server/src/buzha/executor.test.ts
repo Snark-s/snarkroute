@@ -115,6 +115,22 @@ describe("persistent Buzha executor and shared Acceptor", () => {
     const second = await twice.run();
     expect(second.ok).toBe(false); expect(second.message).toMatch(/browser_snapshot: operation_refused_or_unknown повторно/);
   });
+  it("a click the bridge did not send is read again, not treated as an unknown outcome; twice in one attempt stops (12.11.2026)", async () => {
+    const f = await fixture(); let clicks = 0, alwaysRefuse = false;
+    const notSent = "Browser action not dispatched: the target could not be read before click (Browser command operation_refused_or_unknown; inspect the page before another attempt)";
+    const tools = { invoke: async (_task: AgentTask, name: string) => { if (name === "browser_click") { clicks++; if (clicks === 1 || alwaysRefuse) throw new Error(notSent); return { action: "clicked" }; } return { status: "ok" }; }, reconcile: async () => undefined } as unknown as BuzhaTools;
+    const actor = (plans: Array<{ actions: Array<{ tool: string; arguments: Record<string, unknown> }>; done: boolean }>) => { let turn = 0; const seen: string[] = [];
+      return { seen, run: () => new BuzhaExecutor("codex", { tools, model: async () => ({ provider: "chatgpt_subscription", providerModelId: "fixture", displayName: "fixture", runtimeId: "subscription", contextTokens: 100000 }), memory: async () => ({}),
+        runText: async (_m, prompt) => { seen.push(prompt); return { ok: true, text: JSON.stringify({ ...plans[Math.min(turn++, plans.length - 1)], summary: "fixture" }) }; } })
+        .run({ task: { id: "click", agentId: "app:buzha", spec: f.spec, attempts: [{ n: 1 }] } as AgentTask, prompt: "wizard", brief: "", workdir: f.workspace, env: {}, signal: new AbortController().signal, timeoutMs: 10000, maxTurns: 4, remainingSubscriptionRuns: 4, log: () => {}, onPid: () => {} }) }; };
+    const click = { tool: "browser_click", arguments: { tab_id: "7", selector: "#next" } };
+    const recovers = actor([{ actions: [click], done: false }, { actions: [{ tool: "browser_snapshot", arguments: { tab_id: "7" } }, click], done: false }, { actions: [{ tool: "workspace_write", arguments: { path: "answer.md", content: "ok" } }], done: true }]);
+    const first = await recovers.run();
+    expect(first.ok).toBe(true); expect(clicks).toBe(2); expect(recovers.seen[1]).toContain("НЕ выполнено");
+    alwaysRefuse = true;
+    const twice = await actor([{ actions: [click], done: false }, { actions: [click], done: false }]).run();
+    expect(twice.ok).toBe(false); expect(twice.message).toMatch(/дважды не отправлен/);
+  });
   it("uses managed effect reservations inside Buzha tools without requesting an unavailable manual API",async()=>{
     const f=await fixture(),events:string[]=[];
     const task={id:"managed",title:"Managed write",agentId:"app:buzha",executor:"buzha_codex",spec:f.spec,attempts:[{n:5}],effects:[{key:"tool:old",state:"confirmed"}]} as AgentTask;

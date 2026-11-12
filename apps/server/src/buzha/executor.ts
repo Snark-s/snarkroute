@@ -101,7 +101,15 @@ export class BuzhaExecutor implements ExecutorAdapter {
           // Stop rather than paying for more model turns to work around an unknown browser outcome.
           // A refused READ has no outcome to be unknown (E3, 10.11.2026: an unopened Telegram ended the whole hourly cycle):
           // the model learns that channel is unavailable and goes on; a second refusal of the same read in one attempt stops.
-          if (!ok && /operation_refused_or_unknown/i.test(String(value?.error ?? ""))) {
+          // "not dispatched": the bridge proved nothing reached the page (its read of the target failed), so this is
+          // a stale page, not an unknown outcome. The model reads the page again; a second one in this attempt stops.
+          const notDispatched = /Browser action not dispatched/i.test(String(value?.error ?? ""));
+          if (!ok && notDispatched) {
+            const key = `not-dispatched:${action.tool}`;
+            if (refusedReads.has(key)) return { ok: false, failureClass: "verification", message: `${action.tool} дважды не отправлен: мост не смог прочитать цель перед действием. Нужна диагностика страницы или SnarkBridge.`, model: actualModel, provider: selected.provider };
+            refusedReads.add(key);
+            value = { ...value, notDispatched: true, note: `Действие ${action.tool} НЕ выполнено: мост не смог прочитать цель. Сделай browser_snapshot, дождись готовности страницы (browser_wait), найди элемент заново и повтори действие один раз.` };
+          } else if (!ok && /operation_refused_or_unknown/i.test(String(value?.error ?? ""))) {
             const repeated = refusedReads.has(action.tool);
             if (!BUZHA_READ_TOOLS.includes(action.tool) || repeated)
               return { ok: false, failureClass: "verification", message: `Браузерный транспорт не подтвердил ${action.tool}: operation_refused_or_unknown${repeated ? " повторно" : ""}. Нужна диагностика SnarkBridge; повтор запрещён.`, model: actualModel, provider: selected.provider };
