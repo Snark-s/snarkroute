@@ -488,6 +488,9 @@ export class AgentTaskService {
       (task.effects ??= []).push(record);
     }
     if (!record) throw new AgentOpsError("BAD_EFFECT", "Нет резервации инструмента.");
+    // The bridge proved nothing left for the page (its pre-action read failed): release the reservation so the same
+    // action may run after a fresh read. Any other refusal stays final for this key.
+    if (action === "refused" && /Browser action not dispatched/.test(reason ?? "")) { record.state = "pending"; record.detail = `Не отправлено: ${reason}`.slice(0, 500); record.checkedAt = this.iso(); await this.persist(task, "effect_not_dispatched", record.detail); return { execute: false, state: record.state }; }
     if (action === "refused") { record.state = "refused"; record.detail = `SnarkBridge отказал до исполнения: ${reason}`; record.checkedAt = this.iso(); await this.persist(task, "effect_refused", record.detail); return { execute: false, state: record.state }; }
     const result = await this.effect(taskId, this.deps.registry.app("buzha", "Бужа"), key, action);
     const receipt = task.attempts.flatMap(attempt => attempt.toolCalls ?? []).find(call => call.effectKey === key && call.ok);

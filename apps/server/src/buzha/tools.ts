@@ -20,7 +20,7 @@ export const buzhaTelegramPaused = (env: NodeJS.ProcessEnv = process.env) => env
 export const BUZHA_ACTION_TOOLS = ["browser_navigate", "browser_tab_action", "browser_fill", "browser_click", "browser_upload"];
 export const BUZHA_TOOLS = [...BUZHA_READ_TOOLS, ...BUZHA_ACTION_TOOLS, "mail_reply", "material_list", "memory_read", "workspace_read", "workspace_write", "delegate", "sms_reply"];
 type ToolEffect = (task: AgentTask, key: string, phase: "begin" | "reconcile" | "refused", tool: string, reason?: string) => Promise<{ execute: boolean; state: string; result?: unknown }>;
-const admissionRefusals = ["Protected form or unaccepted legal consent requires the owner directly", "Credentials, verification and payment fields require the owner directly", "Payment, security, legal, identity and account deletion actions require the owner directly", "Sensitive browser action requires an owner-issued one-use approval"];
+const admissionRefusals = ["Browser action not dispatched", "Protected form or unaccepted legal consent requires the owner directly", "Credentials, verification and payment fields require the owner directly", "Payment, security, legal, identity and account deletion actions require the owner directly", "Sensitive browser action requires an owner-issued one-use approval"];
 /** Tools the task may actually call: its fixed toolset narrowed by every tool_scope check of the owner's contract. */
 export function scopedTools(task: AgentTask): string[] {
   const scopes = (task.spec.checks ?? []).filter((check): check is Extract<TaskCheck, { type: "tool_scope" }> => check.type === "tool_scope").map(check => check.allowed);

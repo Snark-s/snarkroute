@@ -66,6 +66,19 @@ describe("persistent Buzha executor and shared Acceptor", () => {
     const repeated = await f.service.toolEffect(task.id, "browser_click", "tool:second", "begin"); expect(repeated.execute).toBe(false); expect(repeated.state).toBe("confirmed"); expect(repeated.result).toEqual({ action: "clicked" });
     const saved = JSON.parse(await readFile(join(f.workspace, "..", "store", "tasks", task.id, "task.json"), "utf8")); expect(saved.effects.map((e: any) => e.state)).toEqual(["refused", "confirmed"]);
   });
+  it("a click the bridge proved was never sent can run again after a fresh read (12.11.2026 wizard button)", async () => {
+    const f = await fixture(); f.service.close();
+    const { task } = await f.service.submit(f.registry.app("buzha", "Бужа"), f.spec);
+    task.state = "running"; task.executor = "buzha_codex"; task.attempts = [{ n: 1, executor: "buzha_codex", startedAt: new Date().toISOString(), toolCalls: [] }];
+    expect((await f.service.toolEffect(task.id, "browser_click", "tool:next", "begin")).execute).toBe(true);
+    await f.service.toolEffect(task.id, "browser_click", "tool:next", "refused", "Browser action not dispatched: the target could not be read before click");
+    expect(task.effects?.[0].state).toBe("pending");
+    expect((await f.service.toolEffect(task.id, "browser_click", "tool:next", "begin")).execute).toBe(true);
+    // An ordinary refusal stays final for its key.
+    await f.service.toolEffect(task.id, "browser_click", "tool:next", "refused", "Central guard proved no dispatch");
+    expect(task.effects?.[0].state).toBe("refused");
+    expect((await f.service.toolEffect(task.id, "browser_click", "tool:next", "begin")).execute).toBe(false);
+  });
   it("performs tools, consumes observations, automatically repairs and is independently accepted", async () => {
     const f = await fixture(); const { task } = await f.service.submit(f.registry.app("buzha", "Бужа"), f.spec);
     const final = await until(f.service, task.id); expect(final.state).toBe("verified"); expect(final.attempts).toHaveLength(2); expect(final.reviews?.map(r => r.decision)).toEqual(["continue", "accept"]);
