@@ -92,6 +92,7 @@ export type AssembleModelCatalogV1Input = {
   experientialModels?: RawProviderModelV1[];
   rutronixModels?: RawProviderModelV1[];
   polzaModels?: RawProviderModelV1[];
+  segmindModels?: RawProviderModelV1[];
   openRouterModels?: RawProviderModelV1[];
   kieModels?: RawProviderModelV1[];
   localUpscaleModels?: RawProviderModelV1[];
@@ -113,6 +114,7 @@ export function assembleModelCatalogV1(input: AssembleModelCatalogV1Input): Mode
     ...(input.experientialModels ?? []).flatMap((model) => normalizeRawProviderModel("experiential", { ...model, type: "chat", inputTypes: ["text"], outputTypes: ["text"], capabilities: ["text.generate"] })),
     ...normalizeRuTronixModelsForCatalogV1(input.rutronixModels ?? []),
     ...normalizePolzaModelsForCatalogV1(input.polzaModels ?? []),
+    ...normalizeSegmindModelsForCatalogV1(input.segmindModels ?? []),
     ...normalizeOpenRouterModelsForCatalogV1(input.openRouterModels ?? []),
     ...normalizeKieModelsForCatalogV1(input.kieModels ?? []),
     ...normalizeLocalUpscaleModelsForCatalogV1(input.localUpscaleModels ?? []),
@@ -128,6 +130,10 @@ export function assembleProviderModelsV1(
   return mergeProviderModelsWithCuratedMetadata(providerModels, curatedMetadata).map((entry, index) =>
     enrichUiCatalogMetadata(preserveLiveProviderIo(entry, providerModels[index]))
   );
+}
+
+export function normalizeSegmindModelsForCatalogV1(models: RawProviderModelV1[]): ProviderModelInfoV1[] {
+  return models.flatMap((model) => normalizeRawProviderModel("segmind", model));
 }
 
 export function normalizePolzaModelsForCatalogV1(models: RawProviderModelV1[]): ProviderModelInfoV1[] {
@@ -582,13 +588,13 @@ function isModelStructurallyCompatibleWithNodeV1(nodeType: string, entry: ModelC
     return compatibilityReasonsForNodeV1(nodeType, entry).length === 0;
   }
   if (nodeType === "ai.image.generate") {
-    return (entry.provider === "openrouter" || entry.provider === "gemini" || entry.provider === "polza" || entry.provider === "kie")
+    return (entry.provider === "openrouter" || entry.provider === "gemini" || entry.provider === "polza" || entry.provider === "kie" || entry.provider === "segmind")
       && entry.providerModelId !== "openrouter/auto"
       && hasOutputType(entry, "image")
       && !isUpscaleOnlyModel(entry, "image");
   }
   if (nodeType === "ai.video.generate") {
-    return (entry.provider === "openrouter" || entry.provider === "polza" || entry.provider === "kie" || entry.provider === "minimax-h3")
+    return (entry.provider === "openrouter" || entry.provider === "polza" || entry.provider === "kie" || entry.provider === "segmind" || entry.provider === "minimax-h3")
       && hasOutputType(entry, "video")
       && !isUpscaleOnlyModel(entry, "video");
   }
@@ -618,7 +624,7 @@ function isModelStructurallyCompatibleWithNodeV1(nodeType: string, entry: ModelC
       && entry.capabilities.includes("model.rig");
   }
   if (nodeType === "ai.text") {
-    return (entry.provider === "experiential" || entry.provider === "local_openai" || entry.provider === "claude_subscription" || entry.provider === "chatgpt_subscription" || entry.provider === "openrouter" || entry.provider === "rutronix" || entry.provider === "kie" || entry.provider === "polza" || entry.provider === "gemini") && hasOutputType(entry, "text") && hasOnlyOutputTypes(entry, ["text", "json"]);
+    return (entry.provider === "experiential" || entry.provider === "local_openai" || entry.provider === "claude_subscription" || entry.provider === "chatgpt_subscription" || entry.provider === "openrouter" || entry.provider === "rutronix" || entry.provider === "kie" || entry.provider === "polza" || entry.provider === "segmind" || entry.provider === "gemini") && hasOutputType(entry, "text") && hasOnlyOutputTypes(entry, ["text", "json"]);
   }
   if (nodeType === "ai.audio.generate") {
     return hasOutputType(entry, "audio") && !entry.roles.includes("upscaler");

@@ -117,8 +117,8 @@ Foreman 2.4 — расширение того же Приёмщика, отде�
 - `I:\PersonaCore\README.md` — память о владельце.
 - [Tesseract CLI 0.6.0](tesseract-local.md): `tools:tesseract`, MCP `tesseract_status/project/render`, редактируемые `.tsrct`, PNG/MP4; общий GPU-диспетчер и блокировки, без нового порта/очереди. [Исследование](../research/mirage-tesseract-2026-11-09/REPORT.md), [предметный 4K-тест](../research/mirage-tesseract-2026-11-09/projects/D-photoreal/REPORT.md). Навыки project-scoped, глобальные настройки агентов не менялись.
 - [Stable Diffusion WebUI](stable-diffusion.md): установка `I:\AI\stable-diffusion`, общие веса `I:\AI\models`, рантайм/провайдер `stable_diffusion`. Плашка с иконкой владельца — «Инструменты»; её кнопка «Терминал» открывает общий терминал SD. Каталог читает реальные checkpoints; `image_generate(provider=stable_diffusion, model=<providerModelId>)` идёт через Model Gateway и общий резерв GPU. [45 расширений и обновления](stable-diffusion-extensions.md). При обычном старте установщики отключены, Hugging Face работает из локального кэша. RAM-кэш checkpoints выключен: прежние три копии весов не оставляли памяти диспетчеру.
+- [Segmind](segmind.md): облачный AI Gateway, адаптер `@snarkroute/segmind` и живой каталог моделей; `SEGMIND_API_KEY` через настройки Мастерской. Запросы идут через общий Model Gateway для image/video/text, по прежним ограничениям платного API (D-17). `average_cost` — средние Segmind credits, не фиксированная цена и не бесплатность; без ключа или разрешения на расходы вызовы недоступны. Сквозная платная генерация не выполняется в смоук-тестах.
 ## Ловушки (уже стоили поломок)
-
 - Папку задачи (agent-ops/worktrees/ID задачи) не удалять `rd /s` по `\\?\`:
   внутри бывают junction на общий `node_modules`, и удаление пройдёт по ним насквозь (02.11.2026
   так выпотрошен `node_modules` проекта). Сначала `git worktree remove`, оставшиеся junction

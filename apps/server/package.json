@@ -30,6 +30,7 @@
     "@snarkroute/polza": "workspace:*",
     "@snarkroute/protocol": "workspace:*",
     "@snarkroute/replicate": "workspace:*",
+    "@snarkroute/segmind": "workspace:*",
     "@snarkroute/tripo": "workspace:*",
     "@snarkroute/rutronix": "workspace:*",
     "@snarkroute/storage": "workspace:*",

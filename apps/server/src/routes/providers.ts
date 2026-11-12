@@ -5,6 +5,7 @@ import { createReplicateClient } from "@snarkroute/replicate";
 import { openRouterModelInfoToModelInfo, readOpenRouterModelCatalogCache, readOpenRouterPricingCatalogCache, refreshOpenRouterModelCatalog, refreshOpenRouterPricingCatalog } from "@snarkroute/openrouter";
 import { createPolzaClient, polzaModelInfoToModelInfo, readPolzaPricingCatalogCache, refreshPolzaPricingCatalog } from "@snarkroute/polza";
 import { listDocumentedKieModels } from "@snarkroute/kie";
+import { listSegmindModels } from "@snarkroute/segmind";
 import { documentedRuTronixModels, rutronixModelInfoToModelInfo } from "@snarkroute/rutronix";
 import { openRouterCatalogCachePath, openRouterPricingCachePath, polzaPricingCachePath, providerLinksPath } from "../server-paths";
 import { createModelResolver } from "@snarkroute/openrouter";
@@ -49,6 +50,11 @@ app.get("/api/providers/experiential/models", async (_request, reply) => {
 app.get("/api/providers/openrouter/status", async () => ({ openrouter: await openRouterSettingsStatus() }));
 app.get("/api/providers/seedance/status", async () => ({ seedance: seedanceSettingsStatus() }));
 app.get("/api/providers/kie/status", async () => ({ kie: { configured: isKieEnabled(), modelCount: listDocumentedKieModels().length, discoverySource: "official-documentation" } }));
+app.get("/api/providers/segmind/status", async () => ({ segmind: { configured: Boolean(process.env.SEGMIND_API_KEY?.trim()), discoverySource: "live_public_catalog" } }));
+app.get("/api/providers/segmind/models", async (_request, reply) => {
+  try { const models = await listSegmindModels(); return { ok: true, configured: Boolean(process.env.SEGMIND_API_KEY?.trim()), modelCount: models.length, models }; }
+  catch (error) { return reply.code(502).send({ ok: false, error: errorMessage(error) }); }
+});
 
 app.get("/api/providers/kie/models", async () => ({ ok: true, configured: isKieEnabled(), source: "official-documentation", modelCount: listDocumentedKieModels().length, models: listDocumentedKieModels() }));
 

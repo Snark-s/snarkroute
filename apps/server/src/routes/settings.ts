@@ -2,12 +2,12 @@ import { experientialConfigured } from "../providers/experiential";
 import type { FastifyInstance } from "fastify";
 import { createHash } from "node:crypto";
 import { requireAdmin } from "../auth/adapters";
-import { appCapabilities, appMode, deleteEnvValue, isElevenLabsEnabled, isGeminiEnabled, isKieEnabled, isOpenAiEnabled, isOpenRouterEnabled, isPolzaEnabled, isReplicateEnabled, isTripoEnabled, isSeedanceEnabled, isWorldLabsEnabled, maskSecret, stringValue, writeEnvValue } from "../services/env";
+import { appCapabilities, appMode, deleteEnvValue, isElevenLabsEnabled, isGeminiEnabled, isKieEnabled, isOpenAiEnabled, isOpenRouterEnabled, isPolzaEnabled, isSegmindEnabled, isReplicateEnabled, isTripoEnabled, isSeedanceEnabled, isWorldLabsEnabled, maskSecret, stringValue, writeEnvValue } from "../services/env";
 import { errorMessage } from "../services/errors";
 import { openRouterSettingsStatus } from "../providers/openrouter";
 import { normalizeSeedanceBackend, seedanceSettingsStatus, SEEDANCE_BACKENDS } from "../providers/seedance";
 export async function registerSettingsRoutes(app: FastifyInstance) {
-const health = async () => ({ ok: true, app: "snarkroute", service: "snarkroute-server", apiVersion: 1, replicateEnabled: isReplicateEnabled(), tripoEnabled: isTripoEnabled(), geminiEnabled: isGeminiEnabled(), openaiEnabled: isOpenAiEnabled(), openrouterEnabled: isOpenRouterEnabled(), polzaEnabled: isPolzaEnabled(), kieEnabled: isKieEnabled(), elevenlabsEnabled: isElevenLabsEnabled(), seedanceEnabled: isSeedanceEnabled(), worldLabsEnabled: isWorldLabsEnabled() });
+const health = async () => ({ ok: true, app: "snarkroute", service: "snarkroute-server", apiVersion: 1, replicateEnabled: isReplicateEnabled(), tripoEnabled: isTripoEnabled(), geminiEnabled: isGeminiEnabled(), openaiEnabled: isOpenAiEnabled(), openrouterEnabled: isOpenRouterEnabled(), polzaEnabled: isPolzaEnabled(), segmindEnabled: isSegmindEnabled(), kieEnabled: isKieEnabled(), elevenlabsEnabled: isElevenLabsEnabled(), seedanceEnabled: isSeedanceEnabled(), worldLabsEnabled: isWorldLabsEnabled() });
 app.get("/api/health", health);
 app.get("/health", health);
 
@@ -24,6 +24,7 @@ app.get("/api/settings", async () => ({
     apiKeyFingerprint: secretFingerprint(process.env.POLZA_AI_API_KEY)
   },
   kie: { configured: isKieEnabled(), maskedApiKey: isKieEnabled() ? maskSecret(process.env.KIE_API_KEY) : "" },
+  segmind: { configured: isSegmindEnabled(), maskedApiKey: isSegmindEnabled() ? maskSecret(process.env.SEGMIND_API_KEY) : "" },
   rutronix: {
     configured: Boolean(process.env.RUTRONIX_API_KEY?.trim()),
     maskedApiKey: process.env.RUTRONIX_API_KEY?.trim() ? maskSecret(process.env.RUTRONIX_API_KEY) : "",
@@ -87,6 +88,20 @@ app.post<{ Body: { polzaAiApiKey?: string } }>("/api/settings/polza-token", asyn
   } catch (error) {
     return reply.code(500).send({ error: errorMessage(error) });
   }
+});
+
+app.post<{ Body: { segmindApiKey?: string } }>("/api/settings/segmind-token", async (request, reply) => {
+  const token = stringValue(request.body?.segmindApiKey);
+  if (!token || !/^SG_[a-f0-9]{16}$/i.test(token)) return reply.code(400).send({ error: "Invalid Segmind API key format (expected SG_ plus 16 hexadecimal characters)." });
+  try {
+    await writeEnvValue("SEGMIND_API_KEY", token);
+    process.env.SEGMIND_API_KEY = token;
+    return { ok: true, segmind: { configured: true, maskedApiKey: maskSecret(token) } };
+  } catch (error) { return reply.code(500).send({ error: errorMessage(error) }); }
+});
+app.delete("/api/settings/segmind-token", async (_request, reply) => {
+  try { await deleteEnvValue("SEGMIND_API_KEY"); delete process.env.SEGMIND_API_KEY; return { ok: true, segmind: { configured: false, maskedApiKey: "" } }; }
+  catch (error) { return reply.code(500).send({ error: errorMessage(error) }); }
 });
 
 app.post<{ Body: { kieApiKey?: string } }>("/api/settings/kie-token", async (request, reply) => {
