@@ -10,6 +10,7 @@ import { SecretaryDiscussions, type DiscussionInbox, type DiscussionState } from
 import type { AgentMail } from "../agent-ops/mail";
 import type { WorkRegistry } from "../agent-ops/registry";
 import type { FactoryMetric } from "../services/factory-metric";
+import { dayFactLines, dayFacts } from "./day-facts";
 
 /**
  * D2: the Secretary as a persistent agent of the queue (app:secretary). It takes goals from the
@@ -154,7 +155,10 @@ export class SecretaryService {
       : `Фабрика (D-08): метрика недоступна — ${factory.problems[0] ?? "неизвестная причина"}` : "";
     // Every "нужен ты" names what and where, otherwise the owner cannot act on it.
     const asks = (elsewhere?.needsOwnerItems ?? []).map(item => `• ${item.where}: «${item.title}» — ${item.what}${item.url ? ` (${item.url})` : ""}`);
-    const text = [`Сводка на ${day}: целей в работе ${goals.length}.`, ...lines, factoryLine,
+    // What was really done and why the rest stands, from the queue itself (13.11.2026, the owner's request).
+    const titles = new Map(goals.map(goal => [goal.id, goal.title]));
+    const facts = dayFactLines(dayFacts(this.deps.tasks.list({ limit: 10000 }), this.deps.now?.() ?? Date.now()), id => titles.get(id));
+    const text = [`Сводка на ${day}: целей в работе ${goals.length}.`, ...lines, ...facts, factoryLine,
       asks.length ? `Нужен ты у других агентов (${asks.length}):` : "", ...asks,
       elsewhere ? `Ещё у других агентов: застряло — ${elsewhere.stalled}, в работе — ${elsewhere.active}. Подробности: Мастерская → «Задачи» → «Работа других агентов».` : ""].filter(Boolean).join("\n");
     this.state.lastDigest = day;
