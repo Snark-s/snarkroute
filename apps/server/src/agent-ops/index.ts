@@ -25,7 +25,11 @@ import { defaultCpuCount, ResourceDispatcher, type Decision, type Lease, type Re
 import { AgentOpsStore } from "./store";
 import { GoalService } from "./goals";
 import { GoalDriver } from "./goal-driver";
-import { ApiReviewerExecutor, type ApiReviewerModel } from "./api-reviewer";
+import { ApiReviewerExecutor, reviewCostUsd, type ApiReviewerModel } from "./api-reviewer";
+import { ProviderPrices } from "./provider-prices";
+import { openRouterPricingCachePath, polzaPricingCachePath } from "../server-paths";
+
+const providerPrices = new ProviderPrices({ openrouter: openRouterPricingCachePath, polza: polzaPricingCachePath });
 import { AgentMail } from "./mail";
 import { factorySource, personaSource, toveSource, WorkRegistry } from "./registry";
 import { localServicePort } from "../services/local-service-endpoints";
@@ -209,7 +213,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       localModels: options.adapters ? undefined : listLocalTextModels,
       localReviewer: model => new LocalRouteExecutor({ pickModel: async () => model, runText: (picked, prompt, signal) => textRunner ? textRunner(picked, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }),
       // D-18: API reviewers of the shared catalog when every subscription is closed; paid ones inside the weekly limit.
-      ...(options.adapters ? {} : { apiModels: listApiReviewerModels, apiRemainingUsd: (provider: string) => providerSpend.remainingUsd(provider),
+      ...(options.adapters ? {} : { apiModels: () => listApiReviewerModels(async provider => (await providerSpend.remainingUsd(provider)) > 0), apiRemainingUsd: (provider: string) => providerSpend.remainingUsd(provider),
         apiReviewer: (model: ApiReviewerModel) => new ApiReviewerExecutor(model, { spend: providerSpend,
           runText: async (target, prompt, signal, call) => textRunner ? textRunner(target, prompt, signal, call) : { ok: false, error: "Model Gateway ещё не подключён." } }) }),
       approvedTask: id => tasks!.get(id) }),
@@ -355,6 +359,16 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       note: "Один новый этап за проход: внешний мир — Буже, код — разработчику в отдельном worktree. После неудачи пауза 2/4/8… ч и другой способ (D-03). Останавливается кнопкой «Остановить» у Шорька или GOAL_DRIVER_ENABLED=0.",
       enabled: async () => process.env.GOAL_DRIVER_ENABLED !== "0" && (await import("../services/autonomous-apps")).autonomousAppIntent("tove") !== "stopped",
       run: () => goalDriver.tick() });
+    // 13.11.2026: the cloud-only price refresh never ran here, so the ladder (D-17) and API reviewers (D-18) never had a
+    // price and never made a paid call. Provider price lists live 12 hours; refreshing every 6 keeps one always fresh.
+    scheduler.register({ id: "pricing.provider-prices", title: "Прайсы API-провайдеров для лестницы и рецензентов (D-17, D-18)", owner: "system", cadence: { everyMs: 6 * 3_600_000 }, class: "light", firstDelayMs: 60_000,
+      note: "Читает публичные цены OpenRouter и цены Polza по ключу, курс рубля ЦБ; ничего не тратит. Без свежей цены платный вызов не делается.",
+      enabled: async () => process.env.PROVIDER_PRICES_REFRESH !== "0",
+      run: async () => {
+        const [{ refreshModelPricing }, { refreshRubPerUsd }, { rubPerUsdCachePath }] = await Promise.all([import("../billing/model-pricing-refresh-service"), import("@snarkroute/protocol"), import("../server-paths")]);
+        await refreshRubPerUsd({ cachePath: rubPerUsdCachePath }).catch(() => undefined);
+        return refreshModelPricing("all");
+      } });
     scheduler.start();
   }
   const apiUrl = options.apiUrl ?? "http://127.0.0.1:4317";
@@ -620,7 +634,8 @@ async function listAdvisorModels(prompt: string, mode: "council" | "top"): Promi
     const option = result.models.find(model => model.id === result.selectedModelId);
     if (result.status !== "ok" || !option || !result.selectedProvider || !result.selectedProviderModelId) break;
     const route = option.providerRoutes?.find(entry => entry.provider === result.selectedProvider && entry.providerModelId === result.selectedProviderModelId);
-    const pricing = route?.pricing ?? option.pricing;
+    // The catalog carries no text prices; the providers' own fresh price lists do (13.11.2026).
+    const pricing = route?.pricing ?? option.pricing ?? await providerPrices.textPrice(result.selectedProvider, result.selectedProviderModelId);
     const tier = modelCostTier(result.selectedProvider, result.selectedProviderModelId, { ...(option.metadata ?? {}), ...(route?.metadata ?? {}) }, pricing, route?.outputTypes ?? option.outputTypes);
     const family = familyOf(option);
     if (tier !== "local") out.push({ provider: result.selectedProvider, providerModelId: result.selectedProviderModelId, displayName: option.displayName, family,
@@ -635,7 +650,7 @@ async function listAdvisorModels(prompt: string, mode: "council" | "top"): Promi
  * D-18: Goldfish reviewers from the shared catalog when no subscription is usable. Same semantic selector as the
  * ladder's advisers, without subscriptions and local models, one family at a time; models the owner hid are left out.
  */
-async function listApiReviewerModels(): Promise<ApiReviewerModel[]> {
+export async function listApiReviewerModels(spendable: (provider: string) => Promise<boolean> = async () => true): Promise<ApiReviewerModel[]> {
   const [{ loadLiveModelCatalogV1 }, { modelOptionsForNodeV1 }, { selectSemanticModelOptionV1 }, { modelCostTier }, exposure] = await Promise.all([
     import("../routes/models"), import("../services/model-catalog-v1"), import("../services/semantic-model-selection"), import("../services/model-routing-policy"), import("../services/model-exposure")
   ]);
@@ -644,20 +659,30 @@ async function listApiReviewerModels(): Promise<ApiReviewerModel[]> {
     .filter(option => !exposure.modelExposureBlock(policy, { provider: option.provider, providerModelId: option.providerModelId, id: option.id, metadata: option.metadata as Record<string, unknown> | undefined }));
   const familyOf = (option: { id: string; displayName: string }) => modelFamily("", `${option.id} ${option.displayName}`);
   const out: ApiReviewerModel[] = [];
-  for (let pick = 0; pick < 8 && options.length; pick += 1) {
+  for (let pick = 0, guard = 0; pick < 20 && options.length && guard < 80; guard += 1) {
     const result = await selectSemanticModelOptionV1(options, { nodeType: "ai.text", prompt: "Independent design and code review: find blockers, answer strict JSON.", preferences: { quality: "high", reasoning: "high" },
       routingPolicy: { allowPaid: true, localModels: "exclude", subscriptionModels: "exclude" } });
     const option = result.models.find(model => model.id === result.selectedModelId);
     if (result.status !== "ok" || !option || !result.selectedProvider || !result.selectedProviderModelId) break;
     const route = option.providerRoutes?.find(entry => entry.provider === result.selectedProvider && entry.providerModelId === result.selectedProviderModelId);
-    const metadata = { ...(option.metadata ?? {}), ...(route?.metadata ?? {}) } as Record<string, unknown>, pricing = route?.pricing ?? option.pricing;
+    const metadata = { ...(option.metadata ?? {}), ...(route?.metadata ?? {}) } as Record<string, unknown>, pricing = route?.pricing ?? option.pricing ?? await providerPrices.textPrice(result.selectedProvider, result.selectedProviderModelId);
     const tier = modelCostTier(result.selectedProvider, result.selectedProviderModelId, metadata, pricing, route?.outputTypes ?? option.outputTypes);
     const family = familyOf(option), context = Number(metadata.contextLength ?? metadata.context_length ?? 128_000);
-    if (tier === "free" || tier === "paid_or_unknown") out.push({ provider: result.selectedProvider, providerModelId: result.selectedProviderModelId, displayName: option.displayName, family,
+    // A paid route without a fresh price or without the owner's weekly limit is dropped alone: the same model through
+    // another provider (Polza, OpenRouter) may still be payable, so the family stays available.
+    if (tier !== "free" && (tier !== "paid_or_unknown" || !pricing || !(await spendable(result.selectedProvider)))) { options = options.filter(item => item.id !== option.id); continue; }
+    out.push({ provider: result.selectedProvider, providerModelId: result.selectedProviderModelId, displayName: option.displayName, family,
       tier: tier === "free" ? "free" : "paid", contextTokens: Number.isFinite(context) && context > 0 ? context : 128_000, ...(pricing ? { pricing: pricing as ApiReviewerModel["pricing"] } : {}) });
-    options = options.filter(item => familyOf(item) !== family);
+    options = options.filter(item => familyOf(item) !== family); pick += 1;
   }
-  return out;
+  // 13.11.2026 dry run: after Gemini and GPT-4o the selector offered a role-play Llama 8B, Aion, Ernie and Claude Fable at
+  // $0.70 a review. Weak reviewers invent blockers, an expensive one eats the weekly limit in two rounds. Keep known
+  // model families, no role-play models, at most $0.30 for a full design review, cheapest first.
+  const fullReview = "x".repeat(150_000);
+  const cost = (model: ApiReviewerModel) => model.tier === "free" ? 0 : reviewCostUsd(model, fullReview) ?? Number.POSITIVE_INFINITY;
+  const small = (id: string) => { const size = /(?:^|[-_/:])(\d{1,3}(?:\.\d+)?)b(?:[-_:.]|$)/i.exec(id); return Boolean(size && Number(size[1]) < 30); };
+  return out.filter(model => !model.family.startsWith("other:") && !/(^|[-_/.])rp([-_.]|$)|roleplay/i.test(model.providerModelId) && !small(model.providerModelId) && cost(model) <= 0.3)
+    .sort((a, b) => cost(a) - cost(b));
 }
 
 /** E2: schedules that run elsewhere. Listed, not taken over: each move is its own verified step. */
@@ -665,7 +690,7 @@ function observedScheduleSources(): ScheduleSource[] {
   return [
     { id: "agent-ops.queue", title: "Очередь задач, Приёмщик и перепроверки Foreman", owner: "system", cadence: "каждые 2 с", where: "apps/server/src/agent-ops/tasks.ts", kind: "in_process", managedBy: "AgentTaskService.kick" },
     { id: "buzha.recovery", title: "Бужа: восстановление канонического inbox и задач", owner: "app:buzha", cadence: "каждые 3 с", where: "apps/server/src/buzha/service.ts", kind: "in_process", managedBy: "BuzhaAgentService.poll" },
-    { id: "pricing.refresh", title: "Обновление цен моделей", owner: "system", cadence: "ежедневно (cron), только в облачном режиме; на этом компьютере не запускается", where: "apps/server/src/billing/model-pricing-refresh-scheduler.ts", kind: "in_process", managedBy: "model-pricing-refresh-scheduler" },
+    { id: "pricing.refresh", title: "Обновление цен моделей", owner: "system", cadence: "облачный cron на этом компьютере выключен; локально прайсы обновляет такт pricing.provider-prices раз в 6 ч", where: "apps/server/src/billing/model-pricing-refresh-scheduler.ts", kind: "in_process", managedBy: "model-pricing-refresh-scheduler" },
     { id: "tech-radar", title: "Техрадар: очередь исследований", owner: "system", cadence: "cron радара, сверка раз в минуту", where: "apps/server/src/services/radar.ts", kind: "in_process", managedBy: "radar", plannedMove: "остаётся: совпадение cron по минуте требует собственного минутного шага, общий такт с шагом 60–65 с мог бы пропустить минуту" },
     { id: "chatgpt.buzha", title: "ChatGPT Automations Бужи (ежечасный цикл и ежедневная сводка)", owner: "app:buzha", cadence: "каждый час; ежедневно", where: "ChatGPT → SnarkBridge route buzha", kind: "external", managedBy: "ChatGPT", plannedMove: "E3: только по docs/buzha-schedule-handoff.md со сверкой обеих сторон; локальная копия выключена (localEnabled=false)" },
     { id: "tove.shilo", title: "Шорёк: мотивация Shilo и собственный цикл", owner: "app:tove", cadence: "внутренний цикл приложения", where: "Y:\\Приложения\\Tove", kind: "external", managedBy: "Tove" },
