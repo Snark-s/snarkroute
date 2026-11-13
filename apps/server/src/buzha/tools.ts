@@ -107,7 +107,12 @@ export class BuzhaTools {
     if(!observed && lastError) throw lastError;
     if (!observed || observed.readyState === "loading" || typeof observed.text !== "string" || !observed.url) throw new Error("Независимая загрузка не дала готовой наблюдаемой страницы.");
     return observed;};
+    const samePath=(value:any)=>{try{const actual=new URL(value.url);return actual.origin===url.origin&&actual.pathname.replace(/\/$/,"")===url.pathname.replace(/\/$/,"");}catch{return false;}};
     let observed=await readReady();
+    // A reused observer tab can still show its previous, already "complete" document right after browser_navigate:
+    // on 13.11.2026 FL.ru step 2 was failed with the new work's own page (/portfolio/8114460/) read in place of the
+    // public portfolio. Only READS repeat here, bounded; a page that really differs still fails below.
+    for(let n=0;n<10&&!samePath(observed);n++){await new Promise(resolve=>setTimeout(resolve,300));observed=await readReady();}
     const assertPage=(value:any,hash:string)=>{const actual=new URL(value.url);if(actual.origin!==url.origin||actual.pathname.replace(/\/$/,"")!==url.pathname.replace(/\/$/,"")) throw new Error(`Загрузка перешла на другую страницу: ${actual.origin}${actual.pathname}; нужный результат не подтверждён.`);if(hash && actual.hash!==hash) throw new Error("Снимок не подтверждает навигационный фрагмент запрошенной страницы. Нужна загруженная версия расширения, сохраняющая безопасный URL сообщения; постоянная ссылка не доказана.");};
     assertPage(observed,url.hash);
     if(typeof subject==="string") {

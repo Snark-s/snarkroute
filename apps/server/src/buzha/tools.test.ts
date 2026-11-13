@@ -77,6 +77,24 @@ describe("Buzha tools use the central bridge authority", () => {
     expect(again.observerTabId).toBe("102"); expect(again.independentReload).toBe(true);
     expect(navigations).toBe(1); expect(creates).toBe(2);
   });
+  it("a reused observer tab that still shows its previous page is read again until the requested page arrives", async () => {
+    let reads = 0, navigations = 0;
+    const url = "https://www.fl.ru/users/buzhastudio/portfolio/";
+    const tool = new BuzhaTools({ bridge: async name => {
+      if (name === "browser_sessions") return session;
+      if (name === "browser_tab_action") return { action: "created", tab_id: "77" };
+      if (name === "browser_navigate") { navigations++; return { action: "navigated" }; }
+      // 13.11.2026: right after navigate the tab still answered with the work page it showed before.
+      if (name === "browser_snapshot") { reads++; return reads === 2 || reads === 3 ? { url: "https://www.fl.ru/user/buzhastudio/portfolio/8114460/", readyState: "complete", text: "old", elements: [] } : { url, readyState: "complete", text: "Бужа Студия", elements: [] }; }
+      throw new Error("unexpected command");
+    } });
+    await tool.invoke(task, "browser_observe_url", { url });
+    const again = await tool.invoke(task, "browser_observe_url", { url });
+    expect(again.text).toBe("Бужа Студия"); expect(navigations).toBe(1); expect(reads).toBe(4);
+    // A page that stays different is still refused.
+    const stuck = new BuzhaTools({ bridge: async name => name === "browser_sessions" ? session : name === "browser_tab_action" ? { action: "created", tab_id: "78" } : { url: "https://www.fl.ru/login/", readyState: "complete", text: "", elements: [] } });
+    await expect(stuck.invoke(task, "browser_observe_url", { url })).rejects.toThrow(/другую страницу/);
+  }, 15000);
   it("waits through transient loading reads, without replaying a browser mutation", async () => {
     let reads=0,creates=0;
     const tool=new BuzhaTools({bridge:async name=>{if(name==="browser_sessions") return session;if(name==="browser_tab_action"){creates++;return {action:"create",tab_id:"99"};}if(name==="browser_snapshot"){reads++;if(reads<3) throw new Error("Browser command operation_refused_or_unknown; inspect the page before another attempt");return {url:"https://www.fl.ru/users/buzhastudio/portfolio/",readyState:"complete",text:"Бужа Студия",elements:[]};}throw new Error("unexpected command");}});
