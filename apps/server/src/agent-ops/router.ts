@@ -9,9 +9,9 @@ import { ownerClock, ruleMatches, validateScheduleRule, type ScheduleRule } from
  * not fit is reported, not silently replaced.
  */
 
-export type RouteCandidate = { executorId: string; label: string; suitable: boolean; reasons: string[]; tier: "local" | "subscription"; installed: boolean; authenticated: boolean | null; available?: boolean; availabilityReason?: string; model?: string; runtimeId?: string };
+export type RouteCandidate = { executorId: string; label: string; suitable: boolean; reasons: string[]; tier: "local" | "subscription" | "api"; installed: boolean; authenticated: boolean | null; available?: boolean; availabilityReason?: string; model?: string; runtimeId?: string };
 
-export type RoutingInput = { spec: TaskSpec; policy: AgentPolicy; adapters: ExecutorAdapter[]; probes: Map<string, ExecutorProbe>; preference?: "local" | "subscription"; availability?: (id: string, tier: "local" | "subscription") => { usable: boolean; reason?: string } };
+export type RoutingInput = { spec: TaskSpec; policy: AgentPolicy; adapters: ExecutorAdapter[]; probes: Map<string, ExecutorProbe>; preference?: "local" | "subscription"; availability?: (id: string, tier: "local" | "subscription" | "api") => { usable: boolean; reason?: string } };
 
 export function routingPreference(schedule: ScheduleRule[], preferLocalInFreeSchedule: boolean, now = new Date()): "local" | "subscription" {
   return preferLocalInFreeSchedule && schedule.some(rule => rule.mode === "free" && !validateScheduleRule(rule) && ruleMatches(rule, ownerClock(now))) ? "local" : "subscription";
@@ -48,7 +48,7 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
     const maxContext = Math.min(adapter.profile.maxContextTokens, probe?.maxContextTokens ?? adapter.profile.maxContextTokens);
     if (context > maxContext) { suitable = false; reasons.push(`контекст ~${context} токенов больше ${maxContext}`); }
     if (qualityRank[quality] > qualityRank[adapter.profile.quality]) { suitable = false; reasons.push(`качество ${adapter.profile.quality} ниже требуемого ${quality}`); }
-    if (suitable) reasons.push(adapter.profile.costTier === "local" ? "подходит, локально и бесплатно" : "подходит, по подписке без доплат");
+    if (suitable) reasons.push(adapter.profile.costTier === "local" ? "подходит, локально и бесплатно" : adapter.profile.costTier === "api" ? "подходит, платный или бесплатный API общего каталога (D-17)" : "подходит, по подписке без доплат");
     const availability = input.availability?.(adapter.id, adapter.profile.costTier);
     return { executorId: adapter.id, label: adapter.label, suitable, reasons, tier: adapter.profile.costTier, order: adapter.profile.order, available: Boolean(probe?.installed && probe.authenticated !== false && availability?.usable !== false), availabilityReason: availability?.reason ?? (probe?.installed ? probe.detail : "не обнаружен"), model: probe?.model, runtimeId: probe?.runtimeId,
       installed: probe?.installed ?? false, authenticated: probe?.authenticated ?? null };
@@ -58,6 +58,9 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
     .sort((a, b) => Number(b.suitable) - Number(a.suitable)
       || Number(b.executorId === preferred) - Number(a.executorId === preferred)
       || (input.availability ? Number(b.available) - Number(a.available) : 0)
+      // D-17: a subscription or local executor outranks an API model whenever both are equally available; the API
+      // model is tried only once no subscription/local candidate is usable (the `available` comparison above).
+      || Number(a.tier === "api") - Number(b.tier === "api")
       || (a.tier === b.tier ? 0 : a.tier === (input.preference ?? "local") ? -1 : 1)
       || Number(b.installed && b.authenticated !== false) - Number(a.installed && a.authenticated !== false)
       || a.order - b.order)

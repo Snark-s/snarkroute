@@ -1034,7 +1034,9 @@ export class AgentTaskService {
       timeoutMs: wallMinutes * 60_000, maxTurns: task.spec.budget?.maxTurns ?? 40, expectedModel: this.probes.get(adapter.id)?.model, log, modelTier: task.modelTier,
       remainingSubscriptionRuns: budget.subscriptionRunsLeft,
       onToolCall: async call => { (attempt.toolCalls ??= []).push(call); await this.persist(task, "tool_result", `${call.tool}: ${call.ok ? "получен результат" : "ошибка"}`, { callId: call.id, tool: call.tool, ok: call.ok }); },
-      onModelCall: async call => { const existing = call.id && attempt.modelCalls?.find(c => c.id === call.id); if (existing) Object.assign(existing, call); else (attempt.modelCalls ??= []).push(call); attempt.requestedModel = call.model; if (call.ok) { attempt.model = call.model; attempt.provider = call.provider; } await this.persist(task, "model_call", `${call.provider} · ${call.model}: ${call.ok ? "ответ" : "запрос или ошибка"}`); },
+      onModelCall: async call => { const existing = call.id && attempt.modelCalls?.find(c => c.id === call.id); if (existing) Object.assign(existing, call); else (attempt.modelCalls ??= []).push(call); attempt.requestedModel = call.model; if (call.ok) { attempt.model = call.model; attempt.provider = call.provider; }
+        // D-17 requirement 6: an API-tier call names its rung and its USD cost, not just the provider and model.
+        await this.persist(task, "model_call", `${call.provider} · ${call.model}: ${call.ok ? "ответ" : "запрос или ошибка"}${call.tier === "api" ? ` (API, ступень «${call.rung ?? "?"}»${call.usd !== undefined ? `, ${call.usd.toFixed(4)} $` : ""})` : ""}`); },
       checkpoint: async state => { (task.executorState ??= {})[adapter.id] = structuredClone(state); await this.persist(task, "executor_checkpoint", `Сохранён шаг ${adapter.id}.`); },
       onPid: pid => {
         // Persisted at once: after a crash this pid is how SnarkRoute tells a live run from a lost one.
@@ -1095,7 +1097,7 @@ export class AgentTaskService {
       task.result = {
         summary: (outcome.summary ?? outcome.message).slice(0, 20_000), executor: adapter.id, model: outcome.model, provider: outcome.provider, changedFiles: attempt.changedFiles,
         checks: [], workdir: task.workdir, branch: task.worktree?.branch, artifactPath, usage: outcome.usage,
-        cost: { tier: adapter.profile.costTier, providerCost: 0, note: adapter.profile.costTier === "subscription" ? "Подписка: без оплаты за запрос, расходует квоту." : "Локально: 0." }
+        cost: { tier: adapter.profile.costTier, providerCost: 0, note: adapter.profile.costTier === "subscription" ? "Подписка: без оплаты за запрос, расходует квоту." : adapter.profile.costTier === "api" ? "API общего каталога (D-17): бесплатно или в недельном лимите провайдера." : "Локально: 0." }
       };
       await this.event(task, "executor_finished", `${adapter.label}: ${outcome.message} Изменено файлов: ${attempt.changedFiles.length}.`, { changedFiles: attempt.changedFiles.slice(0, 100) });
       if (task.cancelRequestedAt) { await this.finish(task, "cancelled", "Отменена; исполнитель успел завершить работу, результат сохранён без проверки."); return; }

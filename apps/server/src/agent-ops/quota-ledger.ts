@@ -122,7 +122,7 @@ export class QuotaLedger {
   list(): ExecutorLedgerEntry[] { return [...this.entries.keys()].map(id => this.view(id)); }
 
   /** The entry as callers should read it: expired limits cleared, stale reports downgraded to unknown. */
-  coverage(executorId: string, tier: "local" | "subscription"): LedgerCoverage {
+  coverage(executorId: string, tier: "local" | "subscription" | "api"): LedgerCoverage {
     const view = this.view(executorId);
     const today = this.today();
     const measured = view.measured?.day === today ? view.measured : { day: today, delegatedRuns: 0, chatTurns: 0, inputTokens: 0, outputTokens: 0 };
@@ -168,7 +168,7 @@ export class QuotaLedger {
     return (this.active.get(executorId) ?? 0) + (this.externalActivity.get(executorId)?.() ?? 0);
   }
 
-  availability(executorId: string, tier: "local" | "subscription"): Availability {
+  availability(executorId: string, tier: "local" | "subscription" | "api"): Availability {
     const policy = this.automationAllowance(executorId, tier);
     if (!policy.usable) return policy;
     const entry = this.view(executorId);
@@ -191,7 +191,7 @@ export class QuotaLedger {
   }
 
   /** Safe before each model round: excludes the queue's own concurrency counters. */
-  automationAllowance(executorId: string, tier: "local" | "subscription"): Availability {
+  automationAllowance(executorId: string, tier: "local" | "subscription" | "api"): Availability {
     if (tier === "local" && this.limits.localFallbackEnabled === false) return { usable: false, reason: "Локальное автоматическое исполнение выключено владельцем." };
     const family = tier === "subscription" ? subscriptionFamily(executorId) : undefined;
     const paused = family ? this.limits.ownerPaused?.[family] : undefined;

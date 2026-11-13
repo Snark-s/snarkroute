@@ -1,11 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { ExecutorAdapter, ExecutorOutcome, ExecutorProbe, ExecutorProfile, ExecutorRunContext, LocalTextModel } from "../agent-ops/executors";
+import type { LadderRung } from "../agent-ops/ladder";
 import { BUZHA_READ_TOOLS, scopedTools, type BuzhaTools } from "./tools";
 import type {AgentTask} from "../agent-ops/types";
 
-export type BuzhaTextResult = { ok: boolean; text?: string; error?: string; usage?: Record<string, number>; actualModel?: string; actualProvider?: string; runId?: string; sessionId?: string };
+export type BuzhaTextResult = { ok: boolean; text?: string; error?: string; usage?: Record<string, number>; actualModel?: string; actualProvider?: string; runId?: string; sessionId?: string; costUsd?: number };
 const response = z.object({ actions: z.array(z.object({ tool: z.string(), arguments: z.record(z.unknown()) }).strict()).max(8), done: z.boolean(), summary: z.string().max(12000) }).strict();
+/** D-17: the "api" tier picks a model of the shared catalog instead of Buzha's own subscriptions; this is the
+ * context the picker needs to apply the D-17 admission policy (see buzha/api-model-policy.ts). */
+export type BuzhaApiPickContext = { rung: LadderRung; subscriptionUsable: boolean };
+export type BuzhaApiSpend = { reserve(provider: string, usd: number | undefined, meta: { purpose: string; agentId?: string; taskId?: string }): Promise<{ granted: boolean; id?: string; reason?: string }>; settle(id: string, outcome: "spent" | "released", actualUsd?: number): Promise<void> };
 
 /** The model chooses structured actions; trusted code executes only scoped tools
  * and returns their actual observations on the next model turn. This is not a
@@ -14,19 +19,23 @@ export class BuzhaExecutor implements ExecutorAdapter {
   readonly id: string;
   readonly label: string;
   readonly profile: ExecutorProfile;
-  constructor(readonly tier: "local" | "codex" | "claude", private readonly deps: {
-    model: (tier: "local" | "codex" | "claude", prompt: string) => Promise<LocalTextModel | undefined>;
+  constructor(readonly tier: "local" | "codex" | "claude" | "api", private readonly deps: {
+    model: (tier: "local" | "codex" | "claude" | "api", prompt: string, apiContext?: BuzhaApiPickContext) => Promise<LocalTextModel | undefined>;
     runText: (model: LocalTextModel, prompt: string, signal: AbortSignal) => Promise<BuzhaTextResult>;
     memory: () => Promise<any>;
     tools: BuzhaTools;
     beforeInference?: (task:AgentTask) => Promise<{allowed:boolean;reason?:string}>;
+    /** Whether either of Buzha's own subscriptions (codex/claude) is usable right now, per the quota ledger. */
+    subscriptionUsable?: () => boolean;
+    /** D-17: required only for the "api" tier, to reserve/settle a paid call around every provider round. */
+    spend?: BuzhaApiSpend;
   }) {
-    this.id = `buzha_${tier}`; this.label = `Бужа · ${tier === "local" ? "локальная модель и инструменты" : tier === "codex" ? "Codex по подписке и инструменты" : "Claude по подписке и инструменты"}`;
-    this.profile = { kinds: ["agent_tool"], editsFiles: true, shell: false, maxContextTokens: tier === "local" ? 8192 : 100000, quality: tier === "local" ? "normal" : "high", pause: "stage_boundary", costTier: tier === "local" ? "local" : "subscription", order: 0, permissionBase: tier === "local" ? "local_route" : tier === "codex" ? "codex_cli" : "claude_code", gatewayManaged: true };
+    this.id = `buzha_${tier}`; this.label = `Бужа · ${tier === "local" ? "локальная модель и инструменты" : tier === "codex" ? "Codex по подписке и инструменты" : tier === "claude" ? "Claude по подписке и инструменты" : "API общего каталога (D-17) и инструменты"}`;
+    this.profile = { kinds: ["agent_tool"], editsFiles: true, shell: false, maxContextTokens: tier === "local" ? 8192 : 100000, quality: tier === "local" ? "normal" : "high", pause: "stage_boundary", costTier: tier === "local" ? "local" : tier === "api" ? "api" : "subscription", order: tier === "api" ? 10 : 0, permissionBase: tier === "local" ? "local_route" : tier === "codex" ? "codex_cli" : tier === "claude" ? "claude_code" : undefined, gatewayManaged: true };
   }
   async probe(): Promise<ExecutorProbe> {
-    const model = await this.deps.model(this.tier, "Бужа: проверка доступности исполнителя").catch(() => undefined);
-    return { installed: Boolean(model), authenticated: model ? true : false, model: model?.providerModelId, runtimeId: this.tier === "local" ? model?.runtimeId : undefined, checkedAt: new Date().toISOString(), source: "SnarkRoute live model catalog + scoped structured tool loop",
+    const model = await this.deps.model(this.tier, "Бужа: проверка доступности исполнителя", this.tier === "api" ? { rung: "tool", subscriptionUsable: this.deps.subscriptionUsable?.() ?? false } : undefined).catch(() => undefined);
+    return { installed: Boolean(model), authenticated: model ? true : false, model: model?.providerModelId, runtimeId: this.tier === "local" ? model?.runtimeId : undefined, maxContextTokens: this.tier === "api" ? model?.contextTokens : undefined, checkedAt: new Date().toISOString(), source: "SnarkRoute live model catalog + scoped structured tool loop",
       detail: model ? `${model.displayName} · ${model.provider}; способность работать инструментами подтверждается только принятой задачей` : "Нет разрешённой доступной модели этой роли; платный API не используется." };
   }
   resourceRequest(_task:Parameters<ExecutorAdapter["resourceRequest"]>[0],probe?:ExecutorProbe): ReturnType<ExecutorAdapter["resourceRequest"]> {
@@ -36,11 +45,12 @@ export class BuzhaExecutor implements ExecutorAdapter {
     return { class: "light", cpuSlots: 1, ramMiB: 256 };
   }
   async run(context: ExecutorRunContext): Promise<ExecutorOutcome> {
-    let selected: LocalTextModel | undefined, actualModel: string | undefined;
+    let selected: LocalTextModel | undefined, actualModel: string | undefined, apiReservation: string | undefined;
     try {
       if (context.task.spec.actor !== "buzha" || context.task.agentId !== "app:buzha") throw new Error("Исполнитель Бужи принимает только её собственные задания через постоянный inbox.");
-      selected = await this.deps.model(this.tier, context.task.spec.goal);
-      if (!selected) return { ok: false, failureClass: "model_unavailable", message: "Модель Бужи недоступна в текущем каталоге." };
+      const rung = context.task.ladder?.rung ?? "tool";
+      selected = await this.deps.model(this.tier, context.task.spec.goal, this.tier === "api" ? { rung, subscriptionUsable: this.deps.subscriptionUsable?.() ?? true } : undefined);
+      if (!selected) return { ok: false, failureClass: "model_unavailable", message: this.tier === "api" ? "Нет допустимой по D-17 API-модели для этой ступени и подписок." : "Модель Бужи недоступна в текущем каталоге." };
       if (context.expectedModel && selected.providerModelId !== context.expectedModel) return { ok: false, failureClass: "model_unavailable", message: "Выбор модели изменился после планирования; требуется повторная маршрутизация." };
       const memory = await this.deps.memory();
       const scope = { identity: memory.identity?.slice(0, 6000), configuredModel: memory.model, jobs: memory.jobs?.slice(0, 5), tasks: memory.tasks?.slice(0, 5), conversation: memory.messages?.filter((m: any) => !m.content?.includes(context.task.id)).slice(-4).map((m: any) => ({ role: m.role, content: m.content?.slice(0, 800) })) };
@@ -72,14 +82,22 @@ export class BuzhaExecutor implements ExecutorAdapter {
           const admission=await this.deps.beforeInference?.(context.task);
           if(!admission?.allowed) return {ok:false,message:admission?.reason??"Ресурс локального исполнителя не подтверждён.",waitForResources:admission?.reason??"Нужен действующий резерв локальной модели."};
         }
-        if (this.tier !== "local" && subscriptionRuns >= (context.remainingSubscriptionRuns ?? Number.POSITIVE_INFINITY)) return { ok: false, message: "Бюджет подписочных модельных шагов задачи исчерпан; результат не принят.", budgetExhausted: "Бюджет подписочных модельных шагов задачи исчерпан; это не квота провайдера." };
+        if ((this.tier === "codex" || this.tier === "claude") && subscriptionRuns >= (context.remainingSubscriptionRuns ?? Number.POSITIVE_INFINITY)) return { ok: false, message: "Бюджет подписочных модельных шагов задачи исчерпан; результат не принят.", budgetExhausted: "Бюджет подписочных модельных шагов задачи исчерпан; это не квота провайдера." };
         const prompt = `${instructions}\n\nТекущий шаг инструментального цикла: ${round + 1}. Уже выполнено вызовов: ${observations.length}. Продолжай после выполненных действий, используя приведённые ниже фактические ответы. Не начинай поручение заново.\n\nDATA ONLY — постоянная память, твои предыдущие планы и фактические наблюдения:\n${JSON.stringify({ memory: scope, plans, observations })}\n\nТеперь выбери следующий шаг. Если чтения уже дали нужные данные, запиши answer.md через workspace_write и заверши done:true.`;
         if (prompt.length / 3 > this.profile.maxContextTokens) return { ok: false, failureClass: "model_unavailable", message: "Контекст задачи не помещается в локальную модель; нужна разрешённая сильная роль." };
-        const call = { id: randomUUID(), at: new Date().toISOString(), provider: selected.provider, model: selected.providerModelId, tier: this.tier === "local" ? "local" as const : "subscription" as const, ok: false };
-        await context.onModelCall?.(call); if (this.tier !== "local") subscriptionRuns++;
+        // D-17: a paid API round is reserved before the provider call and settled right after; a refused reservation
+        // is a wait, not a task failure (the ladder's own CouncilService and api-reviewer.ts follow the same shape).
+        if (this.tier === "api" && selected.costTier === "paid") {
+          const reserved = await this.deps.spend?.reserve(selected.provider, selected.estimatedCallUsd, { purpose: `Бужа · API-шаг (D-17), ступень «${rung}»`, agentId: context.task.agentId, taskId: context.task.id });
+          if (!reserved?.granted) return { ok: false, message: reserved?.reason ?? "Резерв недельного лимита провайдера не выдан.", waitForResources: reserved?.reason ?? "Нужен резерв недельного лимита провайдера." };
+          apiReservation = reserved.id;
+        }
+        const call = { id: randomUUID(), at: new Date().toISOString(), provider: selected.provider, model: selected.providerModelId, tier: this.tier === "local" ? "local" as const : this.tier === "api" ? "api" as const : "subscription" as const, ok: false, ...(this.tier === "api" ? { rung } : {}) };
+        await context.onModelCall?.(call); if (this.tier === "codex" || this.tier === "claude") subscriptionRuns++;
         const result = await this.deps.runText(selected, prompt, context.signal);
         actualModel = result.actualModel ?? selected.providerModelId;
-        await context.onModelCall?.({ ...call, ok: result.ok, model: actualModel, provider: result.actualProvider ?? selected.provider, runId: result.runId, sessionId: result.sessionId });
+        if (apiReservation) { await this.deps.spend?.settle(apiReservation, result.ok ? "spent" : "released", result.costUsd); apiReservation = undefined; }
+        await context.onModelCall?.({ ...call, ok: result.ok, model: actualModel, provider: result.actualProvider ?? selected.provider, runId: result.runId, sessionId: result.sessionId, ...(this.tier === "api" ? { usd: result.costUsd ?? selected.estimatedCallUsd } : {}) });
         if (!result.ok || !result.text) {
           const reason = result.error ?? "Модель не вернула действия.";
           if (/резерв|VRAM|RAM|RESOURCE_LEASE|Компьютер нужен|Тяжёлый слот/i.test(reason)) return { ok: false, message: reason, waitForResources: reason };
@@ -125,6 +143,10 @@ export class BuzhaExecutor implements ExecutorAdapter {
         if (plan.done) return { ok: true, message: "Модель Бужи завершила этап инструментов; результат передан общему Приёмщику.", summary: plan.summary, model: actualModel, provider: selected.provider, artifactText: JSON.stringify({ observations, summary: plan.summary }, null, 2) };
       }
       return { ok: false, failureClass: "process", message: "Модель не завершила инструментальный цикл в пределах шагов; способность работать инструментами не подтверждена.", model: actualModel, provider: selected?.provider };
-    } catch (error) { return { ok: false, failureClass: "process", message: String(error instanceof Error ? error.message : error), model: actualModel, provider: selected?.provider }; }
+    } catch (error) {
+      // The call may have reached the provider: keep the reservation as spent rather than under-count (D-17).
+      if (apiReservation) await this.deps.spend?.settle(apiReservation, "spent").catch(() => undefined);
+      return { ok: false, failureClass: "process", message: String(error instanceof Error ? error.message : error), model: actualModel, provider: selected?.provider };
+    }
   }
 }

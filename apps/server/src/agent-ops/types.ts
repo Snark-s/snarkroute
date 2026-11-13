@@ -77,7 +77,8 @@ export type GoldfishLens = "requirements" | "design_critic" | "zoom_out" | "comp
 export type GoldfishCheck = { type: "goldfish_review"; mode?: "design" | "conformance"; target: string; context?: string[]; lenses?: GoldfishLens[]; approvedTask?: string; resolution?: string; allowedChanges?: string[]; minFamilies?: number; maxRounds?: number; maxRuns?: number };
 // Re-observe the read tools used by an actor, rather than trusting its saved report.
 export type AgentToolCall = { id: string; attempt: number; at: string; tool: string; arguments: Record<string, unknown>; ok: boolean; result: unknown; provider?: string; model?: string; effectKey?: string };
-export type ModelCall = { id?: string; at: string; provider: string; model: string; tier: "local" | "subscription"; ok: boolean; runId?: string; sessionId?: string };
+/** D-17: an "api" call also carries the ladder rung and its USD cost, for the task's visible event log. */
+export type ModelCall = { id?: string; at: string; provider: string; model: string; tier: "local" | "subscription" | "api"; ok: boolean; runId?: string; sessionId?: string; rung?: import("./ladder").LadderRung; usd?: number };
 
 export type TaskCriterion = { id: string; description: string; required?: boolean; checkIndexes?: number[]; review: "machine" | "model" | "unverifiable"; unverifiableReason?: string; maxAgeMs?: number };
 export type TaskContract = { version: 1; revision: number; originalGoal: string; expectedResult: string; criteria: TaskCriterion[]; amendments: Array<{ at: string; by: string; note: string; previous: TaskSpec }> };
@@ -185,7 +186,7 @@ export type TaskResult = {
   branch?: string;
   artifactPath?: string;
   usage?: Record<string, number>;
-  cost: { tier: "local" | "subscription"; providerCost: 0; note: string };
+  cost: { tier: "local" | "subscription" | "api"; providerCost: 0; note: string };
 };
 
 export type AgentTask = {

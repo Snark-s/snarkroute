@@ -27,7 +27,8 @@ export type ExecutorProfile = {
   quality: "basic" | "normal" | "high";
   /** Where a run can stop early when the owner needs the computer back. */
   pause: "none" | "stage_boundary";
-  costTier: "local" | "subscription";
+  /** D-17: "api" is a shared-catalog model (free or paid), never a CLI subscription. */
+  costTier: "local" | "subscription" | "api";
   /** Lower runs first among equally suitable executors of one tier. */
   order: number;
   permissionBase?: string;
@@ -212,7 +213,8 @@ export class ClaudeCodeExecutor implements ExecutorAdapter {
   }
 }
 
-export type LocalTextModel = { provider: string; providerModelId: string; displayName: string; runtimeId: string; contextTokens: number };
+/** D-17: an "api" pick also carries why it is admissible (cost tier, estimate) so the executor can reserve/settle it. */
+export type LocalTextModel = { provider: string; providerModelId: string; displayName: string; runtimeId: string; contextTokens: number; costTier?: "free" | "paid"; estimatedCallUsd?: number };
 
 /** A local text model through SnarkRoute's own route executor: answers, summaries, analysis; it cannot edit files. */
 export class LocalRouteExecutor implements ExecutorAdapter {

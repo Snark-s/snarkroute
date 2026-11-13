@@ -38,7 +38,8 @@ import { SecretaryService } from "../secretary/service";
 import type { DiscussionInbox } from "../secretary/discussions";
 import { SecretaryTelegram } from "../secretary/telegram";
 import { AgentTaskService } from "./tasks";
-import { CouncilService, estimateTextCostUsd, type AdvisorModel } from "./ladder";
+import { CouncilService, estimateTextCostUsd, type AdvisorModel, type LadderRung } from "./ladder";
+import { evaluateBuzhaApiCandidate, type BuzhaApiModelCandidate } from "../buzha/api-model-policy";
 import { ProviderSpendService } from "./provider-spend";
 import { modelFamily } from "./goldfish";
 import { CatalogAcceptanceReviewer } from "./acceptor-reviewer";
@@ -187,6 +188,14 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   const knowledge = new WorkshopKnowledge({ store, root: repoRoot });
   // D-17: weekly limits of paid API providers and the escalation ladder's advisers (council, top model).
   const providerSpend = new ProviderSpendService({ store });
+  // D-17 requirement 1: Buzha's own tool loop, now also on a free or (council/top, within the weekly limit) paid
+  // model of the shared catalog, tried only once neither of her subscriptions is usable (router.ts sorts it last).
+  if (!options.adapters) adapters.push(new BuzhaExecutor("api", {
+    model: (tier, prompt, apiContext) => pickBuzhaTextModel(tier, prompt, apiContext, provider => providerSpend.remainingUsd(provider)),
+    runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Model Gateway ещё не подключён." }), memory: () => buzhaMemory(), tools: buzhaTools,
+    subscriptionUsable: () => ["buzha_codex", "buzha_claude"].some(id => ledger.availability(id, "subscription").usable),
+    spend: providerSpend
+  }));
   let toolCatalog: { list: CapabilityCatalog["list"] } | undefined;
   const council = new CouncilService({ spend: providerSpend,
     candidates: (task, mode) => listAdvisorModels(`${task.title} ${task.spec.goal.slice(0, 600)}`, mode),
@@ -709,13 +718,51 @@ async function listLocalTextModels(): Promise<LocalTextModel[]> {
   });
 }
 
-async function pickBuzhaTextModel(tier: "local" | "codex" | "claude", prompt: string): Promise<LocalTextModel | undefined> {
+async function pickBuzhaTextModel(tier: "local" | "codex" | "claude" | "api", prompt: string, apiContext?: { rung: LadderRung; subscriptionUsable: boolean }, remainingUsd: (provider: string) => Promise<number> = async () => 0): Promise<LocalTextModel | undefined> {
+  if (tier === "api") return pickBuzhaApiModel(prompt, apiContext?.rung ?? "tool", apiContext?.subscriptionUsable ?? true, remainingUsd);
   const memory = await buzhaMemory();
   if (tier === "local") return pickLocalTextModel(prompt, memory.model?.startsWith("local_openai:") ? memory.model.slice("local_openai:".length) : process.env.BUZHA_LOCAL_MODEL ?? "qwen");
   const provider = tier === "codex" ? "chatgpt_subscription" : "claude_subscription";
   const { buzhaModels } = await import("../routes/buzha-model-gateway");
   const chosen = chooseBuzhaSubscription(await buzhaModels(), provider, memory.model);
   return chosen ? { provider, providerModelId: chosen.providerModelId, displayName: chosen.name, runtimeId: "subscription", contextTokens: 100000 } : undefined;
+}
+
+/**
+ * D-17: Buzha's own tool loop on a model of the shared catalog when neither subscription is usable — the same
+ * semantic selector and exposure filter as listAdvisorModels/listApiReviewerModels (no second catalog, D-06/D-10).
+ * A free candidate is returned at once; a paid one only when the D-17 admission policy accepts it (council/top
+ * rung, known price, enough of the provider's weekly limit for the reservation the caller will make).
+ */
+async function pickBuzhaApiModel(prompt: string, rung: LadderRung, subscriptionUsable: boolean, remainingUsd: (provider: string) => Promise<number>): Promise<(LocalTextModel & { costTier: "free" | "paid"; estimatedCallUsd?: number }) | undefined> {
+  if (subscriptionUsable) return undefined;
+  const [{ loadLiveModelCatalogV1 }, { modelOptionsForNodeV1 }, { selectSemanticModelOptionV1 }, { modelCostTier }, exposure] = await Promise.all([
+    import("../routes/models"), import("../services/model-catalog-v1"), import("../services/semantic-model-selection"), import("../services/model-routing-policy"), import("../services/model-exposure")
+  ]);
+  const policy = await exposure.readModelExposurePolicy();
+  let options = modelOptionsForNodeV1("ai.text", await loadLiveModelCatalogV1("ai.text"))
+    .filter(option => !exposure.modelExposureBlock(policy, { provider: option.provider, providerModelId: option.providerModelId, id: option.id, metadata: option.metadata as Record<string, unknown> | undefined }));
+  const familyOf = (option: { id: string; displayName: string }) => modelFamily("", `${option.id} ${option.displayName}`);
+  for (let guard = 0; guard < 20 && options.length; guard += 1) {
+    const result = await selectSemanticModelOptionV1(options, { nodeType: "ai.text", prompt, preferences: { quality: "high" }, routingPolicy: { allowPaid: true, localModels: "exclude", subscriptionModels: "exclude" } });
+    const option = result.models.find(model => model.id === result.selectedModelId);
+    if (result.status !== "ok" || !option || !result.selectedProvider || !result.selectedProviderModelId) break;
+    const family = familyOf(option);
+    options = options.filter(item => familyOf(item) !== family);
+    const route = option.providerRoutes?.find(entry => entry.provider === result.selectedProvider && entry.providerModelId === result.selectedProviderModelId);
+    const metadata = { ...(option.metadata ?? {}), ...(route?.metadata ?? {}) } as Record<string, unknown>;
+    const pricing = route?.pricing ?? option.pricing ?? await providerPrices.textPrice(result.selectedProvider, result.selectedProviderModelId);
+    const tier = modelCostTier(result.selectedProvider, result.selectedProviderModelId, metadata, pricing, route?.outputTypes ?? option.outputTypes);
+    if (tier === "local" || tier === "subscription") continue;
+    const costTier: "free" | "paid" = tier === "free" ? "free" : "paid";
+    const estimatedCallUsd = costTier === "paid" ? estimateTextCostUsd(pricing, Math.ceil(prompt.length / 3) + 4000, 2000) : undefined;
+    const candidate: BuzhaApiModelCandidate = { provider: result.selectedProvider, providerModelId: result.selectedProviderModelId, displayName: option.displayName, costTier, exposed: true,
+      estimatedCallUsd, providerWeeklyRemainingUsd: costTier === "paid" ? await remainingUsd(result.selectedProvider) : undefined };
+    if (!evaluateBuzhaApiCandidate({ candidate, rung, subscriptionUsable }).eligible) continue;
+    const contextTokens = Number(metadata.contextLength ?? 32000);
+    return { provider: candidate.provider, providerModelId: candidate.providerModelId, displayName: candidate.displayName, runtimeId: "", contextTokens: Number.isFinite(contextTokens) ? contextTokens : 32000, costTier, estimatedCallUsd };
+  }
+  return undefined;
 }
 
 async function loadModelGroups() {
