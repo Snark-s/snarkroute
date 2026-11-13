@@ -58,6 +58,21 @@ const EXECUTOR_RECHECK_MS = 30 * 60_000;
 /** Same cap as normalizeSpec's budget.subscriptionRuns. */
 const SUBSCRIPTION_RUNS_MAX = 24;
 
+/**
+ * Technical failures (crash, network, timeout) in a row at the end of the attempts. 13.11.2026: the ladder design had
+ * eight productive Goldfish rework rounds behind it, and one silent Claude Code exit closed it as failed because the
+ * retry limit counted every attempt. D-03/D-14: the limit is on repeating a useless way, not on work towards the goal.
+ */
+export function consecutiveTechnicalFailures(attempts: Array<{ outcome?: string; failureClass?: string }>): number {
+  let count = 0;
+  for (let index = attempts.length - 1; index >= 0; index--) {
+    const attempt = attempts[index]!;
+    if (attempt.outcome !== "failed" || !["process", "network", "timeout"].includes(attempt.failureClass ?? "")) break;
+    count += 1;
+  }
+  return count;
+}
+
 export class AgentOpsError extends Error {
   constructor(readonly code: string, message: string, readonly details: Record<string, unknown> = {}, readonly status = 409) {
     super(message);
@@ -1132,7 +1147,7 @@ export class AgentTaskService {
       await this.recordWaiting(task);
       return;
     }
-    if ((failure === "network" || failure === "timeout" || failure === "process") && task.attempts.length < (task.spec.retry?.maxAttempts ?? 4)) {
+    if ((failure === "network" || failure === "timeout" || failure === "process") && consecutiveTechnicalFailures(task.attempts) < (task.spec.retry?.maxAttempts ?? 4)) {
       await this.setState(task, "queued", `${adapter.label}: ${failureLabel(failure)}; изменений нет, процесс завершён — повтор после паузы.`, "retry");
       task.nextAttemptAt = this.retryAt(task); await this.deps.store.saveTask(task);
       return;
