@@ -17,6 +17,11 @@ async function fixture(email = "buzha.studio@gmail.com", sent = false) {
     if (url.endsWith("/profile")) return json({ emailAddress: email });
     if (url.includes("/messages/send")) return json({ id: "sent1", threadId: "thread1" });
     if (url.includes("/messages?q=")) return json(sent ? { messages: [{ id: "sent1", threadId: "thread1" }] } : { messages: [] });
+    if (url.includes("/messages?labelIds=SPAM")) return json({ messages: [{ id: "spamOwner", threadId: "thread2" }, { id: "spamOther", threadId: "thread3" }] });
+    if (url.includes("/messages/spamOwner?")) return json({ id: "spamOwner", threadId: "thread2", snippet: "Test", internalDate: "1794250000000",
+      payload: { headers: [{ name: "From", value: "Owner <Owner@Example.com>" }, { name: "Subject", value: "Тест" }] } });
+    if (url.includes("/messages/spamOther?")) return json({ id: "spamOther", threadId: "thread3", snippet: "Win", internalDate: "1794250000000",
+      payload: { headers: [{ name: "From", value: "Prize <prize@spam.example>" }, { name: "Subject", value: "You won" }] } });
     if (url.includes("/messages?labelIds=INBOX")) return json({ messages: [{ id: "received1", threadId: "thread1" }] });
     if (url.includes("/messages/received1?")) return json({ id: "received1", threadId: "thread1", snippet: "Hello", internalDate: "1794250000000",
       payload: { headers: [{ name: "From", value: "Client <client@example.com>" }, { name: "Subject", value: "Inquiry" }] } });
@@ -44,6 +49,20 @@ describe("Buzha Gmail API transport", () => {
       expect(sent.messages.map(m => m.id)).toEqual(["sent1"]);
       expect(f.urls.every(u => !u.includes("browser"))).toBe(true);
     } finally { await f.cleanup(); }
+  });
+  it("counts a trusted sender's letter filed as spam as received mail, and only lists other spam", async () => {
+    const f = await fixture();
+    const before = process.env.BUZHA_GMAIL_TRUSTED_SENDERS;
+    try {
+      delete process.env.BUZHA_GMAIL_TRUSTED_SENDERS;
+      const plain = await f.api.inbox();
+      expect(plain.messages.map(m => m.id)).toEqual(["received1"]);
+      expect((plain.spam as Array<{ id: string; trusted: boolean }>).map(m => [m.id, m.trusted])).toEqual([["spamOwner", false], ["spamOther", false]]);
+      process.env.BUZHA_GMAIL_TRUSTED_SENDERS = "owner@example.com, someone@else.example";
+      const trusted = await f.api.inbox();
+      expect(trusted.messages.map(m => m.id)).toEqual(["received1", "spamOwner"]);
+      expect(trusted.messages[1]!.summary).toMatch(/Спам/);
+    } finally { if (before === undefined) delete process.env.BUZHA_GMAIL_TRUSTED_SENDERS; else process.env.BUZHA_GMAIL_TRUSTED_SENDERS = before; await f.cleanup(); }
   });
   it("rejects a grant for any Google identity except Buzha", async () => {
     const f = await fixture("owner@example.com");

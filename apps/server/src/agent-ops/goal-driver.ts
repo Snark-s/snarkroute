@@ -129,6 +129,10 @@ export class GoalDriver {
     const last = goal.stages.at(-1);
     if (!last || !TERMINAL_STATES.has(last.state) || this.handled.has(last.id)) return undefined;
     this.handled.add(last.id);
+    // `handled` is lost on every restart. 13.11.2026 the owner answered «Отправил» twice and was asked the same question
+    // again two minutes later each time: the old stage's answer.md was read anew. An answer given after the stage
+    // finished closes its question for good; the next pass starts a stage that acts on that answer.
+    if (goal.ownerAnswers?.some(answer => Date.parse(answer.at) >= Date.parse(last.updatedAt))) return undefined;
     const task = this.deps.task(last.id);
     const text = task ? await this.deps.answer(task).catch(() => undefined) : undefined;
     if (!text) return undefined;

@@ -64,6 +64,14 @@ describe("goal driver (Tove pushes every goal)", () => {
     expect(f.submitted).toHaveLength(0);
   });
 
+  it("does not ask again a question the owner answered after that stage, even after a restart; it starts a stage instead", async () => {
+    const answered = goal("g", { stages: [stage("t1", "verified", 10)], ownerAnswers: [{ question: "Пришлите письмо", answer: "Отправил", at: new Date(NOW - 3_600_000).toISOString() }] });
+    const f = fixture([answered], { t1: "Письма нет.\nНУЖЕН ВЛАДЕЛЕЦ: external_barrier: Пришлите письмо" });
+    const pass = await f.driver.tick();
+    expect(f.asked).toHaveLength(0);
+    expect(pass.started?.goalId).toBe("g");
+    expect(f.submitted[0]!.content).toMatch(/Отправил/);
+  });
   it("a stage that answered ЖДЁТ holds the goal for 12 hours", async () => {
     const f = fixture([goal("g", { stages: [stage("t1", "verified")] })], { t1: "ЖДЁТ: тестовое письмо владельца." });
     expect((await f.driver.tick()).skipped[0].why).toBe("этап ответил «ЖДЁТ»");
