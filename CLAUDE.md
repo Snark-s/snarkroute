@@ -106,6 +106,10 @@ keeps the time of both schedules; no duplicate local jobs. Since E3 (10.11.2026)
 through SnarkBridge `agent_submit` route `buzha-schedule` to her shared-queue task; ad-hoc requests use
 route `buzha` (own sender identity, requestKey dedup). See `docs/buzha-agent.md`, `docs/buzha-schedule-handoff.md`.
 
+Restarts (D-19): you may restart SnarkRoute and SnarkBridge yourself with `workshop_restart` (MCP) or
+`POST /api/agent-ops/restart` {service, reason}; logged, refused during an external action in flight, once per 5 min.
+Merge → restart → verify (R-06) without asking the owner. Never kill processes to restart.
+
 `tech_radar_research` queues public GitHub research without running project code or
 using paid APIs; `tech_radar_catalog` reads results and the workshop capability map.
 Open `/tech-radar` in SnarkRoute or BoojumRoute for research, decisions and history.

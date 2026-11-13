@@ -52,6 +52,9 @@ import { chooseBuzhaSubscription } from "../buzha/models";
 import { BuzhaCommunications } from "../buzha/communications";
 import { BUZHA_BROWSER_LOCK, type InboxObservation } from "../buzha/channel-tools";
 import type { AgentIdentity, ComputerMode } from "./types";
+import { ServiceRestart } from "./service-restart";
+import { launcherControlRequest } from "../services/launcher-restart";
+import { restartSnarkBridge } from "../services/snarkbridge-local";
 
 /**
  * Agent operations: capability catalog, executor routing, quota ledger,
@@ -222,6 +225,9 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       local: new LocalRouteExecutor({ pickModel: prompt => options.adapters ? Promise.resolve(undefined) : pickLocalTextModel(prompt, process.env.AGENT_OPS_REVIEW_MODEL ?? "qwen"), runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }) }) });
   await tasks.init();
   const taskService = tasks;
+  // D-19: agents the owner named restart SnarkRoute (via the launcher) and SnarkBridge; journal and guards inside.
+  const restarts = new ServiceRestart({ grantFile: join(directory, "service-restart.json"), journalFile: join(directory, "service-restart.jsonl"),
+    tasks: () => taskService.list({ limit: 10000 }), restart: { snarkroute: () => launcherControlRequest("restart", "POST"), snarkbridge: () => restartSnarkBridge() } });
   let goalQuestionSink: ((goal: import("./goals").Goal) => void) | undefined, goalAnswerSink: ((goal: import("./goals").Goal, answer: string) => void) | undefined;
   const goals = new GoalService({ store, tasks: taskService, onOwnerQuestion: goal => goalQuestionSink?.(goal), onOwnerAnswer: (goal, answer) => goalAnswerSink?.(goal, answer) });
   await goals.init();
@@ -497,7 +503,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   function close(): void { scheduler.close(); clearInterval(sampler); clearInterval(appPidTimer); activityMonitor.stop(); secretary.close(); telegram.stop(); taskService.close(); buzha.close(); void buzhaTools.close(); }
 
   toolCatalog = catalog;
-  return { apiUrl, callers, scheduler, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
+  return { apiUrl, callers, scheduler, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, restarts, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
     modeState: () => modeState };
 }
 
