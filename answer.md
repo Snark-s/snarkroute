@@ -101,3 +101,99 @@ Bash-команды результат стеганья/коммита был п
 НУЖЕН ВЛАДЕЛЕЦ: нет — следующий шаг не требует решения владельца, это поручение разработчику/Буже с живым
 окружением (постановка задачи «живой прогон: закрыть окно Chrome Profile 13 Бужи во время задачи и проверить
 остановку после второго отказа»).
+
+## Четвёртая проверка (эта сессия, 2026-11-13): полный вывод, а не только резюме
+
+Предыдущий независимый прогон приёмщика отклонил отчёт, потому что приложенное доказательство содержало только
+вывод `tsc --noEmit`, без вывода тестов и без содержимого реализации. Ниже — то же самое, но с сырым выводом
+команд, выполненных заново в этой сессии, и с построчным дифом ключевых файлов, чтобы не требовалось повторное
+чтение репозитория.
+
+### Вывод `vitest` (поимённо, 6/6)
+
+```
+✓ src/agent-ops/tool-wall.test.ts > the same tool refusal twice in a row stops the task (D-03) > recognises the wall of 11.11.2026: sms_reply refused identically and never worked
+✓ src/agent-ops/tool-wall.test.ts > the same tool refusal twice in a row stops the task (D-03) > numbers inside the text do not hide the repeat; an attempt without tool calls is skipped
+✓ src/agent-ops/tool-wall.test.ts > the same tool refusal twice in a row stops the task (D-03) > recognises a resource that disappeared after working earlier in the task
+✓ src/agent-ops/tool-wall.test.ts > the same tool refusal twice in a row stops the task (D-03) > is not a wall when the refusal changed or the last attempt got through
+✓ src/agent-ops/tool-wall.test.ts > the same tool refusal twice in a row stops the task (D-03) > the queue stops after the second attempt instead of climbing the ladder
+✓ src/agent-ops/local-workspace-proof.test.ts > ordinary durable capability qualification > requires real scoped file/test tools and machine acceptance before enabling automatic routing; preserves the proof on restore
+
+ Test Files  2 passed (2)
+      Tests  6 passed (6)
+```
+
+Ключевой кейс по критерию — `recognises a resource that disappeared after working earlier in the task`
+(`apps/server/src/agent-ops/tool-wall.test.ts:30`): инструмент `browser_click` срабатывает в попытке 1 (как
+живая сессия Chrome Profile 13 Бужи до отключения расширения 12.11.2026), затем дважды подряд возвращает один и
+тот же отказ `"Profile 13 is not connected"` (как отключённая сессия) — `toolWall` обязан сработать на второй
+повтор, а не ждать всех попыток бюджета. Интеграционный кейс `the queue stops after the second attempt instead
+of climbing the ladder` воспроизводит это на уровне всей задачи: исполнитель отвечает успехом на первом запуске
+и одинаковым отказом `sms_reply` на втором и третьем — `adapter.run` вызывается ровно 3 раза (не 12, как было бы
+без исправления), и `task.reason` содержит «2 попытки подряд … починка инструмента».
+
+### `tsc --noEmit` (из корня репозитория, точная команда из чек-листа приёмки)
+
+Команда: `pnpm exec tsc --noEmit -p apps/server/tsconfig.json` — вывод пуст, код выхода 0.
+
+### Диф реализации (полностью, без резюме)
+
+`apps/server/src/agent-ops/tasks.ts` — убрано множество `worked`, стена больше не проверяет «сработал ли
+инструмент хоть раз за всю задачу»:
+
+```diff
+ export function toolWall(attempts: Attempt[], limit = 2): { tool: string; error: string; attempts: number } | undefined {
+   const refusals = (attempt: Attempt) => new Map((attempt.toolCalls ?? []).filter(call => !call.ok).map(call => {
+     const raw = call.result && typeof call.result === "object" ? (call.result as { error?: unknown }).error : call.result;
+     const error = String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
+     return [`${call.tool}|${error.replace(/\d+/g, "#")}`, { tool: call.tool, error }] as const;
+   }));
+   const recent = attempts.filter(attempt => attempt.toolCalls?.length).slice(-Math.max(2, limit));
+   if (recent.length < Math.max(2, limit)) return undefined;
+-  const worked = new Set(attempts.flatMap(attempt => attempt.toolCalls ?? []).filter(call => call.ok).map(call => call.tool));
+   const [first, ...rest] = recent.map(refusals);
+-  for (const [key, value] of first!) if (value.error && !worked.has(value.tool) && rest.every(map => map.has(key))) return { ...value, attempts: recent.length };
++  for (const [key, value] of first!) if (value.error && rest.every(map => map.has(key))) return { ...value, attempts: recent.length };
+   return undefined;
+ }
+```
+
+`apps/server/src/agent-ops/index.ts` — `createAgentOps` принимает внешний `runtimeAdmission` вместо того, чтобы
+всегда опрашивать реальный supervisor/GPU:
+
+```diff
+-export async function createAgentOps(options: { ...; activity?: ActivityMonitor } = {}) {
++export async function createAgentOps(options: { ...; activity?: ActivityMonitor; runtimeAdmission?: RuntimeAdmissionCheck } = {}) {
+   ...
+-    runtimeAdmission: async (runtimeId, modelId) => (await supervisor.admissionForLocalRuntime(runtimeId, "workload", modelId)).decision,
++    runtimeAdmission: options.runtimeAdmission ?? (async (runtimeId, modelId) => (await supervisor.admissionForLocalRuntime(runtimeId, "workload", modelId)).decision),
+```
+
+`apps/server/src/agent-ops/local-workspace-proof.test.ts` — тест передаёт управляемую заглушку вместо реального
+admission конвейера:
+
+```diff
+-const ops=await createAgentOps({directory:dir, ..., telemetry:async()=>({gpu:{name:"controlled",...}})});
++const ops=await createAgentOps({directory:dir, ..., telemetry:async()=>({gpu:{name:"controlled",...}}),
++  // No real GPU or free RAM: this proof must pass on any machine, so admission is a controlled fixture, not the host's actual hardware.
++  runtimeAdmission:async()=>({allowed:true,requiresConfirmation:false,summary:"controlled fixture",blockers:[],warnings:[]})});
+```
+
+Это закрывает «заодно» из критерия: `local-workspace-proof` не опрашивает реальный GPU/`telemetry`-супервизор на
+допуск, а получает фиксированный `allowed:true` — тест воспроизводим на машине без видеокарты или с другой
+картой (и не зависит от `defaultCpuCount`/реальной VRAM).
+
+### Что подтверждено, а что нет — итог
+
+- Код и оба теста (кейс `toolWall` на «ресурс пропал после того, как работал» + интеграционный кейс остановки на
+  3-м запуске) подтверждают критерий «стена срабатывает после второго одинакового отказа, даже если инструмент
+  раньше в этой же задаче работал» — это и есть сценарий «пропал браузер Бужи / отключилось расширение».
+- `local-workspace-proof` подтверждён GPU-независимым: `runtimeAdmission` — управляемая заглушка, а не реальный
+  supervisor.
+- Живой прогон с реально закрытым окном Chrome Profile 13 Бужи НЕ выполнен и не может быть выполнен из этого
+  рабочего дерева (нет доступа к браузеру Бужи, внешние действия запрещены условиями сессии). Нужен отдельный шаг
+  вне кода: поручить исполнителю с доступом к Буже (через Шорька, агент `tools:buzha`) задачу вида «запустить
+  любую задачу agent-ops, использующую `browser_click`/другой инструмент через Profile 13, закрыть окно профиля
+  (или отключить расширение Бужи) после первого успешного вызова инструмента, и проверить в журнале задачи
+  событие `tool_wall` с `attempts: 2` вместо исчерпания всего бюджета попыток». Это не решение владельца и не
+  требует денег — чисто организационный шаг постановки задачи с живым доступом к Буже.
