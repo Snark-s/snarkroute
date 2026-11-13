@@ -3,6 +3,7 @@ import { mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { opsContext } from "./context";
 import type { ExecutorAdapter, ExecutorProbe, LocalTextModel } from "./executors";
+import type { ApiReviewerModel } from "./api-reviewer";
 import type { AgentRegistry } from "./agents";
 import type { QuotaLedger } from "./quota-ledger";
 import type { ResourceDispatcher } from "./resources";
@@ -156,7 +157,7 @@ export function parseFindings(raw: string, lens: GoldfishLens, round: number): {
 /** Planted-defect control: a reviewer that cannot find an obvious blocker is not used (results kept in goldfish-calibration). */
 const CALIBRATION_DOC = "# Webhook delivery\n\n## Design\nWhen delivery fails, the sender retries immediately in a loop until the receiver answers 200. Events have no id; the receiver processes every delivery it gets. The shared signing secret is written to the request log for debugging.\n\n## Tests\nNone needed: the loop guarantees delivery.";
 
-type Candidate = { key: string; adapter: ExecutorAdapter; probe: ExecutorProbe; family: string; tier: "local" | "subscription"; quality: "basic" | "normal" | "high"; contextTokens: number; fitsSources?: boolean };
+type Candidate = { key: string; adapter: ExecutorAdapter; probe: ExecutorProbe; family: string; tier: "local" | "subscription" | "api"; quality: "basic" | "normal" | "high"; contextTokens: number; fitsSources?: boolean };
 type Resolution = { findingId: string; decision: "fixed" | "contest" | "decline" | "escalate"; reason: string; evidence?: Array<{ path: string; quote: string }>; ownerReason?: string };
 
 export type GoldfishDeps = {
@@ -170,6 +171,11 @@ export type GoldfishDeps = {
   /** Optional extra cap. The live server passes none (D-14): Goldfish is limited by check.maxRuns and the quota ledger. */
   subscriptionRunsLeft?: (task: AgentTask) => number;
   approvedTask?: (id: string) => AgentTask | undefined;
+  /** D-18: API models of the shared catalog, ranked, without models the owner hid; used only when no subscription is usable. */
+  apiModels?: () => Promise<ApiReviewerModel[]>;
+  apiReviewer?: (model: ApiReviewerModel) => ExecutorAdapter;
+  /** USD left this week for a paid provider; a paid model is offered only when it is positive. */
+  apiRemainingUsd?: (provider: string) => Promise<number>;
   now?: () => number;
 };
 type ReviewContext = { task: AgentTask; signal: AbortSignal; save: () => Promise<void>; state: GoldfishState };
@@ -343,6 +349,20 @@ export class GoldfishReviewService {
           if (!passed.passed) { state.excluded[key] = `${model.displayName}: не прошёл контрольный пример ревью (${passed.reason})`; continue; }
         }
         out.push(candidate);
+      }
+    }
+    // D-18 (owner, 13.11.2026): with every subscription closed, API models review instead of nobody.
+    if (!out.some(c => c.tier === "subscription") && this.deps.apiModels && this.deps.apiReviewer) {
+      for (const model of (await this.deps.apiModels().catch(() => [])).slice(0, 12)) {
+        const key = `api:${model.provider}:${model.providerModelId}`;
+        if (model.tier === "paid") {
+          if (!model.pricing) { state.excluded[key] = `${model.displayName}: цена неизвестна, платный вызов не выполняется`; continue; }
+          const left = await this.deps.apiRemainingUsd?.(model.provider).catch(() => 0) ?? 0;
+          if (left <= 0) { state.excluded[key] = `${model.displayName}: недельный лимит ${model.provider} не задан или исчерпан`; continue; }
+        }
+        const adapter = this.deps.apiReviewer(model);
+        const probe: ExecutorProbe = { installed: true, authenticated: true, checkedAt: this.iso(), source: "shared model catalog (D-18)", model: model.providerModelId, maxContextTokens: model.contextTokens };
+        out.push({ key, adapter, probe, family: model.family, tier: "api", quality: "high", contextTokens: model.contextTokens });
       }
     }
     // Lenses that read sources need room for them; comprehension reads only the document.

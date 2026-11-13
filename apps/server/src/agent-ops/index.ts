@@ -25,6 +25,7 @@ import { defaultCpuCount, ResourceDispatcher, type Decision, type Lease, type Re
 import { AgentOpsStore } from "./store";
 import { GoalService } from "./goals";
 import { GoalDriver } from "./goal-driver";
+import { ApiReviewerExecutor, type ApiReviewerModel } from "./api-reviewer";
 import { AgentMail } from "./mail";
 import { factorySource, personaSource, toveSource, WorkRegistry } from "./registry";
 import { localServicePort } from "../services/local-service-endpoints";
@@ -207,6 +208,10 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       reviewers: adapters.filter(adapter => ["codex_cli", "claude_code"].includes(adapter.id)),
       localModels: options.adapters ? undefined : listLocalTextModels,
       localReviewer: model => new LocalRouteExecutor({ pickModel: async () => model, runText: (picked, prompt, signal) => textRunner ? textRunner(picked, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }),
+      // D-18: API reviewers of the shared catalog when every subscription is closed; paid ones inside the weekly limit.
+      ...(options.adapters ? {} : { apiModels: listApiReviewerModels, apiRemainingUsd: (provider: string) => providerSpend.remainingUsd(provider),
+        apiReviewer: (model: ApiReviewerModel) => new ApiReviewerExecutor(model, { spend: providerSpend,
+          runText: async (target, prompt, signal, call) => textRunner ? textRunner(target, prompt, signal, call) : { ok: false, error: "Model Gateway ещё не подключён." } }) }),
       approvedTask: id => tasks!.get(id) }),
     reviewer: new CatalogAcceptanceReviewer({ adapters, registry, ledger, dispatcher, store,
       // Injected adapters (tests, controlled runs) never pick a live model of this machine.
@@ -621,6 +626,35 @@ async function listAdvisorModels(prompt: string, mode: "council" | "top"): Promi
     if (tier !== "local") out.push({ provider: result.selectedProvider, providerModelId: result.selectedProviderModelId, displayName: option.displayName, family,
       tier: tier === "subscription" ? "subscription" : tier === "free" ? "free" : "paid",
       ...(tier === "paid_or_unknown" ? { estimateUsd: estimateTextCostUsd(pricing, Math.ceil(prompt.length / 3) + 2500, 1200) } : {}) });
+    options = options.filter(item => familyOf(item) !== family);
+  }
+  return out;
+}
+
+/**
+ * D-18: Goldfish reviewers from the shared catalog when no subscription is usable. Same semantic selector as the
+ * ladder's advisers, without subscriptions and local models, one family at a time; models the owner hid are left out.
+ */
+async function listApiReviewerModels(): Promise<ApiReviewerModel[]> {
+  const [{ loadLiveModelCatalogV1 }, { modelOptionsForNodeV1 }, { selectSemanticModelOptionV1 }, { modelCostTier }, exposure] = await Promise.all([
+    import("../routes/models"), import("../services/model-catalog-v1"), import("../services/semantic-model-selection"), import("../services/model-routing-policy"), import("../services/model-exposure")
+  ]);
+  const policy = await exposure.readModelExposurePolicy();
+  let options = modelOptionsForNodeV1("ai.text", await loadLiveModelCatalogV1("ai.text"))
+    .filter(option => !exposure.modelExposureBlock(policy, { provider: option.provider, providerModelId: option.providerModelId, id: option.id, metadata: option.metadata as Record<string, unknown> | undefined }));
+  const familyOf = (option: { id: string; displayName: string }) => modelFamily("", `${option.id} ${option.displayName}`);
+  const out: ApiReviewerModel[] = [];
+  for (let pick = 0; pick < 8 && options.length; pick += 1) {
+    const result = await selectSemanticModelOptionV1(options, { nodeType: "ai.text", prompt: "Independent design and code review: find blockers, answer strict JSON.", preferences: { quality: "high", reasoning: "high" },
+      routingPolicy: { allowPaid: true, localModels: "exclude", subscriptionModels: "exclude" } });
+    const option = result.models.find(model => model.id === result.selectedModelId);
+    if (result.status !== "ok" || !option || !result.selectedProvider || !result.selectedProviderModelId) break;
+    const route = option.providerRoutes?.find(entry => entry.provider === result.selectedProvider && entry.providerModelId === result.selectedProviderModelId);
+    const metadata = { ...(option.metadata ?? {}), ...(route?.metadata ?? {}) } as Record<string, unknown>, pricing = route?.pricing ?? option.pricing;
+    const tier = modelCostTier(result.selectedProvider, result.selectedProviderModelId, metadata, pricing, route?.outputTypes ?? option.outputTypes);
+    const family = familyOf(option), context = Number(metadata.contextLength ?? metadata.context_length ?? 128_000);
+    if (tier === "free" || tier === "paid_or_unknown") out.push({ provider: result.selectedProvider, providerModelId: result.selectedProviderModelId, displayName: option.displayName, family,
+      tier: tier === "free" ? "free" : "paid", contextTokens: Number.isFinite(context) && context > 0 ? context : 128_000, ...(pricing ? { pricing: pricing as ApiReviewerModel["pricing"] } : {}) });
     options = options.filter(item => familyOf(item) !== family);
   }
   return out;
