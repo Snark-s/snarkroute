@@ -62,6 +62,7 @@ describe("Buzha Gmail API transport", () => {
       const trusted = await f.api.inbox();
       expect(trusted.messages.map(m => m.id)).toEqual(["received1", "spamOwner"]);
       expect(trusted.messages[1]!.summary).toMatch(/Спам/);
+      expect(trusted.messages.map(m => m.trusted)).toEqual([undefined, true]);
     } finally { if (before === undefined) delete process.env.BUZHA_GMAIL_TRUSTED_SENDERS; else process.env.BUZHA_GMAIL_TRUSTED_SENDERS = before; await f.cleanup(); }
   });
   it("rejects a grant for any Google identity except Buzha", async () => {

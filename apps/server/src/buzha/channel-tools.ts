@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 export type InboxChannel = "gmail" | "telegram" | "sms";
-export type InboxMessage = { id: string; summary: string; selector?: string; receivedAt?: string };
+export type InboxMessage = { id: string; summary: string; selector?: string; receivedAt?: string; trusted?: boolean };
 export type InboxObservation = { available: boolean; channel?: InboxChannel; reason?: string; source?: string; observedAt?: string; messages: InboxMessage[]; [key: string]: unknown };
 
 export const BUZHA_GMAIL = "buzha.studio@gmail.com";

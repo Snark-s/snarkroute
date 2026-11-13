@@ -81,20 +81,20 @@ export function createBuzhaGmailApi(deps: { fetchImpl?: typeof fetch; credential
     await account();
     const count = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 100) : 50;
     const metadata = (id: string) => api<GoogleMessage>("/messages/" + encodeURIComponent(id) + "?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Message-ID");
+    const trusted = trustedSenders();
     const list = await api<ListResult>("/messages?labelIds=INBOX&maxResults=" + count);
     const messages = await Promise.all((list.messages ?? []).map(async item => {
       const parsed = gmailSummary(await metadata(item.id));
-      return { id: parsed.id, threadId: parsed.threadId, summary: [parsed.from, parsed.subject, parsed.snippet].filter(Boolean).join(" | ").slice(0, 2000), receivedAt: parsed.receivedAt };
+      return { id: parsed.id, threadId: parsed.threadId, summary: [parsed.from, parsed.subject, parsed.snippet].filter(Boolean).join(" | ").slice(0, 2000), receivedAt: parsed.receivedAt, ...(trusted.has(addressOf(parsed.from)) ? { trusted: true } : {}) };
     }));
     // 13.11.2026: Gmail filed both of the owner's test letters as spam, and an INBOX-only read made the mailbox look
     // empty. Recent spam is listed as sender and subject only; a letter there from a trusted sender
     // (BUZHA_GMAIL_TRUSTED_SENDERS) counts as received mail, so the poll answers it like any other.
-    const trusted = trustedSenders();
     const spam = await api<ListResult>("/messages?labelIds=SPAM&q=" + encodeURIComponent("newer_than:14d") + "&maxResults=20")
       .then(result => Promise.all((result.messages ?? []).map(async item => gmailSummary(await metadata(item.id)))))
       .catch(() => undefined);
     for (const parsed of spam ?? []) if (trusted.has(addressOf(parsed.from)) && !messages.some(m => m.id === parsed.id))
-      messages.push({ id: parsed.id, threadId: parsed.threadId, summary: ["[Gmail положил в Спам]", parsed.from, parsed.subject, parsed.snippet].filter(Boolean).join(" | ").slice(0, 2000), receivedAt: parsed.receivedAt });
+      messages.push({ id: parsed.id, threadId: parsed.threadId, summary: ["[Gmail положил в Спам]", parsed.from, parsed.subject, parsed.snippet].filter(Boolean).join(" | ").slice(0, 2000), receivedAt: parsed.receivedAt, trusted: true });
     return { available: true, channel: "gmail", source: "gmail-api", account: BUZHA_GMAIL,
       observedAt: new Date().toISOString(), messages, idStrategy: "gmail-message-id", transport: "api",
       ...(spam ? { spam: spam.map(m => ({ id: m.id, threadId: m.threadId, from: m.from, subject: m.subject, receivedAt: m.receivedAt, trusted: trusted.has(addressOf(m.from)) })) } : { spamUnavailable: true }),
