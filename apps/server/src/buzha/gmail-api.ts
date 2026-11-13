@@ -30,7 +30,7 @@ function cleanAddress(value: string): string {
 }
 function addressOf(value: string): string { return (/<([^<>]+)>/.exec(value)?.[1] ?? value).trim().toLowerCase(); }
 /** Senders whose letters count as received even when Gmail files them as spam (the owner's own addresses). */
-function trustedSenders(): Set<string> { return new Set((process.env.BUZHA_GMAIL_TRUSTED_SENDERS ?? "").split(/[,;s]+/).map(v => v.trim().toLowerCase()).filter(Boolean)); }
+function trustedSenders(): Set<string> { return new Set((process.env.BUZHA_GMAIL_TRUSTED_SENDERS ?? "").split(/[,;\s]+/).map(v => v.trim().toLowerCase()).filter(Boolean)); }
 export function gmailSummary(msg: GoogleMessage) {
   return { id: msg.id, threadId: msg.threadId, receivedAt: msg.internalDate ? new Date(Number(msg.internalDate)).toISOString() : undefined,
     from: header(msg, "From").slice(0, 300), to: header(msg, "To").slice(0, 300),

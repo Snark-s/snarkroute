@@ -38,6 +38,12 @@ describe("agents restart SnarkRoute and SnarkBridge (D-19)", () => {
     expect((await service.journal())[0]).toMatchObject({ outcome: "refused" });
   });
 
+  it("a started receipt left in a cancelled task does not block the restart", async () => {
+    const { service, restart } = await setup([{ id: "t-old", state: "cancelled", effects: [{ state: "started" }] } as unknown as AgentTask]);
+    await service.restart(who("mcp:claude-code"), "snarkbridge", "reload bridge");
+    expect(restart.snarkbridge).toHaveBeenCalled();
+  });
+
   it("one restart per service per 5 minutes, at most 8 a day", async () => {
     const { service, advance } = await setup();
     await service.restart(who("mcp:claude-code"), "snarkroute", "first restart");

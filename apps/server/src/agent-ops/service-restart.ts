@@ -1,7 +1,7 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { AgentOpsError } from "./tasks";
-import type { AgentIdentity, AgentTask } from "./types";
+import { TERMINAL_STATES, type AgentIdentity, type AgentTask } from "./types";
 
 /**
  * D-19 (owner, 13.11.2026): «Хочу дать тебе возможность перезапускать снаркроут и бридж». Agents the owner named may
@@ -45,7 +45,9 @@ export class ServiceRestart {
       await this.log({ service, agentId: identity.id, reason: why, outcome: "refused", detail });
       throw new AgentOpsError(code, detail, {}, 409);
     };
-    const inFlight = this.deps.tasks().filter(task => task.effects?.some(effect => effect.state === "started"));
+    // Only a live task can be acting right now. A task cancelled or finished earlier keeps its "started" receipt for
+    // reconciliation, and a restart cannot change that outcome (13.11.2026: one cancelled on 11.11 blocked every restart).
+    const inFlight = this.deps.tasks().filter(task => !TERMINAL_STATES.has(task.state) && task.effects?.some(effect => effect.state === "started"));
     if (inFlight.length) await refuse(`Сейчас выполняется внешнее действие (${inFlight.map(task => task.id).join(", ")}): перезапуск оставил бы его исход неизвестным. Повторите после его завершения.`, "RESTART_EFFECT_IN_FLIGHT");
     const now = this.now(), started = (await this.journal(500)).filter(entry => entry.outcome === "started");
     const last = started.filter(entry => entry.service === service).at(-1);

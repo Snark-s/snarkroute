@@ -19,7 +19,7 @@ async function fixture(email = "buzha.studio@gmail.com", sent = false) {
     if (url.includes("/messages?q=")) return json(sent ? { messages: [{ id: "sent1", threadId: "thread1" }] } : { messages: [] });
     if (url.includes("/messages?labelIds=SPAM")) return json({ messages: [{ id: "spamOwner", threadId: "thread2" }, { id: "spamOther", threadId: "thread3" }] });
     if (url.includes("/messages/spamOwner?")) return json({ id: "spamOwner", threadId: "thread2", snippet: "Test", internalDate: "1794250000000",
-      payload: { headers: [{ name: "From", value: "Owner <Owner@Example.com>" }, { name: "Subject", value: "Тест" }] } });
+      payload: { headers: [{ name: "From", value: "Sergei <Sergei.S@Example.com>" }, { name: "Subject", value: "Тест" }] } });
     if (url.includes("/messages/spamOther?")) return json({ id: "spamOther", threadId: "thread3", snippet: "Win", internalDate: "1794250000000",
       payload: { headers: [{ name: "From", value: "Prize <prize@spam.example>" }, { name: "Subject", value: "You won" }] } });
     if (url.includes("/messages?labelIds=INBOX")) return json({ messages: [{ id: "received1", threadId: "thread1" }] });
@@ -58,7 +58,7 @@ describe("Buzha Gmail API transport", () => {
       const plain = await f.api.inbox();
       expect(plain.messages.map(m => m.id)).toEqual(["received1"]);
       expect((plain.spam as Array<{ id: string; trusted: boolean }>).map(m => [m.id, m.trusted])).toEqual([["spamOwner", false], ["spamOther", false]]);
-      process.env.BUZHA_GMAIL_TRUSTED_SENDERS = "owner@example.com, someone@else.example";
+      process.env.BUZHA_GMAIL_TRUSTED_SENDERS = "someone@else.example; sergei.s@example.com";
       const trusted = await f.api.inbox();
       expect(trusted.messages.map(m => m.id)).toEqual(["received1", "spamOwner"]);
       expect(trusted.messages[1]!.summary).toMatch(/Спам/);
