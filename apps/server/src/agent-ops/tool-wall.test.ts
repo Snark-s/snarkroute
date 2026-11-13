@@ -27,8 +27,10 @@ describe("the same tool refusal twice in a row stops the task (D-03)", () => {
     const a = attempt(1, call("browser_upload", false, "HTTP 503 after 1200 ms")), b = attempt(3, call("browser_upload", false, "HTTP 503 after 4100 ms"));
     expect(toolWall([a, attempt(2), b])).toMatchObject({ tool: "browser_upload" });
   });
-  it("is not a wall when the tool worked earlier, the refusal changed, or the last attempt got through", () => {
-    expect(toolWall([attempt(1, call("browser_click", true), call("browser_click", false, "нет элемента")), attempt(2, call("browser_click", false, "нет элемента"))])).toBeUndefined();
+  it("recognises a resource that disappeared after working earlier in the task", () => {
+    expect(toolWall([attempt(1, call("browser_click", true)), attempt(2, call("browser_click", false, "Profile 13 is not connected")), attempt(3, call("browser_click", false, "Profile 13 is not connected"))])).toEqual({ tool: "browser_click", error: "Profile 13 is not connected", attempts: 2 });
+  });
+  it("is not a wall when the refusal changed or the last attempt got through", () => {
     expect(toolWall([attempt(1, call("sms_reply", false, REFUSAL)), attempt(2, call("sms_reply", false, "Номер владельца не привязан."))])).toBeUndefined();
     expect(toolWall([attempt(1, call("sms_reply", false, REFUSAL)), attempt(2, call("sms_inbox", true))])).toBeUndefined();
     expect(toolWall([attempt(1, call("sms_reply", false, REFUSAL)), attempt(2, call("sms_reply", false, REFUSAL))], 3)).toBeUndefined();
@@ -39,11 +41,12 @@ describe("the same tool refusal twice in a row stops the task (D-03)", () => {
     await mkdir(work);
     const mode = async () => effectiveComputerMode({ ...defaultComputerModeState(), manual: { mode: "free", by: "test", setAt: new Date().toISOString() } });
     const registry = new AgentRegistry([dir], { secret: Buffer.alloc(32, 7) }), agent = registry.mcpClient("tool-wall-test");
+    let run = 0;
     const adapter: ExecutorAdapter = { id: "codex_cli", label: "controlled executor",
       profile: { kinds: ["analysis"], quality: "normal", editsFiles: true, shell: false, pause: "stage_boundary", costTier: "subscription", order: 1, maxContextTokens: 8192 },
       probe: async () => ({ installed: true, authenticated: true, source: "test", checkedAt: new Date().toISOString() }),
       resourceRequest: () => ({ class: "light", ramMiB: 1, cpuSlots: 1 }),
-      run: vi.fn(async ctx => { await ctx.onToolCall?.({ ...call("sms_reply", false, REFUSAL), attempt: ctx.task.attempts.at(-1)!.n }); return { ok: true, message: "done", summary: "claims the answer was sent" }; }) };
+      run: vi.fn(async ctx => { run += 1; await ctx.onToolCall?.({ ...call("sms_reply", run === 1, run === 1 ? undefined : REFUSAL), attempt: ctx.task.attempts.at(-1)!.n }); return { ok: true, message: "done", summary: "claims the answer was sent" }; }) };
     const dispatcher = new ResourceDispatcher({ mode, ownerActivity: async () => ({ busy: false, confidence: "measured", reasons: [], signals: [] }), telemetry: async () => ({ memory: { totalMiB: 65536, usedMiB: 1000, freeMiB: 64536 }, cpuCount: 16, capturedAt: new Date().toISOString() }) });
     const ledger = new QuotaLedger();
     ledger.recordQuotaReport("codex_cli", { source: "controlled fixture", windows: [{ id: "five_hour", label: "session", usedPercent: 0 }, { id: "week", label: "week", usedPercent: 0 }] });
@@ -53,7 +56,7 @@ describe("the same tool refusal twice in a row stops the task (D-03)", () => {
       const task = (await service.submit(agent, { goal: "Answer the SMS", workspace: work, executor: "codex_cli", requirements: { kind: "analysis", quality: "normal" }, permissions: { fileWrite: true, shell: "none", network: false },
         checks: [{ type: "file_content", path: "answer.md" }], retry: { delayMs: 10, maxDelayMs: 20 }, budget: { activeMinutes: 5, subscriptionRuns: 12 } })).task;
       await vi.waitFor(() => expect(task.state, task.reason).toBe("failed"), { timeout: 6000 });
-      expect(adapter.run).toHaveBeenCalledTimes(2);
+      expect(adapter.run).toHaveBeenCalledTimes(3);
       expect(task.reason).toMatch(/Инструмент sms_reply 2 попытки подряд.*починка инструмента/s);
       expect(task.strategyRotations ?? 0).toBe(0);
       expect(task.ladder).toBeUndefined();

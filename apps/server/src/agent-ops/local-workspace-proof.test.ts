@@ -30,7 +30,9 @@ describe("ordinary durable capability qualification", () => {
     const bridge=new SupervisorBridge(memory,{runtime,verificationRuntime:verification,router:{route:async()=>({mode:"fixed",model:model.providerModelId,provider:model.provider})}}),runner=new RouteRunner(memory,bridge);
     const adapter=new JabberwockExecutor({runtime:()=>({memory,runner}),pickModel:async()=>model,proof:proofs.read,saveProof:proofs.save,pollMs:5});
     await store.writeState("computer-mode",{manual:{mode:"free",setAt:new Date().toISOString(),by:"owner"}});
-    const ops=await createAgentOps({directory:dir,workspaceRoots:[dir],adapters:[adapter],ledger:new QuotaLedger(),tickMs:25,activity:new ActivityMonitor(async()=>({at:new Date().toISOString(),ok:true,totalCpuPercent:0,processes:[],renders:[]}),60000),telemetry:async()=>({gpu:{name:"controlled",totalMiB:16384,usedMiB:0,freeMiB:16384,utilizationPercent:0},memory:{totalMiB:65536,usedMiB:1000,freeMiB:64536},cpuCount:16,capturedAt:new Date().toISOString()})});
+    const ops=await createAgentOps({directory:dir,workspaceRoots:[dir],adapters:[adapter],ledger:new QuotaLedger(),tickMs:25,activity:new ActivityMonitor(async()=>({at:new Date().toISOString(),ok:true,totalCpuPercent:0,processes:[],renders:[]}),60000),telemetry:async()=>({gpu:{name:"controlled",totalMiB:16384,usedMiB:0,freeMiB:16384,utilizationPercent:0},memory:{totalMiB:65536,usedMiB:1000,freeMiB:64536},cpuCount:16,capturedAt:new Date().toISOString()}),
+      // No real GPU or free RAM: this proof must pass on any machine, so admission is a controlled fixture, not the host's actual hardware.
+      runtimeAdmission:async()=>({allowed:true,requiresConfirmation:false,summary:"controlled fixture",blockers:[],warnings:[]})});
     try {
       expect((await adapter.probe()).workspaceVerified).toBe(false);
       const queued=await proofs.prepare(model,ops.tasks,ops.registry,dir);

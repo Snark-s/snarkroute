@@ -21,7 +21,7 @@ import { localWorkspaceProofs } from "./local-workspace-proof";
 import { routingPreference } from "./router";
 import { agentOpsDataDirectory, sharedQuotaLedgerReady } from "./ledger-instance";
 import { LockManager } from "./locks";
-import { defaultCpuCount, ResourceDispatcher, type Decision, type Lease, type ResourceRequest, type Telemetry } from "./resources";
+import { defaultCpuCount, ResourceDispatcher, type Decision, type Lease, type ResourceRequest, type RuntimeAdmissionCheck, type Telemetry } from "./resources";
 import { AgentOpsStore } from "./store";
 import { GoalService } from "./goals";
 import { GoalDriver } from "./goal-driver";
@@ -70,7 +70,7 @@ export function setAgentOpsTextRunner(runner: TextRunner): void { textRunner = r
 /** SnarkRoute's own runtime processes: their load is our leased work, not the owner's. */
 const OWN_PROCESS_NAMES = ["ollama", "ollama app", "ollama_llama_server", "llama-server", "sd-server", "codex", "claude"];
 
-export async function createAgentOps(options: { directory?: string; apiUrl?: string; adapters?: ExecutorAdapter[]; secretaryInbox?: DiscussionInbox; tickMs?: number; telemetry?: () => Promise<Telemetry>; workspaceRoots?: string[]; ledger?: QuotaLedger; activity?: ActivityMonitor } = {}) {
+export async function createAgentOps(options: { directory?: string; apiUrl?: string; adapters?: ExecutorAdapter[]; secretaryInbox?: DiscussionInbox; tickMs?: number; telemetry?: () => Promise<Telemetry>; workspaceRoots?: string[]; ledger?: QuotaLedger; activity?: ActivityMonitor; runtimeAdmission?: RuntimeAdmissionCheck } = {}) {
   const directory = options.directory ?? agentOpsDataDirectory();
   const store = new AgentOpsStore(directory);
   const runtimeVersion:{pid:number;startedAt:string;node:string;gitRevision?:string;branch?:string;dirtySourceFiles:string[];source:string}={pid:process.pid,startedAt:new Date().toISOString(),node:process.version,dirtySourceFiles:[],source:"captured at agent-ops initialization"};
@@ -129,7 +129,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     telemetry,
     mode,
     ownerActivity,
-    runtimeAdmission: async (runtimeId, modelId) => (await supervisor.admissionForLocalRuntime(runtimeId, "workload", modelId)).decision,
+    runtimeAdmission: options.runtimeAdmission ?? (async (runtimeId, modelId) => (await supervisor.admissionForLocalRuntime(runtimeId, "workload", modelId)).decision),
     declaredVramMiB: runtimeId => registryModule.getRegisteredLocalRuntime(runtimeId)?.recommendedFreeVramMiB,
     stillActive: async lease => {
       if (lease.holder.startsWith("inline:")) {
