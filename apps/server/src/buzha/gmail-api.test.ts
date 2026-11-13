@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createBuzhaGmailApi } from "./gmail-api";
+import { createBuzhaGmailApi, mimeHeader } from "./gmail-api";
 
 async function fixture(email = "buzha.studio@gmail.com", sent = false) {
   const dir = await mkdtemp(join(tmpdir(), "snarkroute-gmail-test-"));
@@ -64,6 +64,12 @@ describe("Buzha Gmail API transport", () => {
       expect(trusted.messages[1]!.summary).toMatch(/Спам/);
       expect(trusted.messages.map(m => m.trusted)).toEqual([undefined, true]);
     } finally { if (before === undefined) delete process.env.BUZHA_GMAIL_TRUSTED_SENDERS; else process.env.BUZHA_GMAIL_TRUSTED_SENDERS = before; await f.cleanup(); }
+  });
+  it("encodes a Cyrillic subject so the reply does not arrive as mojibake", () => {
+    const encoded = mimeHeader("Re: Тест");
+    expect(encoded.startsWith("=?UTF-8?B?") && encoded.endsWith("?=")).toBe(true);
+    expect(Buffer.from(encoded.slice(10, -2), "base64").toString("utf8")).toBe("Re: Тест");
+    expect(mimeHeader("Re: Inquiry")).toBe("Re: Inquiry");
   });
   it("rejects a grant for any Google identity except Buzha", async () => {
     const f = await fixture("owner@example.com");

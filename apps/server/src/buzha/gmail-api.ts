@@ -15,6 +15,8 @@ const CREDENTIAL_PATH = () => process.env.BUZHA_GMAIL_OAUTH_FILE || join(buzhaHo
 function fail(reason: string): never { throw new Error("BUZHA_GMAIL_API: " + reason); }
 function validId(id: unknown): id is string { return typeof id === "string" && /^[a-zA-Z0-9_-]{1,120}$/.test(id); }
 function header(msg: GoogleMessage, name: string) { return msg.payload?.headers?.find(h => h.name.toLowerCase() === name.toLowerCase())?.value ?? ""; }
+/** RFC 2047: a raw UTF-8 header arrived as «Re: Ð¢ÐµÑ Ñ‚» (13.11.2026, the first reply to the owner's «Тест»). */
+export function mimeHeader(value: string): string { return /^[ -~]*$/.test(value) ? value : "=?UTF-8?B?" + Buffer.from(value, "utf8").toString("base64") + "?="; }
 function decode(value: string) { return Buffer.from(value, "base64url").toString("utf8"); }
 function plainText(payload: GoogleMessage["payload"], depth = 0): string {
   if (!payload || depth > 8) return "";
@@ -127,7 +129,7 @@ export function createBuzhaGmailApi(deps: { fetchImpl?: typeof fetch; credential
     // No retries after the POST is attempted. The caller's durable effects log must
     // reserve the operation before entry into this method.
     const lines = [
-      "From: " + BUZHA_GMAIL, "To: " + input.to, "Subject: " + input.subject,
+      "From: " + BUZHA_GMAIL, "To: " + input.to, "Subject: " + mimeHeader(input.subject),
       "In-Reply-To: " + input.inReplyTo, "References: " + input.inReplyTo,
       "Message-ID: " + messageId, "MIME-Version: 1.0",
       "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "",
