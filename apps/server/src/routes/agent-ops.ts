@@ -285,14 +285,6 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     return reply.code(deduplicated ? 200 : 202).send({ ok: true, deduplicated, task });
   }));
 
-  // D-19: the same restart over HTTP, for when the MCP session went stale after the previous restart.
-  app.post(`${ROOT}/restart`, handle(async (ops, identity, request, reply) => {
-    const body = (request.body ?? {}) as { service?: string; reason?: string };
-    if (body.service !== "snarkroute" && body.service !== "snarkbridge") return reply.code(400).send({ ok: false, error: "service: snarkroute или snarkbridge" });
-    return reply.code(202).send(await ops.restarts.restart(identity, body.service, String(body.reason ?? "")));
-  }));
-  app.get(`${ROOT}/restart`, handle(async ops => ({ ok: true, grant: await ops.restarts.grant(), journal: await ops.restarts.journal(20) })));
-
   // D1: goals are what is wanted; tasks with spec.goalId are their stages.
   app.get(`${ROOT}/goals`, handle(async (ops, identity, request) => {
     const query = request.query as { state?: string; limit?: string };
