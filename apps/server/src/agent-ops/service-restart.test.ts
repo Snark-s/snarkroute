@@ -1,0 +1,57 @@
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { ServiceRestart } from "./service-restart";
+import type { AgentIdentity, AgentTask } from "./types";
+
+// D-19, 13.11.2026: merged code waited for the owner's restart (the launcher refused agents) while he asked for none.
+const who = (id: string, kind: AgentIdentity["kind"] = "mcp") => ({ id, kind, label: id, policy: {} } as unknown as AgentIdentity);
+async function setup(tasks: AgentTask[] = []) {
+  const dir = await mkdtemp(join(tmpdir(), "restart-"));
+  await writeFile(join(dir, "grant.json"), JSON.stringify({ allowedAgents: ["mcp:claude-code"], decision: "D-19" }));
+  let now = Date.parse("2026-11-13T09:00:00Z");
+  const restart = { snarkroute: vi.fn(async () => ({ operation: "restart" })), snarkbridge: vi.fn(async () => ({ running: true })) };
+  const service = new ServiceRestart({ grantFile: join(dir, "grant.json"), journalFile: join(dir, "journal.jsonl"), tasks: () => tasks, restart, now: () => now });
+  return { service, restart, advance: (ms: number) => { now += ms; } };
+}
+
+describe("agents restart SnarkRoute and SnarkBridge (D-19)", () => {
+  it("an allowed agent restarts with a logged reason; another agent and an empty reason are refused", async () => {
+    const { service, restart } = await setup();
+    await expect(service.restart(who("mcp:claude-code"), "snarkroute", "load merged commit 2614bc58")).resolves.toMatchObject({ ok: true, service: "snarkroute" });
+    expect(restart.snarkroute).toHaveBeenCalledOnce();
+    await expect(service.restart(who("app:buzha", "app"), "snarkbridge", "because")).rejects.toMatchObject({ code: "RESTART_NOT_GRANTED" });
+    await expect(service.restart(who("mcp:claude-code"), "snarkbridge", " ")).rejects.toMatchObject({ code: "RESTART_REASON_REQUIRED" });
+    expect((await service.journal()).map(entry => [entry.agentId, entry.outcome])).toEqual([["mcp:claude-code", "started"]]);
+  });
+
+  it("the owner needs no grant", async () => {
+    const { service } = await setup();
+    await expect(service.restart(who("owner", "owner"), "snarkbridge", "owner asked")).resolves.toMatchObject({ ok: true });
+  });
+
+  it("an external action in flight blocks the restart", async () => {
+    const { service, restart } = await setup([{ id: "t-send", effects: [{ state: "started" }] } as unknown as AgentTask]);
+    await expect(service.restart(who("mcp:claude-code"), "snarkbridge", "reload bridge")).rejects.toMatchObject({ code: "RESTART_EFFECT_IN_FLIGHT" });
+    expect(restart.snarkbridge).not.toHaveBeenCalled();
+    expect((await service.journal())[0]).toMatchObject({ outcome: "refused" });
+  });
+
+  it("one restart per service per 5 minutes, at most 8 a day", async () => {
+    const { service, advance } = await setup();
+    await service.restart(who("mcp:claude-code"), "snarkroute", "first restart");
+    await expect(service.restart(who("mcp:claude-code"), "snarkroute", "again at once")).rejects.toMatchObject({ code: "RESTART_TOO_SOON" });
+    await expect(service.restart(who("mcp:claude-code"), "snarkbridge", "the other service")).resolves.toMatchObject({ ok: true });
+    for (let n = 0; n < 6; n++) { advance(6 * 60_000); await service.restart(who("mcp:claude-code"), "snarkroute", `restart ${n}`); }
+    advance(6 * 60_000);
+    await expect(service.restart(who("mcp:claude-code"), "snarkroute", "ninth today")).rejects.toMatchObject({ code: "RESTART_DAILY_LIMIT" });
+  });
+
+  it("a failed restart is logged as failed", async () => {
+    const { service, restart } = await setup();
+    restart.snarkbridge.mockRejectedValueOnce(new Error("watchdog busy"));
+    await expect(service.restart(who("mcp:claude-code"), "snarkbridge", "reload bridge")).rejects.toMatchObject({ code: "RESTART_FAILED" });
+    expect((await service.journal())[0]).toMatchObject({ outcome: "failed", detail: "watchdog busy" });
+  });
+});

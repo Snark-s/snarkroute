@@ -1,0 +1,88 @@
+import { appendFile, mkdir, readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { AgentOpsError } from "./tasks";
+import type { AgentIdentity, AgentTask } from "./types";
+
+/**
+ * D-19 (owner, 13.11.2026): «Хочу дать тебе возможность перезапускать снаркроут и бридж». Agents the owner named may
+ * restart SnarkRoute (through the launcher, with the token the launcher gave this server) and SnarkBridge. Every
+ * restart is logged with its reason; none starts while a task has an external action in flight (a restart then would
+ * leave a send or a publish with an unknown outcome); one per service per 5 minutes, at most 8 a day.
+ */
+export type RestartService = "snarkroute" | "snarkbridge";
+export type RestartGrant = { allowedAgents: string[]; decision?: string };
+export type RestartEntry = { at: string; service: RestartService; agentId: string; reason: string; outcome: "started" | "refused" | "failed"; detail?: string };
+
+const MIN_INTERVAL_MS = 5 * 60_000, DAILY_LIMIT = 8;
+
+export class ServiceRestart {
+  constructor(private readonly deps: {
+    grantFile: string; journalFile: string;
+    tasks: () => AgentTask[];
+    restart: Record<RestartService, () => Promise<unknown>>;
+    now?: () => number;
+  }) {}
+
+  private now() { return this.deps.now?.() ?? Date.now(); }
+
+  async grant(): Promise<RestartGrant> {
+    const parsed = await readFile(this.deps.grantFile, "utf8").then(text => JSON.parse(text) as Partial<RestartGrant>).catch(() => undefined);
+    return { allowedAgents: Array.isArray(parsed?.allowedAgents) ? parsed!.allowedAgents.filter(id => typeof id === "string") : [], ...(parsed?.decision ? { decision: parsed.decision } : {}) };
+  }
+
+  async journal(limit = 50): Promise<RestartEntry[]> {
+    const text = await readFile(this.deps.journalFile, "utf8").catch(() => "");
+    return text.split(/\r?\n/).filter(Boolean).flatMap(line => { try { return [JSON.parse(line) as RestartEntry]; } catch { return []; } }).slice(-limit);
+  }
+
+  async restart(identity: AgentIdentity, service: RestartService, reason: string) {
+    const grant = await this.grant();
+    if (identity.kind !== "owner" && !grant.allowedAgents.includes(identity.id))
+      throw new AgentOpsError("RESTART_NOT_GRANTED", `Перезапуск служб владелец разрешил только: ${grant.allowedAgents.join(", ") || "никому"} (D-19). Попросите перезапуск у агента из этого списка.`, { agentId: identity.id }, 403);
+    const why = String(reason ?? "").trim();
+    if (why.length < 5) throw new AgentOpsError("RESTART_REASON_REQUIRED", "Нужна причина перезапуска (она пишется в журнал).", {}, 400);
+    const refuse = async (detail: string, code: string) => {
+      await this.log({ service, agentId: identity.id, reason: why, outcome: "refused", detail });
+      throw new AgentOpsError(code, detail, {}, 409);
+    };
+    const inFlight = this.deps.tasks().filter(task => task.effects?.some(effect => effect.state === "started"));
+    if (inFlight.length) await refuse(`Сейчас выполняется внешнее действие (${inFlight.map(task => task.id).join(", ")}): перезапуск оставил бы его исход неизвестным. Повторите после его завершения.`, "RESTART_EFFECT_IN_FLIGHT");
+    const now = this.now(), started = (await this.journal(500)).filter(entry => entry.outcome === "started");
+    const last = started.filter(entry => entry.service === service).at(-1);
+    if (last && now - Date.parse(last.at) < MIN_INTERVAL_MS) await refuse(`${service} уже перезапускали в ${last.at} (${last.agentId}); следующий перезапуск не раньше чем через 5 минут после предыдущего.`, "RESTART_TOO_SOON");
+    if (started.filter(entry => now - Date.parse(entry.at) < 24 * 3600_000).length >= DAILY_LIMIT) await refuse(`За сутки уже ${DAILY_LIMIT} перезапусков: похоже на петлю. Нужна диагностика, а не новый перезапуск.`, "RESTART_DAILY_LIMIT");
+    try {
+      const result = await this.deps.restart[service]();
+      await this.log({ service, agentId: identity.id, reason: why, outcome: "started" });
+      return { ok: true, service, startedAt: new Date(now).toISOString(), result };
+    } catch (error) {
+      const detail = String(error instanceof Error ? error.message : error).slice(0, 500);
+      await this.log({ service, agentId: identity.id, reason: why, outcome: "failed", detail });
+      throw new AgentOpsError("RESTART_FAILED", `Перезапуск ${service} не начался: ${detail}`, {}, 503);
+    }
+  }
+
+  private async log(entry: Omit<RestartEntry, "at">) {
+    await mkdir(dirname(this.deps.journalFile), { recursive: true });
+    await appendFile(this.deps.journalFile, `${JSON.stringify({ at: new Date(this.now()).toISOString(), ...entry })}\n`, "utf8");
+  }
+}
+
+let shared: ServiceRestart | undefined;
+/**
+ * The live instance, built on first use. Nothing here runs while agent-ops starts: the first wiring (f9d7684a) built
+ * ServiceRestart inside createAgentOps with top-level imports of the launcher and SnarkBridge services, and on the live
+ * server every /api/agent-ops request then hung. The route and the MCP tool load this module with import() instead,
+ * and the services it restarts are imported only when a restart actually happens.
+ */
+export function serviceRestart(tasks: () => AgentTask[]): ServiceRestart {
+  if (!shared) {
+    const directory = process.env.AGENT_OPS_DATA_DIR?.trim() || join(process.cwd(), "data", "agent-ops");
+    shared = new ServiceRestart({ grantFile: join(directory, "service-restart.json"), journalFile: join(directory, "service-restart.jsonl"), tasks,
+      restart: {
+        snarkroute: async () => (await import("../services/launcher-restart")).launcherControlRequest("restart", "POST"),
+        snarkbridge: async () => (await import("../services/snarkbridge-local")).restartSnarkBridge()
+      } });
+  }
+  return shared;
+}

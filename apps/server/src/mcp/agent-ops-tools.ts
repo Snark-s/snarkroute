@@ -89,6 +89,12 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
     inputSchema: {}, annotations: readOnly
   }, async () => run(async (ops, identity) => foremanRegistry(ops.tasks.list({ limit: 10000 }).filter(t => ops.tasks.canRead(t, identity))))());
 
+  // D-19 (owner, 13.11.2026): the agents the owner named restart SnarkRoute and SnarkBridge themselves. Loaded on call only.
+  server.registerTool("workshop_restart", {
+    description: "Restart SnarkRoute (through the launcher; loads merged code, R-06) or SnarkBridge. Only agents the owner allowed (D-19, data/agent-ops/service-restart.json); a reason is required and logged. Refused while a task has an external action in flight, within 5 minutes of the previous restart of that service, and after 8 a day. After a SnarkRoute restart this MCP session goes stale and agent-ops needs about a minute to warm up: continue over HTTP POST /api/agent-ops/restart or reconnect.",
+    inputSchema: { service: z.enum(["snarkroute", "snarkbridge"]), reason: z.string().min(5).max(500) }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+  }, async input => run(async (ops, identity) => (await import("../agent-ops/service-restart")).serviceRestart(() => ops.tasks.list({ limit: 10000 })).restart(identity, input.service, input.reason))());
+
   server.registerTool("agent_whoami", {
     description: "Your SnarkRoute agent identity, permissions (allowed executors, delegation depth, chain budget, workspace roots) and the short operating brief. Call once per session.",
     inputSchema: {}, annotations: readOnly
