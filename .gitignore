@@ -95,3 +95,23 @@ apps/server/data/agent-ops/
 apps/server/data/agent-ops-smoke/
 apps/server/data/agent-acceptor-demo/
 apps/server/data/acceptor-test-tmp/
+# Local-only noise (2026-11-14): never commit these; they are huge, regenerated, or owner-private.
+.pnpm-store/
+*.log.launch.json
+apps/server/data/tesseract/
+apps/server/data/h3-studio/results/**/*.mp4
+apps/server/data/sd-dependency-repair/
+**/.tesseract-work/
+research/mirage-tesseract-2026-11-09/projects/
+research/mirage-tesseract-2026-11-09/vendor/
+research/mirage-tesseract-2026-11-09/tool/
+research/mirage-tesseract-2026-11-09/assets/
+research/mirage-tesseract-2026-11-09/blender-baseline/
+research/mirage-tesseract-2026-11-09/runtime-data/
+research/mirage-tesseract-2026-11-09/evidence/round*/
+research/mirage-tesseract-2026-11-09/evidence/stability/
+*.segmind-backup-*
+/c3dbfc74-ed5e-41ba-ac31-98dde75ca54d.png
+# Owner's working tasks and one-off ops scripts: this repository is public.
+STOP_SNAPSHOT_*.md
+docs/buzha-reconcile-*.js
