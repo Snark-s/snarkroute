@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowLeft, ArrowRight, ArrowUpRight, Brain, CheckCircle2, Circle, Clock3, FolderOpen, Hexagon, LoaderCircle, Music, Paperclip, Play, Plus, Route, Send, Sparkles, Square, SquareTerminal, Trash2, Wand2, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, Brain, CheckCircle2, Circle, Clock3, FolderOpen, Hexagon, LoaderCircle, Music, Paperclip, Pause, Play, Plus, RotateCcw, Route, Send, Sparkles, Square, SquareTerminal, Trash2, Wand2, X } from "lucide-react";
 import { ApiRequestError, codexRetryFromError, confirmedCodexNotice, type CodexHandoffRetry, type CodexHandoffSuccess } from "./codexHandoff";
 import { parsePersonaModelPreferences, type AutoStrategy } from "./personaModelPreferences";
 import "./styles.css";
@@ -181,6 +181,7 @@ function yueStatus(app: AppCard) {
 
 function LocalRuntimeControl() {
   const [snapshot, setSnapshot] = useState<LocalRuntimeSnapshot>();
+  const [parkState, setParkState] = useState<{ parked: boolean; runtimes: string[]; tasks: string[] }>();
   const [catalogs, setCatalogs] = useState<Record<string, RuntimeCatalogSummary>>({});
   const [action, setAction] = useState("");
   const [localError, setLocalError] = useState("");
@@ -237,6 +238,22 @@ function LocalRuntimeControl() {
     const next = await api<LocalRuntimeSnapshot & { ok: boolean }>("/api/system/local-runtimes");
     setSnapshot(next);
     setLocalError("");
+    api<{ parked: boolean; runtimes: string[]; tasks: string[] }>("/api/system/park").then(setParkState).catch(() => undefined);
+  }
+
+  async function togglePark() {
+    if (action) return;
+    const unpark = Boolean(parkState?.parked);
+    setAction(unpark ? "all:unpark" : "all:park"); setLocalError("");
+    try {
+      const result = await api<{ results: Array<{ id: string; ok: boolean; error?: string }>; tasks?: Array<{ id: string; ok: boolean; error?: string }> }>(unpark ? "/api/system/unpark" : "/api/system/park", { method: "POST" });
+      await refresh();
+      window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
+      const failures = [...result.results, ...(result.tasks ?? [])].filter(item => !item.ok);
+      if (failures.length) setLocalError(failures.map(item => `${item.id}: ${item.error}`).join(" · "));
+      window.dispatchEvent(new Event("snarkroute:apps-changed"));
+    } catch (reason) { setLocalError(message(reason)); }
+    finally { setAction(""); }
   }
 
   useEffect(() => {
@@ -346,6 +363,15 @@ function LocalRuntimeControl() {
       })}
     </span>
     <TerminalsButton apiBase={apiBase} />
+    <button type="button" className={`parkButton${parkState?.parked ? " parked" : ""}`}
+      aria-label={parkState?.parked ? "Вернуть всё как было" : "Припарковать: освободить ресурсы на время"}
+      onClick={() => void togglePark()}
+      disabled={Boolean(action) || (!parkState?.parked && !snapshot?.runtimes.some(runtime => runtime.control.canStop) && !agentOps?.queue.active)}
+      title={parkState?.parked
+        ? `Вернуть как было: поднять ${parkState.runtimes.length} сервис(ов) и возобновить ${parkState.tasks.length} задач(и), припаркованных ранее.`
+        : "Припарковать: поставить задачи агентов на паузу (ничего не отменяется) и остановить свои сервисы, запомнив их. Кнопка «Вернуть» поднимет всё как было."}>
+      {action.startsWith("all:park") || action === "all:unpark" ? <LoaderCircle className="spin" /> : parkState?.parked ? <RotateCcw /> : <Pause />}
+    </button>
     <button type="button" className="stopAllButton" aria-label={action === "all:stop" ? "Останавливаю все задачи" : "Остановить все задачи"} onClick={() => void stopAll()} disabled={Boolean(action) || !snapshot?.runtimes.some(runtime => runtime.control.canStop) && !agentOps?.queue.active} title="Остановить все задачи: отменить управляемые поручения агентов и остановить локальные модели через их собственные обработчики. Посторонние процессы не затрагиваются.">{action === "all:stop" ? <LoaderCircle className="spin" /> : <Square />}</button>
     {localError ? <span className="runtimeDeckError">{localError}</span> : null}
     {terminalMenu.element}

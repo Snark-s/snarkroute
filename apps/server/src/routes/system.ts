@@ -28,6 +28,7 @@ import { registerSecretaryRoutes } from "./secretary";
 import { registerBuzhaModelGateway } from "./buzha-model-gateway";
 import { registerModelExposureRoutes } from "./model-exposure";
 import { stopAllLocalRuntimes } from "../services/local-runtime-stop-all";
+import { loadParkState, parkStatus, parkWorkshop, saveParkState, unparkWorkshop, type ParkDeps } from "../services/workshop-park";
 import { agentOpsInstance, withLocalRuntimeLease } from "../agent-ops";
 import { ensureStableDiffusionOnline, readStableDiffusionStatus } from "../services/stable-diffusion-local";
 import { resolveHttpIdentity } from "./agent-ops";
@@ -180,6 +181,42 @@ export async function registerSystemRoutes(app: FastifyInstance) {
     const results = await stopAllLocalRuntimes();
     return { ok: true, results, tasks };
   });
+
+  // «Припарковать» / «Вернуть»: не отменяет, а ставит задачи на паузу и запоминает запущенные сервисы.
+  let parkBusy = false;
+  const buildParkDeps = async (): Promise<ParkDeps> => {
+    const ops = await agentOpsInstance()?.catch(() => undefined);
+    const identity = ops?.registry.owner("park");
+    return {
+      snapshot: readLocalRuntimeSnapshot,
+      stopRuntime: id => stopLocalRuntime(id),
+      startRuntime: id => startLocalRuntime(id),
+      tasks: {
+        list: () => ops ? ops.tasks.list({ limit: 10_000 }).map(task => ({ id: task.id, state: task.state, pauseRequestedAt: task.pauseRequestedAt })) : [],
+        pause: id => ops!.tasks.pause(id, identity!),
+        resume: id => ops!.tasks.resume(id, identity!)
+      },
+      load: () => loadParkState(),
+      save: state => saveParkState(state),
+      now: () => new Date().toISOString()
+    };
+  };
+  app.get("/api/system/park", async (request, reply) => {
+    if (!local(request)) return reply.code(403).send({ ok: false, error: "Local launcher client required." });
+    return { ok: true, ...parkStatus({ load: () => loadParkState() }) };
+  });
+  for (const action of ["park", "unpark"] as const) {
+    app.post(`/api/system/${action}`, async (request, reply) => {
+      if (!local(request)) return reply.code(403).send({ ok: false, error: "Local launcher client required." });
+      if (parkBusy) return reply.code(409).send({ ok: false, error: "Парковка уже выполняется." });
+      parkBusy = true;
+      try {
+        const deps = await buildParkDeps();
+        return action === "park" ? await parkWorkshop(deps) : await unparkWorkshop(deps);
+      } catch (error) { return reply.code(503).send({ ok: false, error: errorMessage(error) }); }
+      finally { parkBusy = false; }
+    });
+  }
 
   // Мастерская terminals: read-only console output of local services; no command execution.
   // Polled every second, so the requests themselves stay out of the server log.

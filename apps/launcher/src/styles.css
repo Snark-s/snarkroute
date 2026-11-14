@@ -435,9 +435,14 @@ button:disabled { opacity: .5; cursor: wait; } .spin { animation: spin 1s linear
 .workshopConsole .runtimeDeck { position:relative; flex:1; align-items:center; gap:10px; padding:13px; border-radius:14px; background:linear-gradient(120deg, #141a29e8, #101420e8); }
 .workshopConsole .runtimeDeckItems { flex:1; min-width:0; gap:7px; }
 .workshopConsole .runtimeMini { min-height:31px; padding:3px 5px 3px 8px; }
-.workshopConsole .terminalsButton, .stopAllButton { flex:none; display:grid; place-items:center; width:36px; height:36px; padding:0; border:1px solid #30394e; border-radius:10px; background:#1a2131; color:#bac3d6; cursor:pointer; }
+.workshopConsole .terminalsButton, .stopAllButton, .parkButton { flex:none; display:grid; place-items:center; width:36px; height:36px; padding:0; border:1px solid #30394e; border-radius:10px; background:#1a2131; color:#bac3d6; cursor:pointer; }
 .workshopConsole .terminalsButton span { display:none; }
-.workshopConsole .terminalsButton svg, .stopAllButton svg { width:17px; height:17px; }
+.workshopConsole .terminalsButton svg, .stopAllButton svg, .parkButton svg { width:17px; height:17px; }
+.parkButton { border-color:#5d5230; background:#272213; color:#f0c46a; }
+.parkButton:hover:not(:disabled) { border-color:#f0c46a; background:#3a3119; }
+.parkButton.parked { border-color:#2f6252; background:#12271f; color:#7fe3b5; }
+.parkButton.parked:hover:not(:disabled) { border-color:#7fe3b5; background:#1a3a2d; }
+.parkButton:disabled { opacity:.35; cursor:default; }
 .stopAllButton { border-color:#643348; background:#2b1825; color:#ff8fae; }
 .stopAllButton:hover:not(:disabled) { border-color:#ff729d; background:#402033; }
 .stopAllButton:disabled { opacity:.35; cursor:default; }
