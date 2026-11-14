@@ -9,6 +9,13 @@
 
 Сама функция `goalStateText` и привязка задачи Бужи к `goalId` (`apps/server/src/buzha/service.ts`, коммит `75419d11`) уже были на `main` до этой задачи — в этой ветке добавлен только закрепляющий тест и это описание. Критерий подтверждён тестами, а не только осмотром кода.
 
+Повторная независимая проверка (2026-11-14, свежий worktree, снова без `node_modules` — повторил `pnpm install --offline --frozen-lockfile`, 3.7с, из локального стора):
+- `git merge-base --is-ancestor 75419d11 main` → `ON_MAIN=yes` — фактическая привязка задачи Бужи к цели уже в `main`, это не вымысел предыдущего исполнителя.
+- `grep -n "принято" apps/launcher/src/GoalsPanel.test.ts apps/launcher/src/GoalsPanel.tsx` показывает, что тест на строке 36 буквально сравнивает с `"в работе: принято 1 из 3"`, а рендер на строке 17/228 — реальный источник этой строки.
+- `pnpm exec tsc --noEmit -p apps/server/tsconfig.json` → exit 0.
+- `pnpm exec vitest run src/buzha/goal-stage.test.ts` (apps/server) → `Test Files 1 passed (1)`, `Tests 2 passed (2)`.
+- `pnpm exec vitest run src/GoalsPanel.test.ts` (apps/launcher) → `Test Files 1 passed (1)`, `Tests 6 passed (6)`.
+
 Что осталось: сквозной HTTP/UI-тест цепочки `buzha_message(goalId)` → принятый этап → ответ `/goals` можно добавить отдельным следующим шагом (сейчас есть юнит-тесты на каждую часть цепочки отдельно, но не интеграционный тест через HTTP).
 
 Следующий шаг: добавить интеграционный тест ответа `/goals` для цели с одним принятым этапом из трёх.
