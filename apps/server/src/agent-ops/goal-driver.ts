@@ -23,6 +23,8 @@ export type GoalDriverDeps = {
   task: (id: string) => AgentTask | undefined;
   /** answer.md of a finished stage, if any. */
   answer: (task: AgentTask) => Promise<string | undefined>;
+  /** Whether the Factory answers its health check. Without it a Factory goal is always left to the Factory. */
+  factoryAlive?: () => Promise<boolean>;
   now?: () => number;
 };
 export type GoalDriverPass = { started?: { goalId: string; taskId: string; route: GoalRoute }; asked?: string[]; skipped: Array<{ goalId: string; why: string }> };
@@ -59,7 +61,15 @@ export function stageSummary(stage: GoalView["stages"][number]): string {
   return `- ${stage.id} · ${stage.state} · ${stage.title.slice(0, 120)}${stage.state === "verified" ? "" : `\n  причина: ${stage.reason.replace(/\s+/g, " ").slice(0, 600)}`}`;
 }
 
-export function stagePrompt(goal: GoalView, route: GoalRoute = goalRoute(goal)): string {
+/**
+ * 14.11.2026: the Factory had been stopped since 11.11 and its income goal (15) had no stage: the driver left every
+ * Factory goal to the Factory (D-08), and a stopped Factory drives nothing. Now a Factory goal is driven like any
+ * other while the Factory does not answer, through Buzha, with this note. Starting the Factory is the owner's
+ * (F-07), so a step that cannot go on without it asks him through the goal question.
+ */
+export const FACTORY_DOWN_NOTE = "Фабрика сейчас не отвечает (порт 4891). Запускать её может только владелец кнопкой «Запустить» на её плитке. Если шаг без неё невозможен, напиши «НУЖЕН ВЛАДЕЛЕЦ: owner_decision: запустить Фабрику — <зачем, одной фразой>». Иначе двигай доход сам: проверь продажи и статус работ на стоках, ответы и заказы, опубликованные работы; результат — проверяемый факт со ссылкой.";
+
+export function stagePrompt(goal: GoalView, route: GoalRoute = goalRoute(goal), notes: string[] = []): string {
   const stages = goal.stages.slice(-8);
   const failedInRow = trailingFailures(goal);
   const how = route === "outside"
@@ -75,6 +85,7 @@ export function stagePrompt(goal: GoalView, route: GoalRoute = goalRoute(goal)):
     stages.length ? `Этапы до сих пор (последние ${stages.length}):\n${stages.map(stageSummary).join("\n")}` : "Этапов ещё не было.",
     goal.measures?.length ? `\nИзмерено:\n${goal.measures.map(m => `- ${m.done ? "да" : "нет"} · ${m.label}${m.value ? ` (${m.value})` : ""} · ${m.source}`).join("\n")}` : "",
     goal.ownerAnswers?.length ? `\nОтветы владельца:\n${goal.ownerAnswers.slice(0, 3).map(a => `- на «${a.question.slice(0, 200)}»: ${a.answer.slice(0, 600)}`).join("\n")}` : "",
+    ...notes.map(note => `\n${note}`),
     failedInRow ? `\nПодряд не принято этапов: ${failedInRow}. Не повторяй их способ: прочитай причины выше и выбери другой путь, инструмент или исполнителя (D-03).` : "",
     "",
     "Как работать:",
@@ -107,9 +118,9 @@ export class GoalDriver {
   private now() { return this.deps.now?.() ?? Date.now(); }
 
   /** Why this goal is not driven now, or undefined if it is. */
-  private hold(goal: GoalView): string | undefined {
+  private hold(goal: GoalView, factoryDown: boolean): string | undefined {
     if (goal.ownerQuestion) return "вопрос у Секретаря";
-    if (FACTORY.test(goal.title)) return "цель ведёт сама Фабрика (D-08)";
+    if (FACTORY.test(goal.title) && !factoryDown) return "цель ведёт сама Фабрика (D-08)";
     if (goal.measures?.length && goal.measures.every(measure => measure.done)) return "все условия выполнены";
     if (goal.stages.some(stage => !TERMINAL_STATES.has(stage.state))) return "этап уже идёт";
     if (!goal.stages.length && !goal.measures?.length && WAITS_FOR_OWNER.test(goal.description ?? "")) return "ждёт слова владельца или срока";
@@ -148,16 +159,18 @@ export class GoalDriver {
   /** One clock pass: at most one new stage, so the quota is spent on the most urgent goal first. */
   async tick(): Promise<GoalDriverPass> {
     const pass: GoalDriverPass = { skipped: [] };
+    const factoryDown = this.deps.factoryAlive ? !(await this.deps.factoryAlive().catch(() => false)) : false;
     const goals = this.deps.goals.list(this.deps.reader, { states: ["active"], limit: 500 })
       .sort((a, b) => b.priority - a.priority || (a.deadline ?? "9999").localeCompare(b.deadline ?? "9999") || a.createdAt.localeCompare(b.createdAt));
     for (const goal of goals) {
       if (await this.readOutcome(goal).catch(() => undefined) === "asked") { (pass.asked ??= []).push(goal.id); continue; }
-      const why = this.hold(goal);
+      const why = this.hold(goal, factoryDown);
       if (why) { pass.skipped.push({ goalId: goal.id, why }); continue; }
       if (pass.started) { pass.skipped.push({ goalId: goal.id, why: "в этом такте уже начат другой шаг" }); continue; }
       const requestKey = `goal-driver:${goal.id}:${goal.stages.length + 1}:${goal.stages.at(-1)?.id ?? "start"}`;
-      const route = goalRoute(goal);
-      const { taskId } = await this.deps.submit(goal, route, stagePrompt(goal, route), requestKey);
+      const factoryGoal = factoryDown && FACTORY.test(goal.title);
+      const route: GoalRoute = factoryGoal ? "outside" : goalRoute(goal);
+      const { taskId } = await this.deps.submit(goal, route, stagePrompt(goal, route, factoryGoal ? [FACTORY_DOWN_NOTE] : []), requestKey);
       pass.started = { goalId: goal.id, taskId, route };
     }
     return pass;

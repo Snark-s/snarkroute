@@ -11,9 +11,9 @@ const stage = (id: string, state: AgentTask["state"], hoursAgo = 10, reason = "r
 const goal = (id: string, over: Partial<GoalView> = {}): GoalView => ({ id, title: `Цель ${id}`, description: "Критерий: тест проходит.", source: "agent", createdBy: "x", assignee: "x", state: "active", priority: 50,
   createdAt: "2026-11-11T00:00:00Z", updatedAt: "2026-11-11T00:00:00Z", stages: [], progress: {} as never, ...over });
 
-function fixture(goals: GoalView[], answers: Record<string, string> = {}) {
+function fixture(goals: GoalView[], answers: Record<string, string> = {}, extra: Partial<ConstructorParameters<typeof GoalDriver>[0]> = {}) {
   const submitted: Array<{ goalId: string; route: string; content: string; key: string }> = [], asked: Array<{ id: string; input: any }> = [];
-  const driver = new GoalDriver({ reader: who("owner"), driver: who("app:tove"), now: () => NOW,
+  const driver = new GoalDriver({ ...extra, reader: who("owner"), driver: who("app:tove"), now: () => NOW,
     goals: { list: () => goals, ask: async (id: string, _i: AgentIdentity, input: unknown) => { asked.push({ id, input }); return goals[0]; } } as never,
     task: id => ({ id, workdir: `w/${id}` }) as AgentTask, answer: async task => answers[task.id],
     submit: async (g, route, content, key) => { submitted.push({ goalId: g.id, route, content, key }); return { taskId: `t-${g.id}` }; } });
@@ -35,6 +35,19 @@ describe("goal driver (Tove pushes every goal)", () => {
     const pass = await f.driver.tick();
     expect(pass.started).toBeUndefined();
     expect(pass.skipped.map(s => s.goalId).sort()).toEqual(["asked", "factory", "limit", "word"]);
+  });
+
+  it("while the Factory does not answer, Tove drives its goal through Buzha and the stage knows it is down", async () => {
+    const factory = goal("factory", { title: "15. Фабрика сама находит источники дохода" });
+    const down = fixture([factory], {}, { factoryAlive: async () => false });
+    const pass = await down.driver.tick();
+    expect(pass.started).toMatchObject({ goalId: "factory", route: "outside" });
+    expect(down.submitted[0]!.content).toContain("Фабрика сейчас не отвечает");
+    expect(down.submitted[0]!.content).toContain("НУЖЕН ВЛАДЕЛЕЦ: owner_decision: запустить Фабрику");
+    const up = fixture([factory], {}, { factoryAlive: async () => true });
+    expect((await up.driver.tick()).skipped).toEqual([{ goalId: "factory", why: "цель ведёт сама Фабрика (D-08)" }]);
+    const broken = fixture([factory], {}, { factoryAlive: async () => { throw new Error("refused"); } });
+    expect((await broken.driver.tick()).started?.goalId).toBe("factory");
   });
 
   it("a waiting goal that already has stages is driven: someone started it", async () => {

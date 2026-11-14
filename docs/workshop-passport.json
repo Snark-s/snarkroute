@@ -1,5 +1,5 @@
 {
-  "passportVersion": "2026-11-14.1",
+  "passportVersion": "2026-11-14.2",
   "verifiedAt": "2026-11-02",
   "document": "docs/WORKSHOP-PASSPORT.md",
   "decisions": "docs/decisions/REGISTRY.md",
