@@ -5,7 +5,7 @@ import { agentBrief, workspaceAllowed, type AgentRegistry } from "./agents";
 import { deadlineLeftMs } from "./time-budget";
 import { contractFor, evidenceFor, machineVerdicts, makeReview, mergeModelVerdicts } from "./acceptor";
 import { proofFingerprint, proofSnapshot, validForemanProbe } from "./foreman";
-import { goldfishCheckProblem } from "./goldfish";
+import { goldfishCheckProblem, modelFamily } from "./goldfish";
 import type { AcceptanceReviewer } from "./acceptor-reviewer";
 import { opsContext } from "./context";
 import type { ExecutorAdapter, ExecutorOutcome, ExecutorProbe } from "./executors";
@@ -1205,13 +1205,15 @@ export class AgentTaskService {
         const strongReviewsUsed = (task.reviewRuns ?? []).filter(run => run.level === "strong" && run.purpose !== "goldfish").length;
         const reviewReserve = Math.max(0, REVIEW_RESERVE - strongReviewsUsed);
         const subscriptionRunsLeft = () => { const chain = this.chainBudget(task.chain.rootTaskId).subscriptionRunsLeft; if (chain === Number.POSITIVE_INFINITY) return chain; const budget = this.budgetUsage(task); return Math.max(reviewReserve, Math.min(chain, budget.subscriptionRunsLimit - budget.subscriptionRunsUsed)); };
-        let assessment = this.deps.reviewer ? await this.deps.reviewer.review({ task, evidence, verdicts, level, signal: controller.signal, save: () => this.deps.store.saveTask(task), subscriptionRunsLeft }) : { status: "waiting" as const, reason: "Проверяющая модель не подключена; задача сохранена, требуется доступная модель или независимая проверка владельцем." };
+        // D-20: when every subscription reviewer is closed, API reviewers of another family than the executor's.
+        const worker = task.attempts.at(-1), apiReviewers = this.deps.goldfish ? () => this.deps.goldfish!.apiReviewers(worker && worker.executor !== "external" ? modelFamily(worker.executor, worker.model) : undefined) : undefined;
+        let assessment = this.deps.reviewer ? await this.deps.reviewer.review({ task, evidence, verdicts, level, signal: controller.signal, save: () => this.deps.store.saveTask(task), subscriptionRunsLeft, apiReviewers }) : { status: "waiting" as const, reason: "Проверяющая модель не подключена; задача сохранена, требуется доступная модель или независимая проверка владельцем." };
         if (controller.signal.aborted) return;
         // D-03: no local model at all is not a reason to wait; only a busy GPU (resourceWait) is.
         const noLocalReviewer = assessment.status === "waiting" && !assessment.resourceWait;
         if (level === "local" && (assessment.status === "error" || noLocalReviewer || assessment.status === "reviewed" && assessment.review.decision === "escalate")) {
           await this.event(task, "review_escalation", assessment.status === "reviewed" ? assessment.review.reason : assessment.reason);
-          assessment = this.deps.reviewer ? await this.deps.reviewer.review({ task, evidence, verdicts, level: "strong", signal: controller.signal, save: () => this.deps.store.saveTask(task), subscriptionRunsLeft }) : assessment;
+          assessment = this.deps.reviewer ? await this.deps.reviewer.review({ task, evidence, verdicts, level: "strong", signal: controller.signal, save: () => this.deps.store.saveTask(task), subscriptionRunsLeft, apiReviewers }) : assessment;
         }
         if (controller.signal.aborted) return;
         if (assessment.status !== "reviewed") {

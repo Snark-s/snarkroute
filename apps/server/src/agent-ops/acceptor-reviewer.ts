@@ -11,13 +11,14 @@ import type { AgentOpsStore } from "./store";
 import type { AgentTask, CriterionVerdict, TaskEvidence } from "./types";
 import { killProcessTree, processAlive, processImage } from "./workspace";
 
-export type ReviewInput = { task: AgentTask; evidence: TaskEvidence[]; verdicts: CriterionVerdict[]; level: "local" | "strong"; signal: AbortSignal; save: () => Promise<void>; subscriptionRunsLeft?: () => number };
+export type ReviewInput = { task: AgentTask; evidence: TaskEvidence[]; verdicts: CriterionVerdict[]; level: "local" | "strong"; signal: AbortSignal; save: () => Promise<void>; subscriptionRunsLeft?: () => number; apiReviewers?: () => Promise<ExecutorAdapter[]> };
 export type ReviewerResult = { status: "reviewed"; review: ModelReview; reviewer: { executor: string; model?: string; level: "local" | "strong" } } | { status: "waiting"; reason: string; resourceWait?: boolean } | { status: "error"; reason: string };
 export interface AcceptanceReviewer { review(input: ReviewInput): Promise<ReviewerResult> }
 class ReviewerResourceWait extends Error {}
 
 /** Same catalog adapters, quota ledger, dispatcher and ai.text path as execution.
- * No executor conversation, write tools, network, delegated tokens or paid API. */
+ * No executor conversation, write tools, network or delegated tokens. Paid API only per D-20: when no subscription
+ * reviewer is usable, API reviewers of another family, paid ones reserved inside the provider's weekly limit. */
 export class CatalogAcceptanceReviewer implements AcceptanceReviewer {
   constructor(private readonly deps: { adapters: ExecutorAdapter[]; local: LocalRouteExecutor; registry: AgentRegistry; ledger: QuotaLedger; dispatcher: ResourceDispatcher; store: AgentOpsStore }) {}
 
@@ -36,10 +37,19 @@ export class CatalogAcceptanceReviewer implements AcceptanceReviewer {
     const readonlyTask = structuredClone(task);
     readonlyTask.spec = { goal: prompt, workspace: task.workdir, permissions: { fileWrite: false, shell: "none", network: false }, allowedExecutors: task.spec.allowedExecutors,
       requirements: { kind: "analysis", quality: level === "strong" ? "high" : "normal", contextTokens: Math.ceil(prompt.length / 3) } };
-    const adapters = level === "local" ? [this.deps.local] : this.deps.adapters.filter(adapter => adapter.profile.quality === "high");
+    const adapters: ExecutorAdapter[] = level === "local" ? [this.deps.local] : this.deps.adapters.filter(adapter => adapter.profile.quality === "high");
     const probes = new Map<string, ExecutorProbe>(await Promise.all(adapters.map(async adapter => [adapter.id, await adapter.probe().catch(() => ({ installed: false, authenticated: false, checkedAt: new Date().toISOString(), source: "probe-error" }))] as const)));
     const policy = this.deps.registry.policyForAgent(task.agentId);
     const candidates = rankExecutors({ spec: readonlyTask.spec, policy, adapters, probes });
+    // D-20 (owner, 14.11.2026): API reviewers come last, so they run only when every subscription reviewer was skipped.
+    // They are not the task's executors, so the task's executor list does not restrict them; independence is by family.
+    const apiAdapters = level === "strong" && input.apiReviewers ? await input.apiReviewers().catch(() => [] as ExecutorAdapter[]) : [];
+    for (const adapter of apiAdapters) {
+      adapters.push(adapter);
+      probes.set(adapter.id, await adapter.probe());
+      candidates.push({ executorId: adapter.id, label: adapter.label, suitable: true, reasons: [], tier: "subscription", installed: true, authenticated: true } as (typeof candidates)[number]);
+    }
+    const isApi = (id: string) => apiAdapters.some(adapter => adapter.id === id);
     const notes: string[] = []; let resourceWait=false;
     for (const candidate of candidates) {
       const probe = probes.get(candidate.executorId)!;
@@ -52,9 +62,9 @@ export class CatalogAcceptanceReviewer implements AcceptanceReviewer {
       const adapter = adapters.find(item => item.id === candidate.executorId)!;
       if(images.length&&adapter.id!=="codex_cli"){notes.push(`${adapter.label}: входные изображения не подключены к этому проверяющему транспорту`);continue;}
       if (adapter.resourceRequest(readonlyTask, probe).class === "heavy" && !policy.canUseHeavyGpu) { notes.push(`${adapter.label}: политика поручителя не разрешает тяжёлую работу GPU`); continue; }
-      const availability = this.deps.ledger.availability(adapter.id, adapter.profile.costTier);
+      const availability = isApi(adapter.id) ? { usable: true, reason: "" } : this.deps.ledger.availability(adapter.id, adapter.profile.costTier);
       if (!availability.usable) { notes.push(`${adapter.label}: ${availability.reason}`); continue; }
-      if (candidate.tier === "subscription") {
+      if (candidate.tier === "subscription" && !isApi(adapter.id)) {
         const quota = this.deps.ledger.view(adapter.id).quota;
         if (quota.usedPercent !== undefined && quota.usedPercent >= 100) { notes.push(`${adapter.label}: провайдер сообщил исчерпанное окно подписки`); continue; }
         // P-09 (accepted 2026-11-03): agent chains get the strong reviewer within the quota ledger and chain budget;
@@ -72,7 +82,7 @@ export class CatalogAcceptanceReviewer implements AcceptanceReviewer {
         const run = async (text: string) => {
           if (input.signal.aborted) throw new Error("Проверка приостановлена или отменена.");
           if ((task.reviewRuns ?? []).filter(run => run.purpose !== "goldfish").length >= (task.spec.review?.maxRuns ?? 12)) throw new ReviewerResourceWait("Бюджет запусков проверяющей модели исчерпан; результат не принят.");
-          if (adapter.profile.costTier === "subscription" && subscriptionRunsLeft() <= 0) throw new ReviewerResourceWait("Общий бюджет подписочных модельных шагов исчерпан; результат не принят.");
+          if (adapter.profile.costTier === "subscription" && !isApi(adapter.id) && subscriptionRunsLeft() <= 0) throw new ReviewerResourceWait("Общий бюджет подписочных модельных шагов исчерпан; результат не принят.");
           if (!activeLease) {
             const next = await this.deps.dispatcher.acquire({ ...adapter.resourceRequest(readonlyTask, probe), holder: task.id, agentId: `acceptor:${task.id}`, origin: "agent", purpose: `Приёмщик · ${task.id} · ${level}`, ttlMs: 300000 });
             if (!next.granted) throw new ReviewerResourceWait(next.reason);
@@ -81,7 +91,7 @@ export class CatalogAcceptanceReviewer implements AcceptanceReviewer {
           const continued=await this.deps.dispatcher.continueLease(activeLease.id);
           if (!continued.allowed) { this.deps.dispatcher.release(activeLease.id); activeLease=undefined; throw new ReviewerResourceWait(continued.reason??"Жду разрешённого окна продолжения."); }
           const lease = activeLease;
-          const record = { id: randomUUID(), executor: adapter.id, level, startedAt: new Date().toISOString(), leaseId: lease.id, cost: { tier: adapter.profile.costTier, providerCost: 0 },...(images.length?{images}:{}) } as NonNullable<AgentTask["reviewRuns"]>[number];
+          const record = { id: randomUUID(), executor: adapter.id, level, startedAt: new Date().toISOString(), leaseId: lease.id, cost: { tier: isApi(adapter.id) ? "api" : adapter.profile.costTier, providerCost: 0 },...(images.length?{images}:{}) } as NonNullable<AgentTask["reviewRuns"]>[number];
           (task.reviewRuns ??= []).push(record); await input.save();
           const controller = new AbortController(), signal = AbortSignal.any([input.signal, controller.signal]);
           const timeout = setTimeout(() => controller.abort(), task.spec.review?.timeoutMs ?? 120000);

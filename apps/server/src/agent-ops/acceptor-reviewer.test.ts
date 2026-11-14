@@ -38,6 +38,27 @@ async function fixture() {
   return { reviewer, task, store, ledger, dispatcher, input, local,adapter, setMode: (value: typeof mode) => { mode = value; }, calls: () => calls, localCalls: () => localCalls, observed: () => observed };
 }
 describe("catalog-backed acceptance reviewer", () => {
+  it("D-20: with every subscription reviewer closed an API reviewer reviews; while one is open the API is not called", async () => {
+    const f = await fixture();
+    let apiCalls = 0, offered = 0;
+    const answer = JSON.stringify({ decision: "accept", reason: "Read content", nextStep: "done", criteria: [{ criterionId: "content", status: "confirmed", evidenceIds: ["proof"], reason: "Complete" }] });
+    const api: ExecutorAdapter = { id: "api:polza:gemini-test", label: "Gemini · API", profile: { kinds: ["analysis"], editsFiles: false, shell: false, maxContextTokens: 128000, quality: "high", pause: "none", costTier: "subscription", order: 50 },
+      probe: async () => ({ installed: true, authenticated: true, source: "test", checkedAt: new Date().toISOString() }), resourceRequest: () => ({ class: "light", ramMiB: 128 }),
+      run: async () => { apiCalls++; return { ok: true, message: "reviewed", summary: answer, model: "gemini-test" }; } };
+    const apiReviewers = async () => { offered++; return [api]; };
+    f.ledger.recordQuotaReport("codex_cli", { usedPercent: 25, source: "provider-test" });
+    expect((await f.reviewer.review({ ...f.input("strong"), apiReviewers })).status).toBe("reviewed");
+    expect([f.calls(), apiCalls]).toEqual([1, 0]);
+    f.ledger.recordFailure("codex_cli", { class: "quota_exhausted", message: "limit", resetsAt: new Date(Date.now() + 3600000).toISOString(), source: "test" });
+    const result = await f.reviewer.review({ ...f.input("strong"), apiReviewers, subscriptionRunsLeft: () => 0 });
+    expect(result).toMatchObject({ status: "reviewed", reviewer: { executor: "api:polza:gemini-test", level: "strong" } });
+    expect([f.calls(), apiCalls]).toEqual([1, 1]);
+    expect(f.task.reviewRuns?.at(-1)?.cost?.tier).toBe("api");
+    expect(offered).toBe(2);
+    // Local level never reaches for the API.
+    await f.reviewer.review({ ...f.input("local"), apiReviewers });
+    expect(apiCalls).toBe(1);
+  });
   it("attaches exact independently read images to strong review and rejects a changed image",async()=>{
     const f=await fixture(),path=join(dirs.at(-1)!,"input.png"),data=Buffer.from([137,80,78,71,13,10,26,10]);await writeFile(path,data);f.ledger.recordQuotaReport("codex_cli",{usedPercent:25,source:"provider-test"});
     const input=f.input("strong");input.evidence[0].imageInput={path,sha256:createHash("sha256").update(data).digest("hex"),mime:"image/png"};

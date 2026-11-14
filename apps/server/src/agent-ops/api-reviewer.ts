@@ -46,14 +46,14 @@ export class ApiReviewerExecutor implements ExecutorAdapter {
     let reservation: string | undefined;
     if (paid) {
       const usd = reviewCostUsd(this.model, context.prompt);
-      const reserved = await this.deps.spend.reserve(this.model.provider, usd, { purpose: `Goldfish-рецензент ${this.model.displayName} (D-18)`, agentId: context.task.agentId, taskId: context.task.id });
+      const reserved = await this.deps.spend.reserve(this.model.provider, usd, { purpose: `API-рецензент ${this.model.displayName} (D-18, D-20)`, agentId: context.task.agentId, taskId: context.task.id });
       // A refused reservation is a wait for money or price, not a verdict on the model.
       if (!reserved.granted) return { ok: false, failureClass: "model_unavailable", message: reserved.reason ?? "резерв недельного лимита не выдан" };
       reservation = reserved.id;
     }
     const target: LocalTextModel = { provider: this.model.provider, providerModelId: this.model.providerModelId, displayName: this.model.displayName, runtimeId: "", contextTokens: this.model.contextTokens };
     try {
-      const result = await this.deps.runText(target, `${context.brief}\n\n${context.prompt}`, context.signal, { title: `Goldfish · ${context.task.id}`, maxTokens: MAX_OUTPUT_TOKENS, allowPaid: paid });
+      const result = await this.deps.runText(target, `${context.brief}\n\n${context.prompt}`, context.signal, { title: `API-рецензент · ${context.task.id}`, maxTokens: MAX_OUTPUT_TOKENS, allowPaid: paid });
       if (reservation) await this.deps.spend.settle(reservation, result.ok ? "spent" : "released", result.costUsd);
       if (!result.ok || !result.text?.trim()) return { ok: false, failureClass: /quota|лимит|429|rate/i.test(result.error ?? "") ? "rate_limited" : "process", message: result.error ?? "пустой ответ API-модели", model: this.model.providerModelId, provider: this.model.provider };
       return { ok: true, message: "ответ API-рецензента", summary: result.text, model: this.model.providerModelId, provider: this.model.provider };

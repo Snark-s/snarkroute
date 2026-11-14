@@ -68,9 +68,17 @@ describe("Goldfish picks API reviewers only while every subscription is closed",
     const state = { rounds: [], settled: [], rejected: [], excluded: {} as Record<string, string> };
     const task = { id: "t", agentId: "mcp:x", spec: { goal: "g" } } as unknown as AgentTask;
     const candidates = await (goldfish as any).candidates(task, state, { target: { text: "doc" }, context: [] }, {});
-    return { keys: candidates.map((c: any) => c.key), excluded: state.excluded };
+    return { keys: candidates.map((c: any) => c.key), excluded: state.excluded, goldfish };
   }
 
+  it("D-20: acceptance gets the same API reviewers, without the executor's family and unpaid paid ones", async () => {
+    const { goldfish } = await service(false, { polza: 1.2 });
+    const all = (await goldfish.apiReviewers()).map(a => a.id);
+    expect(all).toEqual([`api:${free.provider}:${free.providerModelId}`, `api:${paid.provider}:${paid.providerModelId}`]);
+    expect((await goldfish.apiReviewers(free.family)).map(a => a.id)).toEqual([`api:${paid.provider}:${paid.providerModelId}`]);
+    const { goldfish: noLimit } = await service(false, {});
+    expect((await noLimit.apiReviewers()).map(a => a.id)).toEqual([`api:${free.provider}:${free.providerModelId}`]);
+  });
   it("subscriptions closed: free and limited paid models review, a paid one without a price or limit does not", async () => {
     const { keys, excluded } = await service(false, { polza: 1.2 });
     expect(keys).toEqual(["api:openrouter:free/model:free", "api:polza:openai/gpt-4o"]);

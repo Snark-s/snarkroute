@@ -185,6 +185,27 @@ class InvalidOutput extends Error {}
 
 export class GoldfishReviewService {
   constructor(private readonly deps: GoldfishDeps) {}
+
+  /**
+   * D-20 (owner, 14.11.2026, «Yes, within limits»): ordinary acceptance reviews take the same API reviewers as D-18 when
+   * no subscription reviewer is usable. Free ones at once; a paid one only with a price and the provider's weekly limit
+   * left (reserved before the call by the adapter). Never the family of the model that did the work.
+   */
+  private apiModelCache?: { at: number; models: ApiReviewerModel[] };
+  async apiReviewers(excludeFamily?: string, limit = 6): Promise<ExecutorAdapter[]> {
+    if (!this.deps.apiModels || !this.deps.apiReviewer) return [];
+    const out: ExecutorAdapter[] = [];
+    // The Acceptor retries a waiting review about once a minute; the live catalog selection is not that cheap.
+    const now = this.deps.now?.() ?? Date.now();
+    if (!this.apiModelCache || now - this.apiModelCache.at > 10 * 60_000) this.apiModelCache = { at: now, models: await this.deps.apiModels().catch(() => []) };
+    for (const model of this.apiModelCache.models) {
+      if (out.length >= limit) break;
+      if (excludeFamily && model.family === excludeFamily) continue;
+      if (model.tier === "paid" && (!model.pricing || (await this.deps.apiRemainingUsd?.(model.provider).catch(() => 0) ?? 0) <= 0)) continue;
+      out.push(this.deps.apiReviewer(model));
+    }
+    return out;
+  }
   private iso() { return new Date(this.deps.now?.() ?? Date.now()).toISOString(); }
 
   async check(task: AgentTask, check: GoldfishCheck, signal: AbortSignal, save: () => Promise<void>): Promise<CheckResult> {

@@ -70,6 +70,7 @@ Acceptor (`agent_acceptor_status`, `agent_delegate_verify`, `agent_delegate_paus
 Submit immutable criteria with independent checks; rejection enqueues concrete continuation.
 Reserve external effects before acting and reconcile uncertain results before retrying.
 Model review waits for permissions, quota and GPU/RAM instead of claiming success.
+With every subscription reviewer closed, strong review uses API reviewers of another family (D-20; paid within weekly limits).
 Details: `docs/agent-acceptor.md`; controlled end-to-end: `apps/server/scripts/agent-acceptor-smoke.ts`.
 
 Foreman 2.4 is integrated into that same Acceptor. `foreman` checks support scoped
