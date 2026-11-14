@@ -12,6 +12,7 @@ import { createOpenRouterProviderAdapter } from "@snarkroute/openrouter";
 import { createPolzaClient } from "@snarkroute/polza";
 import { createReplicateProviderAdapter } from "@snarkroute/replicate";
 import { createExperientialClient } from "./experiential";
+import { NVIDIA_NEMOTRON_MODEL, NVIDIA_NIM_BASE_URL } from "./nvidia-nim";
 import { validateSeedanceConfiguration } from "./seedance";
 
 export async function testProviderConnection(provider: string): Promise<ProviderConnectionTest> {
@@ -26,6 +27,14 @@ export async function testProviderConnection(provider: string): Promise<Provider
       return runLiveTest("Experiential Labs", async () => {
         const models = await createExperientialClient().getModels();
         return verifiedProviderConnection("Experiential Labs credentials verified.", { modelCount: models.length });
+      });
+    case "nvidia":
+      return runLiveTest("NVIDIA NIM", async () => {
+        const key = process.env.NVIDIA_API_KEY?.trim();
+        if (!key) return failedProviderConnection("NVIDIA NIM", new Error("NVIDIA_API_KEY is not configured."));
+        const response = await fetch(`${NVIDIA_NIM_BASE_URL}/models`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(10000) });
+        if (!response.ok) throw new Error(`NVIDIA NIM authorization check failed (HTTP ${response.status}).`);
+        return verifiedProviderConnection("NVIDIA NIM API credentials accepted.", { model: NVIDIA_NEMOTRON_MODEL });
       });
     case "segmind":
       return runLiveTest("Segmind", async () => {

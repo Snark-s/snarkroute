@@ -25,6 +25,7 @@ app.get("/api/settings", async () => ({
   },
   kie: { configured: isKieEnabled(), maskedApiKey: isKieEnabled() ? maskSecret(process.env.KIE_API_KEY) : "" },
   segmind: { configured: isSegmindEnabled(), maskedApiKey: isSegmindEnabled() ? maskSecret(process.env.SEGMIND_API_KEY) : "" },
+  nvidia: { configured: Boolean(process.env.NVIDIA_API_KEY?.trim()), maskedApiKey: process.env.NVIDIA_API_KEY?.trim() ? maskSecret(process.env.NVIDIA_API_KEY) : "" },
   rutronix: {
     configured: Boolean(process.env.RUTRONIX_API_KEY?.trim()),
     maskedApiKey: process.env.RUTRONIX_API_KEY?.trim() ? maskSecret(process.env.RUTRONIX_API_KEY) : "",

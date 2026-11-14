@@ -278,7 +278,7 @@ export function providerRouteSelectionKey(route: Pick<ModelProviderRouteV1, "pro
 }
 
 export function providerRouteOptionLabel(route: ModelProviderRouteV1, routes: ModelProviderRouteV1[]): string {
-  const provider = route.provider === "openrouter" ? "OpenRouter" : route.provider === "polza" ? "Polza.ai" : route.provider === "kie" ? "KIE.ai" : route.provider;
+  const provider = route.provider === "openrouter" ? "OpenRouter" : route.provider === "polza" ? "Polza.ai" : route.provider === "kie" ? "KIE.ai" : route.provider === "nvidia" ? "NVIDIA" : route.provider;
   return routes.filter((candidate) => candidate.provider === route.provider).length > 1
     ? `${provider} · ${route.providerModelId}`
     : provider;
@@ -288,6 +288,7 @@ export function providerLabelForModelOption(option: ModelOptionForNodeV1): strin
   if (option.provider === "openrouter") return providerFromSlug(option.providerModelId);
   if (option.provider === "polza") return "Polza";
   if (option.provider === "rutronix") return "RuTronix";
+  if (option.provider === "nvidia") return "NVIDIA";
   return option.provider;
 }
 

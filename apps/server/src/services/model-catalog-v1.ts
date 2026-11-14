@@ -185,6 +185,18 @@ function mergeProviderModelDefaultsV1(providerModels: ProviderModelInfoV1[]): Pr
 function baseFallbackProviderModelsForCatalogV1(): ProviderModelInfoV1[] {
   return [
     normalizeProviderModelToV1Input({
+      provider: "nvidia",
+      providerModelId: "nvidia/nemotron-3-ultra-550b-a55b",
+      originVendor: "nvidia",
+      displayName: "NVIDIA Nemotron 3 Ultra 550B",
+      inputTypes: ["text"],
+      outputTypes: ["text"],
+      capabilities: ["text.generate"],
+      roles: ["generator"],
+      availability: { status: process.env.NVIDIA_API_KEY?.trim() ? "available" : "unavailable", source: "curated", configured: Boolean(process.env.NVIDIA_API_KEY?.trim()), reason: process.env.NVIDIA_API_KEY?.trim() ? undefined : "NVIDIA_API_KEY not configured" },
+      metadata: { providerEndpoint: "chat.completions", toolCalling: "unverified" }
+    }),
+    normalizeProviderModelToV1Input({
       provider: "gemini",
       providerModelId: "gemini-3.8-flash",
       displayName: "Gemini 3.8 Flash",
@@ -624,7 +636,7 @@ function isModelStructurallyCompatibleWithNodeV1(nodeType: string, entry: ModelC
       && entry.capabilities.includes("model.rig");
   }
   if (nodeType === "ai.text") {
-    return (entry.provider === "experiential" || entry.provider === "local_openai" || entry.provider === "claude_subscription" || entry.provider === "chatgpt_subscription" || entry.provider === "openrouter" || entry.provider === "rutronix" || entry.provider === "kie" || entry.provider === "polza" || entry.provider === "segmind" || entry.provider === "gemini") && hasOutputType(entry, "text") && hasOnlyOutputTypes(entry, ["text", "json"]);
+    return (entry.provider === "experiential" || entry.provider === "local_openai" || entry.provider === "claude_subscription" || entry.provider === "chatgpt_subscription" || entry.provider === "openrouter" || entry.provider === "rutronix" || entry.provider === "kie" || entry.provider === "polza" || entry.provider === "segmind" || entry.provider === "gemini" || entry.provider === "nvidia") && hasOutputType(entry, "text") && hasOnlyOutputTypes(entry, ["text", "json"]);
   }
   if (nodeType === "ai.audio.generate") {
     return hasOutputType(entry, "audio") && !entry.roles.includes("upscaler");

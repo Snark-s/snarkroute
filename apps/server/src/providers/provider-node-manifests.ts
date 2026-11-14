@@ -47,7 +47,7 @@ function baseProviderNodeManifests(): SnarkNodeManifest[] {
       category: "Text",
       description: "Runs remote text models through provider-neutral catalog routes.",
       enabled: true,
-      permissions: { network: true, networkHosts: ["api.experientiallabs.ai", "openrouter.ai", "generativelanguage.googleapis.com", "rutronix.ai", "api.rutronix.ai", "api.kie.ai", "kieai.redpandaai.co", "api.segmind.com", "images.segmind.com"], readFiles: true, writeOutputs: false, shell: false, env: ["EXPLABS_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "RUTRONIX_API_KEY", "KIE_API_KEY", "SEGMIND_API_KEY"] },
+      permissions: { network: true, networkHosts: ["api.experientiallabs.ai", "openrouter.ai", "generativelanguage.googleapis.com", "rutronix.ai", "api.rutronix.ai", "api.kie.ai", "kieai.redpandaai.co", "api.segmind.com", "images.segmind.com", "integrate.api.nvidia.com"], readFiles: true, writeOutputs: false, shell: false, env: ["EXPLABS_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "RUTRONIX_API_KEY", "KIE_API_KEY", "SEGMIND_API_KEY", "NVIDIA_API_KEY"] },
       executor: { type: "builtin", runtime: "builtin", builtinRunner: "ai.text" },
       inputs: [{ id: "prompt", type: "text", required: false, label: "Prompt" }, { id: "systemPrompt", type: "text", required: false, label: "System" }, { id: "images", type: "image", required: false, label: "Images" }],
       outputs: [{ id: "text", type: "text", label: "Text" }, { id: "output", type: "json", label: "JSON" }],

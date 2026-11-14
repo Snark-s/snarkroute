@@ -3578,7 +3578,7 @@ function catalogItemMatchesSearch(item: NodeCatalogItem, query: string): boolean
 }
 
 function providerSearchAliasesForNodeType(type: string): string[] {
-  if (type === "ai.text") return ["KIE.ai", "OpenRouter", "RuTronix"];
+  if (type === "ai.text") return ["KIE.ai", "OpenRouter", "RuTronix", "NVIDIA", "Nemotron"];
   if (type === "ai.image.generate") return ["KIE.ai", "OpenRouter", "polza.ai", "Gemini"];
   if (type === "ai.video.generate") return ["KIE.ai", "OpenRouter", "polza.ai"];
   return [];
@@ -4282,6 +4282,8 @@ function App() {
   const [segmindToken, setSegmindToken] = useState("");
   const [segmindConfigured, setSegmindConfigured] = useState(false);
   const [segmindMaskedKey, setSegmindMaskedKey] = useState("");
+  const [nvidiaConfigured, setNvidiaConfigured] = useState(false);
+  const [nvidiaMaskedKey, setNvidiaMaskedKey] = useState("");
   const [rutronixToken, setRutronixToken] = useState("");
   const [rutronixConfigured, setRutronixConfigured] = useState(false);
   const [rutronixMaskedKey, setRutronixMaskedKey] = useState("");
@@ -4908,6 +4910,8 @@ function App() {
       setKieConfigured(Boolean(result.kie?.configured));
       setSegmindConfigured(Boolean(result.segmind?.configured));
       setSegmindMaskedKey(String(result.segmind?.maskedApiKey ?? ""));
+       setNvidiaConfigured(Boolean(result.nvidia?.configured));
+       setNvidiaMaskedKey(String(result.nvidia?.maskedApiKey ?? ""));
       setKieMaskedKey(String(result.kie?.maskedApiKey ?? ""));
       setRutronixConfigured(Boolean(result.rutronix?.configured));
       setRutronixMaskedKey(String(result.rutronix?.maskedApiKey ?? ""));
@@ -4935,7 +4939,9 @@ function App() {
       setPolzaMaskedKey("");
       setKieConfigured(false);
       setKieMaskedKey("");
-      setRutronixConfigured(false);
+      setNvidiaConfigured(false);
+       setNvidiaMaskedKey("");
+       setRutronixConfigured(false);
       setRutronixMaskedKey("");
       setRutronixKeyFingerprint("");
       setOpenRouterSettings({ configured: false });
@@ -8858,6 +8864,12 @@ function App() {
           {capabilities.supportsUserApiKeys ? (
           <>
           <h3>AI Providers</h3>
+          <div className="providerCard" id="nvidia-settings-section">
+            <div className="providerHeader"><h4>NVIDIA NIM</h4><span>Nemotron 3 Ultra 550B · shared Model Gateway</span></div>
+            <div className={nvidiaConfigured ? "settingsStatus configured" : "settingsStatus"}><KeyRound size={14} /> NVIDIA: {nvidiaConfigured ? "key configured (" + (nvidiaMaskedKey || "********") + ")" : "not configured"}</div>
+            <div className="settingsLinks"><a className="settingsLink" href="https://build.nvidia.com/nvidia/nemotron-3-ultra-550b-a55b" target="_blank" rel="noreferrer">NVIDIA Build / API key</a></div>
+            <small className="settingsHint">Stored in local .env as NVIDIA_API_KEY. Shared catalog model: nvidia/nemotron-3-ultra-550b-a55b. Trial limits apply; unknown-cost inference requires permission.</small>
+          </div>
           <div className="providerCard" id="rutronix-settings-section">
             <div className="providerHeader"><h4>RuTronix</h4><span>Text models with token billing in RUB</span></div>
             <div className={`settingsStatus ${rutronixConfigured ? "configured" : ""}`}><KeyRound size={14} /> RuTronix: {rutronixConfigured ? `key configured (${rutronixMaskedKey || "********"}${rutronixKeyFingerprint ? ` · ${rutronixKeyFingerprint}` : ""})` : "not configured"}</div>

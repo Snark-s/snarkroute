@@ -51,6 +51,7 @@ app.get("/api/providers/openrouter/status", async () => ({ openrouter: await ope
 app.get("/api/providers/seedance/status", async () => ({ seedance: seedanceSettingsStatus() }));
 app.get("/api/providers/kie/status", async () => ({ kie: { configured: isKieEnabled(), modelCount: listDocumentedKieModels().length, discoverySource: "official-documentation" } }));
 app.get("/api/providers/segmind/status", async () => ({ segmind: { configured: Boolean(process.env.SEGMIND_API_KEY?.trim()), discoverySource: "live_public_catalog" } }));
+app.get("/api/providers/nvidia/status", async () => ({ nvidia: { configured: Boolean(process.env.NVIDIA_API_KEY?.trim()), models: ["nvidia/nemotron-3-ultra-550b-a55b"], trialAccess: true } }));
 app.get("/api/providers/segmind/models", async (_request, reply) => {
   try { const models = await listSegmindModels(); return { ok: true, configured: Boolean(process.env.SEGMIND_API_KEY?.trim()), modelCount: models.length, models }; }
   catch (error) { return reply.code(502).send({ ok: false, error: errorMessage(error) }); }

@@ -1,4 +1,5 @@
 import { createExperientialTextNodeRunner } from "../providers/experiential";
+import { createNvidiaNemotronTextNodeRunner } from "../providers/nvidia-nim";
 import { createLocalOpenAiTextNodeRunner } from "../providers/local-openai";
 import { createNativeFlux3NodeRunner, FLUX3_NATIVE_MODEL_ID } from "../providers/flux3-native";
 import { createQwenEditNodeRunner, QWEN_EDIT_MODEL_ID, QWEN_EDIT_PROVIDER } from "../providers/qwen-edit-local";
@@ -74,6 +75,7 @@ export function createRemoteTextNodeRunner(modelResolver: ReturnType<typeof crea
   const geminiRunner = guardProviderRunner("gemini", createGeminiLlmNodeRunner());
   const polzaRunner = guardProviderRunner("polza", createPolzaTextNodeRunner());
   const segmindRunner = guardProviderRunner("segmind", createSegmindNodeRunner("text"));
+  const nvidiaRunner = guardProviderRunner("nvidia", createNvidiaNemotronTextNodeRunner());
   const rutronixRunner = guardProviderRunner("rutronix", createRuTronixTextNodeRunner());
   const localOpenAiRunner = createLocalOpenAiTextNodeRunner();
   const claudeSubscriptionRunner = guardProviderRunner(CLAUDE_SUBSCRIPTION_PROVIDER, createClaudeSubscriptionTextNodeRunner());
@@ -117,6 +119,7 @@ export function createRemoteTextNodeRunner(modelResolver: ReturnType<typeof crea
     if (executionProvider === "openrouter" && providerModelId) return rawOpenRouterRunner({ ...input, params: { ...params, model: providerModelId, providerMode: "openrouter" } });
     if (executionProvider === "polza" && providerModelId) return polzaRunner({ ...input, params: { ...params, model: providerModelId } });
     if (executionProvider === "segmind") return segmindRunner({ ...input, params: { ...params, model: providerModelId ?? params.model } });
+    if (executionProvider === "nvidia") return nvidiaRunner({ ...input, params: { ...params, model: providerModelId ?? params.model } });
     if (executionProvider === "gemini" && providerModelId) return geminiRunner({ ...input, params: { ...params, model: providerModelId } });
     const providerMode = providerModeParam(params.providerMode);
     const requestedModel = stringValue(params.model);
