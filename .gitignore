@@ -115,3 +115,8 @@ research/mirage-tesseract-2026-11-09/evidence/stability/
 # Owner's working tasks and one-off ops scripts: this repository is public.
 STOP_SNAPSHOT_*.md
 docs/buzha-reconcile-*.js
+# Park/Restore state is runtime data; the remaining Tesseract research dump and SD smoke files stay local (already-tracked files are unaffected).
+apps/server/data/park/
+apps/server/data/stable-diffusion-*.json
+apps/server/data/stable-diffusion-installers-review.txt
+research/mirage-tesseract-2026-11-09/
