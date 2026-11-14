@@ -373,7 +373,10 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
         return refreshModelPricing("all");
       } });
     // Owner's own nightly jobs (renders etc.) from night-jobs.json: one clock instead of Windows Task Scheduler.
-    registerOwnerNightJobs(scheduler, directory);
+    registerOwnerNightJobs(scheduler, directory, async (subject, body) => {
+      await mail.send(registry.app("secretary", "Секретарь"), { to: "owner", subject, body });
+      telegram.notify(`${subject}\n${body}`);
+    });
     scheduler.start();
   }
   const apiUrl = options.apiUrl ?? "http://127.0.0.1:4317";
