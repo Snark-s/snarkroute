@@ -12,6 +12,7 @@ import { defaultComputerModeState, effectiveComputerMode, validateScheduleRule, 
 import { currentOpsContext, opsContext } from "./context";
 import { GoldfishReviewService } from "./goldfish";
 import { WorkshopScheduler, type ScheduleSource } from "./schedules";
+import { registerOwnerNightJobs } from "./owner-night-jobs";
 import { MoneyEnvelopeService } from "./money";
 import { WorkshopKnowledge, knowledgeHintText, lessonFromAcceptedTask } from "./knowledge";
 import { repoRoot } from "../server-paths";
@@ -371,6 +372,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
         await refreshRubPerUsd({ cachePath: rubPerUsdCachePath }).catch(() => undefined);
         return refreshModelPricing("all");
       } });
+    // Owner's own nightly jobs (renders etc.) from night-jobs.json: one clock instead of Windows Task Scheduler.
+    registerOwnerNightJobs(scheduler, directory);
     scheduler.start();
   }
   const apiUrl = options.apiUrl ?? "http://127.0.0.1:4317";
