@@ -7,7 +7,11 @@ import type { AgentOpsStore } from "../agent-ops/store";
  * are batched (at most one message per interval) so the bot does not chatter. The token is never
  * logged or returned by any API.
  */
-export type TelegramSettings = { token: string; botName?: string; chatId?: string; pairingCode?: string; minIntervalMinutes?: number };
+export type TelegramSettings = {
+  token: string; botName?: string; chatId?: string; pairingCode?: string; minIntervalMinutes?: number;
+  /** Durable proof that Telegram accepted the latest notification batch. */
+  lastDeliveryAt?: string; lastDeliveryCount?: number;
+};
 type Update = { update_id: number; message?: { message_id: number; chat: { id: number | string }; text?: string } };
 type Fetch = typeof fetch;
 
@@ -56,7 +60,8 @@ export class TelegramChannel {
 
   status() {
     return { configured: true, botName: this.settings.botName ?? null, paired: Boolean(this.settings.chatId), pairingCode: this.settings.chatId ? null : this.settings.pairingCode ?? null,
-      minIntervalMinutes: this.interval() / 60_000, queued: this.pending.length, error: this.lastError || null };
+      minIntervalMinutes: this.interval() / 60_000, queued: this.pending.length, error: this.lastError || null,
+      lastDelivery: this.settings.lastDeliveryAt ? { at: this.settings.lastDeliveryAt, notifications: this.settings.lastDeliveryCount ?? 1 } : null };
   }
 
   private interval(): number { return Math.max(1, Math.min(24 * 60, this.settings.minIntervalMinutes ?? 15)) * 60_000; }
@@ -88,7 +93,12 @@ export class TelegramChannel {
     if (!this.pending.length) return;
     const batch = this.pending.splice(0, this.pending.length);
     this.lastSentAt = this.now();
-    await this.sendNow(batch.join("\n\n———\n\n")).catch(this.remember);
+    try {
+      await this.sendNow(batch.join("\n\n———\n\n"));
+      this.settings.lastDeliveryAt = new Date(this.now()).toISOString();
+      this.settings.lastDeliveryCount = batch.length;
+      await this.deps.save?.(this.settings);
+    } catch (error) { this.remember(error); }
   }
 
   /** One long-poll round: pairs the owner's chat by code, then takes his text messages as goals. */
