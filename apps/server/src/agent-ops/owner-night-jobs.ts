@@ -1,13 +1,13 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { WorkshopScheduler } from "./schedules";
 
 /**
  * Owner's own recurring jobs (renders, batch scripts) on the Workshop clock instead of Windows Task Scheduler.
  * Declared in data/agent-ops/night-jobs.json; each job is "heavy" (skipped while the owner needs the computer)
- * and starts its command as a detached process, so a SnarkRoute restart does not kill a night render.
- * The command itself owns its time window (e.g. «stop at 10:30»); the clock only starts it once a day.
+ * and starts its command outside SnarkRoute's process tree, so a restart does not kill a night render.
+ * With `until` it keeps the command alive inside dailyAt…until (checked every 10 minutes); the command itself stops at the end.
  */
 export type OwnerNightJob = {
   id: string; title: string; dailyAt: string; command: string; args?: string[]; cwd: string;
@@ -56,23 +56,49 @@ export function registerOwnerNightJobs(scheduler: WorkshopScheduler, directory: 
       return { sent };
     } });
   for (const job of jobs) {
+    // With a window (until) the job is a keep-alive: every 10 minutes inside the window it checks its process and
+    // starts it again if it is gone (15.11.2026: a SnarkRoute restart at 03:07 killed the render and nothing restarted it).
+    const cadence = job.until ? { everyMs: 10 * 60_000 } : { dailyAt: job.dailyAt };
+    const pidFile = join(job.cwd, `${job.id}.pid`);
     scheduler.register({
-      id: `owner.${job.id}`, title: job.title, owner: "owner", cadence: { dailyAt: job.dailyAt }, class: "heavy",
+      id: `owner.${job.id}`, title: job.title, owner: "owner", cadence, class: "heavy",
       note: job.note ?? `${job.command} ${(job.args ?? []).join(" ")} · ${job.cwd}`,
       // Re-read so the owner can switch a job off in night-jobs.json without a restart.
       enabled: () => { try { return readOwnerNightJobs(directory).find(item => item.id === job.id)?.enabled !== false; } catch { return false; } },
       run: async () => {
-        // A first registration or a restart makes an overdue job run at once; a night job must not start in the daytime.
         if (job.until && !insideWindow(job.dailyAt, job.until, Date.now())) return { skipped: `вне окна ${job.dailyAt}–${job.until} МСК` };
         if (!existsSync(job.cwd)) throw new Error(`Нет папки ${job.cwd}`);
+        const previous = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8").trim()) : 0;
+        if (previous && alive(previous)) return { running: previous };
         const logFile = job.log ?? join(job.cwd, `${job.id}.launch.log`);
         mkdirSync(dirname(logFile), { recursive: true });
-        const out = openSync(logFile, "a");
-        const child = spawn(job.command, job.args ?? [], { cwd: job.cwd, detached: true, windowsHide: true, stdio: ["ignore", out, out] });
-        await new Promise<void>((resolve, reject) => { child.once("spawn", () => resolve()); child.once("error", reject); });
-        child.unref();
-        return { pid: child.pid };
+        const pid = process.platform === "win32" ? await startOutsideTree(job, logFile) : startDetached(job, logFile);
+        writeFileSync(pidFile, String(pid));
+        return { started: pid };
       }
     });
   }
+}
+
+function alive(pid: number): boolean { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; } }
+
+function startDetached(job: OwnerNightJob, logFile: string): number {
+  const out = openSync(logFile, "a");
+  const child = spawn(job.command, job.args ?? [], { cwd: job.cwd, detached: true, windowsHide: true, stdio: ["ignore", out, out] });
+  child.unref();
+  return child.pid ?? 0;
+}
+
+/** Windows: a "detached" child still dies with the launcher's job object; WMI starts it outside SnarkRoute's tree. */
+async function startOutsideTree(job: OwnerNightJob, logFile: string): Promise<number> {
+  const quote = (value: string) => /[\s"&|<>^]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
+  const line = `cmd /d /c ${[job.command, ...(job.args ?? [])].map(quote).join(" ")} >> ${quote(logFile)} 2>&1`;
+  const ps = (value: string) => `'${value.replace(/'/g, "''")}'`;
+  const script = `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ${ps(line)}; CurrentDirectory = ${ps(job.cwd)} }; if ($r.ReturnValue -ne 0) { throw "Win32_Process.Create $($r.ReturnValue)" }; $r.ProcessId`;
+  const { execFile } = await import("node:child_process");
+  const stdout = await new Promise<string>((resolve, reject) => execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 60_000, encoding: "utf8" },
+    (error, out, err) => error ? reject(new Error(`${error.message} ${err}`.slice(0, 400))) : resolve(out)));
+  const pid = Number(stdout.trim().split(/\s+/).pop());
+  if (!pid) throw new Error(`WMI не вернул pid: ${stdout.slice(0, 200)}`);
+  return pid;
 }
