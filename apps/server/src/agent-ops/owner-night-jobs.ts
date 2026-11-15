@@ -14,6 +14,8 @@ export type OwnerNightJob = {
   enabled?: boolean; note?: string; log?: string;
   /** End of the window (ЧЧ:ММ МСК): outside dailyAt…until the job does not start, even when overdue. */
   until?: string;
+  /** Also run outside the window while the Workshop mode is «Компьютер свободен». */
+  alsoWhenFree?: boolean;
 };
 
 /** Is `now` inside [from, until) Moscow time; the window may cross midnight. */
@@ -37,7 +39,7 @@ export function readOwnerNightJobs(directory: string): OwnerNightJob[] {
 /** A job reports to the owner by leaving `<cwd>/<id>.notice.txt` (first line — subject); the Secretary delivers it. */
 export function noticeFile(job: OwnerNightJob): string { return join(job.cwd, `${job.id}.notice.txt`); }
 
-export function registerOwnerNightJobs(scheduler: WorkshopScheduler, directory: string, notify?: (subject: string, body: string) => Promise<void>): void {
+export function registerOwnerNightJobs(scheduler: WorkshopScheduler, directory: string, notify?: (subject: string, body: string) => Promise<void>, currentMode?: () => Promise<string>): void {
   let jobs: OwnerNightJob[] = [];
   try { jobs = readOwnerNightJobs(directory); } catch (error) { console.warn(`[night-jobs] ${ownerNightJobsFile(directory)}: ${String(error)}`); return; }
   if (notify && jobs.length) scheduler.register({
@@ -66,7 +68,9 @@ export function registerOwnerNightJobs(scheduler: WorkshopScheduler, directory: 
       // Re-read so the owner can switch a job off in night-jobs.json without a restart.
       enabled: () => { try { return readOwnerNightJobs(directory).find(item => item.id === job.id)?.enabled !== false; } catch { return false; } },
       run: async () => {
-        if (job.until && !insideWindow(job.dailyAt, job.until, Date.now())) return { skipped: `вне окна ${job.dailyAt}–${job.until} МСК` };
+        // Outside the window only when the owner set «Компьютер свободен» (15.11.2026: «если днём поставлю свободен — можешь использовать»).
+        const free = job.alsoWhenFree && currentMode ? (await currentMode().catch(() => undefined)) === "free" : false;
+        if (job.until && !free && !insideWindow(job.dailyAt, job.until, Date.now())) return { skipped: `вне окна ${job.dailyAt}–${job.until} МСК и компьютер не свободен` };
         if (!existsSync(job.cwd)) throw new Error(`Нет папки ${job.cwd}`);
         const previous = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8").trim()) : 0;
         if (previous && alive(previous)) return { running: previous };

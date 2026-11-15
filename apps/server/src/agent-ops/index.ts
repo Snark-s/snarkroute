@@ -376,7 +376,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     registerOwnerNightJobs(scheduler, directory, async (subject, body) => {
       await mail.send(registry.app("secretary", "Секретарь"), { to: "owner", subject, body });
       telegram.notify(`${subject}\n${body}`);
-    });
+    }, async () => (await mode()).mode);
     scheduler.start();
   }
   const apiUrl = options.apiUrl ?? "http://127.0.0.1:4317";
