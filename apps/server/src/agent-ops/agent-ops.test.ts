@@ -245,7 +245,7 @@ describe("delegated task queue", () => {
     await service.init();
     services.push(service);
     const agent = registry.mcpClient("fresh-test-agent");
-    return { directory, workspace, service, adapters, agent, registry, ledger, locks, modeState, dispatcher };
+    return { directory, workspace, service, adapters, agent, registry, ledger, locks, modeState, dispatcher, store };
   }
 
   async function until(service: AgentTaskService, id: string, states: string[], timeoutMs = 5000) {
@@ -273,6 +273,23 @@ describe("delegated task queue", () => {
     expect(done.result?.changedFiles).toContain("result.txt");
     expect(done.result?.checks[0].ok).toBe(true);
     expect(adapters[1].runs).toBe(1);
+  });
+
+  it("logs a shadow routing recommendation next to the real attempt without changing which executor runs (T06)", async () => {
+    const { service, workspace, agent, adapters, store } = await setup();
+    const { task } = await service.submit(agent, codeTask(workspace));
+    const done = await until(service, task.id, ["verified", "failed", "blocked"]);
+    // The shadow selector is an observer: the dispatcher still picks the executor exactly as it
+    // did before T06 was wired in (same outcome as the "routes a code task to Codex" test above).
+    expect(done.state).toBe("verified");
+    expect(done.executor).toBe("codex_cli");
+    expect(adapters[1].runs).toBe(1);
+    const events = await store.readEvents(task.id);
+    const shadow = events.find(event => event.type === "shadow_routing_recommendation");
+    expect(shadow).toBeDefined();
+    expect(shadow?.data?.actualExecutorId).toBe("codex_cli");
+    expect(typeof shadow?.data?.agreesWithActual).toBe("boolean");
+    expect(typeof shadow?.data?.kind).toBe("string");
   });
 
   it("continues when the executor only claims success and accepts only the repaired result", async () => {
