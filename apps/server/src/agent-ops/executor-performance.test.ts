@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { executorPerformanceReport, shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
+import { executorPerformanceReport, modelPerformanceReport, shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
 import type { AgentTask, Attempt, TaskState } from "./types";
 import type { RouteCandidate } from "./router";
 
@@ -99,6 +99,42 @@ describe("executorPerformanceReport", () => {
   it("flags rows below the minimum sample size", () => {
     const [row] = executorPerformanceReport([task("verified", [attempt("nemotron")])], 3);
     expect(row.sampleTooSmall).toBe(true);
+  });
+});
+
+describe("modelPerformanceReport", () => {
+  it("keeps two models behind the same executor apart (point 6: Nemotron vs Astra Pro, not local_route averaged)", () => {
+    const tasks = [
+      task("verified", [attempt("local_route", { model: "nemotron-70b", endedAt: "2026-11-17T00:05:00.000Z" })]),
+      task("verified", [attempt("local_route", { model: "nemotron-70b", endedAt: "2026-11-17T00:05:00.000Z" })]),
+      task("verified", [attempt("local_route", { model: "nemotron-70b", endedAt: "2026-11-17T00:05:00.000Z" })]),
+      task("failed", [attempt("local_route", { model: "astra-pro", outcome: "failed" })]),
+      task("failed", [attempt("local_route", { model: "astra-pro", outcome: "failed" })]),
+      task("failed", [attempt("local_route", { model: "astra-pro", outcome: "failed" })])
+    ];
+    const rows = modelPerformanceReport(tasks);
+    const nemotron = rows.find(row => row.modelId === "nemotron-70b")!;
+    const astra = rows.find(row => row.modelId === "astra-pro")!;
+    expect(nemotron).toMatchObject({ kind: "text", attempts: 3, executorIds: ["local_route"], sampleTooSmall: false });
+    expect(nemotron.verifiedRate).toBeCloseTo(1);
+    expect(astra).toMatchObject({ kind: "text", attempts: 3, executorIds: ["local_route"] });
+    expect(astra.failedRate).toBeCloseTo(1);
+  });
+
+  it("falls back to the executor id when an attempt did not record a model", () => {
+    const [row] = modelPerformanceReport([task("verified", [attempt("claude_code", { endedAt: "2026-11-17T00:05:00.000Z" })])]);
+    expect(row).toMatchObject({ modelId: "claude_code", executorIds: ["claude_code"] });
+  });
+
+  it("lists every executor that ran a model under the same task kind", () => {
+    const tasks = [
+      task("verified", [attempt("claude_code", { model: "opus", endedAt: "2026-11-17T00:05:00.000Z" })]),
+      task("verified", [attempt("codex_cli", { model: "opus", endedAt: "2026-11-17T00:05:00.000Z" })])
+    ];
+    const [row] = modelPerformanceReport(tasks);
+    expect(row.modelId).toBe("opus");
+    expect(row.executorIds).toEqual(["claude_code", "codex_cli"]);
+    expect(row.attempts).toBe(2);
   });
 });
 

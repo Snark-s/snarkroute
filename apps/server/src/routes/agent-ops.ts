@@ -5,7 +5,7 @@ import { agentBrief } from "../agent-ops/agents";
 import { opsContext } from "../agent-ops/context";
 import { isModelWorkRequest } from "../agent-ops/caller-process";
 import { rankExecutors } from "../agent-ops/router";
-import { executorPerformanceReport, summarizeExecutorPerformance } from "../agent-ops/executor-performance";
+import { executorPerformanceReport, modelPerformanceReport, summarizeExecutorPerformance } from "../agent-ops/executor-performance";
 import { AgentOpsError, normalizeSpec } from "../agent-ops/tasks";
 import { readProviderBalances } from "../services/provider-balances";
 import type { GoalState } from "../agent-ops/goals";
@@ -459,7 +459,9 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   app.get(`${ROOT}/executor-performance`, handle(async (ops, identity, request) => {
     const tasks = ops.tasks.list({ limit: 5000 }).filter(task => ops.tasks.canRead(task, identity));
     const minSample = Number((request.query as { minSample?: string }).minSample) || 3;
-    return { ok: true, stats: summarizeExecutorPerformance(tasks), report: executorPerformanceReport(tasks, minSample) };
+    // byModel: one executor (e.g. local_route) can run several different local models, so the executor-level
+    // report alone cannot answer the goal's own question ("does Nemotron do as well as Opus/Astra Pro").
+    return { ok: true, stats: summarizeExecutorPerformance(tasks), report: executorPerformanceReport(tasks, minSample), byModel: modelPerformanceReport(tasks, minSample) };
   }));
   app.post(`${ROOT}/acceptor/inspect`, handle(async (ops, identity, request, reply) => {
     const result = await ops.tasks.submit(identity, request.body as TaskSpec, { inspectExisting: true });

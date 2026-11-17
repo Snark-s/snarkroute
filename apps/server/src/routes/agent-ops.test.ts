@@ -149,7 +149,7 @@ describe("agent-ops HTTP authorization", () => {
     const toveHeader = { "x-snarkroute-agent-token": tove };
     const empty = await call("GET", "/executor-performance", toveHeader);
     expect(empty.statusCode).toBe(200);
-    expect(empty.json()).toMatchObject({ ok: true, stats: [], report: [] });
+    expect(empty.json()).toMatchObject({ ok: true, stats: [], report: [], byModel: [] });
     // Legacy routing fixture, same as agent-ops.test.ts's setup(): tests scheduling independently of the
     // subscription cap, which otherwise withholds a fake "codex_cli" from launching without a real quota report.
     ops.ledger.limits.subscriptionUsageCapPercent = {};
@@ -158,7 +158,7 @@ describe("agent-ops HTTP authorization", () => {
     await ops.tasks.settle();
     // idleExecutor never finishes, so the attempt has no terminal verdict yet and must not be counted.
     const pending = await call("GET", "/executor-performance", toveHeader);
-    expect(pending.json()).toMatchObject({ ok: true, stats: [], report: [] });
+    expect(pending.json()).toMatchObject({ ok: true, stats: [], report: [], byModel: [] });
     await ops.tasks.cancel(task.id, ops.registry.owner());
     // Cancelling a running attempt aborts it and finishes the task through the executor's own
     // completion chain, which runs independently of settle()'s scheduler tick.
@@ -166,5 +166,8 @@ describe("agent-ops HTTP authorization", () => {
     const afterCancel = await call("GET", "/executor-performance", toveHeader);
     const [row] = afterCancel.json().report as { executorId: string; attempts: number; sampleTooSmall: boolean }[];
     expect(row).toMatchObject({ executorId: "codex_cli", attempts: 1, sampleTooSmall: true });
+    // byModel: this attempt is the idleExecutor fixture (no attempt.model), so it falls back to the executor id.
+    const [modelRow] = afterCancel.json().byModel as { modelId: string; executorIds: string[]; attempts: number }[];
+    expect(modelRow).toMatchObject({ modelId: "codex_cli", executorIds: ["codex_cli"], attempts: 1 });
   });
 });

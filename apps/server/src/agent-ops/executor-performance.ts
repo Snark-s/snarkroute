@@ -90,6 +90,60 @@ export function executorPerformanceReport(tasks: AgentTask[], minSample = 3): Ex
     .sort((a, b) => a.kind.localeCompare(b.kind) || b.attempts - a.attempts);
 }
 
+export type ModelPerformanceRow = {
+  modelId: string;
+  kind: TaskKind;
+  executorIds: string[];
+  attempts: number;
+  verifiedRate?: number;
+  failedRate?: number;
+  avgDurationMinutes?: number;
+  sampleTooSmall: boolean;
+};
+
+/**
+ * Point 6 of the goal names models, not executors: "does Nemotron do as well as Opus". executorPerformanceReport
+ * groups by attempt.executor (codex_cli/claude_code/local_route), which hides that one executor (e.g. local_route)
+ * can run several different local models — the comparison the goal asks for would be averaged away. Same source
+ * (existing task journal), grouped by attempt.model instead, falling back to the executor id when a particular
+ * attempt did not record a model.
+ */
+export function modelPerformanceReport(tasks: AgentTask[], minSample = 3): ModelPerformanceRow[] {
+  type ModelAcc = { modelId: string; kind: TaskKind; executorIds: Set<string>; attempts: number; verifiedAttempts: number; failedAttempts: number; totalDurationMs: number; measuredDurations: number };
+  const byKey = new Map<string, ModelAcc>();
+  for (const task of tasks) {
+    if (task.state !== "verified" && task.state !== "failed" && task.state !== "cancelled") continue;
+    const kind = inferTaskKind(task.spec);
+    const lastIndex = task.attempts.length - 1;
+    task.attempts.forEach((attempt, index) => {
+      if (attempt.executor === "external") return;
+      const modelId = attempt.model?.trim() || attempt.executor;
+      const key = `${modelId}::${kind}`;
+      const acc = byKey.get(key) ?? { modelId, kind, executorIds: new Set<string>(), attempts: 0, verifiedAttempts: 0, failedAttempts: 0, totalDurationMs: 0, measuredDurations: 0 };
+      acc.executorIds.add(attempt.executor);
+      acc.attempts += 1;
+      const duration = attemptDurationMs(attempt);
+      if (duration !== undefined) { acc.totalDurationMs += duration; acc.measuredDurations += 1; }
+      const isLast = index === lastIndex;
+      if (isLast && task.state === "verified") acc.verifiedAttempts += 1;
+      else if (attempt.outcome === "failed" || (isLast && task.state === "failed")) acc.failedAttempts += 1;
+      byKey.set(key, acc);
+    });
+  }
+  return [...byKey.values()]
+    .map((acc): ModelPerformanceRow => ({
+      modelId: acc.modelId,
+      kind: acc.kind,
+      executorIds: [...acc.executorIds].sort(),
+      attempts: acc.attempts,
+      verifiedRate: acc.attempts ? acc.verifiedAttempts / acc.attempts : undefined,
+      failedRate: acc.attempts ? acc.failedAttempts / acc.attempts : undefined,
+      avgDurationMinutes: acc.measuredDurations ? acc.totalDurationMs / acc.measuredDurations / 60000 : undefined,
+      sampleTooSmall: acc.attempts < minSample
+    }))
+    .sort((a, b) => a.kind.localeCompare(b.kind) || b.attempts - a.attempts);
+}
+
 export type ShadowRoutingRecommendation = {
   kind: TaskKind;
   actualExecutorId?: string;
