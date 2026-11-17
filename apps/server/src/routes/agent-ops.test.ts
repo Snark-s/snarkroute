@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createAgentOps, type AgentOps } from "../agent-ops";
 import { ActivityMonitor } from "../agent-ops/activity";
 import { currentOpsContext } from "../agent-ops/context";
@@ -143,5 +143,28 @@ describe("agent-ops HTTP authorization", () => {
     expect(renewed.statusCode).toBe(200);
     expect(ops.registry.identityFromToken(renewed.json().token)?.id).toBe("app:tove");
     expect((await call("POST", "/token/refresh")).statusCode).toBe(403);
+  });
+
+  it("reports measured executor performance (T05/T06 point 6) from the existing task journal only", async () => {
+    const toveHeader = { "x-snarkroute-agent-token": tove };
+    const empty = await call("GET", "/executor-performance", toveHeader);
+    expect(empty.statusCode).toBe(200);
+    expect(empty.json()).toMatchObject({ ok: true, stats: [], report: [] });
+    // Legacy routing fixture, same as agent-ops.test.ts's setup(): tests scheduling independently of the
+    // subscription cap, which otherwise withholds a fake "codex_cli" from launching without a real quota report.
+    ops.ledger.limits.subscriptionUsageCapPercent = {};
+    const submitted = await call("POST", "/tasks", toveHeader, { goal: "Fix the thing", workspace: join(directory, "sandbox", "p"), priority: 100 });
+    const task = submitted.json().task as { id: string };
+    await ops.tasks.settle();
+    // idleExecutor never finishes, so the attempt has no terminal verdict yet and must not be counted.
+    const pending = await call("GET", "/executor-performance", toveHeader);
+    expect(pending.json()).toMatchObject({ ok: true, stats: [], report: [] });
+    await ops.tasks.cancel(task.id, ops.registry.owner());
+    // Cancelling a running attempt aborts it and finishes the task through the executor's own
+    // completion chain, which runs independently of settle()'s scheduler tick.
+    await vi.waitFor(() => expect(ops.tasks.get(task.id)?.state).toBe("cancelled"), { timeout: 4000 });
+    const afterCancel = await call("GET", "/executor-performance", toveHeader);
+    const [row] = afterCancel.json().report as { executorId: string; attempts: number; sampleTooSmall: boolean }[];
+    expect(row).toMatchObject({ executorId: "codex_cli", attempts: 1, sampleTooSmall: true });
   });
 });

@@ -5,6 +5,7 @@ import { agentBrief } from "../agent-ops/agents";
 import { opsContext } from "../agent-ops/context";
 import { isModelWorkRequest } from "../agent-ops/caller-process";
 import { rankExecutors } from "../agent-ops/router";
+import { executorPerformanceReport, summarizeExecutorPerformance } from "../agent-ops/executor-performance";
 import { AgentOpsError, normalizeSpec } from "../agent-ops/tasks";
 import { readProviderBalances } from "../services/provider-balances";
 import type { GoalState } from "../agent-ops/goals";
@@ -451,6 +452,15 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   }));
   app.get(`${ROOT}/acceptor`, handle(async (ops, identity) => ({ ok: true, calibration: await ops.store.readState("acceptor-calibration", {}),
     tasks: ops.tasks.list({ limit: 300 }).filter(task => ops.tasks.canRead(task, identity)).slice(0, 100).map(task => ({ id: task.id, state: task.state, contract: task.contract, lastDecision: task.reviews?.at(-1), nextStep: task.nextStep })) })));
+
+  // T05/T06 point 6: measured quality/speed per (executor, task kind) straight from the existing task
+  // journal (attempts + the Acceptor's own verdict) — no parallel registry, just a read over tasks the
+  // caller may already see. minSample mirrors shadowRoutingRecommendation's cold-start threshold.
+  app.get(`${ROOT}/executor-performance`, handle(async (ops, identity, request) => {
+    const tasks = ops.tasks.list({ limit: 5000 }).filter(task => ops.tasks.canRead(task, identity));
+    const minSample = Number((request.query as { minSample?: string }).minSample) || 3;
+    return { ok: true, stats: summarizeExecutorPerformance(tasks), report: executorPerformanceReport(tasks, minSample) };
+  }));
   app.post(`${ROOT}/acceptor/inspect`, handle(async (ops, identity, request, reply) => {
     const result = await ops.tasks.submit(identity, request.body as TaskSpec, { inspectExisting: true });
     return reply.code(result.deduplicated ? 200 : 202).send({ ok: true, ...result });
