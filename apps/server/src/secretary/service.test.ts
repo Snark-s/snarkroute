@@ -103,8 +103,31 @@ describe("D2: Secretary", () => {
     const digest = await ops.secretary.maybeDigest(true);
     expect(digest?.kind).toBe("daily_digest");
     expect(digest?.text).toMatch(/^Сводка на \d{4}-\d{2}-\d{2}: целей в работе \d+\./);
+    // Point 6 of the self-learning model selection goal: the existing digest, not a new channel. These tasks
+    // were finished without a real executor run, so no attempt has a model yet — the honest cold-start line.
+    expect(digest?.text).toContain("Модели по измеренному качеству: пока недостаточно проверенных попыток");
     // Without the daily flag (tests, MCP-only setups) the timer never produces one by itself.
     expect(await ops.secretary.maybeDigest()).toBeUndefined();
+  });
+
+  it("names a model's measured verified rate in the digest once real attempts accumulate", async () => {
+    const owner = ops.registry.owner("test");
+    const now = new Date().toISOString();
+    for (let i = 0; i < 3; i += 1) {
+      const message = await ops.secretary.receive(owner, { text: `Цель для статистики по модели ${i}`, requestKey: `model-digest-${i}` });
+      const planTask = ops.tasks.get(message.planTaskId!)!;
+      await writeFile(join(planTask.workdir!, "plan.json"), plan([stage("a")]), "utf8");
+      planTask.state = "verified";
+      await ops.secretary.tick();
+      const current = ops.secretary.status().messages.find(item => item.id === message.id)!;
+      const stageTask = ops.tasks.get(current.stageIds!.a)!;
+      stageTask.attempts.push({ n: 1, executor: "local_route", model: "nemotron-70b", startedAt: now, endedAt: now });
+      stageTask.state = "verified";
+      await ops.secretary.tick();
+    }
+    const digest = await ops.secretary.maybeDigest(true);
+    expect(digest?.text).toContain("Модели по измеренному качеству (самообучение выбора моделей):");
+    expect(digest?.text).toContain("nemotron-70b — принято 100% из 3 попыток");
   });
 
   it("includes the D-08 Factory metric in the morning digest", async () => {

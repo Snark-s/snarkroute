@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { executorPerformanceReport, modelPerformanceReport, shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
+import { executorPerformanceReport, modelPerformanceLines, modelPerformanceReport, shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
 import type { AgentTask, Attempt, TaskState } from "./types";
 import type { RouteCandidate } from "./router";
 
@@ -135,6 +135,28 @@ describe("modelPerformanceReport", () => {
     expect(row.modelId).toBe("opus");
     expect(row.executorIds).toEqual(["claude_code", "codex_cli"]);
     expect(row.attempts).toBe(2);
+  });
+});
+
+describe("modelPerformanceLines (point 6: the existing morning digest, not a new channel)", () => {
+  it("says plainly that there is not enough verified evidence yet, instead of a false reading", () => {
+    const rows = modelPerformanceReport([task("verified", [attempt("local_route", { model: "nemotron-70b", endedAt: "2026-11-17T00:05:00.000Z" })])]);
+    expect(modelPerformanceLines(rows)).toEqual(["Модели по измеренному качеству: пока недостаточно проверенных попыток (нужно ≥3 на пару модель/тип задачи)."]);
+  });
+
+  it("names the model and its measured rate once the sample is large enough, best rate first", () => {
+    const tasks = [
+      task("verified", [attempt("local_route", { model: "nemotron-70b", endedAt: "2026-11-17T00:05:00.000Z" })]),
+      task("verified", [attempt("local_route", { model: "nemotron-70b", endedAt: "2026-11-17T00:05:00.000Z" })]),
+      task("verified", [attempt("local_route", { model: "nemotron-70b", endedAt: "2026-11-17T00:05:00.000Z" })]),
+      task("failed", [attempt("local_route", { model: "astra-pro", outcome: "failed" })]),
+      task("failed", [attempt("local_route", { model: "astra-pro", outcome: "failed" })]),
+      task("failed", [attempt("local_route", { model: "astra-pro", outcome: "failed" })])
+    ];
+    const lines = modelPerformanceLines(modelPerformanceReport(tasks));
+    expect(lines[0]).toBe("Модели по измеренному качеству (самообучение выбора моделей):");
+    expect(lines[1]).toContain("nemotron-70b — принято 100% из 3 попыток");
+    expect(lines[2]).toContain("astra-pro — принято 0% из 3 попыток");
   });
 });
 

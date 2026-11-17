@@ -12,6 +12,7 @@ import type { WorkRegistry } from "../agent-ops/registry";
 import type { FactoryMetric } from "../services/factory-metric";
 import { dayFactLines, dayFacts } from "./day-facts";
 import { acceptedByKind, goalWatchLines, stalledGoals } from "../agent-ops/goal-watch";
+import { modelPerformanceLines, modelPerformanceReport } from "../agent-ops/executor-performance";
 
 /**
  * D2: the Secretary as a persistent agent of the queue (app:secretary). It takes goals from the
@@ -162,9 +163,12 @@ export class SecretaryService {
     // 14.11.2026 assessment: the owner's one number (income vs the system itself) and goals nobody moves.
     const now = this.deps.now?.() ?? Date.now(), allTasks = this.deps.tasks.list({ limit: 10000 });
     const watch = goalWatchLines(stalledGoals(goals, now), acceptedByKind(allTasks, this.deps.goals.list(this.identity(), { limit: 500 }), now));
+    // T05/T06 of the self-learning model selection goal, point 6: the same morning digest, not a new channel.
+    const models = modelPerformanceLines(modelPerformanceReport(allTasks));
     const text = [`Сводка на ${day}: целей в работе ${goals.length}.`, ...lines, ...facts, ...watch, factoryLine,
       asks.length ? `Нужен ты у других агентов (${asks.length}):` : "", ...asks,
-      elsewhere ? `Ещё у других агентов: застряло — ${elsewhere.stalled}, в работе — ${elsewhere.active}. Подробности: Мастерская → «Задачи» → «Работа других агентов».` : ""].filter(Boolean).join("\n");
+      elsewhere ? `Ещё у других агентов: застряло — ${elsewhere.stalled}, в работе — ${elsewhere.active}. Подробности: Мастерская → «Задачи» → «Работа других агентов».` : "",
+      ...models].filter(Boolean).join("\n");
     this.state.lastDigest = day;
     this.report("daily_digest", text, undefined, `digest:${day}:${force ? Date.now() : ""}`);
     await this.save();

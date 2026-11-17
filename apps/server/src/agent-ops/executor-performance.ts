@@ -144,6 +144,19 @@ export function modelPerformanceReport(tasks: AgentTask[], minSample = 3): Model
     .sort((a, b) => a.kind.localeCompare(b.kind) || b.attempts - a.attempts);
 }
 
+/**
+ * Point 6 of the goal ("предусмотреть отчётность"): turns modelPerformanceReport() into digest lines, so the
+ * owner sees it in the existing morning digest (secretary/service.ts) instead of a new reporting channel.
+ * Rows below the sample threshold are never shown as if they were a verdict — an empty result says so plainly,
+ * which is the honest state until real attempts accumulate attempt.model (see T05/T06 answer.md).
+ */
+export function modelPerformanceLines(rows: ModelPerformanceRow[]): string[] {
+  const ready = [...rows].filter(row => !row.sampleTooSmall).sort((a, b) => a.kind.localeCompare(b.kind) || (b.verifiedRate ?? 0) - (a.verifiedRate ?? 0));
+  if (!ready.length) return ["Модели по измеренному качеству: пока недостаточно проверенных попыток (нужно ≥3 на пару модель/тип задачи)."];
+  const lines = ready.slice(0, 8).map(row => `  • ${row.kind}: ${row.modelId} — принято ${Math.round((row.verifiedRate ?? 0) * 100)}% из ${row.attempts} попыток${row.avgDurationMinutes !== undefined ? `, ~${Math.round(row.avgDurationMinutes)} мин` : ""}`);
+  return ["Модели по измеренному качеству (самообучение выбора моделей):", ...lines];
+}
+
 export type ShadowRoutingRecommendation = {
   kind: TaskKind;
   actualExecutorId?: string;
