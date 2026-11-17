@@ -1,0 +1,130 @@
+import { describe, expect, it } from "vitest";
+import { executorPerformanceReport, shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
+import type { AgentTask, Attempt, TaskState } from "./types";
+import type { RouteCandidate } from "./router";
+
+let seq = 0;
+function task(state: TaskState, attempts: Attempt[], kind: "text" | "code_edit" = "text"): AgentTask {
+  seq += 1;
+  return {
+    id: `t-${seq}`,
+    spec: { goal: "test goal", requirements: { kind } },
+    title: "test",
+    state,
+    reason: "",
+    agentId: "test-agent",
+    chain: { rootTaskId: `t-${seq}`, depth: 0, agents: ["test-agent"], fingerprints: [] },
+    fingerprint: `fp-${seq}`,
+    priority: 0,
+    createdAt: "2026-11-17T00:00:00.000Z",
+    updatedAt: "2026-11-17T00:00:00.000Z",
+    excludedExecutors: {},
+    attempts,
+    lockKeys: []
+  };
+}
+function attempt(executor: string, overrides: Partial<Attempt> = {}): Attempt {
+  return { n: 1, executor, startedAt: "2026-11-17T00:00:00.000Z", ...overrides };
+}
+
+describe("summarizeExecutorPerformance", () => {
+  it("ignores tasks with no independent verdict yet", () => {
+    const tasks = [task("running", [attempt("nemotron")]), task("queued", [attempt("nemotron")])];
+    expect(summarizeExecutorPerformance(tasks)).toEqual([]);
+  });
+
+  it("credits the last attempt's executor with a verified task", () => {
+    const tasks = [task("verified", [attempt("nemotron", { endedAt: "2026-11-17T00:10:00.000Z", model: "nemotron-70b" })])];
+    const [stats] = summarizeExecutorPerformance(tasks);
+    expect(stats).toMatchObject({ executorId: "nemotron", kind: "text", attempts: 1, verifiedAttempts: 1, failedAttempts: 0 });
+    expect(stats.models).toEqual({ "nemotron-70b": 1 });
+    expect(stats.measuredDurations).toBe(1);
+    expect(stats.totalDurationMs).toBe(10 * 60_000);
+  });
+
+  it("credits a failed task's last attempt as failed, and an earlier ladder rotation attempt as failed too", () => {
+    // Ladder escalation: a cheap executor fails this attempt, a stronger one is tried next.
+    const first = attempt("nemotron", { n: 1, outcome: "failed", failureClass: "verification", endedAt: "2026-11-17T00:05:00.000Z" });
+    const second = attempt("claude_cli", { n: 2, startedAt: "2026-11-17T00:05:00.000Z", outcome: "failed", endedAt: "2026-11-17T00:20:00.000Z" });
+    const stats = summarizeExecutorPerformance([task("failed", [first, second])]);
+    const nemotron = stats.find(s => s.executorId === "nemotron")!;
+    const claude = stats.find(s => s.executorId === "claude_cli")!;
+    expect(nemotron.failedAttempts).toBe(1);
+    expect(nemotron.failureClasses).toEqual({ verification: 1 });
+    expect(claude.failedAttempts).toBe(1);
+  });
+
+  it("does not blame an earlier attempt that was superseded by a later, decisive one", () => {
+    // First attempt made some progress (outcome unknown, e.g. budget rotation) but was not itself the
+    // one verified; only the deciding last attempt should get the verified credit.
+    const first = attempt("nemotron", { n: 1, outcome: "unknown", endedAt: "2026-11-17T00:05:00.000Z" });
+    const second = attempt("claude_cli", { n: 2, startedAt: "2026-11-17T00:05:00.000Z", endedAt: "2026-11-17T00:20:00.000Z" });
+    const stats = summarizeExecutorPerformance([task("verified", [first, second])]);
+    const nemotron = stats.find(s => s.executorId === "nemotron")!;
+    const claude = stats.find(s => s.executorId === "claude_cli")!;
+    expect(nemotron.verifiedAttempts).toBe(0);
+    expect(nemotron.unknownAttempts).toBe(1);
+    expect(claude.verifiedAttempts).toBe(1);
+  });
+
+  it("excludes pre-import history entries recorded under the external executor", () => {
+    const stats = summarizeExecutorPerformance([task("verified", [attempt("external", { outcome: "unknown" })])]);
+    expect(stats).toEqual([]);
+  });
+
+  it("keeps task kinds apart", () => {
+    const tasks = [
+      task("verified", [attempt("nemotron")], "text"),
+      task("verified", [attempt("nemotron")], "code_edit")
+    ];
+    const stats = summarizeExecutorPerformance(tasks);
+    expect(stats).toHaveLength(2);
+    expect(stats.map(s => s.kind).sort()).toEqual(["code_edit", "text"]);
+  });
+});
+
+describe("executorPerformanceReport", () => {
+  it("computes rates and flags a sample too small to trust", () => {
+    const tasks = [
+      task("verified", [attempt("nemotron", { endedAt: "2026-11-17T00:05:00.000Z" })]),
+      task("verified", [attempt("nemotron", { endedAt: "2026-11-17T00:05:00.000Z" })]),
+      task("failed", [attempt("nemotron", { outcome: "failed" })])
+    ];
+    const [row] = executorPerformanceReport(tasks);
+    expect(row).toMatchObject({ executorId: "nemotron", kind: "text", attempts: 3, sampleTooSmall: false });
+    expect(row.verifiedRate).toBeCloseTo(2 / 3);
+    expect(row.failedRate).toBeCloseTo(1 / 3);
+  });
+
+  it("flags rows below the minimum sample size", () => {
+    const [row] = executorPerformanceReport([task("verified", [attempt("nemotron")])], 3);
+    expect(row.sampleTooSmall).toBe(true);
+  });
+});
+
+describe("shadowRoutingRecommendation (shadow mode: predicts, never selects)", () => {
+  const candidate = (executorId: string, overrides: Partial<RouteCandidate> = {}): RouteCandidate => ({
+    executorId, label: executorId, suitable: true, reasons: [], tier: "local", installed: true, authenticated: true, available: true, ...overrides
+  });
+
+  it("falls back to the router's own order when there is not enough evidence", () => {
+    const recommendation = shadowRoutingRecommendation([candidate("nemotron"), candidate("claude_cli")], [], "text");
+    expect(recommendation).toMatchObject({ recommendedExecutorId: "nemotron", agreesWithActual: true, reason: expect.stringMatching(/недостаточно/) });
+  });
+
+  it("prefers the executor with the higher measured verified rate once both have enough samples", () => {
+    const tasks = [
+      ...Array.from({ length: 3 }, () => task("verified", [attempt("nemotron")])),
+      ...Array.from({ length: 3 }, () => task("failed", [attempt("claude_cli", { outcome: "failed" })]))
+    ];
+    const stats = summarizeExecutorPerformance(tasks);
+    const recommendation = shadowRoutingRecommendation([candidate("claude_cli"), candidate("nemotron")], stats, "text", { actualExecutorId: "claude_cli" });
+    expect(recommendation.recommendedExecutorId).toBe("nemotron");
+    expect(recommendation.agreesWithActual).toBe(false);
+  });
+
+  it("reports no recommendation when nothing is suitable", () => {
+    const recommendation = shadowRoutingRecommendation([candidate("nemotron", { suitable: false })], [], "text");
+    expect(recommendation).toMatchObject({ recommendedExecutorId: undefined, agreesWithActual: false });
+  });
+});
