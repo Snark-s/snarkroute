@@ -156,6 +156,30 @@ describe("Claude subscription service", () => {
     await service.refreshQuota();
     expect(runs).toHaveLength(1);
   });
+
+  // 18.11.2026: the renewal turn ran a minute before expiry, Claude Code kept the old token, and renewal was then
+  // locked for six hours, so the Claude executor sat idle with a "stale quota report".
+  it("retries a renewal that did not renew the token after a short pause, not six hours", async () => {
+    let now = Date.parse("2026-11-18T08:19:00Z"), runsLeftExpired = 1;
+    const runs: string[] = [];
+    const service = new ClaudeSubscriptionService({
+      dataDirectory: await workspace(), now: () => now, authStatus: async () => subscriber, tokenExpired: async () => runsLeftExpired >= 0,
+      readUsage: async () => runsLeftExpired < 0 ? { fiveHour: { usedPercent: 4 }, sevenDay: { usedPercent: 24 } } : undefined,
+      run: async request => { runs.push(request.model); runsLeftExpired -= 1; return { text: "OK", sessionId: "s", model: "claude-haiku", usage: { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 }, durationMs: 1 }; }
+    });
+    const { sharedQuotaLedger } = await import("../agent-ops/ledger-instance");
+    const ledger = sharedQuotaLedger(), saved = ledger.limits.ownerPaused;
+    ledger.limits.ownerPaused = {};
+    try {
+      await service.refreshQuota();
+      expect(runs).toHaveLength(1); // the first turn did not renew the token
+      now += 5 * 60_000; await service.refreshQuota();
+      expect(runs).toHaveLength(1); // still inside the short pause
+      now += 11 * 60_000; await service.refreshQuota();
+      expect(runs).toHaveLength(2);
+      expect(ledger.view("claude_code").quota).toMatchObject({ source: "claude oauth usage", usedPercent: 24 });
+    } finally { ledger.limits.ownerPaused = saved; }
+  });
 });
 
 describe("routing integration", () => {

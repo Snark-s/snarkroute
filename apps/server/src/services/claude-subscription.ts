@@ -32,6 +32,11 @@ const MODEL_UNAVAILABLE_BACKOFF_MS = 6 * 60 * 60_000;
 const HISTORY_LIMIT = 500;
 /** At most one token-renewal turn per this interval (the access token lives about eight hours). */
 const TOKEN_RENEW_INTERVAL_MS = 6 * 60 * 60_000;
+/**
+ * A renewal turn that did not actually renew the token (18.11.2026: it ran a minute before expiry, Claude Code still
+ * saw the token as valid and kept it) must not lock renewal for six hours: retry after this pause instead.
+ */
+const TOKEN_RENEW_RETRY_MS = 15 * 60_000;
 export const TOKEN_RENEWAL_CALLER = "quota-token-renewal";
 
 export type ClaudeSubscriptionHistoryEntry = {
@@ -132,12 +137,16 @@ export class ClaudeSubscriptionService {
   private async renewToken(): Promise<boolean> {
     if (this.now() - this.lastTokenRenewalAt < TOKEN_RENEW_INTERVAL_MS || this.gate.active > 0) return false;
     if (sharedQuotaLedger().limits.ownerPaused?.claude) return false;
-    if (!(await (this.deps.tokenExpired ?? claudeTokenExpired)().catch(() => false))) return false;
+    const expired = () => (this.deps.tokenExpired ?? claudeTokenExpired)().catch(() => false);
+    if (!(await expired())) return false;
     this.lastTokenRenewalAt = this.now();
+    let renewed = false;
     try {
       await this.chat({ modelRef: modelRefForAlias("haiku"), prompt: "Reply with the single word OK.", caller: TOKEN_RENEWAL_CALLER, timeoutMs: 90_000 });
-      return true;
-    } catch { return false; }
+      renewed = !(await expired());
+    } catch { renewed = false; }
+    if (!renewed) this.lastTokenRenewalAt = this.now() - TOKEN_RENEW_INTERVAL_MS + TOKEN_RENEW_RETRY_MS;
+    return renewed;
   }
 
   quotaState(): ClaudeSubscriptionQuota {

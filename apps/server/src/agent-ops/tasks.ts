@@ -900,7 +900,14 @@ export class AgentTaskService {
     let chosen: RouteCandidate | undefined;
     for (const candidate of suitable) {
       const excluded = task.excludedExecutors[candidate.executorId];
-      if (excluded) { const temporary = /лимит|частоты/.test(excluded); if (!temporary || !this.deps.ledger.availability(candidate.executorId, candidate.tier).usable) { notes.push(`${candidate.label}: ${excluded}`); if (temporary) permanent = false; continue; } delete task.excludedExecutors[candidate.executorId]; }
+      if (excluded) {
+        // A login or model outage excludes the executor only until it is back: once the probe sees the subscription
+        // login again and the ledger allows it, the task may use it (18.11.2026: a one-off 403 parked tasks for a day).
+        const recovered = /^(ошибка авторизации|модель недоступна) в попытке/.test(excluded) && this.probes.get(candidate.executorId)?.authenticated === true;
+        const temporary = recovered || /лимит|частоты/.test(excluded);
+        if (!temporary || !this.deps.ledger.availability(candidate.executorId, candidate.tier).usable) { notes.push(`${candidate.label}: ${excluded}`); if (temporary) permanent = false; continue; }
+        delete task.excludedExecutors[candidate.executorId];
+      }
       const probe = this.probes.get(candidate.executorId);
       if (!probe?.installed) { notes.push(`${candidate.label}: ${probe?.detail ?? "не обнаружен"}`); continue; }
       if (probe.authenticated === false) { loginNeeded = true; notes.push(`${candidate.label}: ${probe.detail ?? "нет входа по подписке"}`); continue; }

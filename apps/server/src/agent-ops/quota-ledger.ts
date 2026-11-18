@@ -88,6 +88,8 @@ const QUOTA_STALE_MS = 30 * 60_000;
 const UNKNOWN_RESET_BACKOFF_MS = 15 * 60_000;
 const RATE_LIMIT_BACKOFF_MS = 2 * 60_000;
 const NETWORK_BACKOFF_MS = 60_000;
+/** `claude auth status` still says "logged in" after a 403, so a fresh probe alone must not retry it every minute. */
+const AUTH_BACKOFF_MS = 15 * 60_000;
 
 export class QuotaLedger {
   private policyWrites: Promise<unknown> = Promise.resolve();
@@ -277,6 +279,7 @@ export class QuotaLedger {
       entry.nextAttemptAt = failure.resetsAt ?? new Date(now + RATE_LIMIT_BACKOFF_MS).toISOString();
     } else if (failure.class === "auth") {
       entry.auth = { state: "not_logged_in", source: failure.source, detail: failure.message.slice(0, 300), checkedAt: at };
+      entry.nextAttemptAt = new Date(now + AUTH_BACKOFF_MS).toISOString();
     } else if (failure.class === "network") {
       entry.nextAttemptAt = new Date(now + NETWORK_BACKOFF_MS).toISOString();
     }
