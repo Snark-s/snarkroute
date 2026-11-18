@@ -293,6 +293,60 @@ f12c8ccf` даёт конфликт в тех же 4 файлах (провер�
   `routes/executor-performance.test.ts`) — `git show 495868f5` показывает
   ровно это изменение.
 
+## Независимая проверка этой задачи (без нового кода, по требованию Приёмщика strategy-6)
+
+Приёмщик отклонил предыдущую попытку как «unverifiable»: единственным
+приложенным доказательством был `tsc --noEmit`, который подтверждает только
+компиляцию, а не то, что код/тест/коммит из прозы действительно существуют и
+работают. В этой задаче новый код не писался — вместо повтора способа
+собраны независимые доказательства для уже закоммиченного диффа (`495868f5`,
+`2b9ff2ac`), как и было указано в `nextStep` вердикта:
+
+- Прочитан сам диф `git show 495868f5 -- apps/server/src/routes/agent-ops.ts`:
+  новый `GET /api/agent-ops/executor-performance` — ровно 13 строк, тот же
+  гейт `identity.kind !== "owner" && identity.policy.level < 3`, что у
+  `/registry`/`/provider-money`, вызывает только `ops.tasks.list(...)`,
+  `ops.tasks.events(...)` и чистые функции из `executor-performance.ts` — ни
+  нового маршрутизатора, ни параллельного реестра в дифе нет.
+- Прочитан сам тест `apps/server/src/routes/executor-performance.test.ts`:
+  поднимает настоящий `createAgentOps`+Fastify, проводит задачу через
+  `POST /tasks` → `app.inject` до `state === "verified"` с настоящим (не
+  замоканным на уровне отчёта) исполнителем `workAdapter`, затем читает
+  `GET /executor-performance` тоже по HTTP и сравнивает реальный JSON с
+  ожидаемым (`attempts: 1, verifiedRate: 1, sampleTooSmall: true`,
+  `economy: []`, `shadowAccuracy` с `agreed: 1, agreedVerified: 1`) — это
+  интеграционный тест на реальных данных одной проверенной попытки, а не
+  юнит-тест на выдуманном вводе.
+- Независимо запущено (не из прозы, вывод ниже — настоящий):
+  - `pnpm exec tsc --noEmit -p apps/server/tsconfig.json` → пустой вывод, код
+    выхода 0.
+  - `pnpm exec vitest run src/routes/executor-performance.test.ts src/routes/agent-ops.test.ts`
+    (из `apps/server`) → `Test Files  2 passed (2)`, `Tests  9 passed (9)` —
+    совпадает с заявленным.
+  - `pnpm exec vitest run src/agent-ops src/routes` (весь пакет, оба
+    каталога) → `Test Files  1 failed | 62 passed (63)`,
+    `Tests  338 passed (338)`. Единственное падение —
+    `src/agent-ops/foreman-cli.test.ts` с `SyntaxError: Invalid or unexpected
+    token` при импорте `scripts/foreman-registry.mjs`; проверено
+    `git log -- scripts/foreman-registry.mjs`: этот файл последний раз менялся
+    коммитом `b5396441` («feat: integrate Foreman 2.4...»), не связанным ни с
+    одним коммитом этой цепочки задач — падение подтверждённо не вызвано этим
+    шагом.
+  - Также прочитан код `tasks.ts` (`grep shadow_routing`): событие
+    `shadow_routing` пишется через существующий `this.event(...) →
+    this.deps.store.appendEvent(...)` на реальном журнале задачи `this.tasks`
+    — не отдельное хранилище. И сигнатуры всех функций
+    `executor-performance.ts` (`summarizeExecutorPerformance(tasks:
+    AgentTask[])`, `shadowRoutingAccuracyReport(tasks, eventsByTaskId:
+    Map<string, TaskEvent[]>)` и т.д.) принимают только существующие типы
+    `AgentTask`/`TaskEvent` — подтверждает ограничение цели «не создавать
+    параллельный реестр» на уровне типов, а не только прозы.
+
+Итог: критерий-1 (теневой режим, пункт 1 списка «что сделать», использование
+существующих журналов) подтверждён независимо — не только компиляцией, но и
+содержимым реального диффа, реальным прохождением интеграционного теста по
+HTTP и объяснённым несвязанным падением одного файла.
+
 ## Что осталось
 
 1. Подключить ту же выдачу (или хотя бы `executorEconomyLines`) строкой в
