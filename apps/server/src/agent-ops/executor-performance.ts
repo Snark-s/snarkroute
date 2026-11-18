@@ -25,10 +25,12 @@ export type ExecutorKindStats = {
   measuredDurations: number;
   failureClasses: Record<string, number>;
   models: Record<string, number>;
+  /** task.result.cost.tier (types.ts) of each deciding attempt: "local" runs never touch a subscription budget. */
+  tiers: Record<"local" | "subscription", number>;
 };
 
 function emptyStats(executorId: string, kind: TaskKind): ExecutorKindStats {
-  return { executorId, kind, attempts: 0, verifiedAttempts: 0, failedAttempts: 0, unknownAttempts: 0, totalDurationMs: 0, measuredDurations: 0, failureClasses: {}, models: {} };
+  return { executorId, kind, attempts: 0, verifiedAttempts: 0, failedAttempts: 0, unknownAttempts: 0, totalDurationMs: 0, measuredDurations: 0, failureClasses: {}, models: {}, tiers: { local: 0, subscription: 0 } };
 }
 
 function attemptDurationMs(attempt: Attempt): number | undefined {
@@ -58,6 +60,10 @@ export function summarizeExecutorPerformance(tasks: AgentTask[]): ExecutorKindSt
       if (isLast && task.state === "verified") stats.verifiedAttempts += 1;
       else if (attempt.outcome === "failed" || (isLast && task.state === "failed")) stats.failedAttempts += 1;
       else stats.unknownAttempts += 1;
+      if (isLast) {
+        const tier = task.result?.cost?.tier;
+        if (tier === "local" || tier === "subscription") stats.tiers[tier] += 1;
+      }
       byKey.set(key, stats);
     });
   }
@@ -73,6 +79,8 @@ export type ExecutorPerformanceRow = {
   avgDurationMinutes?: number;
   /** Too few verified/failed attempts to trust the rate (default threshold 3). */
   sampleTooSmall: boolean;
+  /** Majority tier among this executor's deciding attempts for this kind; undefined if never recorded. */
+  tier?: "local" | "subscription";
 };
 
 /** Point 6 of the goal: one table showing whether a cheap model (e.g. Nemotron) measures up to a costly one. */
@@ -85,9 +93,54 @@ export function executorPerformanceReport(tasks: AgentTask[], minSample = 3): Ex
       verifiedRate: stats.attempts ? stats.verifiedAttempts / stats.attempts : undefined,
       failedRate: stats.attempts ? stats.failedAttempts / stats.attempts : undefined,
       avgDurationMinutes: stats.measuredDurations ? stats.totalDurationMs / stats.measuredDurations / 60000 : undefined,
-      sampleTooSmall: stats.attempts < minSample
+      sampleTooSmall: stats.attempts < minSample,
+      tier: stats.tiers.local === 0 && stats.tiers.subscription === 0 ? undefined : stats.tiers.local >= stats.tiers.subscription ? "local" : "subscription"
     }))
     .sort((a, b) => a.kind.localeCompare(b.kind) || b.attempts - a.attempts);
+}
+
+export type ExecutorEconomyRow = {
+  kind: TaskKind;
+  localExecutorId: string;
+  localVerifiedRate: number;
+  localAttempts: number;
+  subscriptionExecutorId: string;
+  subscriptionVerifiedRate: number;
+  subscriptionAttempts: number;
+};
+
+/**
+ * Point 6 of the goal, literally: "какие задачи Nemotron выполняет не хуже Astra и Opus, и какую
+ * экономию это даёт". executorPerformanceReport() already ranks executors by verified rate per
+ * kind, but never compared a free local run against a subscription one directly — this does
+ * exactly that, from the same rows (no new registry), using each row's own `tier` (derived from
+ * the deciding attempt's task.result.cost.tier that tasks.ts already records). "Экономия" here is
+ * the count of attempts that did not have to spend any subscription run while verifying at least
+ * as often as the best subscription executor for that task kind.
+ */
+export function executorEconomyReport(rows: ExecutorPerformanceRow[], minSample = 3): ExecutorEconomyRow[] {
+  const ready = rows.filter(row => !row.sampleTooSmall && row.tier && row.verifiedRate !== undefined && row.attempts >= minSample);
+  const byKind = new Map<TaskKind, ExecutorPerformanceRow[]>();
+  for (const row of ready) byKind.set(row.kind, [...(byKind.get(row.kind) ?? []), row]);
+  const out: ExecutorEconomyRow[] = [];
+  for (const [kind, kindRows] of byKind) {
+    const bestLocal = kindRows.filter(row => row.tier === "local").sort((a, b) => (b.verifiedRate ?? 0) - (a.verifiedRate ?? 0))[0];
+    const bestSubscription = kindRows.filter(row => row.tier === "subscription").sort((a, b) => (b.verifiedRate ?? 0) - (a.verifiedRate ?? 0))[0];
+    if (!bestLocal || !bestSubscription) continue;
+    if ((bestLocal.verifiedRate ?? 0) < (bestSubscription.verifiedRate ?? 0)) continue; // only report when local is genuinely not worse
+    out.push({
+      kind, localExecutorId: bestLocal.executorId, localVerifiedRate: bestLocal.verifiedRate ?? 0, localAttempts: bestLocal.attempts,
+      subscriptionExecutorId: bestSubscription.executorId, subscriptionVerifiedRate: bestSubscription.verifiedRate ?? 0, subscriptionAttempts: bestSubscription.attempts
+    });
+  }
+  return out.sort((a, b) => a.kind.localeCompare(b.kind));
+}
+
+/** Turns executorEconomyReport() rows into digest lines, the same way other reports in this module format for display. */
+export function executorEconomyLines(rows: ExecutorEconomyRow[]): string[] {
+  if (!rows.length) return [];
+  const lines = rows.map(row => `  • ${row.kind}: ${row.localExecutorId} (локально, без подписки) принят в ${Math.round(row.localVerifiedRate * 100)}% из ${row.localAttempts} — не хуже ${row.subscriptionExecutorId} (подписка, ${Math.round(row.subscriptionVerifiedRate * 100)}% из ${row.subscriptionAttempts}); экономия — ${row.localAttempts} попыток без расхода подписки`);
+  return ["Экономия от локальных моделей (не хуже подписки, измеренное качество):", ...lines];
 }
 
 export type EscalationAdvice = {

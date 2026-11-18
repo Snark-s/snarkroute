@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { escalationAdvice, executorPerformanceReport, shadowRoutingAccuracyReport, shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
+import { escalationAdvice, executorEconomyReport, executorPerformanceReport, shadowRoutingAccuracyReport, shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
 import type { AgentTask, Attempt, TaskEvent, TaskState } from "./types";
 import type { RouteCandidate } from "./router";
 
 let seq = 0;
-function task(state: TaskState, attempts: Attempt[], kind: "text" | "code_edit" = "text"): AgentTask {
+function task(state: TaskState, attempts: Attempt[], kind: "text" | "code_edit" = "text", tier?: "local" | "subscription"): AgentTask {
   seq += 1;
   return {
     id: `t-${seq}`,
@@ -20,7 +20,8 @@ function task(state: TaskState, attempts: Attempt[], kind: "text" | "code_edit" 
     updatedAt: "2026-11-17T00:00:00.000Z",
     excludedExecutors: {},
     attempts,
-    lockKeys: []
+    lockKeys: [],
+    ...(tier ? { result: { summary: "", executor: attempts.at(-1)!.executor, changedFiles: [], checks: [], cost: { tier, providerCost: 0, note: "" } } } : {})
   };
 }
 function attempt(executor: string, overrides: Partial<Attempt> = {}): Attempt {
@@ -191,5 +192,32 @@ describe("escalationAdvice (point 5: measured evidence attached to the existing 
     const stats = summarizeExecutorPerformance(tasks);
     const advice = escalationAdvice(stats, "text", "nemotron", [candidate("nemotron")]);
     expect(advice.strongerExecutorId).toBeUndefined();
+  });
+});
+
+describe("executorEconomyReport (point 6: does Nemotron do as well as Astra/Opus, and what does that save?)", () => {
+  it("reports a local executor as an economy win when it verifies at least as often as the best subscription executor", () => {
+    const tasks = [
+      ...Array.from({ length: 3 }, () => task("verified", [attempt("nemotron")], "text", "local")),
+      ...Array.from({ length: 3 }, () => task("verified", [attempt("claude_opus")], "text", "subscription"))
+    ];
+    const rows = executorPerformanceReport(tasks);
+    const economy = executorEconomyReport(rows);
+    expect(economy).toEqual([{ kind: "text", localExecutorId: "nemotron", localVerifiedRate: 1, localAttempts: 3, subscriptionExecutorId: "claude_opus", subscriptionVerifiedRate: 1, subscriptionAttempts: 3 }]);
+  });
+
+  it("does not report an economy win when the local executor verifies worse than the best subscription executor", () => {
+    const tasks = [
+      ...Array.from({ length: 3 }, () => task("failed", [attempt("nemotron", { outcome: "failed" })], "text", "local")),
+      ...Array.from({ length: 3 }, () => task("verified", [attempt("claude_opus")], "text", "subscription"))
+    ];
+    const rows = executorPerformanceReport(tasks);
+    expect(executorEconomyReport(rows)).toEqual([]);
+  });
+
+  it("stays silent below the minimum sample size (no invented economy claim)", () => {
+    const tasks = [task("verified", [attempt("nemotron")], "text", "local"), task("verified", [attempt("claude_opus")], "text", "subscription")];
+    const rows = executorPerformanceReport(tasks);
+    expect(executorEconomyReport(rows)).toEqual([]);
   });
 });
