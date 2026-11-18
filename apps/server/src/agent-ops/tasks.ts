@@ -13,7 +13,8 @@ import { lockKeysOverlap, normalizeLockKey, workspaceLockKey, type LockManager }
 import { BUZHA_BROWSER_LOCK } from "../buzha/channel-tools";
 import type { QuotaLedger } from "./quota-ledger";
 import type { Lease, ResourceDispatcher } from "./resources";
-import { rankExecutors, type RouteCandidate } from "./router";
+import { inferTaskKind, rankExecutors, type RouteCandidate } from "./router";
+import { shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
 import { DEFAULT_MAX_STRATEGIES, LADDER, RUNG_LABEL, ladderRung } from "./ladder";
 import type { AgentOpsStore } from "./store";
 import {
@@ -946,6 +947,13 @@ export class AgentTaskService {
       } else { await this.wait(task, "waiting_executor", `Ждёт исполнителя: ${notes.join("; ")}.`); await this.recordWaiting(task); }
       return;
     }
+
+    // T05/T06 shadow mode (goal g-20261114-7dd125b3): log a prediction, never act on it. The
+    // dispatcher still runs `chosen` exactly as decided above; this only records whether the
+    // measured-quality recommendation agreed, so the comparison can be reviewed later.
+    const shadow = shadowRoutingRecommendation(candidates, summarizeExecutorPerformance([...this.tasks.values()]), inferTaskKind(task.spec), { actualExecutorId: chosen.executorId });
+    await this.event(task, "shadow_routing", shadow.agreesWithActual ? "Теневой выбор совпадает с фактическим." : `Теневой выбор отличается: рекомендован ${shadow.recommendedExecutorId ?? "—"}.`,
+      { kind: shadow.kind, actualExecutorId: shadow.actualExecutorId, recommendedExecutorId: shadow.recommendedExecutorId, agreesWithActual: shadow.agreesWithActual, reason: shadow.reason });
 
     const adapter = this.adapter(chosen.executorId)!;
     task.routing.selected = adapter.id;
