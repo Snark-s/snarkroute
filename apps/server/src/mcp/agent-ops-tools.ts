@@ -60,7 +60,7 @@ const taskSpecShape = {
   priority: z.number().int().min(0).max(100).optional(),
   executor: z.string().max(64).optional().describe("auto (default), local_route, codex_cli, claude_code or another registered executor."),
   allowedExecutors: z.array(z.string().max(64)).max(10).optional(),
-  requirements: z.object({ kind: z.enum(["code_edit", "code_review", "text", "analysis", "agent_tool"]).optional(), quality: z.enum(["basic", "normal", "high"]).optional(), contextTokens: z.number().int().min(1).max(2_000_000).optional() }).optional(),
+  requirements: z.object({ kind: z.enum(["code_edit", "code_review", "text", "analysis", "agent_tool"]).optional(), quality: z.enum(["basic", "normal", "high"]).optional(), contextTokens: z.number().int().min(1).max(2_000_000).optional(), web: z.boolean().optional().describe("The task needs live web search (cited sources); requires permissions.network. Only executors with web access are chosen.") }).optional(),
   idempotencyKey: z.string().max(200).optional().describe("Resubmitting with the same key returns the existing task instead of running it twice."),
   parentTaskId: z.string().max(80).optional(),
   goalId: z.string().max(40).optional().describe("Goal this task is a stage of (agent_goal_create); sub-tasks inherit it."),

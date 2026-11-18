@@ -44,6 +44,11 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
     if (adapter.profile.explicitOnly && preferred !== adapter.id && !(adapter.profile.automaticAfterVerification && probe?.workspaceVerified)) { suitable = false; reasons.push(adapter.profile.automaticAfterVerification ? "нужна принятая проверка реального чтения, правки и запуска тестов этой моделью" : `только по явному выбору (executor: "${adapter.id}")`); }
     if (!adapter.profile.kinds.includes(kind)) { suitable = false; reasons.push(`не выполняет задачи типа ${kind}`); }
     if (needsEdits && !adapter.profile.editsFiles) { suitable = false; reasons.push("не умеет менять файлы"); }
+    // 18.11.2026: web research went to Jabberwock's local model, which has no web tool, and failed every time.
+    if (input.spec.requirements?.web) {
+      if (input.spec.permissions?.network !== true) { suitable = false; reasons.push("веб-поиск нужен, но сеть задаче не разрешена (permissions.network)"); }
+      else if (!adapter.profile.web) { suitable = false; reasons.push("нет веб-поиска, а задаче он нужен"); }
+    }
     if (input.spec.checks?.some(check => check.type !== "command") && !adapter.profile.editsFiles && input.spec.workspace) { suitable = false; reasons.push("проверки требуют файлов в рабочей папке"); }
     const maxContext = Math.min(adapter.profile.maxContextTokens, probe?.maxContextTokens ?? adapter.profile.maxContextTokens);
     if (context > maxContext) { suitable = false; reasons.push(`контекст ~${context} токенов больше ${maxContext}`); }

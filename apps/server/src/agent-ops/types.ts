@@ -126,7 +126,8 @@ export type TaskSpec = {
   priority?: number;
   executor?: string;
   allowedExecutors?: string[];
-  requirements?: { kind?: TaskKind; quality?: "basic" | "normal" | "high"; contextTokens?: number };
+  /** web: the task needs live web search (cited sources); only executors with web access and permissions.network fit. */
+  requirements?: { kind?: TaskKind; quality?: "basic" | "normal" | "high"; contextTokens?: number; web?: boolean };
   idempotencyKey?: string;
   parentTaskId?: string;
   /** D1: the goal this task is a stage of; sub-tasks inherit it. */

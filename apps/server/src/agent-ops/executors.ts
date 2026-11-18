@@ -36,6 +36,8 @@ export type ExecutorProfile = {
   explicitOnly?: boolean;
   /** Existing scoped tool shell may be selected automatically after a real accepted workspace probe. */
   automaticAfterVerification?: boolean;
+  /** Searches and reads the live web when the task's permissions allow network. */
+  web?: boolean;
 };
 
 export type ExecutorProbe = { installed: boolean; authenticated: boolean | null; detail?: string; checkedAt: string; source: string; model?: string; runtimeId?: string; workspaceVerified?: boolean; verificationTaskId?: string; verificationAt?: string; maxContextTokens?: number };
@@ -98,7 +100,7 @@ type AuthReader = (force?: boolean) => Promise<{ installed: boolean; loggedIn: b
 export class CodexExecutor implements ExecutorAdapter {
   readonly id = "codex_cli";
   readonly label = "Codex CLI (подписка ChatGPT)";
-  readonly profile: ExecutorProfile = { kinds: ["code_edit", "code_review", "analysis", "text"], editsFiles: true, shell: true, maxContextTokens: 200_000, quality: "high", pause: "none", costTier: "subscription", order: 1 };
+  readonly profile: ExecutorProfile = { kinds: ["code_edit", "code_review", "analysis", "text"], editsFiles: true, shell: true, maxContextTokens: 200_000, quality: "high", pause: "none", costTier: "subscription", order: 1, web: true };
 
   constructor(private readonly deps: { auth: AuthReader; run?: typeof runCodexExec; model?: () => string | undefined; refreshQuota?: () => Promise<void> }) {}
 
@@ -167,13 +169,21 @@ export function claudeAllowedTools(task: AgentTask): string[] {
       if (check.type === "command" && /^[\w.-]+$/.test(check.command)) tools.push(`Bash(${check.command}:*)`);
     }
   }
+  // Network permission is the delegator's grant to use the web (18.11.2026: research tasks asked for cited
+  // sources while every executor had web search switched off).
+  if (permissions.network === true) tools.push("WebSearch", "WebFetch");
   return [...new Set(tools)];
+}
+
+/** Tools Claude Code may never use in a delegated task; web tools only without network permission. */
+export function claudeDisallowedTools(task: AgentTask): string[] {
+  return task.spec.permissions?.network === true ? ["Task"] : ["WebFetch", "WebSearch", "Task"];
 }
 
 export class ClaudeCodeExecutor implements ExecutorAdapter {
   readonly id = "claude_code";
   readonly label = "Claude Code (подписка Claude)";
-  readonly profile: ExecutorProfile = { kinds: ["code_edit", "code_review", "analysis", "text"], editsFiles: true, shell: true, maxContextTokens: 200_000, quality: "high", pause: "none", costTier: "subscription", order: 2 };
+  readonly profile: ExecutorProfile = { kinds: ["code_edit", "code_review", "analysis", "text"], editsFiles: true, shell: true, maxContextTokens: 200_000, quality: "high", pause: "none", costTier: "subscription", order: 2, web: true };
 
   constructor(private readonly deps: { auth: AuthReader; run?: typeof runClaudeCode; model?: () => string; refreshQuota?: () => Promise<void> }) {}
 
@@ -195,7 +205,7 @@ export class ClaudeCodeExecutor implements ExecutorAdapter {
         systemPrompt: context.brief,
         timeoutMs: context.timeoutMs,
         signal: context.signal,
-        agent: { workdir: context.workdir!, allowedTools: claudeAllowedTools(context.task), maxTurns: context.maxTurns, extraEnv: context.env,
+        agent: { workdir: context.workdir!, allowedTools: claudeAllowedTools(context.task), disallowedTools: claudeDisallowedTools(context.task), maxTurns: context.maxTurns, extraEnv: context.env,
           settings: context.task.spec.foreman && context.env.SNARKROUTE_TASK_ID ? foremanHookSettings() : undefined },
         onEvent: event => {
           if (event.type === "tool") context.log(`[claude ${event.name}] ${event.summary}`);

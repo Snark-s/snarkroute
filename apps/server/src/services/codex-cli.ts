@@ -203,7 +203,8 @@ export function codexAgentExecArgs(request: Pick<CodexExecRequest, "model">, age
     'approval_policy="never"',
     `sandbox_mode="${sandbox}"`,
     `sandbox_workspace_write.network_access=${agent.network === true}`,
-    'web_search="disabled"',
+    // Live web search only with the delegator's network grant (research tasks need cited sources).
+    `web_search="${agent.network === true ? "live" : "disabled"}"`,
     "mcp_servers={}",
     'history.persistence="none"',
     ...AGENT_DISABLED_FEATURES.map(feature => `features.${feature}=false`),
