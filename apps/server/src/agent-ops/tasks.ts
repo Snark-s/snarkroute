@@ -1067,6 +1067,7 @@ export class AgentTaskService {
     attempt.sessionId = outcome.sessionId;
     attempt.model = outcome.model ?? attempt.model;
     attempt.provider = outcome.provider ?? attempt.provider;
+    if (outcome.externalEffects === "none") attempt.externalEffects = "none";
     attempt.changedFiles = changedPaths(attempt.baseline, await this.snapshot(task.workdir));
     const adapter = this.adapter(attempt.executor)!;
     if (outcome.quotaReport) this.deps.ledger.recordQuotaReport(adapter.id, outcome.quotaReport);
@@ -1133,7 +1134,7 @@ export class AgentTaskService {
     }
     await this.saveReview(task, failureDecision);
     if (task.pauseRequestedAt) { task.reviewPending = true; await this.setState(task, "paused", "Приостановлена после этапа исполнителя."); return; }
-    if (!(await this.reconcileEffects(task)) || task.spec.permissions?.network && !task.effects?.length) { task.reviewPending = true; await this.setState(task, "unknown_outcome", "Исполнитель прерван после разрешённых внешних действий; сначала восстановить их состояние, без повторного запуска."); return; }
+    if (!(await this.reconcileEffects(task)) || task.spec.permissions?.network && !task.effects?.length && !provenNoExternalEffects(task)) { task.reviewPending = true; await this.setState(task, "unknown_outcome", "Исполнитель прерван после разрешённых внешних действий; сначала восстановить их состояние, без повторного запуска."); return; }
 
     if (attempt.changedFiles.length && task.spec.onPartial === "block") {
       // Explicit opt-in by the delegator only: keep half-done files for its own decision.
@@ -1286,7 +1287,7 @@ export class AgentTaskService {
         await this.finish(task, "failed", `Инструмент ${wall.tool} ${wall.attempts} попытки подряд вернул один и тот же отказ и ни разу не сработал: «${wall.error}». Это поломка инструмента или среды: смена способа или исполнителя её не обходит, новые попытки не запускаются. Нужна починка инструмента, а не решение владельца.`);
         return;
       }
-      if (!(await this.reconcileEffects(task)) || task.spec.permissions?.network && !task.effects?.length) { review.decision = "blocked"; review.nextStep = "Сначала восстановить исход внешних действий; неизвестный результат запрещает повтор."; await this.saveReview(task, review); await this.setState(task, "unknown_outcome", review.nextStep); return; }
+      if (!(await this.reconcileEffects(task)) || task.spec.permissions?.network && !task.effects?.length && !provenNoExternalEffects(task)) { review.decision = "blocked"; review.nextStep = "Сначала восстановить исход внешних действий; неизвестный результат запрещает повтор."; await this.saveReview(task, review); await this.setState(task, "unknown_outcome", review.nextStep); return; }
       await this.saveReview(task, review);
       if (ownerReason) { task.reviewPending = false; await this.block(task, ownerReason, `${review.reason} ${review.nextStep}`, "acceptor_blocked"); return; }
       if (this.attemptsOnStrategy(task) >= (task.spec.retry?.maxAttempts ?? 4)) {
@@ -1667,6 +1668,15 @@ export function describeCheck(check: NonNullable<TaskSpec["checks"]>[number]): s
   if (check.type === "tool_scope") return `actual tools stayed within ${check.allowed.join(", ")}`;
   if (check.type === "goldfish_review") return `independent Goldfish ${check.mode ?? "design"} review of ${check.target}: two consecutive clean rounds by history-free reviewers`;
   return `process alive: ${check.pid} ${check.image ?? ""}`;
+}
+
+/**
+ * Network permission without a declared effect journal normally means "the outcome outside is unknown". When every
+ * attempt's executor proved it never acted outside the workspace, there is nothing to recover: fail or continue
+ * normally instead of parking the task as unknown_outcome, where neither side could ever close it.
+ */
+function provenNoExternalEffects(task: AgentTask): boolean {
+  return task.attempts.length > 0 && task.attempts.every(attempt => attempt.externalEffects === "none");
 }
 
 function failureLabel(failure: FailureClass): string {

@@ -76,6 +76,11 @@ export type ExecutorOutcome = {
   waitForTaskIds?: string[];
   waitForResources?: string;
   budgetExhausted?: string;
+  /**
+   * Set only when the executor can prove the attempt touched nothing outside the workspace. A network-permitted task
+   * without declared effects then fails normally instead of parking as unknown_outcome forever.
+   */
+  externalEffects?: "none";
 };
 
 export interface ExecutorAdapter {

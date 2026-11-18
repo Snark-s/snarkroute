@@ -157,6 +157,8 @@ export type Attempt = {
   provider?: string;
   modelCalls?: ModelCall[];
   toolCalls?: AgentToolCall[];
+  /** The executor's own proof that this attempt could not act outside the workspace (e.g. no shell, no network tool). */
+  externalEffects?: "none";
   requestedModel?: string;
   resourceWait?: boolean;
   /** Ended on the task's own step allowance, which the quota ledger then extended: a continuation of the same

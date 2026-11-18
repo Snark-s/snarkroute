@@ -97,6 +97,22 @@ describe("D5: Jabberwock as an opt-in executor", () => {
     expect(blocked.message).toContain("нужен выбор архитектуры");
     expect((await new JabberwockExecutor({ runtime: () => runtime }).run(context(undefined))).ok).toBe(false);
     expect(await new JabberwockExecutor({ runtime: () => undefined }).probe()).toMatchObject({ installed: false });
+    // No execution evidence: nothing is proven about effects outside the workspace.
+    expect(blocked.externalEffects).toBeUndefined();
+  });
+
+  // 14–18.11.2026: four Tove tasks stopped with only refused fs.read calls and parked as unknown_outcome for days.
+  it("proves a stopped route touched nothing outside the workspace only when every tool is workspace-confined", async () => {
+    const stopped = (tools: unknown[]) => {
+      const { runtime } = fakeRuntime("blocked");
+      runtime.runner.get_route_state = () => ({ status: "blocked", blockedReason: { blockedReason: "verification unknown" }, completedSteps: 0, totalSteps: 1, changedFiles: [],
+        executionEvidence: [{ runId: "r1", model: "qwen3:8b", status: "completed", modelCalls: 1, tools }, { runId: "r2", model: "qwen3:8b", status: "completed", modelCalls: 3, tools: [] }] });
+      return new JabberwockExecutor({ runtime: () => runtime, pollMs: 1 }).run(context("C:/other"));
+    };
+    expect((await stopped([])).externalEffects).toBe("none");
+    expect((await stopped([{ name: "fs.read", success: false, error: "Path escapes project rootPath." }, { name: "fs.write", success: true }])).externalEffects).toBe("none");
+    expect((await stopped([{ name: "fs.read", success: true }, { name: "shell.exec", success: false }])).externalEffects).toBeUndefined();
+    expect((await stopped([{ success: true }])).externalEffects).toBeUndefined();
   });
 
   it("is never picked by ranking unless the task names it", () => {

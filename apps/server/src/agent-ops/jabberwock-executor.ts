@@ -13,6 +13,18 @@ type RouteStatus = "pending" | "running" | "blocked" | "completed" | "failed" | 
 export type WorkspaceProof = { passed: boolean; taskId: string; at: string };
 export const workspaceProofKey = (model: LocalTextModel) => `workspace:${model.provider}:${model.providerModelId}:${model.runtimeId}:v2`;
 type ExecutionEvidence = { runId: string; model: string; status: string; phase?: unknown; startedAt?: string; modelCalls: number; modelResponses?: number; tools: unknown };
+/** Jabberwock tools confined to the project root (atomic-tools.ts); only shell.exec can reach beyond it. */
+const WORKSPACE_TOOLS = new Set(["fs.list", "fs.search", "fs.read", "fs.inspect", "fs.write", "fs.patch", "git.status", "git.diff"]);
+/**
+ * True when every recorded tool call of the route is a workspace-confined tool: the attempt provably did nothing
+ * outside the workspace (14–18.11.2026: four Tove tasks with only refused fs.read calls parked as unknown_outcome).
+ * Unreadable or missing evidence is not proof.
+ */
+export function workspaceOnly(evidence: ExecutionEvidence[] | undefined): boolean {
+  if (!Array.isArray(evidence) || !evidence.length) return false;
+  return evidence.every(run => Array.isArray(run.tools) && run.tools.every(tool =>
+    typeof (tool as { name?: unknown })?.name === "string" && WORKSPACE_TOOLS.has((tool as { name: string }).name)));
+}
 export type JabberwockRuntime = {
   memory: {
     list_projects(): Array<{ id: string; root_path: string }>;
@@ -165,14 +177,15 @@ export class JabberwockExecutor implements ExecutorAdapter {
         const summary = `${state.summary ?? "Маршрут Jabberwock завершён."}${files}`;
         return { ok: true, message: "Jabberwock завершил маршрут.", summary, artifactText: summary, provider: modelRef ? "local_openai" : "jabberwock", model: state.executionEvidence?.filter(run => run.modelCalls > 0).at(-1)?.model ?? modelRef };
       }
-      if (status === "failed" || status === "cancelled") return { ok: false, failureClass: status === "cancelled" ? "cancelled" : "process", message: `Маршрут Jabberwock ${routeId}: ${state.summary ?? status}` };
+      const contained = workspaceOnly(state.executionEvidence) ? { externalEffects: "none" as const } : {};
+      if (status === "failed" || status === "cancelled") return { ok: false, failureClass: status === "cancelled" ? "cancelled" : "process", message: `Маршрут Jabberwock ${routeId}: ${state.summary ?? status}`, ...contained };
       if (status === "blocked") {
         const reason = state.blockedReason as { blockedReason?: string; message?: string; code?: string } | undefined;
         if (/RESOURCE_LEASE_DENIED|AUTOMATION_POLICY_DENIED/.test(JSON.stringify(state.blockedReason))) {
           waitingForResources = true; await checkpoint();
           return { ok: false, message: "Маршрут сохранён до восстановления ресурсов или разрешения автоматической работы.", waitForResources: `Jabberwock ${routeId}: ${JSON.stringify(state.blockedReason).slice(0, 2000)}` };
         }
-        return { ok: false, failureClass: "process", message: `Маршрут Jabberwock ${routeId} остановился: ${reason?.blockedReason ?? reason?.message ?? reason?.code ?? "нужно решение"}. Продолжить можно в Jabberwock (continue_route).` };
+        return { ok: false, failureClass: "process", message: `Маршрут Jabberwock ${routeId} остановился: ${reason?.blockedReason ?? reason?.message ?? reason?.code ?? "нужно решение"}. Продолжить можно в Jabberwock (continue_route).`, ...contained };
       }
       await new Promise(done => setTimeout(done, pollMs));
     }
