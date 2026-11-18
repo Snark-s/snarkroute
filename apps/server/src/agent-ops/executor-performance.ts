@@ -90,6 +90,44 @@ export function executorPerformanceReport(tasks: AgentTask[], minSample = 3): Ex
     .sort((a, b) => a.kind.localeCompare(b.kind) || b.attempts - a.attempts);
 }
 
+export type EscalationAdvice = {
+  kind: TaskKind;
+  failingExecutorId: string;
+  failingVerifiedRate?: number;
+  strongerExecutorId?: string;
+  strongerVerifiedRate?: number;
+  reason: string;
+};
+
+/**
+ * T05/T06 point 5: the task is already escalated to another executor by the existing ladder
+ * (tasks.ts rotateStrategy, D-17) whenever an approach runs out of attempts — that mechanism is
+ * not new. This only attaches *why* in terms of measured quality to the ladder step that already
+ * happens, so the escalation can be judged against evidence instead of attempt counts alone. It
+ * never chooses who runs next; rotateStrategy's own candidate list and tier rules still do that.
+ */
+export function escalationAdvice(stats: ExecutorKindStats[], kind: TaskKind, failingExecutorId: string, candidates: RouteCandidate[], minSample = 3): EscalationAdvice {
+  const statByExecutor = new Map(stats.filter(row => row.kind === kind).map(row => [row.executorId, row]));
+  const failingStats = statByExecutor.get(failingExecutorId);
+  const failingVerifiedRate = failingStats && failingStats.attempts >= minSample ? failingStats.verifiedAttempts / failingStats.attempts : undefined;
+  const ranked = candidates
+    .filter(candidate => candidate.suitable && candidate.executorId !== failingExecutorId)
+    .map(candidate => ({ executorId: candidate.executorId, stats: statByExecutor.get(candidate.executorId) }))
+    .filter((entry): entry is { executorId: string; stats: ExecutorKindStats } => !!entry.stats && entry.stats.attempts >= minSample)
+    .sort((a, b) => b.stats.verifiedAttempts / b.stats.attempts - a.stats.verifiedAttempts / a.stats.attempts);
+  const strongest = ranked[0];
+  if (!strongest) {
+    return { kind, failingExecutorId, failingVerifiedRate, reason: "недостаточно измеренных данных по альтернативам; эскалация идёт по существующей лестнице способов без подсказки измеренного качества" };
+  }
+  const strongerVerifiedRate = strongest.stats.verifiedAttempts / strongest.stats.attempts;
+  return {
+    kind, failingExecutorId, failingVerifiedRate, strongerExecutorId: strongest.executorId, strongerVerifiedRate,
+    reason: failingVerifiedRate !== undefined
+      ? `по измеренным данным ${failingExecutorId} принят в ${Math.round(failingVerifiedRate * 100)}% попыток, ${strongest.executorId} — в ${Math.round(strongerVerifiedRate * 100)}%`
+      : `по измеренным данным альтернативы ${strongest.executorId} принят в ${Math.round(strongerVerifiedRate * 100)}% попыток`
+  };
+}
+
 export type ShadowRoutingRecommendation = {
   kind: TaskKind;
   actualExecutorId?: string;

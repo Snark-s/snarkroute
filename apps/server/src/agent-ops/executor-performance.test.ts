@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { executorPerformanceReport, shadowRoutingAccuracyReport, shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
+import { escalationAdvice, executorPerformanceReport, shadowRoutingAccuracyReport, shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
 import type { AgentTask, Attempt, TaskEvent, TaskState } from "./types";
 import type { RouteCandidate } from "./router";
 
@@ -156,5 +156,40 @@ describe("shadowRoutingAccuracyReport (point 4: does disagreement actually predi
       { kind: "code_edit", agreed: 0, agreedVerified: 0, disagreed: 1, disagreedVerified: 0 },
       { kind: "text", agreed: 2, agreedVerified: 2, disagreed: 0, disagreedVerified: 0 }
     ]);
+  });
+});
+
+describe("escalationAdvice (point 5: measured evidence attached to the existing escalation ladder)", () => {
+  const candidate = (executorId: string, overrides: Partial<RouteCandidate> = {}): RouteCandidate => ({
+    executorId, label: executorId, suitable: true, reasons: [], tier: "local", installed: true, authenticated: true, available: true, ...overrides
+  });
+
+  it("names a stronger alternative once both have enough measured samples", () => {
+    const tasks = [
+      ...Array.from({ length: 3 }, () => task("failed", [attempt("nemotron", { outcome: "failed" })])),
+      ...Array.from({ length: 3 }, () => task("verified", [attempt("claude_opus")]))
+    ];
+    const stats = summarizeExecutorPerformance(tasks);
+    const advice = escalationAdvice(stats, "text", "nemotron", [candidate("nemotron"), candidate("claude_opus")]);
+    expect(advice).toMatchObject({ failingExecutorId: "nemotron", strongerExecutorId: "claude_opus" });
+    expect(advice.failingVerifiedRate).toBeCloseTo(0);
+    expect(advice.strongerVerifiedRate).toBeCloseTo(1);
+    expect(advice.reason).toContain("nemotron");
+    expect(advice.reason).toContain("claude_opus");
+  });
+
+  it("never names an alternative without enough measured samples (no invented preference)", () => {
+    const tasks = [task("failed", [attempt("nemotron", { outcome: "failed" })]), task("verified", [attempt("claude_opus")])];
+    const stats = summarizeExecutorPerformance(tasks);
+    const advice = escalationAdvice(stats, "text", "nemotron", [candidate("nemotron"), candidate("claude_opus")]);
+    expect(advice.strongerExecutorId).toBeUndefined();
+    expect(advice.reason).toContain("недостаточно");
+  });
+
+  it("does not consider the failing executor itself a stronger alternative", () => {
+    const tasks = Array.from({ length: 3 }, () => task("verified", [attempt("nemotron")]));
+    const stats = summarizeExecutorPerformance(tasks);
+    const advice = escalationAdvice(stats, "text", "nemotron", [candidate("nemotron")]);
+    expect(advice.strongerExecutorId).toBeUndefined();
   });
 });
