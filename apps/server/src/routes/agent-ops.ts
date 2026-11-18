@@ -6,6 +6,7 @@ import { opsContext } from "../agent-ops/context";
 import { isModelWorkRequest } from "../agent-ops/caller-process";
 import { rankExecutors } from "../agent-ops/router";
 import { AgentOpsError, normalizeSpec } from "../agent-ops/tasks";
+import { executorEconomyLines, executorEconomyReport, executorPerformanceReport, shadowRoutingAccuracyReport } from "../agent-ops/executor-performance";
 import { readProviderBalances } from "../services/provider-balances";
 import type { GoalState } from "../agent-ops/goals";
 import type { AgentIdentity, FailureClass, TaskSpec, TaskState } from "../agent-ops/types";
@@ -319,6 +320,18 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   app.put(`${ROOT}/registry/:system/:id`, handle(async (ops, identity, request) => {
     const params = request.params as { system: string; id: string };
     return { ok: true, item: await ops.work.push(identity, params.system, params.id, (request.body ?? {}) as Record<string, unknown>) };
+  }));
+
+  // T05/T06: measured quality per (executor, task kind) and local-vs-subscription economy, built only
+  // from the existing task journal and its own `shadow_routing` events (tasks.ts) — no parallel registry.
+  app.get(`${ROOT}/executor-performance`, handle(async (ops, identity) => {
+    if (identity.kind !== "owner" && identity.policy.level < 3) throw new AgentOpsError("OWNER_ONLY", "Статистику исполнителей видят владелец и доверенные агенты.", {}, 403);
+    const tasks = ops.tasks.list({ limit: 2000 });
+    const rows = executorPerformanceReport(tasks);
+    const economy = executorEconomyReport(rows);
+    const terminal = tasks.filter(task => task.state === "verified" || task.state === "failed");
+    const eventsByTaskId = new Map(await Promise.all(terminal.map(async task => [task.id, await ops.tasks.events(task.id)] as const)));
+    return { ok: true, rows, economy, economyLines: executorEconomyLines(economy), shadowAccuracy: shadowRoutingAccuracyReport(tasks, eventsByTaskId) };
   }));
 
   // D3: mail between agents; GET /mail/wait is a long poll that returns as soon as a letter arrives.
