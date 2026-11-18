@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { executorPerformanceReport, shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
-import type { AgentTask, Attempt, TaskState } from "./types";
+import { executorPerformanceReport, shadowRoutingAccuracyReport, shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
+import type { AgentTask, Attempt, TaskEvent, TaskState } from "./types";
 import type { RouteCandidate } from "./router";
 
 let seq = 0;
@@ -126,5 +126,35 @@ describe("shadowRoutingRecommendation (shadow mode: predicts, never selects)", (
   it("reports no recommendation when nothing is suitable", () => {
     const recommendation = shadowRoutingRecommendation([candidate("nemotron", { suitable: false })], [], "text");
     expect(recommendation).toMatchObject({ recommendedExecutorId: undefined, agreesWithActual: false });
+  });
+});
+
+describe("shadowRoutingAccuracyReport (point 4: does disagreement actually predict a worse outcome?)", () => {
+  function shadowEvent(kind: "text" | "code_edit", agreesWithActual: boolean): TaskEvent {
+    return { at: "2026-11-18T00:00:00.000Z", type: "shadow_routing", message: "", data: { kind, agreesWithActual } };
+  }
+
+  it("ignores tasks with no verdict yet or no logged shadow event", () => {
+    const running = task("running", [attempt("nemotron")]);
+    const noShadow = task("verified", [attempt("nemotron")]);
+    const events = new Map<string, TaskEvent[]>([[noShadow.id, []]]);
+    expect(shadowRoutingAccuracyReport([running, noShadow], events)).toEqual([]);
+  });
+
+  it("tallies agreement and verification by task kind, using only the last logged prediction", () => {
+    const agreedAndVerified = task("verified", [attempt("nemotron")], "text");
+    // Ladder rotation logged two shadow predictions; only the last one was in force when the task finished.
+    const earlierDisagreementOverridden = task("verified", [attempt("claude_cli")], "text");
+    const disagreedAndFailed = task("failed", [attempt("claude_cli", { outcome: "failed" })], "code_edit");
+    const events = new Map<string, TaskEvent[]>([
+      [agreedAndVerified.id, [shadowEvent("text", true)]],
+      [earlierDisagreementOverridden.id, [shadowEvent("text", false), shadowEvent("text", true)]],
+      [disagreedAndFailed.id, [shadowEvent("code_edit", false)]]
+    ]);
+    const report = shadowRoutingAccuracyReport([agreedAndVerified, earlierDisagreementOverridden, disagreedAndFailed], events);
+    expect(report).toEqual([
+      { kind: "code_edit", agreed: 0, agreedVerified: 0, disagreed: 1, disagreedVerified: 0 },
+      { kind: "text", agreed: 2, agreedVerified: 2, disagreed: 0, disagreedVerified: 0 }
+    ]);
   });
 });

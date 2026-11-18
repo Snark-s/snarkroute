@@ -1,4 +1,4 @@
-import type { AgentTask, Attempt, TaskKind } from "./types";
+import type { AgentTask, Attempt, TaskEvent, TaskKind } from "./types";
 import type { RouteCandidate } from "./router";
 import { inferTaskKind } from "./router";
 
@@ -131,4 +131,39 @@ export function shadowRoutingRecommendation(candidates: RouteCandidate[], stats:
     agreesWithActual: options.actualExecutorId === undefined || options.actualExecutorId === recommended,
     reason: `по измеренной доле принятых попыток среди ${withEvidence.length} исполнителей с ≥${minSample} попытками`
   };
+}
+
+export type ShadowRoutingAccuracyRow = {
+  kind: TaskKind;
+  /** Shadow recommendation matched the dispatcher's real choice for this task's last attempt. */
+  agreed: number;
+  agreedVerified: number;
+  /** Shadow recommended a different executor than the dispatcher's real choice. */
+  disagreed: number;
+  disagreedVerified: number;
+};
+
+/**
+ * Compares the `shadow_routing` events already logged per task (tasks.ts, T05/T06) against the
+ * task's own terminal, Acceptor-reviewed state. This is the point-4 input the goal asks for before
+ * any automatic routing switch: if tasks where shadow disagreed verify no worse than tasks where it
+ * agreed, the recommendation is trustworthy enough to consider; until then it stays observational.
+ * Still a pure read of existing data (task state + its own event journal), no parallel registry.
+ */
+export function shadowRoutingAccuracyReport(tasks: AgentTask[], eventsByTaskId: Map<string, TaskEvent[]>): ShadowRoutingAccuracyRow[] {
+  const byKind = new Map<TaskKind, ShadowRoutingAccuracyRow>();
+  for (const task of tasks) {
+    if (task.state !== "verified" && task.state !== "failed") continue;
+    const shadowEvents = (eventsByTaskId.get(task.id) ?? []).filter(event => event.type === "shadow_routing");
+    if (!shadowEvents.length) continue;
+    // The most recent attempt's prediction is the one in force when the task reached its final state.
+    const last = shadowEvents[shadowEvents.length - 1];
+    const kind = (last.data?.kind as TaskKind | undefined) ?? "text";
+    const row = byKind.get(kind) ?? { kind, agreed: 0, agreedVerified: 0, disagreed: 0, disagreedVerified: 0 };
+    const verified = task.state === "verified";
+    if (last.data?.agreesWithActual) { row.agreed += 1; if (verified) row.agreedVerified += 1; }
+    else { row.disagreed += 1; if (verified) row.disagreedVerified += 1; }
+    byKind.set(kind, row);
+  }
+  return [...byKind.values()].sort((a, b) => a.kind.localeCompare(b.kind));
 }
