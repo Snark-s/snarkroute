@@ -703,7 +703,7 @@ export async function listApiReviewerModels(spendable: (provider: string) => Pro
  * api_free executor (docs/designs/api-executors.md §2.5): every free text route of the shared catalog, priced by the
  * providers' own fresh price lists, without models the owner hid. 20.11.2026: the reviewer selection above returned no
  * free model at all — its 80 picks were spent dropping paid models one by one — so free routes are found first here.
- * Same quality filters as the reviewers (known family, no role-play, no models under 30B); larger context first.
+ * No role-play models, none under 30B, no meta-routers; known families first, then larger context.
  */
 export async function listFreeApiModels(): Promise<ApiReviewerModel[]> {
   const [{ loadLiveModelCatalogV1 }, { modelOptionsForNodeV1 }, { modelCostTier }, exposure] = await Promise.all([
@@ -720,12 +720,14 @@ export async function listFreeApiModels(): Promise<ApiReviewerModel[]> {
       const pricing = route.pricing ?? option.pricing ?? await providerPrices.textPrice(route.provider, route.providerModelId, { allowFree: true });
       if (modelCostTier(route.provider, route.providerModelId, metadata, pricing, route.outputTypes ?? option.outputTypes ?? ["text"]) !== "free") continue;
       const family = modelFamily("", `${option.id} ${option.displayName}`), context = Number(metadata.contextLength ?? metadata.context_length ?? 32_000);
-      if (family.startsWith("other:") || /(^|[-_/.])rp([-_.]|$)|roleplay/i.test(route.providerModelId) || small(route.providerModelId)) continue;
+      // Unlike reviewers, an executor of an unknown family is allowed: the Acceptor checks its result independently.
+      if (/(^|[-_/.])rp([-_.]|$)|roleplay/i.test(route.providerModelId) || small(route.providerModelId) || /^openrouter\/(free|auto)$/.test(route.providerModelId)) continue;
       seen.add(`${route.provider}/${route.providerModelId}`);
       out.push({ provider: route.provider, providerModelId: route.providerModelId, displayName: option.displayName, family, tier: "free", contextTokens: Number.isFinite(context) && context > 0 ? context : 32_000 });
     }
   }
-  return out.sort((a, b) => b.contextTokens - a.contextTokens || a.providerModelId.localeCompare(b.providerModelId));
+  const known = (model: ApiReviewerModel) => model.family.startsWith("other:") ? 1 : 0;
+  return out.sort((a, b) => known(a) - known(b) || b.contextTokens - a.contextTokens || a.providerModelId.localeCompare(b.providerModelId));
 }
 
 /** E2: schedules that run elsewhere. Listed, not taken over: each move is its own verified step. */

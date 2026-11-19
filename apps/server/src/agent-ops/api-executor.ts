@@ -89,9 +89,14 @@ export class ApiAgentExecutor implements ExecutorAdapter {
     if (this.tier === "paid" && !["council", "top"].includes(context.task.ladder?.rung ?? "tool"))
       return { ok: false, failureClass: "model_unavailable", message: "Платный API допускается только на ступенях 3–4 лестницы (D-17); вызова не было.", ...none };
     const models = await this.models();
-    const model = models.find(item => item.providerModelId === context.expectedModel) ?? models[0];
+    let model = models.find(item => item.providerModelId === context.expectedModel) ?? models[0];
     if (!model) return { ok: false, failureClass: "model_unavailable", message: this.tier === "free" ? "Бесплатной API-модели в каталоге больше нет." : "Нет платной модели с ценой и недельным лимитом.", ...none };
-    const target: LocalTextModel = { provider: model.provider, providerModelId: model.providerModelId, displayName: model.displayName, runtimeId: "", contextTokens: model.contextTokens };
+    const targetOf = (picked: ApiReviewerModel): LocalTextModel => ({ provider: picked.provider, providerModelId: picked.providerModelId, displayName: picked.displayName, runtimeId: "", contextTokens: picked.contextTokens });
+    const budgetOf = (picked: ApiReviewerModel) => Math.max(8_000, (Math.min(MAX_CONTEXT, picked.contextTokens) - MAX_OUTPUT_TOKENS - 1_000) * 3);
+    let target = targetOf(model);
+    // A free model that is busy upstream (429) or refused gives way to the next one in the same attempt (20.11.2026:
+    // the only free Gemma route was rate-limited upstream for an hour). Paid models are not rotated: each costs money.
+    const tried = new Set([model.providerModelId]);
     const tools = new WorkspaceTools(context.workdir, context.task, context.signal), allowed = workspaceToolsFor(context.task);
     const attempt = context.task.attempts.at(-1)?.n ?? 1;
     const instructions = [
@@ -104,7 +109,7 @@ export class ApiAgentExecutor implements ExecutorAdapter {
     ].filter(Boolean).join("\n\n");
     const observations: string[] = [];
     let spentUsd = 0, modelId = model.providerModelId;
-    const budgetChars = Math.max(8_000, (Math.min(MAX_CONTEXT, model.contextTokens) - MAX_OUTPUT_TOKENS - 1_000) * 3);
+    let budgetChars = budgetOf(model);
     for (let round = 0; round < Math.min(context.maxTurns, MAX_ROUNDS); round++) {
       if (context.signal.aborted) return { ok: false, failureClass: "cancelled", message: "Отменено.", ...none, providerCostUsd: spentUsd };
       const prompt = this.fit(instructions, observations, round, budgetChars);
@@ -128,8 +133,14 @@ export class ApiAgentExecutor implements ExecutorAdapter {
       if (reservation) { await this.deps.spend.settle(reservation, result.ok ? "spent" : "released", result.costUsd); if (result.ok) spentUsd += result.costUsd ?? apiTurnCostUsd(model, prompt) ?? 0; }
       await context.onModelCall?.({ ...call, ok: result.ok });
       if (!result.ok || !result.text?.trim()) {
-        const reason = result.error ?? "пустой ответ API-модели";
-        return { ok: false, failureClass: apiFailureClass(reason),
+        const reason = result.error ?? "пустой ответ API-модели", failureClass = apiFailureClass(reason);
+        const next = this.tier === "free" && (failureClass === "rate_limited" || failureClass === "model_unavailable") ? models.find(item => !tried.has(item.providerModelId)) : undefined;
+        if (next) {
+          context.log(`[${this.id}] ${model.providerModelId}: ${reason.slice(0, 160)} → следующая бесплатная модель ${next.providerModelId}`);
+          tried.add(next.providerModelId); model = next; target = targetOf(next); modelId = next.providerModelId; budgetChars = budgetOf(next);
+          continue;
+        }
+        return { ok: false, failureClass,
           message: reason.slice(0, 500), model: modelId, provider: model.provider, ...none, providerCostUsd: spentUsd };
       }
       const step = parsePlan(result.text);

@@ -59,6 +59,20 @@ describe("API executor tool loop", () => {
   });
 });
 
+describe("free model rotation", () => {
+  it("moves to the next free model when one is rate-limited upstream, within the same attempt", async () => {
+    const dir = await workspace();
+    const seen: string[] = [];
+    const runText = (async (target: { providerModelId: string }) => { seen.push(target.providerModelId);
+      return target.providerModelId === "free/model:free" ? { ok: false, error: "OpenRouter request failed (429). temporarily rate-limited upstream" }
+        : { ok: true, text: JSON.stringify({ actions: [], done: true, summary: "готово" }) }; }) as never;
+    const other = { ...freeModel, providerModelId: "other/model:free", family: "other:x" };
+    const outcome = await new ApiAgentExecutor("free", { models: async () => [freeModel, other], runText, spend: spend() }).run(context(dir));
+    expect(outcome).toMatchObject({ ok: true, model: "other/model:free" });
+    expect(seen).toEqual(["free/model:free", "other/model:free"]);
+  });
+});
+
 describe("paid API executor (D-17)", () => {
   const done = JSON.stringify({ actions: [], done: true, summary: "итог" });
 
