@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { ApiAgentExecutor, parsePlan } from "./api-executor";
+import { ApiAgentExecutor, apiFailureClass, parsePlan } from "./api-executor";
 import type { ApiReviewerModel, ApiTextCall } from "./api-reviewer";
 import { WorkspaceTools } from "./workspace-tools";
 
@@ -49,6 +49,13 @@ describe("API executor tool loop", () => {
     expect(parsePlan('```json\n{"actions":[],"done":true,"summary":"ok"}\n```')).toMatchObject({ done: true, summary: "ok" });
     expect(parsePlan('Вот ответ: {"actions":[],"done":false,"summary":"s"} конец')).toMatchObject({ done: false });
     expect(parsePlan("не json")).toBeUndefined();
+  });
+
+  it("tells a gateway policy refusal from a provider quota", () => {
+    expect(apiFailureClass("No confirmed free route is available for openrouter/x:free. Paid or unknown-cost inference requires explicit permission. No credits were charged.")).toBe("model_unavailable");
+    expect(apiFailureClass("429 Too Many Requests")).toBe("rate_limited");
+    expect(apiFailureClass("Insufficient credits on the account")).toBe("quota_exhausted");
+    expect(apiFailureClass("socket hang up")).toBe("process");
   });
 });
 

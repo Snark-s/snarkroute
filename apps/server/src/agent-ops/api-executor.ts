@@ -27,6 +27,17 @@ export function parsePlan(text: string): z.infer<typeof plan> | undefined {
   return undefined;
 }
 
+/**
+ * Failure class of a Model Gateway answer. A policy refusal ("requires explicit permission", "No credits were charged")
+ * is not a provider quota: 20.11.2026 the word "credits" in it parked the free executor as quota_exhausted.
+ */
+export function apiFailureClass(reason: string): "rate_limited" | "quota_exhausted" | "model_unavailable" | "process" {
+  if (/requires explicit permission|PAID_PERMISSION_REQUIRED|excluded for this task|AUTOMATION_POLICY_DENIED|model unavailable|not found/i.test(reason)) return "model_unavailable";
+  if (/\b429\b|rate.?limit|too many requests/i.test(reason)) return "rate_limited";
+  if (/quota|лимит|insufficient (balance|funds|credits)|out of credits|\b402\b/i.test(reason)) return "quota_exhausted";
+  return "process";
+}
+
 export function apiTurnCostUsd(model: ApiReviewerModel, prompt: string): number | undefined {
   return model.tier === "free" ? 0 : estimateTextCostUsd(model.pricing, Math.ceil(prompt.length / 3), MAX_OUTPUT_TOKENS);
 }
@@ -118,7 +129,7 @@ export class ApiAgentExecutor implements ExecutorAdapter {
       await context.onModelCall?.({ ...call, ok: result.ok });
       if (!result.ok || !result.text?.trim()) {
         const reason = result.error ?? "пустой ответ API-модели";
-        return { ok: false, failureClass: /\b429\b|rate.?limit|too many/i.test(reason) ? "rate_limited" : /quota|лимит|insufficient|credits|\b402\b/i.test(reason) ? "quota_exhausted" : "process",
+        return { ok: false, failureClass: apiFailureClass(reason),
           message: reason.slice(0, 500), model: modelId, provider: model.provider, ...none, providerCostUsd: spentUsd };
       }
       const step = parsePlan(result.text);
