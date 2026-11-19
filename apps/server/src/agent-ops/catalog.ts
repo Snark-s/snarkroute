@@ -1,4 +1,4 @@
-import type { ExecutorAdapter, ExecutorProbe } from "./executors";
+import { executorPermitted, type ExecutorAdapter, type ExecutorProbe } from "./executors";
 import type { QuotaLedger } from "./quota-ledger";
 import type { ResourceProfile } from "./resources";
 import type { AgentIdentity } from "./types";
@@ -120,9 +120,12 @@ export class CapabilityCatalog {
           source: probe?.source ?? "ещё не проверялся",
           detail: !availability.usable ? availability.reason : probe?.detail
         },
-        permitted: identity.policy.allowedExecutors.includes(adapter.id) || Boolean(adapter.profile.permissionBase && identity.policy.allowedExecutors.includes(adapter.profile.permissionBase)),
-        cost: adapter.profile.costTier,
-        resources: adapter.profile.costTier === "local" ? "GPU/VRAM через диспетчер" : "1 поток CPU и диск локально; модель в облаке по подписке",
+        permitted: executorPermitted(identity.policy, adapter),
+        cost: adapter.profile.costTier === "paid" ? "paid_or_unknown" as const : adapter.profile.costTier,
+        resources: adapter.profile.costTier === "local" ? "GPU/VRAM через диспетчер"
+          : adapter.profile.costTier === "subscription" ? "1 поток CPU и диск локально; модель в облаке по подписке"
+          : adapter.profile.costTier === "free" ? "1 поток CPU и диск локально; бесплатная облачная модель (лимиты провайдера)"
+          : "1 поток CPU и диск локально; платная облачная модель только на ступенях 3–4 лестницы в недельном лимите (D-17)",
         invoke: `agent_delegate_submit (executor: ${adapter.id} или auto)`
       };
     });

@@ -16,7 +16,8 @@ import { registerOwnerNightJobs } from "./owner-night-jobs";
 import { MoneyEnvelopeService } from "./money";
 import { WorkshopKnowledge, knowledgeHintText, lessonFromAcceptedTask } from "./knowledge";
 import { repoRoot } from "../server-paths";
-import { ClaudeCodeExecutor, CodexExecutor, LocalRouteExecutor, type ExecutorAdapter, type LocalTextModel } from "./executors";
+import { ClaudeCodeExecutor, CodexExecutor, LocalRouteExecutor, OpenCodeExecutor, type ExecutorAdapter, type LocalTextModel } from "./executors";
+import { ApiAgentExecutor } from "./api-executor";
 import { JabberwockExecutor } from "./jabberwock-executor";
 import { localWorkspaceProofs } from "./local-workspace-proof";
 import { routingPreference } from "./router";
@@ -26,7 +27,7 @@ import { defaultCpuCount, ResourceDispatcher, type Decision, type Lease, type Re
 import { AgentOpsStore } from "./store";
 import { GoalService } from "./goals";
 import { GoalDriver, codeStageTask } from "./goal-driver";
-import { ApiReviewerExecutor, reviewCostUsd, type ApiReviewerModel } from "./api-reviewer";
+import { ApiReviewerExecutor, reviewCostUsd, type ApiReviewerModel, type ApiTextCall } from "./api-reviewer";
 import { ProviderPrices } from "./provider-prices";
 import { openRouterPricingCachePath, polzaPricingCachePath } from "../server-paths";
 
@@ -188,6 +189,19 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   const knowledge = new WorkshopKnowledge({ store, root: repoRoot });
   // D-17: weekly limits of paid API providers and the escalation ladder's advisers (council, top model).
   const providerSpend = new ProviderSpendService({ store });
+  // Cloud executors (docs/designs/api-executors.md): OpenCode with a free OpenCode Zen model, and API models of the shared
+  // catalog with workspace tools — free at once, paid only on ladder rungs 3–4 inside the provider's weekly limit (D-17).
+  if (!options.adapters) {
+    adapters.push(new OpenCodeExecutor({ model: () => process.env.AGENT_OPS_OPENCODE_MODEL?.trim() || "" }));
+    const cloudText: ApiTextCall = async (target, prompt, signal, call) => textRunner ? textRunner(target, prompt, signal, call) : { ok: false, error: "Model Gateway ещё не подключён." };
+    // One catalog pass serves both executors (the selector walks up to 80 picks).
+    let cloudList: { at: number; value: Promise<ApiReviewerModel[]> } | undefined;
+    const cloudModels = () => {
+      if (!cloudList || Date.now() - cloudList.at > 5 * 60_000) cloudList = { at: Date.now(), value: listApiReviewerModels(async provider => (await providerSpend.remainingUsd(provider)) > 0).catch(() => []) };
+      return cloudList.value;
+    };
+    for (const tier of ["free", "paid"] as const) adapters.push(new ApiAgentExecutor(tier, { models: cloudModels, runText: cloudText, spend: providerSpend }));
+  }
   let toolCatalog: { list: CapabilityCatalog["list"] } | undefined;
   const council = new CouncilService({ spend: providerSpend,
     candidates: (task, mode) => listAdvisorModels(`${task.title} ${task.spec.goal.slice(0, 600)}`, mode),

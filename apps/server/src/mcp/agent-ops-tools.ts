@@ -201,7 +201,7 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
   }, async input => run(async (ops, identity) => ops.goals.measure(input.goalId, identity, input.measures))());
 
   server.registerTool("agent_delegate_submit", {
-    description: "Submit a durable task to the best suitable permitted executor (local route, Codex CLI, Claude Code; never paid APIs). Returns a task id at once; it never reports completion on submission. Waiting for resources, the work window or an executor is shown with a reason. Use an idempotencyKey; after a dropped connection call agent_delegate_status instead of resubmitting.",
+    description: "Submit a durable task to the best suitable permitted executor (Codex CLI, Claude Code, free cloud executors opencode_cli/api_free, local route; paid API only on ladder rungs 3-4, D-17). Returns a task id at once; it never reports completion on submission. Waiting for resources, the work window or an executor is shown with a reason. Use an idempotencyKey; after a dropped connection call agent_delegate_status instead of resubmitting.",
     inputSchema: taskSpecShape, annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }
   }, async input => run(async (ops, identity) => {
     const { task, deduplicated } = await ops.tasks.submit(identity, input as TaskSpec);

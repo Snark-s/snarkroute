@@ -52,6 +52,12 @@ Codex's own session file; same `subscription` tier, no streaming deltas). Status
 conversations: `/api/chatgpt-subscription/*`; live check
 `apps/server/scripts/chatgpt-subscription-smoke.ts`; details `docs/chatgpt-subscription.md`.
 
+Cloud queue executors (20.11.2026, `docs/designs/api-executors.md`): `opencode_cli` (OpenCode CLI with the free
+`opencode/deepseek-v4.1-flash-free`; install `npm install -g @opencode/cli@latest`), `api_free` (free API models of
+the catalog with a workspace tool loop) and `api_paid` (paid, only on ladder rungs 3–4 inside the provider's weekly
+limit, D-17). Tier `free` ranks after an open subscription and before the local model; quality `normal`, so
+`quality:"high"` tasks stay with the subscriptions. Owner switch: quota ledger `limits.cloudExecutorsEnabled`.
+
 `models_list` shows which SnarkRoute models the owner shares with other networks,
 grouped by type. The owner sets "local only" / "selected only" in the Workshop:
 System → Models and providers (`/api/system/model-exposure`, stored in

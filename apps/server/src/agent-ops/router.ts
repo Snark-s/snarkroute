@@ -1,5 +1,6 @@
-import type { ExecutorAdapter, ExecutorProbe } from "./executors";
-import type { AgentPolicy, TaskSpec } from "./types";
+import { executorPermitted, type ExecutorAdapter, type ExecutorProbe } from "./executors";
+import type { AgentPolicy, ExecutorTier, TaskSpec } from "./types";
+import type { LadderRung } from "./ladder";
 import { ownerClock, ruleMatches, validateScheduleRule, type ScheduleRule } from "./computer-mode";
 
 /**
@@ -9,9 +10,22 @@ import { ownerClock, ruleMatches, validateScheduleRule, type ScheduleRule } from
  * not fit is reported, not silently replaced.
  */
 
-export type RouteCandidate = { executorId: string; label: string; suitable: boolean; reasons: string[]; tier: "local" | "subscription"; installed: boolean; authenticated: boolean | null; available?: boolean; availabilityReason?: string; model?: string; runtimeId?: string };
+export type RouteCandidate = { executorId: string; label: string; suitable: boolean; reasons: string[]; tier: ExecutorTier; installed: boolean; authenticated: boolean | null; available?: boolean; availabilityReason?: string; model?: string; runtimeId?: string };
 
-export type RoutingInput = { spec: TaskSpec; policy: AgentPolicy; adapters: ExecutorAdapter[]; probes: Map<string, ExecutorProbe>; preference?: "local" | "subscription"; availability?: (id: string, tier: "local" | "subscription") => { usable: boolean; reason?: string } };
+export type RoutingInput = { spec: TaskSpec; policy: AgentPolicy; adapters: ExecutorAdapter[]; probes: Map<string, ExecutorProbe>; preference?: "local" | "subscription"; availability?: (id: string, tier: ExecutorTier) => { usable: boolean; reason?: string };
+  /** D-17 rung of the task's current approach; a paid executor fits only on council/top. */
+  rung?: LadderRung };
+
+/**
+ * Order of cost tiers among equally suitable and available executors (design api-executors §2.3): an open subscription
+ * first, then a free cloud executor (stronger than the local 8B model), local, and paid last; in the owner's free
+ * schedule local stays first.
+ */
+export function tierOrder(preference: "local" | "subscription"): ExecutorTier[] {
+  return preference === "local" ? ["local", "subscription", "free", "paid"] : ["subscription", "free", "local", "paid"];
+}
+const SUITABLE_NOTE: Record<ExecutorTier, string> = { local: "подходит, локально и бесплатно", subscription: "подходит, по подписке без доплат",
+  free: "подходит, бесплатная облачная модель", paid: "подходит, платный API в недельном лимите провайдера (D-17)" };
 
 export function routingPreference(schedule: ScheduleRule[], preferLocalInFreeSchedule: boolean, now = new Date()): "local" | "subscription" {
   return preferLocalInFreeSchedule && schedule.some(rule => rule.mode === "free" && !validateScheduleRule(rule) && ruleMatches(rule, ownerClock(now))) ? "local" : "subscription";
@@ -32,7 +46,7 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
   const quality = input.spec.requirements?.quality ?? (kind === "code_edit" || kind === "code_review" ? "high" : "normal");
   const context = input.spec.requirements?.contextTokens ?? estimateTokens(input.spec);
   const needsEdits = kind === "code_edit" && input.spec.permissions?.fileWrite !== false;
-  const permitted = input.adapters.filter(adapter => input.policy.allowedExecutors.includes(adapter.id) || adapter.profile.permissionBase && input.policy.allowedExecutors.includes(adapter.profile.permissionBase)).map(adapter => adapter.id);
+  const permitted = input.adapters.filter(adapter => executorPermitted(input.policy, adapter)).map(adapter => adapter.id);
   const allowed = new Set(input.spec.allowedExecutors?.length ? input.spec.allowedExecutors.filter(id => permitted.includes(id)) : permitted);
   const preferred = input.spec.executor && input.spec.executor !== "auto" ? input.spec.executor : undefined;
 
@@ -53,17 +67,28 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
     const maxContext = Math.min(adapter.profile.maxContextTokens, probe?.maxContextTokens ?? adapter.profile.maxContextTokens);
     if (context > maxContext) { suitable = false; reasons.push(`контекст ~${context} токенов больше ${maxContext}`); }
     if (qualityRank[quality] > qualityRank[adapter.profile.quality]) { suitable = false; reasons.push(`качество ${adapter.profile.quality} ниже требуемого ${quality}`); }
-    if (suitable) reasons.push(adapter.profile.costTier === "local" ? "подходит, локально и бесплатно" : "подходит, по подписке без доплат");
+    if (suitable) reasons.push(SUITABLE_NOTE[adapter.profile.costTier]);
     const availability = input.availability?.(adapter.id, adapter.profile.costTier);
     return { executorId: adapter.id, label: adapter.label, suitable, reasons, tier: adapter.profile.costTier, order: adapter.profile.order, available: Boolean(probe?.installed && probe.authenticated !== false && availability?.usable !== false), availabilityReason: availability?.reason ?? (probe?.installed ? probe.detail : "не обнаружен"), model: probe?.model, runtimeId: probe?.runtimeId,
       installed: probe?.installed ?? false, authenticated: probe?.authenticated ?? null };
   });
 
+  // D-17: paid API only on rungs 3–4 and only while no subscription can take the task. Price and the weekly limit are
+  // checked by the paid executor before each call (provider-spend).
+  const subscriptionOpen = candidates.some(candidate => candidate.suitable && candidate.tier === "subscription" && candidate.available);
+  for (const candidate of candidates) {
+    if (candidate.tier !== "paid" || !candidate.suitable) continue;
+    const why = input.rung !== "council" && input.rung !== "top" ? "платный API только на ступенях 3–4 лестницы (D-17)"
+      : subscriptionOpen ? "платный API не нужен: доступна подписка" : undefined;
+    if (why) { candidate.suitable = false; candidate.reasons = [why]; }
+  }
+
+  const order = tierOrder(input.preference ?? "local");
   return candidates
     .sort((a, b) => Number(b.suitable) - Number(a.suitable)
       || Number(b.executorId === preferred) - Number(a.executorId === preferred)
       || (input.availability ? Number(b.available) - Number(a.available) : 0)
-      || (a.tier === b.tier ? 0 : a.tier === (input.preference ?? "local") ? -1 : 1)
+      || order.indexOf(a.tier) - order.indexOf(b.tier)
       || Number(b.installed && b.authenticated !== false) - Number(a.installed && a.authenticated !== false)
       || a.order - b.order)
     .map(({ order: _order, ...candidate }) => candidate);

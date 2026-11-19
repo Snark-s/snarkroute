@@ -826,7 +826,7 @@ export class AgentTaskService {
   /** ignorePin: the preferred local executor is waiting for GPU/RAM, so the other allowed executors compete on equal terms. */
   rank(task: AgentTask, preference = this.deps.preferredTier?.(), ignorePin = false): RouteCandidate[] {
     const policy = this.deps.registry.policyForAgent(task.agentId);
-    return rankExecutors({ spec: ignorePin ? { ...task.spec, executor: "auto" } : task.spec, policy, adapters: this.deps.adapters, probes: this.probes, preference, availability: (id, tier) => this.deps.ledger.availability(id, tier) });
+    return rankExecutors({ spec: ignorePin ? { ...task.spec, executor: "auto" } : task.spec, policy, adapters: this.deps.adapters, probes: this.probes, preference, availability: (id, tier) => this.deps.ledger.availability(id, tier), rung: task.ladder?.rung });
   }
 
   private async tryStart(task: AgentTask, subscriptionFallback = false): Promise<void> {
@@ -867,7 +867,9 @@ export class AgentTaskService {
     task.routing = { checkedAt: this.iso(), preference, candidates, ...(subscriptionFallback ? { resourceReason: task.routing?.resourceReason } : {}) };
     const suitable = candidates.filter(candidate => candidate.suitable);
     const subscriptionReady = candidates.some(c => c.tier === "subscription" && c.suitable && c.available);
-    if ((!task.spec.executor || task.spec.executor === "auto") && task.workdir && this.deps.ledger.limits.localFallbackEnabled !== false && !candidates.some(c => c.tier === "local" && c.suitable && c.available) && (preference === "local" || !subscriptionReady)) {
+    // A ready free cloud executor replaces a closed subscription; the local shell is not qualified for it (api-executors §2.3).
+    const freeReady = candidates.some(c => c.tier === "free" && c.suitable && c.available);
+    if ((!task.spec.executor || task.spec.executor === "auto") && task.workdir && this.deps.ledger.limits.localFallbackEnabled !== false && !candidates.some(c => c.tier === "local" && c.suitable && c.available) && (preference === "local" || !subscriptionReady) && !freeReady) {
       const qualification = await this.deps.prepareLocal?.(task);
       if (!subscriptionReady && qualification && !["verified", "failed", "cancelled", "blocked"].includes(qualification.state)) {
         task.dependsOn = [...new Set([...(task.dependsOn ?? []), qualification.id])];
@@ -1103,7 +1105,10 @@ export class AgentTaskService {
       task.result = {
         summary: (outcome.summary ?? outcome.message).slice(0, 20_000), executor: adapter.id, model: outcome.model, provider: outcome.provider, changedFiles: attempt.changedFiles,
         checks: [], workdir: task.workdir, branch: task.worktree?.branch, artifactPath, usage: outcome.usage,
-        cost: { tier: adapter.profile.costTier, providerCost: 0, note: adapter.profile.costTier === "subscription" ? "Подписка: без оплаты за запрос, расходует квоту." : "Локально: 0." }
+        cost: { tier: adapter.profile.costTier, providerCost: outcome.providerCostUsd ?? 0, note: {
+          subscription: "Подписка: без оплаты за запрос, расходует квоту.", local: "Локально: 0.",
+          free: "Бесплатная облачная модель: 0, расходует лимиты провайдера.",
+          paid: `Платный API в недельном лимите провайдера (D-17): $${(outcome.providerCostUsd ?? 0).toFixed(4)}.` }[adapter.profile.costTier] }
       };
       await this.event(task, "executor_finished", `${adapter.label}: ${outcome.message} Изменено файлов: ${attempt.changedFiles.length}.`, { changedFiles: attempt.changedFiles.slice(0, 100) });
       if (task.cancelRequestedAt) { await this.finish(task, "cancelled", "Отменена; исполнитель успел завершить работу, результат сохранён без проверки."); return; }

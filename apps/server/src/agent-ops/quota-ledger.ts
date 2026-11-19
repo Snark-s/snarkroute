@@ -1,4 +1,4 @@
-import type { FailureClass } from "./types";
+import type { ExecutorTier, FailureClass } from "./types";
 
 /**
  * What SnarkRoute knows about each executor's login and subscription quota,
@@ -54,6 +54,8 @@ export type LedgerLimits = {
   /** Owner's ceiling on actual subscription plan usage, independently for five_hour and week. */
   subscriptionUsageCapPercent?: Partial<Record<"codex" | "claude", number | { five_hour: number; week: number }>>;
   localFallbackEnabled?: boolean;
+  /** Owner switch for free and paid cloud executors (OpenCode, API models of the catalog); absent means on. */
+  cloudExecutorsEnabled?: boolean;
   preferLocalInFreeSchedule?: boolean;
   automationPolicyRevision?: number;
   dailyTasksPerAgent: number;
@@ -124,7 +126,7 @@ export class QuotaLedger {
   list(): ExecutorLedgerEntry[] { return [...this.entries.keys()].map(id => this.view(id)); }
 
   /** The entry as callers should read it: expired limits cleared, stale reports downgraded to unknown. */
-  coverage(executorId: string, tier: "local" | "subscription"): LedgerCoverage {
+  coverage(executorId: string, tier: ExecutorTier): LedgerCoverage {
     const view = this.view(executorId);
     const today = this.today();
     const measured = view.measured?.day === today ? view.measured : { day: today, delegatedRuns: 0, chatTurns: 0, inputTokens: 0, outputTokens: 0 };
@@ -135,7 +137,9 @@ export class QuotaLedger {
         stale: view.quotaStale || view.quota.state === "unknown" && raw.state === "reported", scope: "сведения провайдера о всём тарифе, включая использование вне SnarkRoute" } : null,
       externalUsage: { observed: false, note: tier === "subscription"
         ? "Сессии Codex/Claude вне SnarkRoute (приложения, терминал) не наблюдаются; их расход виден только в отчёте провайдера и только на момент последнего запуска через SnarkRoute."
-        : "Локальный исполнитель: внешнего расхода квоты нет." },
+        : tier === "free" || tier === "paid"
+          ? "Облачный исполнитель: лимиты провайдера видны только по его ответам (429, «лимит»); платный расход — в недельных лимитах «Деньги провайдеров»."
+          : "Локальный исполнитель: внешнего расхода квоты нет." },
       ourLimits: { concurrent: this.limits.maxConcurrentPerExecutor[executorId] ?? 1, sharedSubscriptionConcurrent: this.limits.maxConcurrentSubscriptionRuns,
         dailyRuns: subscriptionFamily(executorId) && this.limits.subscriptionUsageCapPercent?.[subscriptionFamily(executorId)!] !== undefined ? null : (this.limits.dailyRunsPerExecutor[executorId] ?? null), activeRuns: this.activeRuns(executorId) }
     };
@@ -170,7 +174,7 @@ export class QuotaLedger {
     return (this.active.get(executorId) ?? 0) + (this.externalActivity.get(executorId)?.() ?? 0);
   }
 
-  availability(executorId: string, tier: "local" | "subscription"): Availability {
+  availability(executorId: string, tier: ExecutorTier): Availability {
     const policy = this.automationAllowance(executorId, tier);
     if (!policy.usable) return policy;
     const entry = this.view(executorId);
@@ -193,8 +197,9 @@ export class QuotaLedger {
   }
 
   /** Safe before each model round: excludes the queue's own concurrency counters. */
-  automationAllowance(executorId: string, tier: "local" | "subscription"): Availability {
+  automationAllowance(executorId: string, tier: ExecutorTier): Availability {
     if (tier === "local" && this.limits.localFallbackEnabled === false) return { usable: false, reason: "Локальное автоматическое исполнение выключено владельцем." };
+    if ((tier === "free" || tier === "paid") && this.limits.cloudExecutorsEnabled === false) return { usable: false, reason: "Облачные исполнители (OpenCode, API-модели) выключены владельцем." };
     const family = tier === "subscription" ? subscriptionFamily(executorId) : undefined;
     const paused = family ? this.limits.ownerPaused?.[family] : undefined;
     if (paused) return { usable: false, permanent: false, reason: `подписка ${family === "claude" ? "Claude" : "Codex"} выключена владельцем для автоматической работы${paused.note ? ` (${paused.note})` : ""}` };

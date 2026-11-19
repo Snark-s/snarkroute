@@ -353,7 +353,7 @@ export class GoldfishReviewService {
         if ((this.deps.subscriptionRunsLeft?.(task) ?? 1) <= 0) { state.excluded[adapter.id] = `${adapter.label}: бюджет подписочных шагов задачи исчерпан`; continue; }
       }
       const contextTokens = Math.min(adapter.profile.maxContextTokens, probe.maxContextTokens ?? adapter.profile.maxContextTokens);
-      out.push({ key: adapter.id, adapter, probe, family: modelFamily(adapter.id, probe.model), tier: adapter.profile.costTier, quality: adapter.profile.quality, contextTokens });
+      out.push({ key: adapter.id, adapter, probe, family: modelFamily(adapter.id, probe.model), tier: adapter.profile.costTier === "free" || adapter.profile.costTier === "paid" ? "api" : adapter.profile.costTier, quality: adapter.profile.quality, contextTokens });
     }
     if (allowed("local_route") && this.deps.localModels && this.deps.localReviewer) {
       const calibration = await this.deps.store.readState<Record<string, { passed: boolean; at: string; reason?: string }>>("goldfish-calibration", {});

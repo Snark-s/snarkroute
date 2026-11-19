@@ -2,8 +2,9 @@ import { CodexCliError, codexWindowsSandboxMode, runCodexExec, type CodexExecRes
 import { ClaudeCliError, runClaudeCode, type ClaudeCodeResult } from "../services/claude-code-cli";
 import { claudeEventWindow } from "../services/claude-quota";
 import { codexQuotaWindows } from "../services/codex-windows";
+import { OPENCODE_DEFAULT_MODEL, OPENCODE_INSTALL_COMMAND, OpenCodeCliError, isFreeOpenCodeModel, openCodeVersion, resolveOpenCodeCommand, runOpenCode, type OpenCodeCommand, type OpenCodeFailureCode, type OpenCodeRule } from "../services/opencode-cli";
 import type { ResourceRequest } from "./resources";
-import type { AgentTask, FailureClass, TaskKind, AgentToolCall, ModelCall } from "./types";
+import type { AgentPolicy, AgentTask, ExecutorTier, FailureClass, TaskKind, AgentToolCall, ModelCall } from "./types";
 import {randomUUID} from "node:crypto";
 import {basename} from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,10 +28,12 @@ export type ExecutorProfile = {
   quality: "basic" | "normal" | "high";
   /** Where a run can stop early when the owner needs the computer back. */
   pause: "none" | "stage_boundary";
-  costTier: "local" | "subscription";
+  /** free/paid: cloud executors outside the subscriptions (OpenCode free models, API models of the catalog). */
+  costTier: ExecutorTier;
   /** Lower runs first among equally suitable executors of one tier. */
   order: number;
-  permissionBase?: string;
+  /** Executors whose permission also permits this one (any of them). */
+  permissionBase?: string | string[];
   gatewayManaged?: boolean;
   /** Never chosen by ranking alone: only when the task names this executor. */
   explicitOnly?: boolean;
@@ -83,6 +86,8 @@ export type ExecutorOutcome = {
    * without declared effects then fails normally instead of parking as unknown_outcome forever.
    */
   externalEffects?: "none";
+  /** USD actually settled with ProviderSpendService by a paid cloud executor. */
+  providerCostUsd?: number;
 };
 
 export interface ExecutorAdapter {
@@ -94,6 +99,16 @@ export interface ExecutorAdapter {
   run(context: ExecutorRunContext): Promise<ExecutorOutcome>;
   accepted?(task: AgentTask): Promise<void>;
 }
+
+/** Whether an agent's policy permits this executor: its own id, or any executor it is based on (permissionBase). */
+export function executorPermitted(policy: Pick<AgentPolicy, "allowedExecutors">, adapter: Pick<ExecutorAdapter, "id" | "profile">): boolean {
+  if (policy.allowedExecutors.includes(adapter.id)) return true;
+  const base = adapter.profile.permissionBase;
+  return (Array.isArray(base) ? base : base ? [base] : []).some(id => policy.allowedExecutors.includes(id));
+}
+
+/** Cloud executors may be used by every agent allowed to send work to a cloud subscription (design api-executors §2.2). */
+export const CLOUD_PERMISSION_BASE = ["codex_cli", "claude_code"];
 
 type AuthReader = (force?: boolean) => Promise<{ installed: boolean; loggedIn: boolean; subscription: boolean; reason?: string; checkedAt: string; version?: string }>;
 
@@ -237,6 +252,102 @@ export class ClaudeCodeExecutor implements ExecutorAdapter {
       const contained = claudeSessionContained(context.task) ? { externalEffects: "none" as const } : {};
       if (!(error instanceof ClaudeCliError)) return { ok: false, failureClass: "process", message: String(error instanceof Error ? error.message : error), ...contained };
       return { ok: false, failureClass: failureFromCli(error.code, error.message, error.retryable), message: error.message, resetsAt: error.details.resetsAt, sessionId: error.details.sessionId, ...contained };
+    }
+  }
+}
+
+/** Shell patterns OpenCode may run under shell "tests": the same commands Claude Code gets (CLAUDE_TEST_TOOLS). */
+export const OPENCODE_TEST_SHELL = ["node *", "npm test *", "npm run test *", "pnpm test *", "pnpm vitest *", "pnpm exec vitest *", "npx vitest *",
+  "python -m pytest *", "pytest *", "git status *", "git diff *", "git log *"];
+
+/**
+ * OpenCode permission rules from the task contract (design api-executors §2.4), the counterpart of claudeAllowedTools.
+ * The last matching rule wins, so the first rule denies everything and later ones open only what the contract grants.
+ * external_directory, subagent, execute, browser, question and skill stay denied.
+ */
+export function openCodePermissions(task: AgentTask): OpenCodeRule[] {
+  const permissions = task.spec.permissions ?? {};
+  const rules: OpenCodeRule[] = [{ action: "*", resource: "*", effect: "deny" }];
+  for (const action of ["read", "glob", "grep"]) rules.push({ action, resource: "*", effect: "allow" });
+  rules.push({ action: "read", resource: "*.env", effect: "deny" }, { action: "read", resource: "*.env.*", effect: "deny" });
+  if (permissions.fileWrite !== false) rules.push({ action: "edit", resource: "*", effect: "allow" }, { action: "edit", resource: "*.env", effect: "deny" }, { action: "edit", resource: "*.env.*", effect: "deny" });
+  const shell = permissions.shell ?? "tests";
+  if (shell === "workspace") rules.push({ action: "shell", resource: "*", effect: "allow" });
+  else if (shell === "tests") {
+    const patterns = new Set(OPENCODE_TEST_SHELL);
+    for (const check of task.spec.checks ?? []) if (check.type === "command" && /^[\w.-]+$/.test(check.command)) patterns.add(`${check.command} *`);
+    for (const resource of patterns) rules.push({ action: "shell", resource, effect: "allow" });
+  }
+  if (permissions.network === true) rules.push({ action: "webfetch", resource: "*", effect: "allow" }, { action: "websearch", resource: "*", effect: "allow" });
+  return rules;
+}
+
+function failureFromOpenCode(code: OpenCodeFailureCode): FailureClass {
+  return ({ RATE_LIMITED: "rate_limited", QUOTA: "quota_exhausted", AUTH: "auth", MODEL_UNAVAILABLE: "model_unavailable", CANCELLED: "cancelled", TIMEOUT: "timeout", CLI_NOT_INSTALLED: "model_unavailable", CLI_ERROR: "process" } as const)[code];
+}
+
+/**
+ * OpenCode CLI with a free OpenCode Zen model (default DeepSeek V4.1 Flash Free). Free and limited; the free offer is
+ * declared temporary, so quality is "normal": tasks that need "high" stay with the subscriptions.
+ * Only free models: OpenCode Zen spending would bypass ProviderSpendService (D-17).
+ */
+export class OpenCodeExecutor implements ExecutorAdapter {
+  readonly id = "opencode_cli";
+  readonly label = "OpenCode CLI · бесплатная модель OpenCode Zen";
+  readonly profile: ExecutorProfile = { kinds: ["code_edit", "code_review", "analysis", "text"], editsFiles: true, shell: true, maxContextTokens: 128_000, quality: "normal", pause: "none", costTier: "free", order: 3, web: true, permissionBase: CLOUD_PERMISSION_BASE };
+  private cached?: { at: number; probe: ExecutorProbe };
+
+  constructor(private readonly deps: { model?: () => string; command?: () => OpenCodeCommand | undefined; version?: (command: OpenCodeCommand) => Promise<string | undefined>; run?: typeof runOpenCode; env?: () => NodeJS.ProcessEnv } = {}) {}
+
+  private model(): string { return this.deps.model?.() || OPENCODE_DEFAULT_MODEL; }
+
+  async probe(force = false): Promise<ExecutorProbe> {
+    if (!force && this.cached && Date.now() - this.cached.at < 5 * 60_000) return this.cached.probe;
+    const checkedAt = new Date().toISOString(), model = this.model(), env = this.deps.env?.() ?? process.env;
+    const command = this.deps.command ? this.deps.command() : resolveOpenCodeCommand(env);
+    const version = command ? await (this.deps.version ?? openCodeVersion)(command) : undefined;
+    let probe: ExecutorProbe;
+    if (!command || !version) probe = { installed: false, authenticated: false, checkedAt, source: "opencode --version", model, detail: `OpenCode CLI не установлена${command ? ` (${command.source} не запускается)` : ""}. Установка (официальный пакет anomalyco/opencode): ${OPENCODE_INSTALL_COMMAND}` };
+    else if (!isFreeOpenCodeModel(model)) probe = { installed: true, authenticated: false, checkedAt, source: "opencode --version", model, detail: `${model}: исполнитель берёт только бесплатные модели OpenCode Zen (opencode/*-free); платный расход OpenCode не проходит через недельные лимиты провайдеров (D-17).` };
+    else if (["1", "true"].includes(String(env.OPENCODE_DISABLE_FREE_MODELS ?? "").toLowerCase())) probe = { installed: true, authenticated: false, checkedAt, source: "OPENCODE_DISABLE_FREE_MODELS", model, detail: "Бесплатные модели OpenCode выключены переменной OPENCODE_DISABLE_FREE_MODELS." };
+    else probe = { installed: true, authenticated: true, checkedAt, source: "opencode --version", model, maxContextTokens: this.profile.maxContextTokens, detail: `opencode ${version} (${command.source}); ${model} — бесплатная модель OpenCode Zen, вход не нужен; лимиты провайдера, бесплатность временная` };
+    this.cached = { at: Date.now(), probe };
+    return probe;
+  }
+
+  resourceRequest(task: AgentTask): ReturnType<ExecutorAdapter["resourceRequest"]> {
+    return { class: "light", cpuSlots: 1, ramMiB: 512, contextTokens: task.spec.requirements?.contextTokens };
+  }
+
+  async run(context: ExecutorRunContext): Promise<ExecutorOutcome> {
+    const model = this.model();
+    // No shell: file tools stay inside the workspace (external directories are denied) and web tools only read.
+    const contained = context.task.spec.permissions?.shell === "none" ? { externalEffects: "none" as const } : {};
+    if (!isFreeOpenCodeModel(model)) return { ok: false, failureClass: "model_unavailable", message: `${model} не бесплатная модель OpenCode; исполнитель её не берёт.`, ...contained };
+    if (!context.workdir) return { ok: false, failureClass: "process", message: "OpenCode работает только в рабочей папке задачи (workspace).", ...contained };
+    const attempt = context.task.attempts.at(-1)?.n ?? 1, writes: Promise<void>[] = [];
+    try {
+      const result = await (this.deps.run ?? runOpenCode)({
+        workdir: context.workdir, model, title: `SnarkRoute ${context.task.id}`, rules: openCodePermissions(context.task), extraEnv: context.env,
+        prompt: context.brief.trim() ? `${context.brief.trim()}\n\n---\n\n${context.prompt}` : context.prompt,
+        timeoutMs: context.timeoutMs, signal: context.signal,
+        onEvent: event => {
+          if (event.type === "tool") {
+            context.log(`[opencode ${event.tool}] ${event.status}${event.error ? ` ${event.error}` : ""}`);
+            if (context.onToolCall) writes.push(context.onToolCall({ id: randomUUID(), attempt, at: new Date().toISOString(), tool: `opencode.${event.tool}`, arguments: { input: event.input },
+              ok: event.status === "completed", result: { status: event.status, output: event.output, error: event.error, source: "opencode run --format json" } }).catch(() => undefined));
+          } else if (event.type === "retry") context.log(`[opencode retry] ${event.message}`);
+          else if (event.type === "session") context.log(`[opencode session] ${event.sessionId}`);
+        }
+      }, { onSpawn: context.onPid, env: this.deps.env?.() });
+      await Promise.all(writes);
+      if (!result.text) return { ok: false, failureClass: "process", message: "OpenCode завершился без итогового текста.", sessionId: result.sessionId, model, provider: "opencode", ...contained };
+      return { ok: true, message: "OpenCode завершил работу.", summary: result.text, sessionId: result.sessionId, model, provider: "opencode",
+        usage: { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens, steps: result.usage.steps }, ...contained };
+    } catch (error) {
+      await Promise.all(writes);
+      if (!(error instanceof OpenCodeCliError)) return { ok: false, failureClass: "process", message: String(error instanceof Error ? error.message : error), model, provider: "opencode", ...contained };
+      return { ok: false, failureClass: failureFromOpenCode(error.code), message: error.message, sessionId: error.details.sessionId, model, provider: "opencode", ...contained };
     }
   }
 }
