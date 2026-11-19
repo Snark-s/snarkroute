@@ -72,13 +72,24 @@ export function providerBalanceUnavailable(provider: string): boolean {
   return true;
 }
 
+let providerPriceLists: import("../agent-ops/provider-prices").ProviderPrices | undefined;
+/** A model's price from the provider's own cached price list (OpenRouter, Polza), zero prices included. */
+async function cachedProviderTextPrice(provider: string, modelId: string): Promise<ModelPricingInfoV1 | undefined> {
+  if (!providerPriceLists) {
+    const [{ ProviderPrices }, paths] = await Promise.all([import("../agent-ops/provider-prices"), import("../server-paths")]);
+    providerPriceLists = new ProviderPrices({ openrouter: paths.openRouterPricingCachePath, polza: paths.polzaPricingCachePath });
+  }
+  return await providerPriceLists.textPrice(provider, modelId, { allowFree: true }) as ModelPricingInfoV1 | undefined;
+}
+
 /** Credentials and client-supplied pricing never authorize a charge. */
 export async function assertModelInvocationPolicy(
   provider: string,
   modelId: string,
   params: Record<string, unknown>,
   nodeType: string,
-  loadCatalog?: () => Promise<ModelOptionForNodeV1[]>
+  loadCatalog?: () => Promise<ModelOptionForNodeV1[]>,
+  providerTextPrice: (provider: string, modelId: string) => Promise<ModelPricingInfoV1 | undefined> = cachedProviderTextPrice
 ): Promise<void> {
   if (appMode() === "cloud") return; // Original hosted billing remains authoritative.
   const policy = modelRoutingPolicy(params.routingPolicy);
@@ -107,5 +118,11 @@ export async function assertModelInvocationPolicy(
   })) : [option]).find(entry => entry.provider === provider && entry.providerModelId === modelId
     && entry.availability.status === "available" && entry.availability.configured !== false);
   if (route && modelCostTier(provider, modelId, route.metadata ?? {}, route.pricing, route.outputTypes) !== "paid_or_unknown") return;
+  // The live catalog carries no text prices; the provider's own fresh price list may confirm a zero price on both prompt
+  // and completion (20.11.2026: every free OpenRouter text route was refused as "unknown cost").
+  if (route && !route.pricing) {
+    const listed = await providerTextPrice(provider, modelId).catch(() => undefined);
+    if (listed && modelCostTier(provider, modelId, route.metadata ?? {}, listed, route.outputTypes?.length ? route.outputTypes : ["text"]) === "free") return;
+  }
   throw new ModelRoutingPolicyError("PAID_PERMISSION_REQUIRED", `No confirmed free route is available for ${provider}/${modelId}. Paid or unknown-cost inference requires explicit permission.`, provider);
 }
