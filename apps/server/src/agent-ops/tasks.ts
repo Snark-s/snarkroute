@@ -745,6 +745,15 @@ export class AgentTaskService {
   private usableExecutors = new Map<string, boolean>();
 
   probeSnapshot(): Map<string, ExecutorProbe> { return new Map(this.probes); }
+
+  /**
+   * Routing preview in the queue's own order: its tier preference and the quota ledger's availability. 20.11.2026: the
+   * preview ranked without them and showed the local model first while the queue would take a free cloud executor.
+   */
+  previewRoute(spec: TaskSpec, policy: Parameters<typeof rankExecutors>[0]["policy"]): RouteCandidate[] {
+    return rankExecutors({ spec, policy, adapters: this.deps.adapters, probes: this.probes, preference: this.deps.preferredTier?.() ?? "local",
+      availability: (id, tier) => this.deps.ledger.availability(id, tier) });
+  }
   async refreshExecutorProbes(force = true): Promise<void> { await this.refreshProbes(force); }
 
   /** Reconsider policy waits immediately; never replay an active or uncertain execution. */

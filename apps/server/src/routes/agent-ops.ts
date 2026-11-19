@@ -4,7 +4,6 @@ import { agentOpsInstance, setAgentOpsTextRunner, startAgentOps, type AgentOps }
 import { agentBrief } from "../agent-ops/agents";
 import { opsContext } from "../agent-ops/context";
 import { isModelWorkRequest } from "../agent-ops/caller-process";
-import { rankExecutors } from "../agent-ops/router";
 import { AgentOpsError, normalizeSpec } from "../agent-ops/tasks";
 import { readProviderBalances } from "../services/provider-balances";
 import type { GoalState } from "../agent-ops/goals";
@@ -260,7 +259,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   app.post(`${ROOT}/route`, handle(async (ops, identity, request) => {
     const spec = normalizeSpec(request.body as TaskSpec);
     await ops.tasks.refreshExecutorProbes(false);
-    return { ok: true, candidates: rankExecutors({ spec, policy: identity.policy, adapters: ops.adapters, probes: ops.tasks.probeSnapshot() })
+    return { ok: true, candidates: ops.tasks.previewRoute(spec, identity.policy)
       .map(candidate => ({ ...candidate, availability: ops.ledger.availability(candidate.executorId, candidate.tier) })) };
   }));
 

@@ -3,7 +3,6 @@ import { z } from "zod";
 import { startAgentOps, type AgentOps } from "../agent-ops";
 import { AGENT_OPS_BRIEF, agentBrief } from "../agent-ops/agents";
 import { passportBriefLine, readPassportVersion } from "../agent-ops/passport";
-import { rankExecutors } from "../agent-ops/router";
 import { AgentOpsError, buildTaskPrompt, normalizeSpec } from "../agent-ops/tasks";
 import { foremanRegistry } from "../agent-ops/foreman";
 import type { AgentIdentity, TaskSpec, TaskState } from "../agent-ops/types";
@@ -119,7 +118,7 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
   }, async input => run(async (ops, identity) => {
     const spec = normalizeSpec(input as TaskSpec);
     await ops.tasks.refreshExecutorProbes(false);
-    return { candidates: rankExecutors({ spec, policy: identity.policy, adapters: ops.adapters, probes: ops.tasks.probeSnapshot() })
+    return { candidates: ops.tasks.previewRoute(spec, identity.policy)
       .map(candidate => ({ ...candidate, availability: ops.ledger.availability(candidate.executorId, candidate.tier) })) };
   })());
 
