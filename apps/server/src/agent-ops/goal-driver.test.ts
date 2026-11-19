@@ -12,12 +12,13 @@ const goal = (id: string, over: Partial<GoalView> = {}): GoalView => ({ id, titl
   createdAt: "2026-11-11T00:00:00Z", updatedAt: "2026-11-11T00:00:00Z", stages: [], progress: {} as never, ...over });
 
 function fixture(goals: GoalView[], answers: Record<string, string> = {}, extra: Partial<ConstructorParameters<typeof GoalDriver>[0]> = {}) {
-  const submitted: Array<{ goalId: string; route: string; content: string; key: string }> = [], asked: Array<{ id: string; input: any }> = [];
+  const submitted: Array<{ goalId: string; route: string; content: string; key: string }> = [], asked: Array<{ id: string; input: any }> = [], measured: Array<{ id: string; input: any }> = [];
   const driver = new GoalDriver({ ...extra, reader: who("owner"), driver: who("app:tove"), now: () => NOW,
-    goals: { list: () => goals, ask: async (id: string, _i: AgentIdentity, input: unknown) => { asked.push({ id, input }); return goals[0]; } } as never,
+    goals: { list: () => goals, ask: async (id: string, _i: AgentIdentity, input: unknown) => { asked.push({ id, input }); return goals[0]; },
+      measure: async (id: string, _i: AgentIdentity, input: any) => { measured.push({ id, input }); return goals[0]; } } as never,
     task: id => ({ id, workdir: `w/${id}` }) as AgentTask, answer: async task => answers[task.id],
     submit: async (g, route, content, key) => { submitted.push({ goalId: g.id, route, content, key }); return { taskId: `t-${g.id}` }; } });
-  return { driver, submitted, asked };
+  return { driver, submitted, asked, measured };
 }
 
 describe("goal driver (Tove pushes every goal)", () => {
@@ -67,6 +68,29 @@ describe("goal driver (Tove pushes every goal)", () => {
     expect(later.submitted[0].content).toMatch(/Подряд не принято этапов: 2/);
     expect(later.submitted[0].content).toContain("Browser action not dispatched");
     expect(later.submitted[0].key).toBe("goal-driver:g:3:t2");
+  });
+
+  it("records a condition proved by an accepted stage of the goal, and only such a condition", async () => {
+    // 14–19.11.2026: goal 4 was proved three times by accepted stages, its measure stayed at «2 из 3» for six days.
+    const measures = [{ id: "works", label: "3 работы", done: false, value: "2 из 3", checkedAt: "", source: "url", by: "x" },
+      { id: "avatar", label: "аватар", done: false, checkedAt: "", source: "url", by: "x" }];
+    const proven = stage("t-20261118-14debf72", "verified", 30);
+    const answer = ["Условие уже выполнено.", "ИЗМЕРЕНО: works: 3 из 3 на публичной странице · t-20261118-14debf72",
+      "ИЗМЕРЕНО: avatar: виден · t-20261118-aaaaaaaa"].join("\n");
+    const f = fixture([goal("g", { measures, stages: [proven, stage("t9", "failed", 10)] })], { t9: answer });
+    const pass = await f.driver.tick();
+    expect(f.measured).toEqual([{ id: "g", input: [expect.objectContaining({ id: "works", label: "3 работы", done: true, value: "3 из 3 на публичной странице",
+      source: expect.stringContaining("t-20261118-14debf72") })] }]);
+    expect(pass.skipped).toEqual([{ goalId: "g", why: "этап доказал условия цели; они записаны" }]);
+    expect(f.submitted).toHaveLength(0);
+    // A claim citing no accepted stage of this goal changes nothing.
+    const claim = fixture([goal("g", { measures, stages: [stage("t9", "failed", 10)] })], { t9: "ИЗМЕРЕНО: works: 3 из 3 · t-20261118-14debf72" });
+    await claim.driver.tick();
+    expect(claim.measured).toHaveLength(0);
+  });
+
+  it("tells the step to report a condition already proved instead of making a new step", () => {
+    expect(stagePrompt(goal("g"), "outside")).toContain("ИЗМЕРЕНО: <id условия>: <что видно> · <ID принятой задачи>");
   });
 
   it("asks the owner through the goal question when a stage wrote НУЖЕН ВЛАДЕЛЕЦ, and does not start another step", async () => {

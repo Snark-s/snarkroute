@@ -56,6 +56,12 @@ const BASE_PAUSE_MS = 2 * 60 * 60_000, MAX_PAUSE_MS = 24 * 60 * 60_000, WAIT_PAU
 const WAITS_FOR_OWNER = /по слову владельца|^\s*Ждёт:/im;
 const OWNER_LINE = /^\s*НУЖЕН ВЛАДЕЛЕЦ:\s*([a-z_]+)\s*:\s*(.+)$/im;
 const WAIT_LINE = /^\s*ЖДЁТ:\s*(.+)$/im;
+/**
+ * «ИЗМЕРЕНО: <условие>: <значение> · <ID задачи>». 14–19.11.2026: accepted stages proved goal 4 three times (avatar,
+ * title, three works), yet its measure stayed at «2 из 3» from 12.11, and the driver demanded a new step for six days.
+ * The line counts only when the task is an accepted stage of the same goal: the Acceptor's proof, not a claim.
+ */
+const MEASURED_LINE = /^\s*ИЗМЕРЕНО:\s*([\w.-]{1,40})\s*:\s*(.+?)\s*·\s*(t-\d{8}-[0-9a-f]{8})\s*$/gim;
 
 export function stageSummary(stage: GoalView["stages"][number]): string {
   return `- ${stage.id} · ${stage.state} · ${stage.title.slice(0, 120)}${stage.state === "verified" ? "" : `\n  причина: ${stage.reason.replace(/\s+/g, " ").slice(0, 600)}`}`;
@@ -95,6 +101,7 @@ export function stagePrompt(goal: GoalView, route: GoalRoute = goalRoute(goal), 
     "4. Если шаг упирается во владельца (деньги, его решение, внешний барьер вроде CAPTCHA или 2FA, недобываемые сведения), напиши в answer.md отдельной строкой: «НУЖЕН ВЛАДЕЛЕЦ: <owner_decision|needs_money|external_barrier|unobtainable_info>: <вопрос с вариантами>». Вопрос уйдёт через Секретаря.",
     "5. Если цель ждёт даты, лимита или слова владельца, ничего не делай и напиши строку «ЖДЁТ: <что и до когда>».",
     "6. В answer.md: что сделано, чем подтверждено (URL, тест, ID задачи), что осталось, какой следующий шаг.",
+    "7. Если условие цели уже выполнено и это доказывает принятый Приёмщиком этап этой цели, не делай лишнего шага, а напиши для каждого такого условия строку «ИЗМЕРЕНО: <id условия>: <что видно> · <ID принятой задачи>». Отметки «Измерено» выше могут быть устаревшими.",
     "",
     "Ограничения: не вводи пароли и коды; не принимай юридические согласия; ничего не оплачивай; не создавай аккаунты; не публикуй личные данные владельца; свой Telegram Бужи на паузе по решению владельца (бот Секретаря работает, вопросы владельцу идут через него); действие с неизвестным исходом не повторяй, а сначала проверь его результат."
   ].filter(line => line !== "").join("\n").replace(/\n(?=Как работать:|Ограничения:)/g, "\n\n");
@@ -158,17 +165,32 @@ export class GoalDriver {
     return undefined;
   }
 
+  /** Records the conditions the stage reported as proven by an accepted stage of the same goal. */
+  private async recordMeasured(goal: GoalView, text: string): Promise<boolean> {
+    const known = new Map((goal.measures ?? []).map(measure => [measure.id, measure]));
+    const proven = new Map(goal.stages.filter(stage => stage.state === "verified").map(stage => [stage.id, stage]));
+    const items = [...text.matchAll(MEASURED_LINE)]
+      .filter(([, id, , taskId]) => known.has(id) && !known.get(id)!.done && proven.has(taskId))
+      .map(([, id, value, taskId]) => ({ id, label: known.get(id)!.label, done: true, value: value.slice(0, 200),
+        source: `этап ${taskId} цели принят Приёмщиком (${proven.get(taskId)!.title.slice(0, 120)})` }));
+    if (!items.length) return false;
+    await this.deps.goals.measure(goal.id, this.deps.driver, items);
+    return true;
+  }
+
   /** Reads what the last finished stage asked for: an owner question or a wait. */
-  private async readOutcome(goal: GoalView): Promise<"asked" | undefined> {
+  private async readOutcome(goal: GoalView): Promise<"asked" | "measured" | undefined> {
     const last = goal.stages.at(-1);
     if (!last || !TERMINAL_STATES.has(last.state) || this.handled.has(last.id)) return undefined;
     this.handled.add(last.id);
+    const stageTask = this.deps.task(last.id);
+    const stageText = stageTask ? await this.deps.answer(stageTask).catch(() => undefined) : undefined;
+    if (stageText && await this.recordMeasured(goal, stageText).catch(() => false)) return "measured";
     // `handled` is lost on every restart. 13.11.2026 the owner answered «Отправил» twice and was asked the same question
     // again two minutes later each time: the old stage's answer.md was read anew. An answer given after the stage
     // finished closes its question for good; the next pass starts a stage that acts on that answer.
     if (goal.ownerAnswers?.some(answer => Date.parse(answer.at) >= Date.parse(last.updatedAt))) return undefined;
-    const task = this.deps.task(last.id);
-    const text = task ? await this.deps.answer(task).catch(() => undefined) : undefined;
+    const text = stageText;
     if (!text) return undefined;
     const owner = OWNER_LINE.exec(text);
     if (owner && OWNER_REASONS.includes(owner[1] as OwnerReason)) {
@@ -186,7 +208,9 @@ export class GoalDriver {
     const goals = this.deps.goals.list(this.deps.reader, { states: ["active"], limit: 500 })
       .sort((a, b) => b.priority - a.priority || (a.deadline ?? "9999").localeCompare(b.deadline ?? "9999") || a.createdAt.localeCompare(b.createdAt));
     for (const goal of goals) {
-      if (await this.readOutcome(goal).catch(() => undefined) === "asked") { (pass.asked ??= []).push(goal.id); continue; }
+      const outcome = await this.readOutcome(goal).catch(() => undefined);
+      if (outcome === "asked") { (pass.asked ??= []).push(goal.id); continue; }
+      if (outcome === "measured") { pass.skipped.push({ goalId: goal.id, why: "этап доказал условия цели; они записаны" }); continue; }
       const why = this.hold(goal, factoryDown);
       if (why) { pass.skipped.push({ goalId: goal.id, why }); continue; }
       if (pass.started) { pass.skipped.push({ goalId: goal.id, why: "в этом такте уже начат другой шаг" }); continue; }
