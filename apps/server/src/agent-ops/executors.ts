@@ -180,6 +180,15 @@ export function claudeDisallowedTools(task: AgentTask): string[] {
   return task.spec.permissions?.network === true ? ["Task"] : ["WebFetch", "WebSearch", "Task"];
 }
 
+/**
+ * True when the session had no way to act outside its workspace: no shell grant (Claude Code denies other commands in
+ * non-interactive mode), file tools confined to the working directory, web tools that only read (search, GET).
+ * 19.11.2026: a crashed web-research session froze in unknown_outcome although it could not have touched anything.
+ */
+export function claudeSessionContained(task: AgentTask): boolean {
+  return task.spec.permissions?.shell === "none" && !claudeAllowedTools(task).some(tool => tool.startsWith("Bash"));
+}
+
 export class ClaudeCodeExecutor implements ExecutorAdapter {
   readonly id = "claude_code";
   readonly label = "Claude Code (подписка Claude)";
@@ -225,8 +234,9 @@ export class ClaudeCodeExecutor implements ExecutorAdapter {
           windows: [claudeEventWindow(limit.rateLimitType, limit.utilization, limit.resetsAt)].filter((window): window is NonNullable<typeof window> => Boolean(window)) } } : {})
       };
     } catch (error) {
-      if (!(error instanceof ClaudeCliError)) return { ok: false, failureClass: "process", message: String(error instanceof Error ? error.message : error) };
-      return { ok: false, failureClass: failureFromCli(error.code, error.message, error.retryable), message: error.message, resetsAt: error.details.resetsAt, sessionId: error.details.sessionId };
+      const contained = claudeSessionContained(context.task) ? { externalEffects: "none" as const } : {};
+      if (!(error instanceof ClaudeCliError)) return { ok: false, failureClass: "process", message: String(error instanceof Error ? error.message : error), ...contained };
+      return { ok: false, failureClass: failureFromCli(error.code, error.message, error.retryable), message: error.message, resetsAt: error.details.resetsAt, sessionId: error.details.sessionId, ...contained };
     }
   }
 }
