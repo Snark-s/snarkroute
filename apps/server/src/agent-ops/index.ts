@@ -194,13 +194,10 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   if (!options.adapters) {
     adapters.push(new OpenCodeExecutor({ model: () => process.env.AGENT_OPS_OPENCODE_MODEL?.trim() || "" }));
     const cloudText: ApiTextCall = async (target, prompt, signal, call) => textRunner ? textRunner(target, prompt, signal, call) : { ok: false, error: "Model Gateway ещё не подключён." };
-    // One catalog pass serves both executors (the selector walks up to 80 picks).
-    let cloudList: { at: number; value: Promise<ApiReviewerModel[]> } | undefined;
-    const cloudModels = () => {
-      if (!cloudList || Date.now() - cloudList.at > 5 * 60_000) cloudList = { at: Date.now(), value: listApiReviewerModels(async provider => (await providerSpend.remainingUsd(provider)) > 0).catch(() => []) };
-      return cloudList.value;
-    };
-    for (const tier of ["free", "paid"] as const) adapters.push(new ApiAgentExecutor(tier, { models: cloudModels, runText: cloudText, spend: providerSpend }));
+    // Free routes are found by price first (listFreeApiModels); paid ones come from the reviewer selection with a price
+    // and the owner's weekly limit. Each executor caches its list for 10 minutes.
+    adapters.push(new ApiAgentExecutor("free", { models: () => listFreeApiModels(), runText: cloudText, spend: providerSpend }));
+    adapters.push(new ApiAgentExecutor("paid", { models: () => listApiReviewerModels(async provider => (await providerSpend.remainingUsd(provider)) > 0), runText: cloudText, spend: providerSpend }));
   }
   let toolCatalog: { list: CapabilityCatalog["list"] } | undefined;
   const council = new CouncilService({ spend: providerSpend,
@@ -700,6 +697,35 @@ export async function listApiReviewerModels(spendable: (provider: string) => Pro
   const small = (id: string) => { const size = /(?:^|[-_/:])(\d{1,3}(?:\.\d+)?)b(?:[-_:.]|$)/i.exec(id); return Boolean(size && Number(size[1]) < 30); };
   return out.filter(model => !model.family.startsWith("other:") && !/(^|[-_/.])rp([-_.]|$)|roleplay/i.test(model.providerModelId) && !small(model.providerModelId) && cost(model) <= 0.3)
     .sort((a, b) => cost(a) - cost(b));
+}
+
+/**
+ * api_free executor (docs/designs/api-executors.md §2.5): every free text route of the shared catalog, priced by the
+ * providers' own fresh price lists, without models the owner hid. 20.11.2026: the reviewer selection above returned no
+ * free model at all — its 80 picks were spent dropping paid models one by one — so free routes are found first here.
+ * Same quality filters as the reviewers (known family, no role-play, no models under 30B); larger context first.
+ */
+export async function listFreeApiModels(): Promise<ApiReviewerModel[]> {
+  const [{ loadLiveModelCatalogV1 }, { modelOptionsForNodeV1 }, { modelCostTier }, exposure] = await Promise.all([
+    import("../routes/models"), import("../services/model-catalog-v1"), import("../services/model-routing-policy"), import("../services/model-exposure")
+  ]);
+  const policy = await exposure.readModelExposurePolicy();
+  const small = (id: string) => { const size = /(?:^|[-_/:])(\d{1,3}(?:\.\d+)?)b(?:[-_:.]|$)/i.exec(id); return Boolean(size && Number(size[1]) < 30); };
+  const out: ApiReviewerModel[] = [], seen = new Set<string>();
+  for (const option of modelOptionsForNodeV1("ai.text", await loadLiveModelCatalogV1("ai.text"))) {
+    for (const route of option.providerRoutes?.length ? option.providerRoutes : [{ provider: option.provider, providerModelId: option.providerModelId } as NonNullable<typeof option.providerRoutes>[number]]) {
+      if (!route.provider || !route.providerModelId || seen.has(`${route.provider}/${route.providerModelId}`)) continue;
+      const metadata = { ...(option.metadata ?? {}), ...(route.metadata ?? {}) } as Record<string, unknown>;
+      if (exposure.modelExposureBlock(policy, { provider: route.provider, providerModelId: route.providerModelId, id: option.id, metadata })) continue;
+      const pricing = route.pricing ?? option.pricing ?? await providerPrices.textPrice(route.provider, route.providerModelId, { allowFree: true });
+      if (modelCostTier(route.provider, route.providerModelId, metadata, pricing, route.outputTypes ?? option.outputTypes ?? ["text"]) !== "free") continue;
+      const family = modelFamily("", `${option.id} ${option.displayName}`), context = Number(metadata.contextLength ?? metadata.context_length ?? 32_000);
+      if (family.startsWith("other:") || /(^|[-_/.])rp([-_.]|$)|roleplay/i.test(route.providerModelId) || small(route.providerModelId)) continue;
+      seen.add(`${route.provider}/${route.providerModelId}`);
+      out.push({ provider: route.provider, providerModelId: route.providerModelId, displayName: option.displayName, family, tier: "free", contextTokens: Number.isFinite(context) && context > 0 ? context : 32_000 });
+    }
+  }
+  return out.sort((a, b) => b.contextTokens - a.contextTokens || a.providerModelId.localeCompare(b.providerModelId));
 }
 
 /** E2: schedules that run elsewhere. Listed, not taken over: each move is its own verified step. */

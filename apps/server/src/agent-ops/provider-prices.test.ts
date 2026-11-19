@@ -27,4 +27,13 @@ describe("text prices from the providers' own price lists", () => {
     expect(textPriceFromList(list(models), "b", NOW)).toBeUndefined();
     expect(textPriceFromList(list(models), "a", NOW)?.pricing.completion).toBe(0.000002);
   });
+
+  // 20.11.2026: the free API executor found no free model because zero prices were dropped as "no price".
+  it("a zero price is a price only when the caller looks for free routes", () => {
+    const models = { "google/gemma-4-31b-it:free": { currency: "USD", pricing: { prompt: "0", completion: "0" } } };
+    expect(textPriceFromList(list(models), "google/gemma-4-31b-it:free", NOW)).toBeUndefined();
+    const free = textPriceFromList(list(models), "google/gemma-4-31b-it:free", NOW, { allowFree: true });
+    expect(free).toMatchObject({ status: "fresh", pricing: { prompt: 0, completion: 0 } });
+    expect(estimateTextCostUsd(free as never, 1000, 1000)).toBeUndefined();
+  });
 });
