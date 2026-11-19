@@ -12,6 +12,12 @@ system can do, update the passport and run `node scripts/passport-check.mjs`.
 
 ## Capability awareness and delegation
 
+### Mandatory Workshop preflight for ChatGPT, Claude, Codex and agents
+
+For any task involving the owner's computer, SnarkRoute, tools, models, projects or new capabilities (including the ChatGPT/Claude golden button's "Выполнить автономно"/"Сначала показать маршрут"), call MCP `workshop_preflight(query)` first with the user's full original request. It scores the live capability catalog (`agent_capabilities`), the Workshop knowledge base (`workshop_knowledge_search`: passport, owner decision registry, docs/, agent notes) and a real route preview (`agent_route_preview`) against the request, and returns `status: "PREFLIGHT_OK"` with the actual results. For agents with filesystem/command access but no MCP connection, `node scripts/workshop-preflight.mjs "<full task request>"` is the read-only fallback over the live catalog plus passport and decisions.
+
+A text instruction by itself is NOT evidence that discovery ran. Accept `PREFLIGHT_OK` only from actual tool results; if the connection is absent or fails, the tool reports `status: "PREFLIGHT_UNAVAILABLE"` — report that and do not invent a registry snapshot or proceed as if discovery succeeded. Never create a second model selector, knowledge base or task ledger merely because existing tools were not discovered. Do not assume a Chrome button UI is owned by this repository without locating its handler.
+
 Before stating that a task cannot be done with your tools, check the SnarkRoute capability catalog
 (MCP `agent_capabilities`, or `GET http://127.0.0.1:4317/api/agent-ops/catalog`) and, if a specialist
 fits, delegate with `agent_delegate_submit` (goal, acceptance, machine checks, workspace, idempotencyKey).

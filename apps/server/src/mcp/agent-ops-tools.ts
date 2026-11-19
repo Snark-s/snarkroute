@@ -2,14 +2,21 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { startAgentOps, type AgentOps } from "../agent-ops";
 import { AGENT_OPS_BRIEF, agentBrief } from "../agent-ops/agents";
-import { passportBriefLine, readPassportVersion } from "../agent-ops/passport";
+import { DECISIONS_DOC, PASSPORT_DOC, passportBriefLine, readPassportVersion } from "../agent-ops/passport";
 import { rankExecutors } from "../agent-ops/router";
 import { AgentOpsError, buildTaskPrompt, normalizeSpec } from "../agent-ops/tasks";
 import { foremanRegistry } from "../agent-ops/foreman";
+import { tokens } from "../agent-ops/knowledge";
 import type { AgentIdentity, TaskSpec, TaskState } from "../agent-ops/types";
 import { errorMessage } from "../services/errors";
 
-export const AGENT_OPS_INSTRUCTIONS = ` ${AGENT_OPS_BRIEF} ${passportBriefLine()} Call agent_whoami once to learn your agent id and permissions. Foreman 2.4 probes (file/grep/nogrep/doc/fresh) run in this same Acceptor; foreman enrollment monitors accepted tasks for regressions. Restore obligations after compaction or model switching with agent_task_context; agent_foreman_registry separates claims, technical checks, quality review and owner acceptance. Independent review (Elephant-Goldfish Model): add a goldfish_review check to any task contract (design: a document; conformance: code against an approved spec) — reviewers of different model families from the shared catalog read only the requirements, the document and server-read sources, never your history; it passes after two consecutive clean rounds, findings return as continuation, no owner gates. Use Goldfish review and agent_review_cycle_submit ONLY for large work (D-16: architecture, a new subsystem, several modules, hard to undo); small and medium tasks go through agent_delegate_submit with tests. The cycle is: (design → Goldfish review → implementation → tests + conformance review); results: agent_goldfish_reviews. Recurring work has one clock: agent_schedules (do not start your own timer). Money: one envelope per period (agent_money_status/reserve/settle) — reserve before any spend, above it needs_money; a reservation never bypasses payment protection. Knowledge: workshop_knowledge_search before designing or declaring something impossible; workshop_knowledge_note for lessons and facts with sources.`;
+/** Shared by workshop_preflight: how well a catalog entry or capability title matches the request's words. */
+export function preflightScore(queryWords: string[], ...fields: Array<string | undefined>): number {
+  const text = tokens(fields.filter(Boolean).join(" "));
+  return queryWords.reduce((n, w) => n + (text.includes(w) ? 1 : 0), 0);
+}
+
+export const AGENT_OPS_INSTRUCTIONS = ` ${AGENT_OPS_BRIEF} ${passportBriefLine()} Before proposing, designing or autonomously executing anything that touches the owner's computer, SnarkRoute, tools, models, projects or a new capability, call workshop_preflight(query) first: it scores the live catalog, the knowledge base and route preview against the request and fails closed as PREFLIGHT_UNAVAILABLE rather than inventing a result. Call agent_whoami once to learn your agent id and permissions. Foreman 2.4 probes (file/grep/nogrep/doc/fresh) run in this same Acceptor; foreman enrollment monitors accepted tasks for regressions. Restore obligations after compaction or model switching with agent_task_context; agent_foreman_registry separates claims, technical checks, quality review and owner acceptance. Independent review (Elephant-Goldfish Model): add a goldfish_review check to any task contract (design: a document; conformance: code against an approved spec) — reviewers of different model families from the shared catalog read only the requirements, the document and server-read sources, never your history; it passes after two consecutive clean rounds, findings return as continuation, no owner gates. Use Goldfish review and agent_review_cycle_submit ONLY for large work (D-16: architecture, a new subsystem, several modules, hard to undo); small and medium tasks go through agent_delegate_submit with tests. The cycle is: (design → Goldfish review → implementation → tests + conformance review); results: agent_goldfish_reviews. Recurring work has one clock: agent_schedules (do not start your own timer). Money: one envelope per period (agent_money_status/reserve/settle) — reserve before any spend, above it needs_money; a reservation never bypasses payment protection. Knowledge: workshop_knowledge_search before designing or declaring something impossible; workshop_knowledge_note for lessons and facts with sources.`;
 
 const check = z.discriminatedUnion("type", [
   z.object({ type: z.literal("foreman"), probe: z.string().min(1).max(2000).describe("Pinned Foreman 2.4 probe: file/grep/nogrep/doc/fresh. Paths relative to workspace. Use native command/http checks for commands and services.") }),
@@ -121,6 +128,48 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
     await ops.tasks.refreshExecutorProbes(false);
     return { candidates: rankExecutors({ spec, policy: identity.policy, adapters: ops.adapters, probes: ops.tasks.probeSnapshot() })
       .map(candidate => ({ ...candidate, availability: ops.ledger.availability(candidate.executorId, candidate.tier) })) };
+  })());
+
+  server.registerTool("workshop_preflight", {
+    description: "Mandatory discovery before proposing, designing or autonomously executing anything that touches the owner's computer, SnarkRoute, tools, models, projects or a new capability (the ChatGPT/Claude golden button's \"Выполнить автономно\"/\"Сначала показать маршрут\" and AGENTS.md/CLAUDE.md both require it first). Scores the live capability catalog (same data as agent_capabilities) and the Workshop knowledge base (passport, owner decision registry, docs/, agent notes — same data as workshop_knowledge_search) against the request, and previews real executor routing for it (same ranking as agent_route_preview). Reports status PREFLIGHT_OK with the actual results, or PREFLIGHT_UNAVAILABLE with the real error if any live source could not be read — never a simulated or invented result. Discovery only: this call never submits, spends or authorizes anything.",
+    inputSchema: { query: z.string().min(2).max(2000).describe("The user's full original request, unmodified."), limit: z.number().int().min(1).max(30).optional() },
+    annotations: readOnly
+  }, async input => run(async (ops, identity) => {
+    const query = input.query.trim();
+    const limit = input.limit ?? 10;
+    try {
+      const [catalogEntries, knowledge] = await Promise.all([
+        ops.catalog.list(identity, {}),
+        ops.knowledge.search(query, { limit })
+      ]);
+      const words = [...new Set(tokens(query))];
+      const capabilities = catalogEntries
+        .map(entry => ({ id: entry.id, kind: entry.kind, title: entry.title, summary: entry.summary,
+          status: entry.status.available ? "available" : "not_verified_available", checkedAt: entry.status.checkedAt, invoke: entry.invoke,
+          score: preflightScore(words, entry.id, entry.title, entry.summary) }))
+        .sort((a, b) => b.score - a.score || Number(b.status === "available") - Number(a.status === "available"));
+      let route: unknown;
+      try {
+        const spec = normalizeSpec({ goal: query } as TaskSpec);
+        await ops.tasks.refreshExecutorProbes(false);
+        route = rankExecutors({ spec, policy: identity.policy, adapters: ops.adapters, probes: ops.tasks.probeSnapshot() })
+          .map(candidate => ({ executorId: candidate.executorId, label: candidate.label, suitable: candidate.suitable, reasons: candidate.reasons, tier: candidate.tier, available: candidate.available }));
+      } catch (error) {
+        route = { unavailable: true, error: errorMessage(error) };
+      }
+      return {
+        status: "PREFLIGHT_OK", checkedAt: new Date().toISOString(), query, passportVersion: readPassportVersion(),
+        origin: "live agent_capabilities catalog + workshop_knowledge_search + agent_route_preview ranking",
+        catalogCount: catalogEntries.length, matchedCount: capabilities.filter(c => c.score > 0).length,
+        capabilities: capabilities.filter(c => c.score > 0).slice(0, limit), fallbackCapabilities: capabilities.filter(c => c.score === 0).slice(0, 5),
+        knowledgeNote: knowledge.note, knowledge: knowledge.hits,
+        mandatoryDocuments: [PASSPORT_DOC, DECISIONS_DOC],
+        route,
+        warning: "Discovery is not execution. No cost, delegation or autonomous action was performed by this call."
+      };
+    } catch (error) {
+      return { status: "PREFLIGHT_UNAVAILABLE", query, error: errorMessage(error), next: "Check the SnarkRoute/SnarkBridge connection; do not invent a registry snapshot or proceed as if PREFLIGHT_OK." };
+    }
   })());
 
   // D1: goals. A goal is what is wanted; tasks submitted with goalId are its stages, ordered with after.
