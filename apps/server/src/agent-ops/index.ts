@@ -25,7 +25,7 @@ import { LockManager } from "./locks";
 import { defaultCpuCount, ResourceDispatcher, type Decision, type Lease, type ResourceRequest, type RuntimeAdmissionCheck, type Telemetry } from "./resources";
 import { AgentOpsStore } from "./store";
 import { GoalService } from "./goals";
-import { GoalDriver } from "./goal-driver";
+import { GoalDriver, codeStageTask } from "./goal-driver";
 import { ApiReviewerExecutor, reviewCostUsd, type ApiReviewerModel } from "./api-reviewer";
 import { ProviderPrices } from "./provider-prices";
 import { openRouterPricingCachePath, polzaPricingCachePath } from "../server-paths";
@@ -350,12 +350,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
           const { task } = await buzha.submit(tove, { content, requestKey, quality: "high", goalId: goal.id });
           return { taskId: task.id };
         }
-        const { task } = await taskService.submit(tove, { title: `Шаг цели: ${goal.title}`.slice(0, 100), goal: content, goalId: goal.id, workspace: repoRoot, isolation: "worktree",
-          requirements: { kind: "code_edit", quality: "high" }, allowedExecutors: ["codex_cli", "claude_code"], acceptance: [goal.description ?? goal.title],
-          checks: [{ type: "command", command: "pnpm", args: ["exec", "tsc", "--noEmit", "-p", "apps/server/tsconfig.json"], timeoutMs: 600_000 }],
-          permissions: { fileWrite: true, shell: "tests", network: false }, review: { forceStrong: true },
-          constraints: ["Меняй код в этом отдельном рабочем дереве и закоммить результат в ветку задачи. Не сливай в main, не перезапускай службы, не отправляй сообщения и не меняй аккаунты."],
-          budget: { wallMinutes: 60, subscriptionRuns: 4, maxTurns: 60 }, idempotencyKey: requestKey });
+        const { task } = await taskService.submit(tove, codeStageTask(goal, content, requestKey, repoRoot));
         return { taskId: task.id };
       } });
     scheduler.register({ id: "tove.goal-driver", title: "Шорёк: следующий шаг каждой цели без идущего этапа", owner: "app:tove", cadence: { everyMs: 20 * 60_000 }, class: "light", firstDelayMs: 2 * 60_000,

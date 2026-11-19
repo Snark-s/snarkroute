@@ -1,5 +1,5 @@
 import type { Goal, GoalService, GoalView } from "./goals";
-import { OWNER_REASONS, TERMINAL_STATES, type AgentIdentity, type AgentTask, type OwnerReason } from "./types";
+import { OWNER_REASONS, TERMINAL_STATES, type AgentIdentity, type AgentTask, type OwnerReason, type TaskSpec } from "./types";
 
 /**
  * The goal driver: Tove (Шорёк) pushes every goal, the one thing that starts work without a chat. On 12.11.2026
@@ -98,6 +98,29 @@ export function stagePrompt(goal: GoalView, route: GoalRoute = goalRoute(goal), 
     "",
     "Ограничения: не вводи пароли и коды; не принимай юридические согласия; ничего не оплачивай; не создавай аккаунты; не публикуй личные данные владельца; свой Telegram Бужи на паузе по решению владельца (бот Секретаря работает, вопросы владельцу идут через него); действие с неизвестным исходом не повторяй, а сначала проверь его результат."
   ].filter(line => line !== "").join("\n").replace(/\n(?=Как работать:|Ограничения:)/g, "\n\n");
+}
+
+/**
+ * The task for one code step of a goal. 16–19.11.2026: ten steps of two goals failed on budget although the developer
+ * finished seven times in a row. Each was judged against the whole goal (acceptance = the goal's description) with a
+ * compile as the only machine check, so strong reviewers refused every single step. A step is now judged as a step,
+ * and its proof is the tests related to what it changed (scripts/stage-changed-tests.mjs, merge base with main).
+ */
+export function codeStageTask(goal: Pick<Goal, "id" | "title">, content: string, requestKey: string, workspace: string): TaskSpec {
+  return {
+    title: `Шаг цели: ${goal.title}`.slice(0, 100), goal: content, goalId: goal.id, workspace, isolation: "worktree",
+    requirements: { kind: "code_edit", quality: "high" }, allowedExecutors: ["codex_cli", "claude_code"],
+    acceptance: [
+      `Сделан и доказан ОДИН шаг к цели «${goal.title}», а не вся цель: изменение закоммичено в ветку задачи, тесты, связанные с изменёнными файлами, проходят, в answer.md сказано, что сделано, чем подтверждено (файлы, тесты, ID задач), что осталось и какой следующий шаг. Шаг, который честно упёрся во владельца или в срок, принимается со строкой «НУЖЕН ВЛАДЕЛЕЦ: …» или «ЖДЁТ: …» и причиной в answer.md.`
+    ],
+    checks: [
+      { type: "command", command: "pnpm", args: ["exec", "tsc", "--noEmit", "-p", "apps/server/tsconfig.json"], timeoutMs: 600_000 },
+      { type: "command", command: "node", args: ["scripts/stage-changed-tests.mjs"], timeoutMs: 900_000 }
+    ],
+    permissions: { fileWrite: true, shell: "tests", network: false }, review: { forceStrong: true },
+    constraints: ["Меняй код в этом отдельном рабочем дереве и закоммить результат в ветку задачи. Не сливай в main, не перезапускай службы, не отправляй сообщения и не меняй аккаунты."],
+    budget: { wallMinutes: 60, subscriptionRuns: 4, maxTurns: 60 }, idempotencyKey: requestKey
+  };
 }
 
 /** Stages not accepted since the last accepted one (cancelled ones do not count). */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GoalDriver, goalRoute, stagePrompt, trailingFailures } from "./goal-driver";
+import { GoalDriver, codeStageTask, goalRoute, stagePrompt, trailingFailures } from "./goal-driver";
 import type { GoalView } from "./goals";
 import type { AgentIdentity, AgentTask } from "./types";
 
@@ -107,5 +107,17 @@ describe("goal driver (Tove pushes every goal)", () => {
 
   it("counts failures since the last accepted stage, cancelled ones aside", () => {
     expect(trailingFailures(goal("g", { stages: [stage("a", "failed"), stage("b", "verified"), stage("c", "failed"), stage("d", "cancelled"), stage("e", "failed")] }))).toBe(2);
+  });
+});
+
+// 16–19.11.2026: ten code steps failed on budget: each was judged against the whole goal with a compile as the only proof.
+describe("a code step of a goal", () => {
+  it("is judged as one step and proved by the tests of what it changed", () => {
+    const spec = codeStageTask({ id: "g-1", title: "Самообучающийся выбор моделей" }, "сделай шаг", "goal-driver:g-1:3:t-2", "Y:/repo");
+    expect(spec.acceptance).toHaveLength(1);
+    expect(spec.acceptance?.[0]).toContain("ОДИН шаг к цели «Самообучающийся выбор моделей», а не вся цель");
+    expect(spec.checks?.map(check => check.type === "command" ? [check.command, ...(check.args ?? [])].join(" ") : check.type))
+      .toEqual(["pnpm exec tsc --noEmit -p apps/server/tsconfig.json", "node scripts/stage-changed-tests.mjs"]);
+    expect(spec).toMatchObject({ goalId: "g-1", isolation: "worktree", idempotencyKey: "goal-driver:g-1:3:t-2", review: { forceStrong: true } });
   });
 });
