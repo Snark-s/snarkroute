@@ -215,7 +215,11 @@ export class ClaudeCodeExecutor implements ExecutorAdapter {
       }, { onSpawn: context.onPid });
       const limit = result.rateLimit;
       return {
-        ok: true, message: "Claude Code завершил работу.", summary: result.text, sessionId: result.sessionId, model: result.model,
+        ok: true,
+        message: result.maxTurnsReached
+          ? `Claude Code исчерпал лимит ходов (${context.maxTurns}) и остановился между ходами; что успел сделать, проверит Приёмщик.`
+          : "Claude Code завершил работу.",
+        summary: result.text, sessionId: result.sessionId, model: result.model,
         usage: { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens, turns: result.numTurns ?? 0 },
         ...(limit ? { quotaReport: { usedPercent: limit.utilization !== undefined ? Math.round(limit.utilization * (limit.utilization <= 1 ? 100 : 1)) : undefined, resetsAt: limit.resetsAt, exhausted: limit.status === "rejected", source: "claude rate_limit_event", detail: limit.rateLimitType,
           windows: [claudeEventWindow(limit.rateLimitType, limit.utilization, limit.resetsAt)].filter((window): window is NonNullable<typeof window> => Boolean(window)) } } : {})

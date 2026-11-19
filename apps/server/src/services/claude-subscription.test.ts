@@ -83,6 +83,18 @@ describe("Claude Code CLI transport", () => {
       .rejects.toMatchObject({ code: "SUBSCRIPTION_LIMIT_REACHED", details: { resetsAt: new Date(1_900_000_000_000).toISOString() } });
   });
 
+  it("hands on a session that stopped at --max-turns instead of reporting a crash", async () => {
+    // The CLI ends such a session with result subtype error_max_turns and exit code 1 (19.11.2026, research tasks).
+    const stopped: Record<string, unknown> = result("", { subtype: "error_max_turns", is_error: true, num_turns: 8 });
+    delete stopped.result;
+    const out = await runClaudeCode({ model: "sonnet", prompt: "hi", agent: { workdir: await workspace(), allowedTools: ["Read"], maxTurns: 8 } },
+      { workspace: await workspace(), spawnImpl: fakeSpawn(() => [init(), stopped]) });
+    expect(out).toMatchObject({ maxTurnsReached: true, stopReason: "max_turns", numTurns: 8 });
+    const failed = result("", { subtype: "error_during_execution", is_error: true });
+    await expect(runClaudeCode({ model: "sonnet", prompt: "hi" }, { workspace: await workspace(), spawnImpl: fakeSpawn(() => [init(), failed]) }))
+      .rejects.toMatchObject({ code: "CLI_ERROR" });
+  });
+
   it("cancels the process on abort", async () => {
     const controller = new AbortController();
     const pending = runClaudeCode({ model: "sonnet", prompt: "hi", signal: controller.signal }, { workspace: await workspace(), spawnImpl: fakeSpawn(() => [init()], [], { hang: true }) });

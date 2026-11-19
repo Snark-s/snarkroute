@@ -67,6 +67,8 @@ export type ClaudeCodeResult = {
   durationMs: number;
   numTurns?: number;
   stopReason?: string;
+  /** Agent mode only: the CLI stopped cleanly between turns at --max-turns (result subtype error_max_turns, exit code 1). */
+  maxTurnsReached?: boolean;
   rateLimit?: ClaudeRateLimitInfo;
 };
 
@@ -303,7 +305,10 @@ export async function runClaudeCode(request: ClaudeCodeRequest, options: ClaudeC
 
   const result = state.result ?? {};
   const resultText = str(result.result) ?? "";
-  if (state.error || result.is_error === true || !state.result) {
+  // 19.11.2026: four research sessions hit --max-turns 8; the CLI exits with code 1 and an empty result, which read as a
+  // crash and froze the tasks in unknown_outcome. Every tool call had finished, so the work done is handed on as it is.
+  const maxTurnsReached = str(result.subtype) === "error_max_turns";
+  if (state.error || (!maxTurnsReached && (result.is_error === true || !state.result))) {
     throw withSession(classifyFailure(state.error, state.errorText || resultText || state.stderr, state.rateLimit, exitCode), str(result.session_id) ?? state.sessionId);
   }
   const text = resultText || state.text || state.assistantText;
@@ -321,7 +326,8 @@ export async function runClaudeCode(request: ClaudeCodeRequest, options: ClaudeC
     apiEquivalentCostUsd: typeof result.total_cost_usd === "number" ? result.total_cost_usd : undefined,
     durationMs: Date.now() - startedAt,
     numTurns: typeof result.num_turns === "number" ? result.num_turns : undefined,
-    stopReason: str(result.stop_reason),
+    stopReason: maxTurnsReached ? "max_turns" : str(result.stop_reason),
+    ...(maxTurnsReached ? { maxTurnsReached: true } : {}),
     rateLimit: state.rateLimit
   };
   emit({ type: "result", result: final });
