@@ -53,7 +53,7 @@ conversations: `/api/chatgpt-subscription/*`; live check
 `apps/server/scripts/chatgpt-subscription-smoke.ts`; details `docs/chatgpt-subscription.md`.
 
 Cloud queue executors (20.11.2026, `docs/designs/api-executors.md`): `opencode_cli` (OpenCode CLI with the free
-`opencode/deepseek-v4.1-flash-free`; install `npm install -g @opencode/cli@latest`), `api_free` (free API models of
+`opencode/deepseek-v4.1-flash-free`; `@opencode/cli` 2.3.2 installed 20.11.2026, native `bin/opencode.exe`), `api_free` (free API models of
 the catalog with a workspace tool loop) and `api_paid` (paid, only on ladder rungs 3–4 inside the provider's weekly
 limit, D-17). Tier `free` ranks after an open subscription and before the local model; quality `normal`, so
 `quality:"high"` tasks stay with the subscriptions. Owner switch: quota ledger `limits.cloudExecutorsEnabled`.
