@@ -32,6 +32,8 @@ export type ExecutorProfile = {
   costTier: ExecutorTier;
   /** Lower runs first among equally suitable executors of one tier. */
   order: number;
+  /** D-22: runs only when no other suitable executor is free, after the local model too (free OpenRouter models). */
+  lastResort?: boolean;
   /** Executors whose permission also permits this one (any of them). */
   permissionBase?: string | string[];
   gatewayManaged?: boolean;

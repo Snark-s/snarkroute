@@ -71,7 +71,7 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
     if (qualityRank[quality] > qualityRank[adapter.profile.quality]) { suitable = false; reasons.push(`качество ${adapter.profile.quality} ниже требуемого ${quality}`); }
     if (suitable) reasons.push(SUITABLE_NOTE[adapter.profile.costTier]);
     const availability = input.availability?.(adapter.id, adapter.profile.costTier);
-    return { executorId: adapter.id, label: adapter.label, suitable, reasons, tier: adapter.profile.costTier, order: adapter.profile.order, onlyQualityShort, available: Boolean(probe?.installed && probe.authenticated !== false && availability?.usable !== false), availabilityReason: availability?.reason ?? (probe?.installed ? probe.detail : "не обнаружен"), model: probe?.model, runtimeId: probe?.runtimeId,
+    return { executorId: adapter.id, label: adapter.label, suitable, reasons, tier: adapter.profile.costTier, order: adapter.profile.order, onlyQualityShort, lastResort: adapter.profile.lastResort === true, available: Boolean(probe?.installed && probe.authenticated !== false && availability?.usable !== false), availabilityReason: availability?.reason ?? (probe?.installed ? probe.detail : "не обнаружен"), model: probe?.model, runtimeId: probe?.runtimeId,
       installed: probe?.installed ?? false, authenticated: probe?.authenticated ?? null };
   });
 
@@ -104,10 +104,12 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
     .sort((a, b) => Number(b.suitable) - Number(a.suitable)
       || Number(preferredFirst(b)) - Number(preferredFirst(a))
       || (input.availability ? Number(b.available) - Number(a.available) : 0)
+      // D-22 (owner, 20.11.2026): «OpenRouter считаем ненадежным и используем только когда совсем нет ничего».
+      || Number(a.lastResort) - Number(b.lastResort)
       || order.indexOf(a.tier) - order.indexOf(b.tier)
       || Number(b.installed && b.authenticated !== false) - Number(a.installed && a.authenticated !== false)
       || a.order - b.order)
-    .map(({ order: _order, onlyQualityShort: _short, ...candidate }) => candidate);
+    .map(({ order: _order, onlyQualityShort: _short, lastResort: _last, ...candidate }) => candidate);
 }
 
 /** Rough size of the task text; agents pass requirements.contextTokens for large inputs. */

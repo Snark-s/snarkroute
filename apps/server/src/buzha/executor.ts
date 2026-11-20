@@ -36,7 +36,8 @@ export class BuzhaExecutor implements ExecutorAdapter {
     // buzha_free (20.11.2026, owner: «у Бужи бесплатного облачного исполнителя так дай»): the same identity, memory, tools,
     // SnarkBridge, Profile 13 and effects journal on a free API model of the shared catalog; quality normal, so a strong
     // goal step reaches it only with the D-21 consent (requirements.qualityFallback) while the subscriptions are closed.
-    this.profile = { kinds: ["agent_tool"], editsFiles: true, shell: false, maxContextTokens: tier === "local" ? 8192 : tier === "free" ? BUZHA_FREE_CONTEXT : 100000, quality: tier === "local" || tier === "free" ? "normal" : "high", pause: "stage_boundary",
+    // D-22: buzha_free runs on the same free OpenRouter models — only when no other Buzha role can take the step.
+    this.profile = { ...(tier === "free" ? { lastResort: true } : {}), kinds: ["agent_tool"], editsFiles: true, shell: false, maxContextTokens: tier === "local" ? 8192 : tier === "free" ? BUZHA_FREE_CONTEXT : 100000, quality: tier === "local" || tier === "free" ? "normal" : "high", pause: "stage_boundary",
       costTier: tier === "local" ? "local" : tier === "free" ? "free" : "subscription", order: tier === "free" ? 1 : 0, permissionBase: tier === "local" ? "local_route" : tier === "codex" ? "codex_cli" : tier === "claude" ? "claude_code" : CLOUD_PERMISSION_BASE, gatewayManaged: true,
       // Buzha's own instructions in their shortest form (see the compaction levels in run).
       promptOverheadTokens: BUZHA_PROMPT_OVERHEAD_TOKENS };

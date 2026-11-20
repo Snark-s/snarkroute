@@ -62,7 +62,8 @@ export class ApiAgentExecutor implements ExecutorAdapter {
   constructor(readonly tier: "free" | "paid", private readonly deps: { models: () => Promise<ApiReviewerModel[]>; runText: ApiTextCall; spend: ApiSpend; now?: () => number }) {
     this.id = `api_${tier}`;
     this.label = tier === "free" ? "API-модели каталога · бесплатные (инструменты рабочей папки)" : "API-модели каталога · платные, ступени 3–4 в недельном лимите (D-17)";
-    this.profile = { kinds: ["code_edit", "analysis", "text"], editsFiles: true, shell: false, maxContextTokens: MAX_CONTEXT, quality: tier === "free" ? "normal" : "high",
+    // D-22 (owner, 20.11.2026): free OpenRouter models are unreliable (429, empty answers, unknown windows) — last resort.
+    this.profile = { ...(tier === "free" ? { lastResort: true } : {}), kinds: ["code_edit", "analysis", "text"], editsFiles: true, shell: false, maxContextTokens: MAX_CONTEXT, quality: tier === "free" ? "normal" : "high",
       pause: "stage_boundary", costTier: tier, order: 4, gatewayManaged: true, permissionBase: CLOUD_PERMISSION_BASE };
   }
 

@@ -52,6 +52,15 @@ describe("cloud executors in routing", () => {
     expect(byId(rank({ ...strong, requirements: { kind: "code_edit", quality: "high" } }, { closed: ["codex_cli", "claude_code"] })).opencode_cli.suitable).toBe(false);
   });
 
+  it("D-22: free OpenRouter models are the last resort, after OpenCode and after the local model", () => {
+    const ids = (candidates: ReturnType<typeof rank>) => candidates.filter(c => c.suitable && c.available).map(c => c.executorId);
+    const closed = ids(rank(normal, { closed: ["codex_cli", "claude_code"] }));
+    expect(closed.indexOf("opencode_cli")).toBeLessThan(closed.indexOf("local_route"));
+    expect(closed.indexOf("local_route")).toBeLessThan(closed.indexOf("api_free"));
+    // Only when nothing else is free does it go first.
+    expect(ids(rank(normal, { closed: ["codex_cli", "claude_code", "opencode_cli", "local_route"] }))[0]).toBe("api_free");
+  });
+
   it("respects requirements.web: OpenCode has web tools, the API tool loop does not", () => {
     const web = byId(rank({ requirements: { kind: "analysis", quality: "normal", web: true }, permissions: { network: true, shell: "none" } }, { closed: ["codex_cli", "claude_code"] }));
     expect(web.opencode_cli.suitable).toBe(true);
