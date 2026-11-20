@@ -27,7 +27,16 @@ export type GoalDriverDeps = {
   /** Whether the Factory answers its health check. Without it a Factory goal is always left to the Factory. */
   factoryAlive?: () => Promise<boolean>;
   now?: () => number;
+  /**
+   * Failures before this moment do not lengthen the pause. 20.11.2026: five failed steps in a row held two goals for
+   * 24 h, though they had failed on the step contract fixed in 799c4f9a (judged as the whole goal, tsc the only proof),
+   * not on the method; the owner asked to stop counting them.
+   */
+  failuresSince?: number;
 };
+
+/** 799c4f9a (the step is judged as a step) went live at this moment. */
+export const STEP_CONTRACT_FIXED_AT = Date.parse("2026-11-19T21:06:20Z");
 export type GoalDriverPass = { started?: { goalId: string; taskId: string; route: GoalRoute; quality: StepQuality; why: string }; asked?: string[]; skipped: Array<{ goalId: string; why: string }> };
 /** outside: Buzha, the link to the outside world; code: a developer in a worktree of the repository. */
 export type GoalRoute = "outside" | "code";
@@ -196,9 +205,14 @@ export class GoalDriver {
     if (until && until > this.now()) return "этап ответил «ЖДЁТ»";
     const last = goal.stages.at(-1);
     if (last && last.state !== "verified") {
-      const failures = Math.max(1, trailingFailures(goal));
-      const pause = Math.min(MAX_PAUSE_MS, BASE_PAUSE_MS * 2 ** (failures - 1));
-      if (Date.parse(last.updatedAt) + pause > this.now()) return `пауза после неудачи (${Math.round(pause / 3_600_000)} ч)`;
+      const since = this.deps.failuresSince ?? Number.NEGATIVE_INFINITY;
+      const counted = trailingFailures({ ...goal, stages: goal.stages.filter(stage => stage.state !== "failed" || Date.parse(stage.updatedAt) >= since) });
+      // A step the owner cancelled to have it set again is not a failure: with nothing counted, no pause.
+      if (counted || last.state !== "cancelled") {
+        const failures = Math.max(1, counted);
+        const pause = Math.min(MAX_PAUSE_MS, BASE_PAUSE_MS * 2 ** (failures - 1));
+        if (Date.parse(last.updatedAt) + pause > this.now()) return `пауза после неудачи (${Math.round(pause / 3_600_000)} ч)`;
+      }
     }
     return undefined;
   }

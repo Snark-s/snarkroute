@@ -96,6 +96,19 @@ describe("goal driver (Tove pushes every goal)", () => {
     expect(stagePrompt(goal("g"), "outside")).toContain("ИЗМЕРЕНО: <id условия>: <что видно> · <ID принятой задачи>");
   });
 
+  it("failures before failuresSince do not lengthen the pause, and an owner's cancel of such a goal starts a new step", async () => {
+    // 20.11.2026: five steps failed on the step contract fixed in 799c4f9a; the cancelled sixth waited 24 h.
+    const old = [1, 2, 3, 4, 5].map(n => stage(`t${n}`, "failed", 40 - n));
+    const cancelled = stage("t6", "cancelled", 0.1);
+    const held = fixture([goal("g", { stages: [...old, cancelled] })]);
+    expect((await held.driver.tick()).skipped[0].why).toMatch(/\(24 ч\)/);
+    const since = fixture([goal("g", { stages: [...old, cancelled] })], {}, { failuresSince: NOW - 20 * 3_600_000 });
+    expect((await since.driver.tick()).started?.goalId).toBe("g");
+    // A failure after the moment still pauses.
+    const fresh = fixture([goal("g", { stages: [...old, stage("t7", "failed", 1)] })], {}, { failuresSince: NOW - 20 * 3_600_000 });
+    expect((await fresh.driver.tick()).skipped[0].why).toMatch(/\(2 ч\)/);
+  });
+
   it("asks the owner through the goal question when a stage wrote НУЖЕН ВЛАДЕЛЕЦ, and does not start another step", async () => {
     const f = fixture([goal("g", { stages: [stage("t1", "verified")] })], { t1: "Сделано.\nНУЖЕН ВЛАДЕЛЕЦ: external_barrier: FL.ru просит SMS-код на номер владельца." });
     const pass = await f.driver.tick();

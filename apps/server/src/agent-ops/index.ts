@@ -26,7 +26,7 @@ import { LockManager } from "./locks";
 import { defaultCpuCount, ResourceDispatcher, type Decision, type Lease, type ResourceRequest, type RuntimeAdmissionCheck, type Telemetry } from "./resources";
 import { AgentOpsStore } from "./store";
 import { GoalService } from "./goals";
-import { GoalDriver, codeStageTask } from "./goal-driver";
+import { GoalDriver, STEP_CONTRACT_FIXED_AT, codeStageTask } from "./goal-driver";
 import { ApiReviewerExecutor, reviewCostUsd, type ApiReviewerModel, type ApiTextCall } from "./api-reviewer";
 import { ProviderPrices } from "./provider-prices";
 import { openRouterPricingCachePath, polzaPricingCachePath } from "../server-paths";
@@ -352,7 +352,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       note: "Только сервер Ollama; веса грузятся по резерву GPU задачи. Режим владельца и admission решают.", run: wakeLocal });
     // Tove pushes every goal: one next step per pass, to Buzha for the outside world or to a developer for code.
     const tove = registry.app("tove", "Шорёк");
-    const goalDriver = new GoalDriver({ goals, reader: registry.owner("workshop"), driver: tove, task: id => taskService.get(id),
+    const goalDriver = new GoalDriver({ goals, reader: registry.owner("workshop"), driver: tove, task: id => taskService.get(id), failuresSince: STEP_CONTRACT_FIXED_AT,
       // A stopped Factory drives nothing: while it does not answer, Tove drives its goals too (14.11.2026).
       factoryAlive: options.adapters ? undefined : async () => (await fetch(`http://127.0.0.1:${process.env.FACTORY_PORT ?? 4891}/api/health`, { signal: AbortSignal.timeout(3000) }).catch(() => undefined))?.ok === true,
       answer: async task => task.workdir ? await import("node:fs/promises").then(fs => fs.readFile(join(task.workdir!, "answer.md"), "utf8")).catch(() => undefined) : undefined,
