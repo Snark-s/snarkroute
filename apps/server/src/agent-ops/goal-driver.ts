@@ -19,7 +19,8 @@ export type GoalDriverDeps = {
   reader: AgentIdentity;
   /** The identity that asks the owner on a goal (the driving agent). */
   driver: AgentIdentity;
-  submit: (goal: GoalView, route: GoalRoute, content: string, requestKey: string) => Promise<{ taskId: string }>;
+  /** quality matters for a code step: "normal" lets the free cloud executors take it (codeStepQuality). */
+  submit: (goal: GoalView, route: GoalRoute, content: string, requestKey: string, quality: StepQuality) => Promise<{ taskId: string }>;
   task: (id: string) => AgentTask | undefined;
   /** answer.md of a finished stage, if any. */
   answer: (task: AgentTask) => Promise<string | undefined>;
@@ -27,7 +28,7 @@ export type GoalDriverDeps = {
   factoryAlive?: () => Promise<boolean>;
   now?: () => number;
 };
-export type GoalDriverPass = { started?: { goalId: string; taskId: string; route: GoalRoute }; asked?: string[]; skipped: Array<{ goalId: string; why: string }> };
+export type GoalDriverPass = { started?: { goalId: string; taskId: string; route: GoalRoute; quality: StepQuality; why: string }; asked?: string[]; skipped: Array<{ goalId: string; why: string }> };
 /** outside: Buzha, the link to the outside world; code: a developer in a worktree of the repository. */
 export type GoalRoute = "outside" | "code";
 const OUTSIDE = /fl\.ru|gmail|почт|письм|telegram|sms|смс|etsy|adobe stock|illustrators|freelance|браузер|публичн|сайт|аккаунт|портфолио|отклик/i;
@@ -63,6 +64,34 @@ const WAIT_LINE = /^\s*ЖДЁТ:\s*(.+)$/im;
  */
 const MEASURED_LINE = /^\s*ИЗМЕРЕНО:\s*([\w.-]{1,40})\s*:\s*(.+?)\s*·\s*(t-\d{8}-[0-9a-f]{8})\s*$/gim;
 
+/**
+ * How strong an executor a code step needs. 19–20.11.2026: every goal step was pinned to the Codex and Claude
+ * subscriptions with quality high, so when both hit the owner's reserves the goals stalled while the free cloud
+ * executors (opencode_cli, api_free: quality normal, docs/designs/api-executors.md) stood idle. The executor picks
+ * the step, so its size is known only from what the previous accepted step said about the next one
+ * («СЛЕДУЮЩИЙ ШАГ: простой|сложный — <что>») and from the goal's own words. The rule is narrow: only a plainly
+ * simple step goes "normal" and unpinned; anything hard to undo, a step after a refused one (the ladder's stronger
+ * rung, D-17) and every step of unknown size stay "high" with the subscriptions. The strong review judges both.
+ */
+export type StepQuality = "normal" | "high";
+/** Hard to undo or crossing modules (what D-16 calls large): always a strong executor. */
+const HARD = /архитектур|подсистем|рефактор|миграц|протокол|формат маршрут|\.orp|\.snarknode|хранилищ|удал[еяи]|необратим|безопасн|секрет|парол|деньг|оплат|платн|нескольк\S* модул|across modules|migration|refactor|protocol|security/i;
+/** Plainly text or analysis work, by the goal's title. */
+const SIMPLE_GOAL = /документ|описани|отч[её]т|анализ|исследова|справк|инструкц|паспорт|readme|перевод/i;
+const NEXT_STEP_LINE = /^\s*СЛЕДУЮЩИЙ ШАГ:\s*(простой|сложный)(?![а-яё])[\s:—–-]*(.*)$/im;
+
+export function codeStepQuality(goal: GoalView, lastAnswer?: string): { quality: StepQuality; why: string } {
+  const open = goal.measures?.filter(measure => !measure.done).map(measure => measure.label).join("\n") ?? "";
+  if (HARD.test(`${goal.title}\n${open}`)) return { quality: "high", why: "цель труднообратима или меняет несколько модулей" };
+  if (trailingFailures(goal)) return { quality: "high", why: "прошлый этап не принят: ступень сильнее (D-17)" };
+  const next = goal.stages.at(-1)?.state === "verified" && lastAnswer ? NEXT_STEP_LINE.exec(lastAnswer) : null;
+  if (next?.[1] === "сложный") return { quality: "high", why: "прошлый этап назвал следующий шаг сложным" };
+  if (next?.[1] === "простой") return HARD.test(next[2] ?? "") ? { quality: "high", why: "следующий шаг назван простым, но он труднообратим" }
+    : { quality: "normal", why: "прошлый принятый этап назвал следующий шаг простым" };
+  if (SIMPLE_GOAL.test(goal.title)) return { quality: "normal", why: "цель — текст или анализ" };
+  return { quality: "high", why: "размер шага неизвестен" };
+}
+
 export function stageSummary(stage: GoalView["stages"][number]): string {
   return `- ${stage.id} · ${stage.state} · ${stage.title.slice(0, 120)}${stage.state === "verified" ? "" : `\n  причина: ${stage.reason.replace(/\s+/g, " ").slice(0, 600)}`}`;
 }
@@ -81,6 +110,7 @@ export function stagePrompt(goal: GoalView, route: GoalRoute = goalRoute(goal), 
   const how = route === "outside"
     ? ["2. Работу в браузере, почте и на сайтах делай сама своими инструментами. Если нужен код, передай его через delegate исполнителю-разработчику с тестами и точной папкой репозитория."]
     : ["2. Ты работаешь в отдельном рабочем дереве репозитория SnarkRoute. Измени код, добавь или обнови тесты, прогони сфокусированные проверки (vitest затронутых файлов, tsc) и закоммить результат в ветку задачи. Не сливай в main и не перезапускай службы.",
+       "   Если у тебя нет оболочки, оставь изменения в этом рабочем дереве: проверки прогонит Приёмщик.",
        "   Если шаг требует внешнего мира (сайт, почта, браузер), не делай его сам: опиши в answer.md, что именно поручить Буже."];
   return [
     `Шорёк передаёт тебе следующий шаг цели владельца ${goal.id} «${goal.title}». Сделай ОДИН конкретный шаг к цели и докажи его.`,
@@ -102,6 +132,7 @@ export function stagePrompt(goal: GoalView, route: GoalRoute = goalRoute(goal), 
     "5. Если цель ждёт даты, лимита или слова владельца, ничего не делай и напиши строку «ЖДЁТ: <что и до когда>».",
     "6. В answer.md: что сделано, чем подтверждено (URL, тест, ID задачи), что осталось, какой следующий шаг.",
     "7. Если условие цели уже выполнено и это доказывает принятый Приёмщиком этап этой цели, не делай лишнего шага, а напиши для каждого такого условия строку «ИЗМЕРЕНО: <id условия>: <что видно> · <ID принятой задачи>». Отметки «Измерено» выше могут быть устаревшими.",
+    ...(route === "code" ? ["8. Последней строкой answer.md оцени следующий шаг: «СЛЕДУЮЩИЙ ШАГ: простой — <что>», если это текст, анализ или правка одного-двух файлов с тестом без миграций, удаления данных, протокола и денег; иначе «СЛЕДУЮЩИЙ ШАГ: сложный — <что>». Простой шаг может достаться более слабому бесплатному исполнителю."] : []),
     "",
     "Ограничения: не вводи пароли и коды; не принимай юридические согласия; ничего не оплачивай; не создавай аккаунты; не публикуй личные данные владельца; свой Telegram Бужи на паузе по решению владельца (бот Секретаря работает, вопросы владельцу идут через него); действие с неизвестным исходом не повторяй, а сначала проверь его результат."
   ].filter(line => line !== "").join("\n").replace(/\n(?=Как работать:|Ограничения:)/g, "\n\n");
@@ -113,12 +144,16 @@ export function stagePrompt(goal: GoalView, route: GoalRoute = goalRoute(goal), 
  * compile as the only machine check, so strong reviewers refused every single step. A step is now judged as a step,
  * and its proof is the tests related to what it changed (scripts/stage-changed-tests.mjs, merge base with main).
  */
-export function codeStageTask(goal: Pick<Goal, "id" | "title">, content: string, requestKey: string, workspace: string): TaskSpec {
+export function codeStageTask(goal: Pick<Goal, "id" | "title">, content: string, requestKey: string, workspace: string, quality: StepQuality = "high"): TaskSpec {
+  // A normal step is not pinned: the router (subscription → free → local → paid, D-17 for paid) gives it to a free
+  // cloud executor while the subscriptions are closed. A shell-less one (api_free) cannot commit, so its change may
+  // stay in the task's worktree; the checks below read the worktree against main either way.
+  const kept = quality === "high" ? "изменение закоммичено в ветку задачи" : "изменение закоммичено в ветку задачи или лежит в рабочем дереве задачи";
   return {
     title: `Шаг цели: ${goal.title}`.slice(0, 100), goal: content, goalId: goal.id, workspace, isolation: "worktree",
-    requirements: { kind: "code_edit", quality: "high" }, allowedExecutors: ["codex_cli", "claude_code"],
+    requirements: { kind: "code_edit", quality }, ...(quality === "high" ? { allowedExecutors: ["codex_cli", "claude_code"] } : {}),
     acceptance: [
-      `Сделан и доказан ОДИН шаг к цели «${goal.title}», а не вся цель: изменение закоммичено в ветку задачи, тесты, связанные с изменёнными файлами, проходят, в answer.md сказано, что сделано, чем подтверждено (файлы, тесты, ID задач), что осталось и какой следующий шаг. Шаг, который честно упёрся во владельца или в срок, принимается со строкой «НУЖЕН ВЛАДЕЛЕЦ: …» или «ЖДЁТ: …» и причиной в answer.md.`
+      `Сделан и доказан ОДИН шаг к цели «${goal.title}», а не вся цель: ${kept}, тесты, связанные с изменёнными файлами, проходят, в answer.md сказано, что сделано, чем подтверждено (файлы, тесты, ID задач), что осталось и какой следующий шаг. Шаг, который честно упёрся во владельца или в срок, принимается со строкой «НУЖЕН ВЛАДЕЛЕЦ: …» или «ЖДЁТ: …» и причиной в answer.md.`
     ],
     checks: [
       { type: "command", command: "pnpm", args: ["exec", "tsc", "--noEmit", "-p", "apps/server/tsconfig.json"], timeoutMs: 600_000 },
@@ -178,6 +213,13 @@ export class GoalDriver {
     return true;
   }
 
+  /** answer.md of the last stage when it was accepted: it names the size of the next step. */
+  private async lastAnswer(goal: GoalView): Promise<string | undefined> {
+    const last = goal.stages.at(-1);
+    const stageTask = last?.state === "verified" ? this.deps.task(last.id) : undefined;
+    return stageTask ? await this.deps.answer(stageTask).catch(() => undefined) : undefined;
+  }
+
   /** Reads what the last finished stage asked for: an owner question or a wait. */
   private async readOutcome(goal: GoalView): Promise<"asked" | "measured" | undefined> {
     const last = goal.stages.at(-1);
@@ -217,8 +259,9 @@ export class GoalDriver {
       const requestKey = `goal-driver:${goal.id}:${goal.stages.length + 1}:${goal.stages.at(-1)?.id ?? "start"}`;
       const factoryGoal = factoryDown && FACTORY.test(goal.title);
       const route: GoalRoute = factoryGoal ? "outside" : goalRoute(goal);
-      const { taskId } = await this.deps.submit(goal, route, stagePrompt(goal, route, factoryGoal ? [FACTORY_DOWN_NOTE] : []), requestKey);
-      pass.started = { goalId: goal.id, taskId, route };
+      const { quality, why: qualityWhy } = route === "code" ? codeStepQuality(goal, await this.lastAnswer(goal)) : { quality: "high" as const, why: "внешний мир ведёт Бужа" };
+      const { taskId } = await this.deps.submit(goal, route, stagePrompt(goal, route, factoryGoal ? [FACTORY_DOWN_NOTE] : []), requestKey, quality);
+      pass.started = { goalId: goal.id, taskId, route, quality, why: qualityWhy };
     }
     return pass;
   }

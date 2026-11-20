@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { GoalDriver, codeStageTask, goalRoute, stagePrompt, trailingFailures } from "./goal-driver";
+import { GoalDriver, codeStageTask, codeStepQuality, goalRoute, stagePrompt, trailingFailures } from "./goal-driver";
+import { ApiAgentExecutor } from "./api-executor";
+import { ClaudeCodeExecutor, CodexExecutor, LocalRouteExecutor, OpenCodeExecutor } from "./executors";
+import { rankExecutors } from "./router";
 import type { GoalView } from "./goals";
 import type { AgentIdentity, AgentTask } from "./types";
 
@@ -143,5 +146,58 @@ describe("a code step of a goal", () => {
     expect(spec.checks?.map(check => check.type === "command" ? [check.command, ...(check.args ?? [])].join(" ") : check.type))
       .toEqual(["pnpm exec tsc --noEmit -p apps/server/tsconfig.json", "node scripts/stage-changed-tests.mjs"]);
     expect(spec).toMatchObject({ goalId: "g-1", isolation: "worktree", idempotencyKey: "goal-driver:g-1:3:t-2", review: { forceStrong: true } });
+  });
+});
+
+// 19–20.11.2026: every goal step was pinned to the subscriptions with quality high; when both hit the owner's reserves
+// the goals stalled while the free cloud executors stood idle. Only a plainly simple step goes to them.
+describe("how strong an executor a goal step needs", () => {
+  const verified = (answer?: string) => ({ goal: goal("g", { stages: [stage("t1", "verified")] }), answer });
+
+  it("a step the previous accepted step called simple, or a text/analysis goal, is normal", () => {
+    const simple = verified("Сделано.\nСЛЕДУЮЩИЙ ШАГ: простой — дописать раздел в docs/agent-acceptor.md и тест на разбор строки");
+    expect(codeStepQuality(simple.goal, simple.answer)).toEqual({ quality: "normal", why: "прошлый принятый этап назвал следующий шаг простым" });
+    expect(codeStepQuality(goal("d", { title: "Документация очереди агентов" })).quality).toBe("normal");
+  });
+
+  it("a hard-to-undo or cross-module step, a step after a refused one and a step of unknown size stay high", () => {
+    const hard = verified("СЛЕДУЮЩИЙ ШАГ: сложный — новый слой маршрутизатора");
+    expect(codeStepQuality(hard.goal, hard.answer)).toMatchObject({ quality: "high", why: "прошлый этап назвал следующий шаг сложным" });
+    const disguised = verified("СЛЕДУЮЩИЙ ШАГ: простой — миграция ключей хранилища задач");
+    expect(codeStepQuality(disguised.goal, disguised.answer).quality).toBe("high");
+    expect(codeStepQuality(goal("r", { title: "Рефакторинг очереди: документация и код" })).quality).toBe("high");
+    const refused = goal("f", { title: "Документация очереди", stages: [stage("t1", "verified"), stage("t2", "failed")] });
+    expect(codeStepQuality(refused, "СЛЕДУЮЩИЙ ШАГ: простой — тест")).toMatchObject({ quality: "high", why: "прошлый этап не принят: ступень сильнее (D-17)" });
+    // A hint from a stage that was not accepted does not count, and no hint means unknown size.
+    expect(codeStepQuality(goal("c", { stages: [stage("t1", "cancelled")] }), "СЛЕДУЮЩИЙ ШАГ: простой — тест").quality).toBe("high");
+    expect(codeStepQuality(goal("u", { title: "Самообучающийся выбор моделей" })).quality).toBe("high");
+  });
+
+  it("a normal step is not pinned, so the router gives it to a free cloud executor while the subscriptions are closed", () => {
+    const auth = async () => ({ installed: true, subscription: true, checkedAt: new Date().toISOString() }) as never;
+    const adapters = [new LocalRouteExecutor({ pickModel: async () => undefined, runText: async () => ({ ok: false }) }), new CodexExecutor({ auth }), new ClaudeCodeExecutor({ auth }),
+      new OpenCodeExecutor({ command: () => undefined }), new ApiAgentExecutor("free", { models: async () => [], runText: async () => ({ ok: false }), spend: { reserve: async () => ({ granted: false }), settle: async () => undefined } } as never)];
+    const probes = new Map(adapters.map(adapter => [adapter.id, { installed: true, authenticated: true, checkedAt: "now", source: "test" }]));
+    const rank = (spec: ReturnType<typeof codeStageTask>) => rankExecutors({ spec, policy: { allowedExecutors: ["local_route", "codex_cli", "claude_code"] }, adapters, probes, preference: "subscription",
+      availability: (id: string) => ({ usable: id !== "codex_cli" && id !== "claude_code" }) } as never).filter(candidate => candidate.suitable).map(candidate => candidate.executorId);
+
+    const normal = codeStageTask({ id: "g-1", title: "Документация" }, "шаг", "k", "Y:/repo", "normal");
+    expect(normal).toMatchObject({ requirements: { kind: "code_edit", quality: "normal" }, review: { forceStrong: true } });
+    expect(normal.allowedExecutors).toBeUndefined();
+    expect(normal.acceptance?.[0]).toContain("или лежит в рабочем дереве задачи");
+    expect(rank(normal).slice(0, 2).sort()).toEqual(["api_free", "opencode_cli"]);
+
+    const high = codeStageTask({ id: "g-1", title: "Документация" }, "шаг", "k", "Y:/repo");
+    expect(high).toMatchObject({ requirements: { kind: "code_edit", quality: "high" }, allowedExecutors: ["codex_cli", "claude_code"] });
+    expect(rank(high)).toEqual(["codex_cli", "claude_code"]);
+  });
+
+  it("the driver passes the step's quality to submit and asks each code step to size the next one", async () => {
+    const f = fixture([goal("g", { title: "Самообучающийся выбор моделей", stages: [stage("t1", "verified")] })], { t1: "СЛЕДУЮЩИЙ ШАГ: простой — тест на разбор ответа" });
+    const qualities: string[] = [];
+    const driver = new GoalDriver({ ...(f.driver as any).deps, submit: async (_g: GoalView, _r: string, content: string, _k: string, quality: string) => { qualities.push(quality); expect(content).toContain("СЛЕДУЮЩИЙ ШАГ: простой — <что>"); return { taskId: "t-new" }; } });
+    expect((await driver.tick()).started).toMatchObject({ route: "code", quality: "normal" });
+    expect(qualities).toEqual(["normal"]);
+    expect(stagePrompt(goal("o"), "outside")).not.toContain("СЛЕДУЮЩИЙ ШАГ");
   });
 });

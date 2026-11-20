@@ -356,12 +356,12 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       // A stopped Factory drives nothing: while it does not answer, Tove drives its goals too (14.11.2026).
       factoryAlive: options.adapters ? undefined : async () => (await fetch(`http://127.0.0.1:${process.env.FACTORY_PORT ?? 4891}/api/health`, { signal: AbortSignal.timeout(3000) }).catch(() => undefined))?.ok === true,
       answer: async task => task.workdir ? await import("node:fs/promises").then(fs => fs.readFile(join(task.workdir!, "answer.md"), "utf8")).catch(() => undefined) : undefined,
-      submit: async (goal, route, content, requestKey) => {
+      submit: async (goal, route, content, requestKey, quality) => {
         if (route === "outside") {
           const { task } = await buzha.submit(tove, { content, requestKey, quality: "high", goalId: goal.id });
           return { taskId: task.id };
         }
-        const { task } = await taskService.submit(tove, codeStageTask(goal, content, requestKey, repoRoot));
+        const { task } = await taskService.submit(tove, codeStageTask(goal, content, requestKey, repoRoot, quality));
         return { taskId: task.id };
       } });
     scheduler.register({ id: "tove.goal-driver", title: "Шорёк: следующий шаг каждой цели без идущего этапа", owner: "app:tove", cadence: { everyMs: 20 * 60_000 }, class: "light", firstDelayMs: 2 * 60_000,
