@@ -73,6 +73,14 @@ describe("OpenCodeExecutor", () => {
     expect(probe.detail).toContain("npm install -g @opencode/cli@latest");
   });
 
+  it("does not keep a failed check: the next probe sees a CLI that answers now", async () => {
+    let version: string | undefined;
+    const executor = new OpenCodeExecutor({ command: () => ({ command: "opencode", prefix: [], source: "test" }), version: async () => version, env: () => ({}) });
+    expect((await executor.probe()).installed).toBe(false);
+    version = "opencode v2.3.2";
+    expect(await executor.probe()).toMatchObject({ installed: true, authenticated: true });
+  });
+
   it("needs no login for a free model and refuses a paid one", async () => {
     const command = () => ({ command: "opencode", prefix: [], source: "test" });
     const free = await new OpenCodeExecutor({ command, version: async () => "2.3.0", env: () => ({}) }).probe(true);

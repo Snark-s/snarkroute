@@ -152,7 +152,7 @@ export async function openCodeVersion(command: OpenCodeCommand, spawnImpl: typeo
   return new Promise(resolve => {
     let out = "", child: ChildProcess;
     try { child = spawnImpl(command.command, [...command.prefix, "--version"], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true }); } catch { resolve(undefined); return; }
-    const timer = setTimeout(() => { child.kill(); resolve(undefined); }, 15_000);
+    const timer = setTimeout(() => { child.kill(); resolve(undefined); }, 30_000);
     child.stdout?.on("data", chunk => { out += String(chunk); });
     child.once("error", () => { clearTimeout(timer); resolve(undefined); });
     child.once("close", code => { clearTimeout(timer); resolve(code === 0 ? out.trim().split(/\r?\n/)[0] || "unknown" : undefined); });
