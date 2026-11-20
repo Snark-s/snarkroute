@@ -37,6 +37,21 @@ describe("cloud executors in routing", () => {
     expect(high.opencode_cli.reasons.join(" ")).toContain("качество normal ниже требуемого high");
   });
 
+  it("D-21: with the task's consent a strong task goes to the free cloud executor only while the strong ones are closed", () => {
+    const strong = { requirements: { kind: "code_edit", quality: "high", qualityFallback: "free_cloud" }, workspace: "C:/w", permissions: { fileWrite: true, shell: "tests" } };
+    const closed = rank(strong, { closed: ["codex_cli", "claude_code"] });
+    expect(closed[0].executorId).toBe("opencode_cli");
+    expect(closed[0].reasons.join(" ")).toContain("D-21");
+    // The local model is not in this rung, and a paid API is still kept to D-17.
+    expect(byId(closed).local_route.suitable).toBe(false);
+    expect(byId(closed).api_paid.suitable).toBe(false);
+    // An open subscription takes it back: no fallback while a strong executor is free.
+    expect(rank(strong, { closed: ["codex_cli"] })[0].executorId).toBe("claude_code");
+    expect(byId(rank(strong, { closed: ["codex_cli"] })).opencode_cli.suitable).toBe(false);
+    // Without the consent nothing changes.
+    expect(byId(rank({ ...strong, requirements: { kind: "code_edit", quality: "high" } }, { closed: ["codex_cli", "claude_code"] })).opencode_cli.suitable).toBe(false);
+  });
+
   it("respects requirements.web: OpenCode has web tools, the API tool loop does not", () => {
     const web = byId(rank({ requirements: { kind: "analysis", quality: "normal", web: true }, permissions: { network: true, shell: "none" } }, { closed: ["codex_cli", "claude_code"] }));
     expect(web.opencode_cli.suitable).toBe(true);

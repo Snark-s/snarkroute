@@ -151,7 +151,10 @@ export function codeStageTask(goal: Pick<Goal, "id" | "title">, content: string,
   const kept = quality === "high" ? "изменение закоммичено в ветку задачи" : "изменение закоммичено в ветку задачи или лежит в рабочем дереве задачи";
   return {
     title: `Шаг цели: ${goal.title}`.slice(0, 100), goal: content, goalId: goal.id, workspace, isolation: "worktree",
-    requirements: { kind: "code_edit", quality }, ...(quality === "high" ? { allowedExecutors: ["codex_cli", "claude_code"] } : {}),
+    // D-21: a strong step waits for the subscriptions only while OpenCode's free model cannot take it either; it has a
+    // shell, so it runs the tests and commits. The shell-less api_free stays out of strong steps.
+    requirements: { kind: "code_edit", quality, ...(quality === "high" ? { qualityFallback: "free_cloud" as const } : {}) },
+    ...(quality === "high" ? { allowedExecutors: ["codex_cli", "claude_code", "opencode_cli"] } : {}),
     acceptance: [
       `Сделан и доказан ОДИН шаг к цели «${goal.title}», а не вся цель: ${kept}, тесты, связанные с изменёнными файлами, проходят, в answer.md сказано, что сделано, чем подтверждено (файлы, тесты, ID задач), что осталось и какой следующий шаг. Шаг, который честно упёрся во владельца или в срок, принимается со строкой «НУЖЕН ВЛАДЕЛЕЦ: …» или «ЖДЁТ: …» и причиной в answer.md.`
     ],

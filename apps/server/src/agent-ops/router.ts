@@ -66,10 +66,11 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
     if (input.spec.checks?.some(check => check.type !== "command") && !adapter.profile.editsFiles && input.spec.workspace) { suitable = false; reasons.push("проверки требуют файлов в рабочей папке"); }
     const maxContext = Math.min(adapter.profile.maxContextTokens, probe?.maxContextTokens ?? adapter.profile.maxContextTokens);
     if (context > maxContext) { suitable = false; reasons.push(`контекст ~${context} токенов больше ${maxContext}`); }
+    const onlyQualityShort = suitable && qualityRank[quality] - qualityRank[adapter.profile.quality] === 1;
     if (qualityRank[quality] > qualityRank[adapter.profile.quality]) { suitable = false; reasons.push(`качество ${adapter.profile.quality} ниже требуемого ${quality}`); }
     if (suitable) reasons.push(SUITABLE_NOTE[adapter.profile.costTier]);
     const availability = input.availability?.(adapter.id, adapter.profile.costTier);
-    return { executorId: adapter.id, label: adapter.label, suitable, reasons, tier: adapter.profile.costTier, order: adapter.profile.order, available: Boolean(probe?.installed && probe.authenticated !== false && availability?.usable !== false), availabilityReason: availability?.reason ?? (probe?.installed ? probe.detail : "не обнаружен"), model: probe?.model, runtimeId: probe?.runtimeId,
+    return { executorId: adapter.id, label: adapter.label, suitable, reasons, tier: adapter.profile.costTier, order: adapter.profile.order, onlyQualityShort, available: Boolean(probe?.installed && probe.authenticated !== false && availability?.usable !== false), availabilityReason: availability?.reason ?? (probe?.installed ? probe.detail : "не обнаружен"), model: probe?.model, runtimeId: probe?.runtimeId,
       installed: probe?.installed ?? false, authenticated: probe?.authenticated ?? null };
   });
 
@@ -83,6 +84,17 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
     if (why) { candidate.suitable = false; candidate.reasons = [why]; }
   }
 
+  // D-21 (owner, 20.11.2026): goal steps waited days for the Codex/Claude reserves while OpenCode's free DeepSeek stood
+  // idle at quality "normal". With the task's consent, while no executor of the required quality is suitable and free,
+  // a free cloud executor one rank below takes it; the strong review still decides. Local models are not in this rung.
+  if (input.spec.requirements?.qualityFallback === "free_cloud" && !candidates.some(candidate => candidate.suitable && candidate.available)) {
+    for (const candidate of candidates) {
+      if (!candidate.onlyQualityShort || candidate.tier !== "free" || !candidate.available) continue;
+      candidate.suitable = true;
+      candidate.reasons = [`качество ниже требуемого, но исполнители нужного качества закрыты: бесплатный облачный исполнитель по D-21, результат проверит сильный рецензент`];
+    }
+  }
+
   const order = tierOrder(input.preference ?? "local");
   return candidates
     .sort((a, b) => Number(b.suitable) - Number(a.suitable)
@@ -91,7 +103,7 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
       || order.indexOf(a.tier) - order.indexOf(b.tier)
       || Number(b.installed && b.authenticated !== false) - Number(a.installed && a.authenticated !== false)
       || a.order - b.order)
-    .map(({ order: _order, ...candidate }) => candidate);
+    .map(({ order: _order, onlyQualityShort: _short, ...candidate }) => candidate);
 }
 
 /** Rough size of the task text; agents pass requirements.contextTokens for large inputs. */

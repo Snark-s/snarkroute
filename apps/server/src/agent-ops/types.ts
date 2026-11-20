@@ -129,7 +129,9 @@ export type TaskSpec = {
   executor?: string;
   allowedExecutors?: string[];
   /** web: the task needs live web search (cited sources); only executors with web access and permissions.network fit. */
-  requirements?: { kind?: TaskKind; quality?: "basic" | "normal" | "high"; contextTokens?: number; web?: boolean };
+  /** qualityFallback "free_cloud" (D-21): while no executor of the required quality can take the task, a free cloud executor
+   *  one rank below may; the strong review still judges the result. */
+  requirements?: { kind?: TaskKind; quality?: "basic" | "normal" | "high"; contextTokens?: number; web?: boolean; qualityFallback?: "free_cloud" };
   idempotencyKey?: string;
   parentTaskId?: string;
   /** D1: the goal this task is a stage of; sub-tasks inherit it. */
