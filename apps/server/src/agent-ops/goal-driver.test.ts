@@ -157,7 +157,7 @@ describe("a code step of a goal", () => {
     expect(spec.acceptance).toHaveLength(1);
     expect(spec.acceptance?.[0]).toContain("ОДИН шаг к цели «Самообучающийся выбор моделей», а не вся цель");
     expect(spec.checks?.map(check => check.type === "command" ? [check.command, ...(check.args ?? [])].join(" ") : check.type))
-      .toEqual(["pnpm exec tsc --noEmit -p apps/server/tsconfig.json", "node scripts/stage-changed-tests.mjs"]);
+      .toEqual(["node scripts/stage-prepare.mjs", "pnpm exec tsc --noEmit -p apps/server/tsconfig.json", "node scripts/stage-changed-tests.mjs"]);
     expect(spec).toMatchObject({ goalId: "g-1", isolation: "worktree", idempotencyKey: "goal-driver:g-1:3:t-2", review: { forceStrong: true } });
   });
 });
