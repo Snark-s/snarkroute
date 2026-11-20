@@ -282,8 +282,10 @@ export function openCodePermissions(task: AgentTask): OpenCodeRule[] {
   return rules;
 }
 
+const OPENCODE_FREE_LIMIT_RECHECK_MS = 60 * 60_000;
+
 function failureFromOpenCode(code: OpenCodeFailureCode): FailureClass {
-  return ({ RATE_LIMITED: "rate_limited", QUOTA: "quota_exhausted", AUTH: "auth", MODEL_UNAVAILABLE: "model_unavailable", CANCELLED: "cancelled", TIMEOUT: "timeout", CLI_NOT_INSTALLED: "model_unavailable", CLI_ERROR: "process" } as const)[code];
+  return ({ RATE_LIMITED: "rate_limited", FREE_LIMIT: "quota_exhausted", QUOTA: "quota_exhausted", AUTH: "auth", MODEL_UNAVAILABLE: "model_unavailable", CANCELLED: "cancelled", TIMEOUT: "timeout", CLI_NOT_INSTALLED: "model_unavailable", CLI_ERROR: "process" } as const)[code];
 }
 
 /**
@@ -349,6 +351,9 @@ export class OpenCodeExecutor implements ExecutorAdapter {
     } catch (error) {
       await Promise.all(writes);
       if (!(error instanceof OpenCodeCliError)) return { ok: false, failureClass: "process", message: String(error instanceof Error ? error.message : error), model, provider: "opencode", ...contained };
+      // The free limit names no reset time (OpenCode answers 429 "try again later" without retry-after): the quota ledger
+      // rechecks in an hour instead of every 15 minutes, and says the reset is unknown.
+      if (error.code === "FREE_LIMIT") return { ok: false, failureClass: "quota_exhausted", resetsAt: new Date(Date.now() + OPENCODE_FREE_LIMIT_RECHECK_MS).toISOString(), message: `Бесплатный лимит OpenCode Zen исчерпан; время сброса OpenCode не сообщает, повторная проверка через час. ${error.message}`.slice(0, 1000), sessionId: error.details.sessionId, model, provider: "opencode", ...contained };
       return { ok: false, failureClass: failureFromOpenCode(error.code), message: error.message, sessionId: error.details.sessionId, model, provider: "opencode", ...contained };
     }
   }

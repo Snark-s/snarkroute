@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { CLOUD_PERMISSION_BASE, type ExecutorAdapter, type ExecutorOutcome, type ExecutorProbe, type ExecutorProfile, type ExecutorRunContext, type LocalTextModel } from "../agent-ops/executors";
 import { apiFailureClass } from "../agent-ops/api-executor";
+import { freeModelHealth } from "../agent-ops/free-model-health";
 import { BUZHA_READ_TOOLS, scopedTools, type BuzhaTools } from "./tools";
 import type {AgentTask} from "../agent-ops/types";
 
@@ -99,12 +100,17 @@ export class BuzhaExecutor implements ExecutorAdapter {
           if (this.tier === "free") {
             // A free model busy upstream or refused by the gateway gives way to the next free one; observations are kept.
             const failure = apiFailureClass(reason);
+            if (failure === "rate_limited" || failure === "model_unavailable") freeModelHealth.failure(selected, reason);
             const next = failure === "rate_limited" || failure === "model_unavailable" ? (await this.deps.alternatives?.(this.tier).catch(() => []) ?? []).find(item => !tried.has(item.providerModelId)) : undefined;
             if (next) { context.log(`Модель ${selected.providerModelId}: ${reason.slice(0, 160)} → ${next.providerModelId}`); tried.add(next.providerModelId); selected = next; continue; }
+            const pool = await this.deps.alternatives?.(this.tier).catch(() => []) ?? [];
+            const readyAt = freeModelHealth.readyAt(pool.length ? pool : [selected]);
+            if (readyAt) return { ok: false, failureClass: "rate_limited", resetsAt: readyAt, message: `Все бесплатные модели заняты или не отвечают до ${readyAt}: ${reason.slice(0, 300)}` };
             return { ok: false, failureClass: failure, message: reason };
           }
           return { ok: false, failureClass: /quota|лимит|429/i.test(reason) ? "quota_exhausted" : "model_unavailable", message: reason };
         }
+        if (this.tier === "free") freeModelHealth.success(selected);
         let plan: z.infer<typeof response>;
         try { plan = response.parse(JSON.parse(result.text.replace(/<think>[\s\S]*?<\/think>/g, "").trim().replace(/^```(?:json)?\s*|\s*```$/g, ""))); }
         catch { observations.push({ error: "Ответ не соответствует JSON-протоколу инструментов. Верни actions, done и summary; текст без вызова инструмента не подтверждает работу." }); continue; }

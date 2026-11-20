@@ -43,11 +43,12 @@ describe("buzha_free tool loop", () => {
     const dir = await mkdtemp(join(tmpdir(), "buzha-free-")); dirs.push(dir);
     const seen: string[] = [], calls: Array<{ tier: string; model: string }> = [];
     const tools = new BuzhaTools({ bridge: async () => ({ status: "ok" }) });
-    const executor = new BuzhaExecutor("free", { tools, memory, model: async () => free("free/a:free"), alternatives: async () => [free("free/a:free"), free("free/b:free")],
+    const executor = new BuzhaExecutor("free", { tools, memory, model: async () => free("free/a:free"), alternatives: async () => [free("free/a:free"), free("free/empty:free"), free("free/b:free")],
       runText: async (picked, prompt) => {
         seen.push(picked.providerModelId);
         expect(prompt).toContain("Ты Бужа");
         if (picked.providerModelId === "free/a:free") return { ok: false, error: "OpenRouter request failed (429). temporarily rate-limited upstream" };
+        if (picked.providerModelId === "free/empty:free") return { ok: false, error: 'OpenRouter model "free/empty:free" did not return text. No credits were charged.' };
         return { ok: true, text: JSON.stringify({ actions: [{ tool: "workspace_write", arguments: { path: "answer.md", content: "Проверено" } }], done: true, summary: "готово" }) };
       } });
     expect(executor.profile).toMatchObject({ costTier: "free", quality: "normal", kinds: ["agent_tool"], maxContextTokens: BUZHA_FREE_CONTEXT });
@@ -55,7 +56,7 @@ describe("buzha_free tool loop", () => {
     const outcome = await executor.run({ task, workdir: dir, prompt: "Шаг", brief: "", env: {}, signal: new AbortController().signal, timeoutMs: 60_000, maxTurns: 6, remainingSubscriptionRuns: 0,
       log: () => undefined, onPid: () => undefined, onModelCall: async (call: { tier: string; model: string }) => { calls.push({ tier: call.tier, model: call.model }); } } as never);
     expect(outcome).toMatchObject({ ok: true, model: "free/b:free" });
-    expect(seen).toEqual(["free/a:free", "free/b:free"]);
+    expect(seen).toEqual(["free/a:free", "free/empty:free", "free/b:free"]);
     expect(calls.every(call => call.tier === "free")).toBe(true);
     expect(await readFile(join(dir, "answer.md"), "utf8")).toBe("Проверено");
   });

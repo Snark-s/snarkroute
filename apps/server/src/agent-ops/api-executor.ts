@@ -4,6 +4,7 @@ import { type ApiReviewerModel, type ApiSpend, type ApiTextCall } from "./api-re
 import { CLOUD_PERMISSION_BASE, type ExecutorAdapter, type ExecutorOutcome, type ExecutorProbe, type ExecutorProfile, type ExecutorRunContext, type LocalTextModel } from "./executors";
 import { estimateTextCostUsd } from "./ladder";
 import { WorkspaceTools, workspaceToolsFor } from "./workspace-tools";
+import { freeModelHealth } from "./free-model-health";
 
 /**
  * API models of the shared catalog as queue executors (design api-executors §2.5). The model picks structured actions
@@ -32,7 +33,8 @@ export function parsePlan(text: string): z.infer<typeof plan> | undefined {
  * is not a provider quota: 20.11.2026 the word "credits" in it parked the free executor as quota_exhausted.
  */
 export function apiFailureClass(reason: string): "rate_limited" | "quota_exhausted" | "model_unavailable" | "process" {
-  if (/requires explicit permission|PAID_PERMISSION_REQUIRED|excluded for this task|AUTOMATION_POLICY_DENIED|model unavailable|not found/i.test(reason)) return "model_unavailable";
+  // A model that answered with no text is unusable for this turn too (20.11.2026: ERNIE preview, dots preview).
+  if (/requires explicit permission|PAID_PERMISSION_REQUIRED|excluded for this task|AUTOMATION_POLICY_DENIED|model unavailable|not found|did not return text|returned no text|empty (response|answer)|пустой ответ|не вернула (текст|действия)/i.test(reason)) return "model_unavailable";
   if (/\b429\b|rate.?limit|too many requests/i.test(reason)) return "rate_limited";
   if (/quota|лимит|insufficient (balance|funds|credits)|out of credits|\b402\b/i.test(reason)) return "quota_exhausted";
   return "process";
@@ -88,7 +90,8 @@ export class ApiAgentExecutor implements ExecutorAdapter {
     if (!context.workdir) return { ok: false, failureClass: "process", message: "API-исполнитель работает только в рабочей папке задачи (workspace).", ...none };
     if (this.tier === "paid" && !["council", "top"].includes(context.task.ladder?.rung ?? "tool"))
       return { ok: false, failureClass: "model_unavailable", message: "Платный API допускается только на ступенях 3–4 лестницы (D-17); вызова не было.", ...none };
-    const models = await this.models();
+    // Free models: proven by an accepted task first, models cooling after 429 or an empty answer last (free-model-health).
+    const models = this.tier === "free" ? freeModelHealth.order(await this.models()) : await this.models();
     let model = models.find(item => item.providerModelId === context.expectedModel) ?? models[0];
     if (!model) return { ok: false, failureClass: "model_unavailable", message: this.tier === "free" ? "Бесплатной API-модели в каталоге больше нет." : "Нет платной модели с ценой и недельным лимитом.", ...none };
     const targetOf = (picked: ApiReviewerModel): LocalTextModel => ({ provider: picked.provider, providerModelId: picked.providerModelId, displayName: picked.displayName, runtimeId: "", contextTokens: picked.contextTokens });
@@ -134,15 +137,20 @@ export class ApiAgentExecutor implements ExecutorAdapter {
       await context.onModelCall?.({ ...call, ok: result.ok });
       if (!result.ok || !result.text?.trim()) {
         const reason = result.error ?? "пустой ответ API-модели", failureClass = apiFailureClass(reason);
+        if (this.tier === "free" && (failureClass === "rate_limited" || failureClass === "model_unavailable")) freeModelHealth.failure(model, reason);
         const next = this.tier === "free" && (failureClass === "rate_limited" || failureClass === "model_unavailable") ? models.find(item => !tried.has(item.providerModelId)) : undefined;
         if (next) {
           context.log(`[${this.id}] ${model.providerModelId}: ${reason.slice(0, 160)} → следующая бесплатная модель ${next.providerModelId}`);
           tried.add(next.providerModelId); model = next; target = targetOf(next); modelId = next.providerModelId; budgetChars = budgetOf(next);
           continue;
         }
+        // Every free model tried and cooling: a wait for the provider, not a failed approach.
+        const readyAt = this.tier === "free" ? freeModelHealth.readyAt(models) : undefined;
+        if (readyAt) return { ok: false, failureClass: "rate_limited", resetsAt: readyAt, message: `Все бесплатные модели заняты или не отвечают до ${readyAt}: ${reason.slice(0, 300)}`, model: modelId, provider: model.provider, ...none, providerCostUsd: spentUsd };
         return { ok: false, failureClass,
           message: reason.slice(0, 500), model: modelId, provider: model.provider, ...none, providerCostUsd: spentUsd };
       }
+      if (this.tier === "free") freeModelHealth.success(model);
       const step = parsePlan(result.text);
       if (!step) { observations.push(`ход ${round + 1}: ответ не JSON по протоколу; верни {"actions":[...],"done":...,"summary":"..."}.`); continue; }
       context.log(`[${this.id} ${modelId}] ${step.summary.slice(0, 200)} · ${step.actions.map(action => action.tool).join(", ") || "без действий"} · done=${step.done}`);

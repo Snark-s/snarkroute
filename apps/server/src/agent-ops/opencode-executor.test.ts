@@ -49,6 +49,7 @@ describe("OpenCode CLI transport", () => {
     parseOpenCodeLine(JSON.stringify({ type: "error", error: { type: "unknown", message: "429 Too Many Requests" } }), state);
     expect(classifyOpenCodeFailure(state.errors[0])).toBe("RATE_LIMITED");
     expect(classifyOpenCodeFailure("Model unavailable: opencode/x")).toBe("MODEL_UNAVAILABLE");
+    expect(classifyOpenCodeFailure("Free usage limit reached. Connect a provider or subscribe to OpenCode Go")).toBe("FREE_LIMIT");
   });
 
   it("finds the npm package binary and runs it through node, without a cmd shell", () => {
@@ -102,5 +103,10 @@ describe("OpenCodeExecutor", () => {
     const limited = await new OpenCodeExecutor({ run: async () => { throw new OpenCodeCliError("RATE_LIMITED", "429"); } }).run(context({ shell: "tests" }));
     expect(limited).toMatchObject({ ok: false, failureClass: "rate_limited" });
     expect(limited.externalEffects).toBeUndefined();
+    // The free limit names no reset: the ledger rechecks in about an hour and says the reset is unknown.
+    const capped = await new OpenCodeExecutor({ run: async () => { throw new OpenCodeCliError("FREE_LIMIT", "Free usage limit reached."); } }).run(context({ shell: "tests" }));
+    expect(capped).toMatchObject({ ok: false, failureClass: "quota_exhausted" });
+    expect(Date.parse(capped.resetsAt!) - Date.now()).toBeGreaterThan(55 * 60_000);
+    expect(capped.message).toContain("время сброса OpenCode не сообщает");
   });
 });

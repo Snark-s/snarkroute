@@ -18,6 +18,7 @@ import { WorkshopKnowledge, knowledgeHintText, lessonFromAcceptedTask } from "./
 import { repoRoot } from "../server-paths";
 import { ClaudeCodeExecutor, CodexExecutor, LocalRouteExecutor, OpenCodeExecutor, type ExecutorAdapter, type LocalTextModel } from "./executors";
 import { ApiAgentExecutor } from "./api-executor";
+import { freeModelHealth } from "./free-model-health";
 import { JabberwockExecutor } from "./jabberwock-executor";
 import { localWorkspaceProofs } from "./local-workspace-proof";
 import { routingPreference } from "./router";
@@ -189,6 +190,9 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   const knowledge = new WorkshopKnowledge({ store, root: repoRoot });
   // D-17: weekly limits of paid API providers and the escalation ladder's advisers (council, top model).
   const providerSpend = new ProviderSpendService({ store });
+  // Free API models whose tool loop the Acceptor accepted go first for api_free and buzha_free (free-model-health.ts).
+  if (!options.adapters) freeModelHealth.configure({ proven: (await store.readState<{ proven?: Array<{ model: string; taskId: string; at: string }> }>("free-models", {})).proven,
+    persist: state => store.writeState("free-models", state) });
   // Cloud executors (docs/designs/api-executors.md): OpenCode with a free OpenCode Zen model, and API models of the shared
   // catalog with workspace tools — free at once, paid only on ladder rungs 3–4 inside the provider's weekly limit (D-17).
   if (!options.adapters) {
@@ -217,7 +221,10 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     onOwnerQuestion: task => ownerQuestionSink?.(task),
     // F: a task the Acceptor turned back and then accepted leaves a lesson in the shared knowledge, authored by the Acceptor.
     knowledgeHints: async task => knowledgeHintText((await knowledge.search(`${task.title} ${task.spec.goal.slice(0, 400)}`, { limit: 3 })).hits),
-    onAccepted: async task => { const lesson = lessonFromAcceptedTask(task); if (lesson) await knowledge.note(registry.app("acceptor", "Приёмщик"), lesson); },
+    onAccepted: async task => {
+      const lesson = lessonFromAcceptedTask(task); if (lesson) await knowledge.note(registry.app("acceptor", "Приёмщик"), lesson);
+      if (["api_free", "buzha_free"].includes(task.result?.executor ?? "") && task.result?.provider && task.result.model) await freeModelHealth.prove({ provider: task.result.provider, providerModelId: task.result.model }, task.id);
+    },
     toolCheck: (task, check) => buzhaTools.check(task, check),
     toolObservations: task => buzhaTools.observations(task),
     goldfish: new GoldfishReviewService({ registry, ledger, dispatcher, store, isolationRoot: join(directory, "goldfish"),
@@ -759,9 +766,10 @@ async function listLocalTextModels(): Promise<LocalTextModel[]> {
 /** buzha_free: the free catalog models of api_free (listFreeApiModels: zero provider price, owner-hidden models excluded). */
 let freeBuzhaList: { at: number; value: Promise<LocalTextModel[]> } | undefined;
 function freeBuzhaModels(): Promise<LocalTextModel[]> {
-  if (!freeBuzhaList || Date.now() - freeBuzhaList.at > 10 * 60_000) freeBuzhaList = { at: Date.now(), value: listFreeApiModels().then(models => models.map(model => ({
+  if (freeBuzhaList && Date.now() - freeBuzhaList.at <= 10 * 60_000) return freeBuzhaList.value.then(list => freeModelHealth.order(list));
+  freeBuzhaList = { at: Date.now(), value: listFreeApiModels().then(models => models.map(model => ({
     provider: model.provider, providerModelId: model.providerModelId, displayName: model.displayName, runtimeId: "", contextTokens: Math.min(model.contextTokens, BUZHA_FREE_CONTEXT) }))).catch(() => []) };
-  return freeBuzhaList.value;
+  return freeBuzhaList.value.then(list => freeModelHealth.order(list));
 }
 
 async function pickBuzhaTextModel(tier: BuzhaTier, prompt: string): Promise<LocalTextModel | undefined> {

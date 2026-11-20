@@ -73,6 +73,21 @@ describe("free model rotation", () => {
   });
 });
 
+describe("free models that answer with no text (20.11.2026)", () => {
+  it("move to the next model, and when every one is cooling the attempt is a wait, not a failed approach", async () => {
+    const dir = await workspace();
+    const empty = { ...freeModel, providerModelId: "empty/one:free" }, busy = { ...freeModel, providerModelId: "busy/two:free" };
+    const runText = (async (target: { providerModelId: string }) => target.providerModelId === "empty/one:free"
+      ? { ok: false, error: 'OpenRouter model "empty/one:free" did not return text. No credits were charged.' }
+      : { ok: false, error: "OpenRouter request failed (429)." }) as never;
+    const outcome = await new ApiAgentExecutor("free", { models: async () => [empty, busy], runText, spend: spend() }).run(context(dir));
+    expect(outcome).toMatchObject({ ok: false, failureClass: "rate_limited" });
+    expect(outcome.resetsAt).toBeTruthy();
+    expect(outcome.message).toContain("Все бесплатные модели");
+    expect(apiFailureClass('OpenRouter model "x" did not return text. No credits were charged.')).toBe("model_unavailable");
+  });
+});
+
 describe("paid API executor (D-17)", () => {
   const done = JSON.stringify({ actions: [], done: true, summary: "итог" });
 

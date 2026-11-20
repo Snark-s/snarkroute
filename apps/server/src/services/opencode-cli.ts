@@ -18,7 +18,7 @@ import { killProcessTree } from "./background-process";
 export const OPENCODE_INSTALL_COMMAND = "npm install -g @opencode/cli@latest";
 export const OPENCODE_DEFAULT_MODEL = "opencode/deepseek-v4.1-flash-free";
 
-export type OpenCodeFailureCode = "CLI_NOT_INSTALLED" | "RATE_LIMITED" | "QUOTA" | "MODEL_UNAVAILABLE" | "AUTH" | "CANCELLED" | "TIMEOUT" | "CLI_ERROR";
+export type OpenCodeFailureCode = "CLI_NOT_INSTALLED" | "RATE_LIMITED" | "FREE_LIMIT" | "QUOTA" | "MODEL_UNAVAILABLE" | "AUTH" | "CANCELLED" | "TIMEOUT" | "CLI_ERROR";
 export class OpenCodeCliError extends Error {
   constructor(readonly code: OpenCodeFailureCode, message: string, readonly details: { sessionId?: string; exitCode?: number | null } = {}) { super(message); }
 }
@@ -70,6 +70,8 @@ export function openCodeRunArgs(request: Pick<OpenCodeRunRequest, "model" | "tit
 
 /** Error text of a failed run → a failure class. */
 export function classifyOpenCodeFailure(text: string): OpenCodeFailureCode {
+  // OpenCode Zen's FreeUsageLimitError (to-session-error.ts): "Free usage limit reached. Connect a provider or subscribe…".
+  if (/free usage limit|FreeUsageLimitError/i.test(text)) return "FREE_LIMIT";
   if (/\b429\b|rate.?limit|too many requests/i.test(text)) return "RATE_LIMITED";
   if (/quota|limit reached|insufficient|credits|billing|payment required|\b402\b/i.test(text)) return "QUOTA";
   if (/unauthori[sz]ed|\b401\b|\b403\b|reconnect opencode|sign in/i.test(text)) return "AUTH";
