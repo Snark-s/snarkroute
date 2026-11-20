@@ -56,6 +56,10 @@ describe("OpenCode CLI transport", () => {
     expect(found).toMatchObject({ command: process.execPath });
     expect(found!.prefix[0].replaceAll("\\", "/")).toBe("C:/AppData/npm/node_modules/@opencode/cli/bin/opencode.cjs");
     expect(resolveOpenCodeCommand({}, () => false)).toBeUndefined();
+    // The published 2.3.2 package ships a native binary.
+    const native = resolveOpenCodeCommand({ APPDATA: "C:/AppData" }, path => path.replaceAll("\\", "/").endsWith("@opencode/cli/bin/opencode.exe"));
+    expect(native!.command.replaceAll("\\", "/")).toBe("C:/AppData/npm/node_modules/@opencode/cli/bin/opencode.exe");
+    expect(native!.prefix).toEqual([]);
   });
 });
 

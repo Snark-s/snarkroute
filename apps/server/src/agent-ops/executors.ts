@@ -310,7 +310,7 @@ export class OpenCodeExecutor implements ExecutorAdapter {
     if (!command || !version) probe = { installed: false, authenticated: false, checkedAt, source: "opencode --version", model, detail: `OpenCode CLI не установлена${command ? ` (${command.source} не запускается)` : ""}. Установка (официальный пакет anomalyco/opencode): ${OPENCODE_INSTALL_COMMAND}` };
     else if (!isFreeOpenCodeModel(model)) probe = { installed: true, authenticated: false, checkedAt, source: "opencode --version", model, detail: `${model}: исполнитель берёт только бесплатные модели OpenCode Zen (opencode/*-free); платный расход OpenCode не проходит через недельные лимиты провайдеров (D-17).` };
     else if (["1", "true"].includes(String(env.OPENCODE_DISABLE_FREE_MODELS ?? "").toLowerCase())) probe = { installed: true, authenticated: false, checkedAt, source: "OPENCODE_DISABLE_FREE_MODELS", model, detail: "Бесплатные модели OpenCode выключены переменной OPENCODE_DISABLE_FREE_MODELS." };
-    else probe = { installed: true, authenticated: true, checkedAt, source: "opencode --version", model, maxContextTokens: this.profile.maxContextTokens, detail: `opencode ${version} (${command.source}); ${model} — бесплатная модель OpenCode Zen, вход не нужен; лимиты провайдера, бесплатность временная` };
+    else probe = { installed: true, authenticated: true, checkedAt, source: "opencode --version", model, maxContextTokens: this.profile.maxContextTokens, detail: `${/^opencode/i.test(version) ? version : `opencode ${version}`} (${command.source}); ${model} — бесплатная модель OpenCode Zen, вход не нужен; лимиты провайдера, бесплатность временная` };
     this.cached = { at: Date.now(), probe };
     return probe;
   }

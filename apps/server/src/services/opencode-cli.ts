@@ -31,6 +31,9 @@ export function resolveOpenCodeCommand(env: NodeJS.ProcessEnv = process.env, exi
   if (configured) return configured.endsWith(".cjs") || configured.endsWith(".js") ? { command: process.execPath, prefix: [configured], source: "AGENT_OPS_OPENCODE_BIN" } : { command: configured, prefix: [], source: "AGENT_OPS_OPENCODE_BIN" };
   const npmRoots = [env.APPDATA ? join(env.APPDATA, "npm", "node_modules") : undefined, env.npm_config_prefix ? join(env.npm_config_prefix, "node_modules") : undefined].filter((root): root is string => Boolean(root));
   for (const root of npmRoots) {
+    // The published package (2.3.2, 20.11.2026) ships the native bin/opencode.exe; the dev tree has a .cjs launcher.
+    const native = join(root, "@opencode", "cli", "bin", "opencode.exe");
+    if (exists(native)) return { command: native, prefix: [], source: `npm ${native}` };
     const bin = join(root, "@opencode", "cli", "bin", "opencode.cjs");
     if (exists(bin)) return { command: process.execPath, prefix: [bin], source: `npm ${bin}` };
   }
