@@ -168,6 +168,8 @@ export function codeStageTask(goal: Pick<Goal, "id" | "title">, content: string,
       `Сделан и доказан ОДИН шаг к цели «${goal.title}», а не вся цель: ${kept}, тесты, связанные с изменёнными файлами, проходят, в answer.md сказано, что сделано, чем подтверждено (файлы, тесты, ID задач), что осталось и какой следующий шаг. Шаг, который честно упёрся во владельца или в срок, принимается со строкой «НУЖЕН ВЛАДЕЛЕЦ: …» или «ЖДЁТ: …» и причиной в answer.md.`
     ],
     checks: [
+      // The worktree gets its dependencies here, not from the executor (20.11.2026: «tsc not found» after OpenCode).
+      { type: "command", command: "node", args: ["scripts/stage-prepare.mjs"], timeoutMs: 900_000 },
       { type: "command", command: "pnpm", args: ["exec", "tsc", "--noEmit", "-p", "apps/server/tsconfig.json"], timeoutMs: 600_000 },
       { type: "command", command: "node", args: ["scripts/stage-changed-tests.mjs"], timeoutMs: 900_000 }
     ],
