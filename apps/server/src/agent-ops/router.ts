@@ -65,7 +65,8 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
     }
     if (input.spec.checks?.some(check => check.type !== "command") && !adapter.profile.editsFiles && input.spec.workspace) { suitable = false; reasons.push("проверки требуют файлов в рабочей папке"); }
     const maxContext = Math.min(adapter.profile.maxContextTokens, probe?.maxContextTokens ?? adapter.profile.maxContextTokens);
-    if (context > maxContext) { suitable = false; reasons.push(`контекст ~${context} токенов больше ${maxContext}`); }
+    const needed = context + (adapter.profile.promptOverheadTokens ?? 0);
+    if (needed > maxContext) { suitable = false; reasons.push(`контекст ~${needed} токенов больше ${maxContext}`); }
     const onlyQualityShort = suitable && qualityRank[quality] - qualityRank[adapter.profile.quality] === 1;
     if (qualityRank[quality] > qualityRank[adapter.profile.quality]) { suitable = false; reasons.push(`качество ${adapter.profile.quality} ниже требуемого ${quality}`); }
     if (suitable) reasons.push(SUITABLE_NOTE[adapter.profile.costTier]);

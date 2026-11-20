@@ -41,6 +41,8 @@ export type ExecutorProfile = {
   automaticAfterVerification?: boolean;
   /** Searches and reads the live web when the task's permissions allow network. */
   web?: boolean;
+  /** Tokens the executor always adds to a task's own text (its instructions); counted against the context at routing. */
+  promptOverheadTokens?: number;
 };
 
 export type ExecutorProbe = { installed: boolean; authenticated: boolean | null; detail?: string; checkedAt: string; source: string; model?: string; runtimeId?: string; workspaceVerified?: boolean; verificationTaskId?: string; verificationAt?: string; maxContextTokens?: number };

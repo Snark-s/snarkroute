@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { BuzhaExecutor, BUZHA_FREE_CONTEXT } from "./executor";
+import { BuzhaExecutor, BUZHA_FREE_CONTEXT, BUZHA_PROMPT_OVERHEAD_TOKENS } from "./executor";
 import { BuzhaTools, BUZHA_TOOLS } from "./tools";
 import { rankExecutors } from "../agent-ops/router";
 import type { LocalTextModel } from "../agent-ops/executors";
@@ -59,5 +59,49 @@ describe("buzha_free tool loop", () => {
     expect(seen).toEqual(["free/a:free", "free/empty:free", "free/b:free"]);
     expect(calls.every(call => call.tier === "free")).toBe(true);
     expect(await readFile(join(dir, "answer.md"), "utf8")).toBe("Проверено");
+  });
+});
+
+describe("buzha_free on a goal step (20.11.2026, step 14: context and model-change loop)", () => {
+  const done = JSON.stringify({ actions: [{ tool: "workspace_write", arguments: { path: "answer.md", content: "Проверено" } }], done: true, summary: "готово" });
+  const run = async (options: { contextTokens: number; expectedModel?: string; history?: number }) => {
+    const dir = await mkdtemp(join(tmpdir(), "buzha-free-ctx-")); dirs.push(dir);
+    const prompts: string[] = [];
+    const tools = new BuzhaTools({ bridge: async () => ({ status: "ok" }) });
+    const small = { ...free("free/small:free"), contextTokens: options.contextTokens };
+    const executor = new BuzhaExecutor("free", { tools, memory, model: async () => small, alternatives: async () => [small], runText: async (_picked, prompt) => { prompts.push(prompt); return { ok: true, text: done }; } });
+    const bulky = Array.from({ length: options.history ?? 0 }, (_, n) => ({ id: String(n), attempt: 1, at: "now", tool: "browser_snapshot", arguments: {}, ok: true, result: { text: "страница ".repeat(400) } }));
+    const task = { id: "t-step", agentId: "app:buzha", workdir: dir, attempts: [{ n: 1, toolCalls: bulky }, { n: 2 }], spec: { actor: "buzha", goal: "Шаг", tools: BUZHA_TOOLS, workspace: dir, permissions: { fileWrite: true, shell: "tests", network: false }, budget: {} } };
+    const outcome = await executor.run({ task, workdir: dir, prompt: "Шаг цели", brief: "", env: {}, signal: new AbortController().signal, timeoutMs: 60_000, maxTurns: 4, expectedModel: options.expectedModel,
+      log: () => undefined, onPid: () => undefined } as never);
+    return { outcome, prompts };
+  };
+
+  it("sends the same facts shorter when the full history does not fit the free model's window", async () => {
+    const { outcome, prompts } = await run({ contextTokens: 9_000, history: 16 });
+    expect(outcome.ok).toBe(true);
+    expect(prompts[0].length / 3).toBeLessThanOrEqual(9_000);
+    expect(prompts[0]).toContain("сокращены, чтобы поместиться в окно модели");
+  });
+
+  it("fails on context only when even the shortest form does not fit", async () => {
+    const { outcome } = await run({ contextTokens: 1_000 });
+    expect(outcome).toMatchObject({ ok: false, failureClass: "model_unavailable" });
+  });
+
+  it("does not refuse when cooling changed the free model after routing", async () => {
+    const { outcome } = await run({ contextTokens: BUZHA_FREE_CONTEXT, expectedModel: "free/other:free" });
+    expect(outcome.ok).toBe(true);
+  });
+
+  it("counts Buzha's own instructions at routing: the overhead covers the shortest real prompt", async () => {
+    const { prompts } = await run({ contextTokens: BUZHA_FREE_CONTEXT });
+    expect(prompts[0].length / 3).toBeLessThan(BUZHA_PROMPT_OVERHEAD_TOKENS);
+    const tools = new BuzhaTools({ bridge: async () => ({ status: "ok" }) });
+    const adapter = new BuzhaExecutor("free", { tools, memory, model: async () => free("free/a:free"), runText: async () => ({ ok: false }) });
+    const ranked = rankExecutors({ spec: { actor: "buzha", goal: "x".repeat((BUZHA_FREE_CONTEXT - BUZHA_PROMPT_OVERHEAD_TOKENS + 100) * 3), requirements: { kind: "agent_tool", quality: "normal" } },
+      policy: { allowedExecutors: ["codex_cli"] }, adapters: [adapter], probes: new Map([[adapter.id, { installed: true, authenticated: true, checkedAt: "now", source: "test" }]]) } as never);
+    expect(ranked[0]).toMatchObject({ suitable: false });
+    expect(ranked[0].reasons.join(" ")).toContain("контекст");
   });
 });
