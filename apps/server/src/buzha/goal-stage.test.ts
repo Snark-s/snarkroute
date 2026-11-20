@@ -36,4 +36,13 @@ describe("a task given to Buzha as a step of a goal is a stage of that goal", ()
     expect(f.specs[0]!.goalId).toBeUndefined();
     expect(f.specs[0]!.budget).toMatchObject({ maxTurns: 8 });
   });
+  // 20.11.2026: Tove's strong steps may go to buzha_free while the subscriptions are closed (D-21), judged by the strong review.
+  it("a strong step with the D-21 consent carries it and may use buzha_free; without it nothing is lowered", async () => {
+    const f = await fixture(() => undefined);
+    await f.service.submit(f.asker, { content: "Шаг цели 14", requestKey: "k4", quality: "high", qualityFallback: "free_cloud", goalId: "g-14" });
+    expect(f.specs[0]).toMatchObject({ requirements: { kind: "agent_tool", quality: "high", qualityFallback: "free_cloud" }, review: { forceStrong: true } });
+    expect(f.specs[0]!.allowedExecutors).toContain("buzha_free");
+    await f.service.submit(f.asker, { content: "Шаг без согласия", requestKey: "k5", quality: "high", goalId: "g-14" });
+    expect(f.specs[1]!.requirements).toEqual({ kind: "agent_tool", quality: "high" });
+  });
 });

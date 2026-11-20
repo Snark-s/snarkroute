@@ -57,6 +57,8 @@ Cloud queue executors (20.11.2026, `docs/designs/api-executors.md`): `opencode_c
 the catalog with a workspace tool loop) and `api_paid` (paid, only on ladder rungs 3–4 inside the provider's weekly
 limit, D-17). Tier `free` ranks after an open subscription and before the local model; quality `normal`, so
 `quality:"high"` tasks stay with the subscriptions. Owner switch: quota ledger `limits.cloudExecutorsEnabled`.
+Buzha has the same: role `buzha_free` (her tool loop on a free catalog model) takes strong goal steps under D-21
+(`qualityFallback: "free_cloud"`) while `buzha_codex`/`buzha_claude` are closed; see `docs/buzha-agent.md`.
 
 `models_list` shows which SnarkRoute models the owner shares with other networks,
 grouped by type. The owner sets "local only" / "selected only" in the Workshop:

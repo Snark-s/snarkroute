@@ -47,7 +47,7 @@ import { CatalogAcceptanceReviewer } from "./acceptor-reviewer";
 import type { QuotaLedger } from "./quota-ledger";
 import { processAlive } from "./workspace";
 import { BuzhaTools, buzhaObserverFile, buzhaTelegramPaused } from "../buzha/tools";
-import { BuzhaExecutor, type BuzhaTextResult } from "../buzha/executor";
+import { BUZHA_FREE_CONTEXT, BuzhaExecutor, type BuzhaTextResult, type BuzhaTier } from "../buzha/executor";
 import { BuzhaAgentService } from "../buzha/service";
 import { buzhaMemory } from "../buzha/memory";
 import { chooseBuzhaSubscription } from "../buzha/models";
@@ -180,8 +180,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     const { task: child } = await tasks.submit(registry.taskAgent(task.id, "Бужа · делегирование"), spec);
     return { taskId: child.id, state: child.state, workdir: workspace, result: child.state === "verified" ? child.result : undefined, next: child.state === "verified" ? "Результат принят общим Приёмщиком." : "Общая очередь ждёт независимой приёмки подзадачи." };
   } });
-  if (!options.adapters) for (const tier of ["local", "codex", "claude"] as const) adapters.push(new BuzhaExecutor(tier, {
-    model: pickBuzhaTextModel, runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Model Gateway ещё не подключён." }), memory: () => buzhaMemory(), tools: buzhaTools,
+  if (!options.adapters) for (const tier of ["local", "codex", "claude", "free"] as const) adapters.push(new BuzhaExecutor(tier, {
+    model: pickBuzhaTextModel, alternatives: async () => (await freeBuzhaModels()), runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Model Gateway ещё не подключён." }), memory: () => buzhaMemory(), tools: buzhaTools,
     beforeInference:task=>task.leaseId?dispatcher.continueLease(task.leaseId):Promise.resolve({allowed:false,reason:"Резерв задачи не подтверждён."})
   }));
 
@@ -358,7 +358,9 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       answer: async task => task.workdir ? await import("node:fs/promises").then(fs => fs.readFile(join(task.workdir!, "answer.md"), "utf8")).catch(() => undefined) : undefined,
       submit: async (goal, route, content, requestKey, quality) => {
         if (route === "outside") {
-          const { task } = await buzha.submit(tove, { content, requestKey, quality: "high", goalId: goal.id });
+          // D-21: while Codex and Claude are closed by the owner's reserves, Buzha's free cloud role takes the step; the strong
+          // review still decides (forceStrong).
+          const { task } = await buzha.submit(tove, { content, requestKey, quality: "high", qualityFallback: "free_cloud", goalId: goal.id });
           return { taskId: task.id };
         }
         const { task } = await taskService.submit(tove, codeStageTask(goal, content, requestKey, repoRoot, quality));
@@ -754,7 +756,16 @@ async function listLocalTextModels(): Promise<LocalTextModel[]> {
   });
 }
 
-async function pickBuzhaTextModel(tier: "local" | "codex" | "claude", prompt: string): Promise<LocalTextModel | undefined> {
+/** buzha_free: the free catalog models of api_free (listFreeApiModels: zero provider price, owner-hidden models excluded). */
+let freeBuzhaList: { at: number; value: Promise<LocalTextModel[]> } | undefined;
+function freeBuzhaModels(): Promise<LocalTextModel[]> {
+  if (!freeBuzhaList || Date.now() - freeBuzhaList.at > 10 * 60_000) freeBuzhaList = { at: Date.now(), value: listFreeApiModels().then(models => models.map(model => ({
+    provider: model.provider, providerModelId: model.providerModelId, displayName: model.displayName, runtimeId: "", contextTokens: Math.min(model.contextTokens, BUZHA_FREE_CONTEXT) }))).catch(() => []) };
+  return freeBuzhaList.value;
+}
+
+async function pickBuzhaTextModel(tier: BuzhaTier, prompt: string): Promise<LocalTextModel | undefined> {
+  if (tier === "free") return (await freeBuzhaModels())[0];
   const memory = await buzhaMemory();
   if (tier === "local") return pickLocalTextModel(prompt, memory.model?.startsWith("local_openai:") ? memory.model.slice("local_openai:".length) : process.env.BUZHA_LOCAL_MODEL ?? "qwen");
   const provider = tier === "codex" ? "chatgpt_subscription" : "claude_subscription";

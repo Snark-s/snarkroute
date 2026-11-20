@@ -96,9 +96,12 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
   }
 
   const order = tierOrder(input.preference ?? "local");
+  // A preferred executor closed by the quota ledger does not outrank an available one (20.11.2026: Buzha's steps prefer
+  // buzha_codex, and the preview put the closed subscription above buzha_free). The queue skips closed ones anyway.
+  const preferredFirst = (candidate: RouteCandidate) => candidate.executorId === preferred && !(input.availability && !candidate.available);
   return candidates
     .sort((a, b) => Number(b.suitable) - Number(a.suitable)
-      || Number(b.executorId === preferred) - Number(a.executorId === preferred)
+      || Number(preferredFirst(b)) - Number(preferredFirst(a))
       || (input.availability ? Number(b.available) - Number(a.available) : 0)
       || order.indexOf(a.tier) - order.indexOf(b.tier)
       || Number(b.installed && b.authenticated !== false) - Number(a.installed && a.authenticated !== false)

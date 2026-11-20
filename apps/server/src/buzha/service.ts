@@ -103,12 +103,12 @@ export class BuzhaAgentService {
   }
   private memoryTask(task: AgentTask) { const links=this.view(task).links,base=task.state==="verified"?task.reviews?.at(-1)?.reason??task.result?.summary:task.result?.summary;const summary=links.length?`Независимо наблюдаемые ссылки · ${task.state==="verified"?"задача принята":"приёмка не завершена"}:\n${links.map(link=>link.url).join("\n")}\n${base??""}`:base; return { id: task.id, state: task.state, reason: task.reason.slice(0, 3000), nextStep: task.nextStep?.slice(0, 3000), attempts: task.attempts.slice(-1).map(a => ({ model: a.model, provider: a.provider, executor: a.executor })), result: { summary: summary?.slice(0, 12000) }, reviews: task.reviews?.slice(-1).map(r => ({ decision: r.decision, criteria: r.criteria.map(c => ({ criterionId: c.criterionId, status: c.status })) })), evidence: task.evidence?.slice(-10).map(e => ({ id: e.id })) }; }
 
-  async submit(identity: AgentIdentity, input: { content: string; requestKey: string; quality?: "normal" | "high"; demo?: boolean; goalId?: string; contract?: Partial<TaskSpec>; existingMessageId?: number }) {
+  async submit(identity: AgentIdentity, input: { content: string; requestKey: string; quality?: "normal" | "high"; qualityFallback?: "free_cloud"; demo?: boolean; goalId?: string; contract?: Partial<TaskSpec>; existingMessageId?: number }) {
     if (!input.requestKey?.trim() || !input.content?.trim() || input.content.length > 40000) throw new AgentOpsError("BAD_REQUEST", "Нужны поручение и устойчивый requestKey.");
     const key = `${identity.id}:${input.requestKey}`, active = this.pending.get(key); if (active) { if (active.content !== input.content) throw new AgentOpsError("IDEMPOTENCY_CONFLICT", "Один requestKey нельзя использовать для другого поручения."); return active.run; }
     const run = this.submitOnce(identity, input).finally(() => this.pending.delete(key)); this.pending.set(key, { content: input.content, run }); return run;
   }
-  private async submitOnce(identity: AgentIdentity, input: { content: string; requestKey: string; quality?: "normal" | "high"; demo?: boolean; goalId?: string; contract?: Partial<TaskSpec>; existingMessageId?: number }) {
+  private async submitOnce(identity: AgentIdentity, input: { content: string; requestKey: string; quality?: "normal" | "high"; qualityFallback?: "free_cloud"; demo?: boolean; goalId?: string; contract?: Partial<TaskSpec>; existingMessageId?: number }) {
     // Never accept another agent's proposed permission expansion as an owner's setting.
     if (input.contract && identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Произвольный контракт Бужи задаёт только владелец; другим агентам доступен ограниченный рабочий контур.", {}, 403);
     if (input.existingMessageId && identity.kind !== "owner" && identity.id !== "app:buzha") throw new AgentOpsError("NOT_OWNER", "Привязка существующей переписки разрешена только Буже и владельцу.", {}, 403);
@@ -124,7 +124,9 @@ export class BuzhaAgentService {
       inputs: [`requested-by:${JSON.parse(record.payload).requesterId ?? identity.id}`],
       expectedResult: "Проверяемый ответ на исходное поручение с фактическими наблюдениями, источниками и явно указанными ограничениями в answer.md.",
       tools: BUZHA_TOOLS, workspace, permissions: { fileWrite: true, shell: "tests", network: false },
-      requirements: { kind: "agent_tool", quality }, allowedExecutors: ["buzha_local", "buzha_codex", "buzha_claude", "codex_cli", "claude_code"], executor: quality === "normal" ? "buzha_local" : "buzha_codex",
+      // D-21: with the submitter's consent a strong step may go to buzha_free while every high-quality Buzha role is closed.
+      requirements: { kind: "agent_tool", quality, ...(input.qualityFallback === "free_cloud" && !input.demo ? { qualityFallback: "free_cloud" as const } : {}) },
+      allowedExecutors: ["buzha_local", "buzha_codex", "buzha_claude", "buzha_free", "codex_cli", "claude_code"], executor: quality === "normal" ? "buzha_local" : "buzha_codex",
       checks: [{ type: "file_content", path: "answer.md" }, { type: "tool_observations" }, { type: "tool_scope", allowed: BUZHA_TOOLS }], criteria: [{ id: "answer", description: input.content, review: "model", checkIndexes: [0, 1, 2] }],
       review: { forceStrong: quality === "high", maxRuns: 8 }, retry: { maxAttempts: 4, sameFailureLimit: 2, delayMs: 2000, maxDelayMs: 30000 }, budget: { wallMinutes: 180, activeMinutes: 30, subscriptionRuns: 6, maxTurns: quality === "high" ? 16 : 8, providerCost: 0 }
     };

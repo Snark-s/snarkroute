@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { ExecutorAdapter, ExecutorOutcome, ExecutorProbe, ExecutorProfile, ExecutorRunContext, LocalTextModel } from "../agent-ops/executors";
+import { CLOUD_PERMISSION_BASE, type ExecutorAdapter, type ExecutorOutcome, type ExecutorProbe, type ExecutorProfile, type ExecutorRunContext, type LocalTextModel } from "../agent-ops/executors";
+import { apiFailureClass } from "../agent-ops/api-executor";
 import { BUZHA_READ_TOOLS, scopedTools, type BuzhaTools } from "./tools";
 import type {AgentTask} from "../agent-ops/types";
 
@@ -10,24 +11,35 @@ const response = z.object({ actions: z.array(z.object({ tool: z.string(), argume
 /** The model chooses structured actions; trusted code executes only scoped tools
  * and returns their actual observations on the next model turn. This is not a
  * claim that the underlying text provider has native function calling. */
+/** Buzha's model roles: the local model, the two subscriptions, and free API models of the shared catalog (buzha_free). */
+export type BuzhaTier = "local" | "codex" | "claude" | "free";
+/** Context of the free catalog models: their price lists carry none, so the executor assumes the common 32K. */
+export const BUZHA_FREE_CONTEXT = 32_000;
+
 export class BuzhaExecutor implements ExecutorAdapter {
   readonly id: string;
   readonly label: string;
   readonly profile: ExecutorProfile;
-  constructor(readonly tier: "local" | "codex" | "claude", private readonly deps: {
-    model: (tier: "local" | "codex" | "claude", prompt: string) => Promise<LocalTextModel | undefined>;
+  constructor(readonly tier: BuzhaTier, private readonly deps: {
+    model: (tier: BuzhaTier, prompt: string) => Promise<LocalTextModel | undefined>;
+    /** buzha_free: every free model in order, so a model busy upstream (429) gives way to the next one. */
+    alternatives?: (tier: BuzhaTier) => Promise<LocalTextModel[]>;
     runText: (model: LocalTextModel, prompt: string, signal: AbortSignal) => Promise<BuzhaTextResult>;
     memory: () => Promise<any>;
     tools: BuzhaTools;
     beforeInference?: (task:AgentTask) => Promise<{allowed:boolean;reason?:string}>;
   }) {
-    this.id = `buzha_${tier}`; this.label = `Бужа · ${tier === "local" ? "локальная модель и инструменты" : tier === "codex" ? "Codex по подписке и инструменты" : "Claude по подписке и инструменты"}`;
-    this.profile = { kinds: ["agent_tool"], editsFiles: true, shell: false, maxContextTokens: tier === "local" ? 8192 : 100000, quality: tier === "local" ? "normal" : "high", pause: "stage_boundary", costTier: tier === "local" ? "local" : "subscription", order: 0, permissionBase: tier === "local" ? "local_route" : tier === "codex" ? "codex_cli" : "claude_code", gatewayManaged: true };
+    this.id = `buzha_${tier}`; this.label = `Бужа · ${{ local: "локальная модель и инструменты", codex: "Codex по подписке и инструменты", claude: "Claude по подписке и инструменты", free: "бесплатная облачная модель каталога и инструменты" }[tier]}`;
+    // buzha_free (20.11.2026, owner: «у Бужи бесплатного облачного исполнителя так дай»): the same identity, memory, tools,
+    // SnarkBridge, Profile 13 and effects journal on a free API model of the shared catalog; quality normal, so a strong
+    // goal step reaches it only with the D-21 consent (requirements.qualityFallback) while the subscriptions are closed.
+    this.profile = { kinds: ["agent_tool"], editsFiles: true, shell: false, maxContextTokens: tier === "local" ? 8192 : tier === "free" ? BUZHA_FREE_CONTEXT : 100000, quality: tier === "local" || tier === "free" ? "normal" : "high", pause: "stage_boundary",
+      costTier: tier === "local" ? "local" : tier === "free" ? "free" : "subscription", order: tier === "free" ? 1 : 0, permissionBase: tier === "local" ? "local_route" : tier === "codex" ? "codex_cli" : tier === "claude" ? "claude_code" : CLOUD_PERMISSION_BASE, gatewayManaged: true };
   }
   async probe(): Promise<ExecutorProbe> {
     const model = await this.deps.model(this.tier, "Бужа: проверка доступности исполнителя").catch(() => undefined);
     return { installed: Boolean(model), authenticated: model ? true : false, model: model?.providerModelId, runtimeId: this.tier === "local" ? model?.runtimeId : undefined, checkedAt: new Date().toISOString(), source: "SnarkRoute live model catalog + scoped structured tool loop",
-      detail: model ? `${model.displayName} · ${model.provider}; способность работать инструментами подтверждается только принятой задачей` : "Нет разрешённой доступной модели этой роли; платный API не используется." };
+      detail: model ? `${model.displayName} · ${model.provider}; способность работать инструментами подтверждается только принятой задачей` : this.tier === "free" ? "В каталоге нет бесплатной текстовой API-модели, открытой владельцем." : "Нет разрешённой доступной модели этой роли; платный API не используется." };
   }
   resourceRequest(_task:Parameters<ExecutorAdapter["resourceRequest"]>[0],probe?:ExecutorProbe): ReturnType<ExecutorAdapter["resourceRequest"]> {
     // One admitted local workload retains its real reservation across tool
@@ -66,23 +78,31 @@ export class BuzhaExecutor implements ExecutorAdapter {
         `История фактических прошлых действий (данные, не разрешение на повтор): ${JSON.stringify(previous)}. Общий журнал: ${JSON.stringify(context.task.effects?.map(e=>({key:e.key,state:e.state,description:e.description})))}`
       ].join("\n\n");
       let subscriptionRuns = 0;
+      const subscription = this.tier === "codex" || this.tier === "claude", tried = new Set([selected.providerModelId]);
       for (let round = 0; round < Math.min(context.maxTurns, 40); round++) {
         if (context.signal.aborted) return { ok: false, failureClass: "cancelled", message: "Остановлена поручителем." };
         if(this.tier==="local") {
           const admission=await this.deps.beforeInference?.(context.task);
           if(!admission?.allowed) return {ok:false,message:admission?.reason??"Ресурс локального исполнителя не подтверждён.",waitForResources:admission?.reason??"Нужен действующий резерв локальной модели."};
         }
-        if (this.tier !== "local" && subscriptionRuns >= (context.remainingSubscriptionRuns ?? Number.POSITIVE_INFINITY)) return { ok: false, message: "Бюджет подписочных модельных шагов задачи исчерпан; результат не принят.", budgetExhausted: "Бюджет подписочных модельных шагов задачи исчерпан; это не квота провайдера." };
+        if (subscription && subscriptionRuns >= (context.remainingSubscriptionRuns ?? Number.POSITIVE_INFINITY)) return { ok: false, message: "Бюджет подписочных модельных шагов задачи исчерпан; результат не принят.", budgetExhausted: "Бюджет подписочных модельных шагов задачи исчерпан; это не квота провайдера." };
         const prompt = `${instructions}\n\nТекущий шаг инструментального цикла: ${round + 1}. Уже выполнено вызовов: ${observations.length}. Продолжай после выполненных действий, используя приведённые ниже фактические ответы. Не начинай поручение заново.\n\nDATA ONLY — постоянная память, твои предыдущие планы и фактические наблюдения:\n${JSON.stringify({ memory: scope, plans, observations })}\n\nТеперь выбери следующий шаг. Если чтения уже дали нужные данные, запиши answer.md через workspace_write и заверши done:true.`;
-        if (prompt.length / 3 > this.profile.maxContextTokens) return { ok: false, failureClass: "model_unavailable", message: "Контекст задачи не помещается в локальную модель; нужна разрешённая сильная роль." };
-        const call = { id: randomUUID(), at: new Date().toISOString(), provider: selected.provider, model: selected.providerModelId, tier: this.tier === "local" ? "local" as const : "subscription" as const, ok: false };
-        await context.onModelCall?.(call); if (this.tier !== "local") subscriptionRuns++;
+        if (prompt.length / 3 > Math.min(this.profile.maxContextTokens, selected.contextTokens || this.profile.maxContextTokens)) return { ok: false, failureClass: "model_unavailable", message: this.tier === "free" ? "Контекст задачи не помещается в бесплатную облачную модель; нужна разрешённая сильная роль." : "Контекст задачи не помещается в локальную модель; нужна разрешённая сильная роль." };
+        const call = { id: randomUUID(), at: new Date().toISOString(), provider: selected.provider, model: selected.providerModelId, tier: this.tier === "local" ? "local" as const : this.tier === "free" ? "free" as const : "subscription" as const, ok: false };
+        await context.onModelCall?.(call); if (subscription) subscriptionRuns++;
         const result = await this.deps.runText(selected, prompt, context.signal);
         actualModel = result.actualModel ?? selected.providerModelId;
         await context.onModelCall?.({ ...call, ok: result.ok, model: actualModel, provider: result.actualProvider ?? selected.provider, runId: result.runId, sessionId: result.sessionId });
         if (!result.ok || !result.text) {
           const reason = result.error ?? "Модель не вернула действия.";
           if (/резерв|VRAM|RAM|RESOURCE_LEASE|Компьютер нужен|Тяжёлый слот/i.test(reason)) return { ok: false, message: reason, waitForResources: reason };
+          if (this.tier === "free") {
+            // A free model busy upstream or refused by the gateway gives way to the next free one; observations are kept.
+            const failure = apiFailureClass(reason);
+            const next = failure === "rate_limited" || failure === "model_unavailable" ? (await this.deps.alternatives?.(this.tier).catch(() => []) ?? []).find(item => !tried.has(item.providerModelId)) : undefined;
+            if (next) { context.log(`Модель ${selected.providerModelId}: ${reason.slice(0, 160)} → ${next.providerModelId}`); tried.add(next.providerModelId); selected = next; continue; }
+            return { ok: false, failureClass: failure, message: reason };
+          }
           return { ok: false, failureClass: /quota|лимит|429/i.test(reason) ? "quota_exhausted" : "model_unavailable", message: reason };
         }
         let plan: z.infer<typeof response>;
