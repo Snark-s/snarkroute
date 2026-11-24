@@ -201,7 +201,7 @@ describe("how strong an executor a goal step needs", () => {
     expect(rank(normal).slice(0, 2).sort()).toEqual(["api_free", "opencode_cli"]);
 
     const high = codeStageTask({ id: "g-1", title: "Документация" }, "шаг", "k", "Y:/repo");
-    expect(high).toMatchObject({ requirements: { kind: "code_edit", quality: "high", qualityFallback: "free_cloud" }, allowedExecutors: ["codex_cli", "claude_code", "opencode_cli"] });
+    expect(high).toMatchObject({ requirements: { kind: "code_edit", quality: "high", qualityFallback: "free_cloud" }, allowedExecutors: ["codex_cli", "claude_code", "opencode_cli", "qoder_cli"] });
     // D-21: with both subscriptions closed OpenCode (shell, tests, commit) takes the strong step; api_free (no shell) does not.
     expect(rank(high)).toEqual(["opencode_cli", "codex_cli", "claude_code"]);
   });

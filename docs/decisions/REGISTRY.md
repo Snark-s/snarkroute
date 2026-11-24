@@ -129,6 +129,8 @@ MCP `workshop_restart` или HTTP `POST /api/agent-ops/restart`; SnarkRoute п�
 шаги снова идут к ней. Результат по-прежнему судит сильный рецензент Приёмщика (`forceStrong`, D-20). Шаги целей
 пускают только `opencode_cli`: у него есть shell для тестов и коммита. Код: `rankExecutors` в `agent-ops/router.ts`,
 `codeStageTask` в `agent-ops/goal-driver.ts`. Страж: `agent-ops/cloud-routing.test.ts` («D-21: …»).
+Уточнение 21.11.2026, ответ владельца «Да, подключай»: шаги целей пускают и `qoder_cli` (Qoder CLI на аккаунте
+владельца) рядом с `opencode_cli`. Страж: `agent-ops/qoder-executor.test.ts`.
 Уточнение 20.11.2026, слово владельца «у Бужи бесплатного облачного исполнителя так дай»: шаги целей для Бужи
 (внешний мир) с тем же согласием берёт её роль `buzha_free` на бесплатной модели каталога. Страж: `buzha/buzha-free.test.ts`.
 

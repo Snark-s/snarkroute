@@ -2,6 +2,7 @@ import { CodexCliError, codexWindowsSandboxMode, runCodexExec, type CodexExecRes
 import { ClaudeCliError, runClaudeCode, type ClaudeCodeResult } from "../services/claude-code-cli";
 import { claudeEventWindow } from "../services/claude-quota";
 import { codexQuotaWindows } from "../services/codex-windows";
+import { QODER_INSTALL_COMMAND, QODER_LOGIN_COMMAND, QoderCliError, qoderStatus, resolveQoderCommand, runQoder, type QoderCommand } from "../services/qoder-cli";
 import { OPENCODE_DEFAULT_MODEL, OPENCODE_INSTALL_COMMAND, OpenCodeCliError, isFreeOpenCodeModel, openCodeVersion, resolveOpenCodeCommand, runOpenCode, type OpenCodeCommand, type OpenCodeFailureCode, type OpenCodeRule } from "../services/opencode-cli";
 import type { ResourceRequest } from "./resources";
 import type { AgentPolicy, AgentTask, ExecutorTier, FailureClass, TaskKind, AgentToolCall, ModelCall } from "./types";
@@ -359,6 +360,81 @@ export class OpenCodeExecutor implements ExecutorAdapter {
       // rechecks in an hour instead of every 15 minutes, and says the reset is unknown.
       if (error.code === "FREE_LIMIT") return { ok: false, failureClass: "quota_exhausted", resetsAt: new Date(Date.now() + OPENCODE_FREE_LIMIT_RECHECK_MS).toISOString(), message: `Бесплатный лимит OpenCode Zen исчерпан; время сброса OpenCode не сообщает, повторная проверка через час. ${error.message}`.slice(0, 1000), sessionId: error.details.sessionId, model, provider: "opencode", ...contained };
       return { ok: false, failureClass: failureFromOpenCode(error.code), message: error.message, sessionId: error.details.sessionId, model, provider: "opencode", ...contained };
+    }
+  }
+}
+
+/** «Access resets at {time}.» from Qoder's limit message, when the time parses; otherwise undefined. */
+export function qoderResetsAt(message: string, now = Date.now()): string | undefined {
+  const match = /resets? at\s+([^.\n]+?)(?:\.|$)/i.exec(message);
+  const at = match ? Date.parse(match[1].trim()) : NaN;
+  return Number.isFinite(at) && at > now ? new Date(at).toISOString() : undefined;
+}
+const QODER_LIMIT_RECHECK_MS = 60 * 60_000;
+
+/**
+ * Qoder CLI (21.11.2026, owner: «Да, подключай») — the second free cloud executor after OpenCode, on the owner's own Qoder
+ * account (trial, then the free plan's daily and monthly limits). The same tool rules as Claude Code (Qoder accepts
+ * Read/Edit/Bash(…)/WebFetch rules); a run without shell provably touched nothing outside the workspace.
+ */
+export class QoderExecutor implements ExecutorAdapter {
+  readonly id = "qoder_cli";
+  readonly label = "Qoder CLI · бесплатный план владельца";
+  readonly profile: ExecutorProfile = { kinds: ["code_edit", "code_review", "analysis", "text"], editsFiles: true, shell: true, maxContextTokens: 128_000, quality: "normal", pause: "none", costTier: "free", order: 4, web: true, permissionBase: CLOUD_PERMISSION_BASE };
+  private cached?: { at: number; probe: ExecutorProbe };
+
+  constructor(private readonly deps: { model?: () => string | undefined; command?: () => QoderCommand | undefined; status?: typeof qoderStatus; run?: typeof runQoder; env?: () => NodeJS.ProcessEnv } = {}) {}
+
+  async probe(force = false): Promise<ExecutorProbe> {
+    if (!force && this.cached && Date.now() - this.cached.at < 5 * 60_000) return this.cached.probe;
+    const checkedAt = new Date().toISOString(), env = this.deps.env?.() ?? process.env;
+    const command = this.deps.command ? this.deps.command() : resolveQoderCommand(env);
+    const status = command ? await (this.deps.status ?? qoderStatus)(command) : undefined;
+    const model = this.deps.model?.() || undefined;
+    const probe: ExecutorProbe = !command || !status
+      ? { installed: false, authenticated: false, checkedAt, source: "qodercli status -o json", model, detail: `Qoder CLI не установлена${command ? ` (${command.source} не отвечает)` : ""}. Установка (официальный пакет qoder.com): ${QODER_INSTALL_COMMAND}` }
+      : !status.loggedIn
+        ? { installed: true, authenticated: false, checkedAt, source: "qodercli status -o json", model, detail: `qodercli ${status.version ?? "?"} обнаружена, входа нет. Входит владелец сам: \`${QODER_LOGIN_COMMAND}\` в терминале (откроется браузер).` }
+        : { installed: true, authenticated: true, checkedAt, source: "qodercli status -o json", model, maxContextTokens: this.profile.maxContextTokens, detail: `qodercli ${status.version ?? "?"} (${command.source}); вход выполнен; бесплатный план Qoder с дневными и месячными лимитами` };
+    // Only a working, signed-in CLI is cached: a login done a minute ago must be seen at the next probe.
+    this.cached = probe.installed && probe.authenticated ? { at: Date.now(), probe } : undefined;
+    return probe;
+  }
+
+  resourceRequest(task: AgentTask): ReturnType<ExecutorAdapter["resourceRequest"]> {
+    return { class: "light", cpuSlots: 1, ramMiB: 512, contextTokens: task.spec.requirements?.contextTokens };
+  }
+
+  async run(context: ExecutorRunContext): Promise<ExecutorOutcome> {
+    const contained = claudeSessionContained(context.task) ? { externalEffects: "none" as const } : {};
+    if (!context.workdir) return { ok: false, failureClass: "process", message: "Qoder работает только в рабочей папке задачи (workspace).", ...contained };
+    const attempt = context.task.attempts.at(-1)?.n ?? 1, writes: Promise<void>[] = [], model = this.deps.model?.() || undefined;
+    try {
+      const result = await (this.deps.run ?? runQoder)({
+        workdir: context.workdir, model, allowedTools: claudeAllowedTools(context.task), disallowedTools: claudeDisallowedTools(context.task), extraEnv: context.env,
+        prompt: context.brief.trim() ? `${context.brief.trim()}\n\n---\n\n${context.prompt}` : context.prompt, timeoutMs: context.timeoutMs, signal: context.signal,
+        onEvent: event => {
+          if (event.type === "tool") {
+            context.log(`[qoder ${event.tool}]`);
+            if (context.onToolCall) writes.push(context.onToolCall({ id: randomUUID(), attempt, at: new Date().toISOString(), tool: `qoder.${event.tool}`, arguments: { input: event.input }, ok: true, result: { source: "qodercli stream-json tool_use" } }).catch(() => undefined));
+          } else if (event.type === "session") context.log(`[qoder session] ${event.sessionId}`);
+        }
+      }, { onSpawn: context.onPid, env: this.deps.env?.() });
+      await Promise.all(writes);
+      if (!result.text) return { ok: false, failureClass: "process", message: "Qoder завершился без итогового текста.", sessionId: result.sessionId, model, provider: "qoder", ...contained };
+      return { ok: true, message: `Qoder завершил работу${result.credits ? ` (кредитов: ${result.credits})` : ""}.`, summary: result.text, sessionId: result.sessionId, model, provider: "qoder",
+        usage: { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens, turns: result.turns, credits: result.credits }, ...contained };
+    } catch (error) {
+      await Promise.all(writes);
+      if (!(error instanceof QoderCliError)) return { ok: false, failureClass: "process", message: String(error instanceof Error ? error.message : error), model, provider: "qoder", ...contained };
+      if (error.code === "QUOTA") {
+        // Qoder may name the reset («Access resets at {time}.»); without it the ledger rechecks in an hour and says so.
+        const resetsAt = qoderResetsAt(error.message);
+        return { ok: false, failureClass: "quota_exhausted", resetsAt: resetsAt ?? new Date(Date.now() + QODER_LIMIT_RECHECK_MS).toISOString(),
+          message: `Лимит Qoder исчерпан${resetsAt ? ` до ${resetsAt}` : "; время сброса Qoder не сообщил, повторная проверка через час"}. ${error.message}`.slice(0, 1000), sessionId: error.details.sessionId, model, provider: "qoder", ...contained };
+      }
+      const failureClass: FailureClass = ({ NOT_LOGGED_IN: "auth", RATE_LIMITED: "rate_limited", MODEL_UNAVAILABLE: "model_unavailable", CANCELLED: "cancelled", TIMEOUT: "timeout", CLI_NOT_INSTALLED: "model_unavailable", CLI_ERROR: "process", QUOTA: "quota_exhausted" } as const)[error.code];
+      return { ok: false, failureClass, message: error.message, sessionId: error.details.sessionId, model, provider: "qoder", ...contained };
     }
   }
 }

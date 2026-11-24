@@ -16,7 +16,7 @@ import { registerOwnerNightJobs } from "./owner-night-jobs";
 import { MoneyEnvelopeService } from "./money";
 import { WorkshopKnowledge, knowledgeHintText, lessonFromAcceptedTask } from "./knowledge";
 import { repoRoot } from "../server-paths";
-import { ClaudeCodeExecutor, CodexExecutor, LocalRouteExecutor, OpenCodeExecutor, type ExecutorAdapter, type LocalTextModel } from "./executors";
+import { ClaudeCodeExecutor, CodexExecutor, LocalRouteExecutor, OpenCodeExecutor, QoderExecutor, type ExecutorAdapter, type LocalTextModel } from "./executors";
 import { ApiAgentExecutor } from "./api-executor";
 import { freeModelHealth } from "./free-model-health";
 import { JabberwockExecutor } from "./jabberwock-executor";
@@ -197,6 +197,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   // catalog with workspace tools — free at once, paid only on ladder rungs 3–4 inside the provider's weekly limit (D-17).
   if (!options.adapters) {
     adapters.push(new OpenCodeExecutor({ model: () => process.env.AGENT_OPS_OPENCODE_MODEL?.trim() || "" }));
+    // Qoder (21.11.2026, owner «Да, подключай»): the second free cloud CLI, on the owner's own signed-in account.
+    adapters.push(new QoderExecutor({ model: () => process.env.AGENT_OPS_QODER_MODEL?.trim() || undefined }));
     const cloudText: ApiTextCall = async (target, prompt, signal, call) => textRunner ? textRunner(target, prompt, signal, call) : { ok: false, error: "Model Gateway ещё не подключён." };
     // Free routes are found by price first (listFreeApiModels); paid ones come from the reviewer selection with a price
     // and the owner's weekly limit. Each executor caches its list for 10 minutes.
