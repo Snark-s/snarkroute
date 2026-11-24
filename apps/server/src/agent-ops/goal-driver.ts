@@ -35,8 +35,12 @@ export type GoalDriverDeps = {
   failuresSince?: number;
 };
 
-/** 799c4f9a (the step is judged as a step) went live at this moment. */
-export const STEP_CONTRACT_FIXED_AT = Date.parse("2026-11-19T21:06:20Z");
+/**
+ * Failures before this moment do not lengthen a goal's pause: first 799c4f9a (the step is judged as a step, live
+ * 2026-11-19T21:06:20Z), then D-23 (the simplest executor first, live 2026-11-24T11:34:52Z). 24.11.2026: goal 14 sat
+ * on a 16 h pause for four steps that had failed under the old rules; the owner: «Да, сними».
+ */
+export const STEP_CONTRACT_FIXED_AT = Date.parse("2026-11-24T11:34:52Z");
 export type GoalDriverPass = { started?: { goalId: string; taskId: string; route: GoalRoute; quality: StepQuality; why: string }; asked?: string[]; skipped: Array<{ goalId: string; why: string }> };
 /** outside: Buzha, the link to the outside world; code: a developer in a worktree of the repository. */
 export type GoalRoute = "outside" | "code";
