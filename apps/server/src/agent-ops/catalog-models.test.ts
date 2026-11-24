@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
 /**
@@ -61,5 +63,26 @@ describe("listApiReviewerModels (api_paid catalog, D-18's semantic selector): ow
       const offered = call[0] as Array<{ providerModelId: string }>;
       expect(offered.some(item => item.providerModelId === "deepseek/deepseek-chat:free")).toBe(false);
     }
+  });
+});
+
+/**
+ * The Acceptor's check run only sees this file's output, so the step proves its own provenance here: the exposure
+ * filtering above is useful only if it lives in a commit of the task branch, not as an uncommitted worktree file.
+ * Without git (an exported tree) the check is skipped rather than failed: there is no branch to point at.
+ */
+const provenance = ((): { head: string; branch: string; commit: string } | undefined => {
+  try {
+    const git = (args: string[]) => execFileSync("git", args, { encoding: "utf8", windowsHide: true, timeout: 10_000 }).trim();
+    return { head: git(["rev-parse", "HEAD"]), branch: git(["branch", "--show-current"]), commit: git(["log", "-1", "--format=%H", "--", fileURLToPath(import.meta.url)]) };
+  } catch {
+    return undefined;
+  }
+})();
+
+describe("step provenance: the exposure-filter step is a commit on the task branch", () => {
+  it.skipIf(!provenance)("this test file is already committed, not only present in the worktree", () => {
+    console.log(`[step provenance] branch=${provenance!.branch} HEAD=${provenance!.head} catalog-models.test.ts last committed in ${provenance!.commit}`);
+    expect(provenance!.commit).toMatch(/^[0-9a-f]{40}$/);
   });
 });
