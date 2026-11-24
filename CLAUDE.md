@@ -1,4 +1,4 @@
-# Claude in SnarkRoute
+﻿# Claude in SnarkRoute
 
 The repository rules are shared with Codex and live in AGENTS.md:
 
@@ -8,6 +8,8 @@ Start every design, "impossible" verdict or new subsystem from the Workshop
 passport and the owner's decision registry (accepted decisions are binding):
 
 @docs/WORKSHOP-PASSPORT.md
+
+HF ZeroGPU (free shared anonymous compute) provider implementation in `apps/server/src/providers/hf-zerogpu.ts`, MCP tools in `apps/server/src/mcp/hf-zerogpu-tools.ts`, setup and caveats in `docs/hf-zerogpu.md`. This is additive to the existing Model Gateway, not a separate job system. Do not send HF_TOKEN, use paid fallback, bypass ZeroGPU shared limits, or promise the guest quota is immediately available. When the integration lives only on a worktree branch, it is NOT deployed.
 
 Registry: `docs/decisions/REGISTRY.md`. After changing what the system can do,
 update the passport and run `node scripts/passport-check.mjs`.

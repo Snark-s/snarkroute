@@ -1,4 +1,4 @@
-import {
+﻿import {
   listCuratedModelMetadataV1,
   groupCanonicalModelOptionsV1,
   mergeProviderModelsWithCuratedMetadata,
@@ -56,6 +56,30 @@ export function fallbackProviderModelsForCatalogV1(): ProviderModelInfoV1[] {
       roles: ["editor"],
       availability: { status: qwenEditConfigured ? "available" : "unavailable", source: "curated", configured: qwenEditConfigured, reason: qwenEditConfigured ? undefined : "sd.cpp runtime and GGUF weights not installed" },
       metadata: { local: true, providerModelId: "qwen-image-edit-2511", license: "apache-2.0", inference: "stable-diffusion.cpp", quantization: "Q4_K_M", maximumImageInputs: 3, resourceDemand: "heavy" }
+    }),
+    normalizeProviderModelToV1Input({
+      provider: "hf_zerogpu",
+      providerModelId: "pi-h3",
+      originVendor: "Lakonik",
+      displayName: "pi-H3 • Hugging Face ZeroGPU (free, shared guest quota)",
+      inputTypes: ["text", "image"],
+      outputTypes: ["video"],
+      capabilities: ["video.generate"],
+      roles: ["generator"],
+      availability: { status: "available", source: "fallback", configured: true, reason: "Request-time health and shared anonymous quota checks apply." },
+      metadata: { remote: true, inference: "huggingface-zerogpu", pricing: "free-anonymous", quotaShared: true, guestQuotaMinutesPerDay: 2, originSpace: "Lakonik/pi-H3", providerEndpoint: "gradio.generate" }
+    }),
+    normalizeProviderModelToV1Input({
+      provider: "hf_zerogpu",
+      providerModelId: "flow-dppo-flux2",
+      originVendor: "hugging-apps",
+      displayName: "FLUX.2 Flow DPPO • Hugging Face ZeroGPU (free, shared guest quota)",
+      inputTypes: ["text"],
+      outputTypes: ["image"],
+      capabilities: ["image.generate"],
+      roles: ["generator"],
+      availability: { status: "available", source: "fallback", configured: true, reason: "Request-time health and shared anonymous quota checks apply." },
+      metadata: { remote: true, inference: "huggingface-zerogpu", pricing: "free-anonymous", quotaShared: true, guestQuotaMinutesPerDay: 2, originSpace: "hugging-apps/flow-dppo-flux2", providerEndpoint: "gradio.generate" }
     }),
     ...baseFallbackProviderModelsForCatalogV1()
   ];
