@@ -4,7 +4,8 @@ import {
   DecisionShadowBenchmark,
   InMemoryDecisionBenchmarkStore,
   aggregateDecisionBenchmarks,
-  compareDecisionResults
+  compareDecisionResults,
+  recommendDecisionBackends
 } from "./index";
 
 const request: DecisionRequest = {
@@ -97,6 +98,66 @@ describe("DecisionShadowBenchmark", () => {
     expect(store.records[0].confidenceProvenance).toEqual({ production: "derived", shadow: "provider" });
     expect(aggregateDecisionBenchmarks(store.records)).toEqual([
       expect.objectContaining({ shadowBackend: "needle", operation: "select_one", requests: 1, successful: 1, successRate: 1, agreements: 1, agreementRate: 1 })
+    ]);
+  });
+
+  it("reports measured quality from independent evaluation outcomes", () => {
+    const record = (evaluationOutcome: unknown) => ({
+      id: crypto.randomUUID(), timestamp: new Date(0).toISOString(), requestFingerprint: "decision:test", operation: "select_one" as const,
+      productionBackend: "rules", shadowBackend: "nemotron", productionProvider: "local", shadowProvider: "gateway",
+      productionModel: "rules", shadowModel: "nemotron", productionResult: { status: "ok" as const, resultIds: ["a"], scores: [1] },
+      shadowResult: { status: "ok" as const, resultIds: ["a"], scores: [1] }, productionLatencyMs: 1, shadowLatencyMs: 2,
+      agreement: { comparable: true, agreed: true, score: 1, method: "top_one" as const },
+      confidenceProvenance: { production: "derived", shadow: "provider" },
+      confidence: { production: { source: "derived", kind: "derived" }, shadow: { source: "provider", kind: "native" } },
+      evaluationOutcome
+    });
+
+    expect(aggregateDecisionBenchmarks([
+      record({ status: "verified" }), record({ passed: false }), record({ status: "pending" })
+    ])).toEqual([
+      expect.objectContaining({ shadowModel: "nemotron", independentlyEvaluated: 2, independentlyVerified: 1, independentVerificationRate: 0.5 })
+    ]);
+  });
+});
+
+describe("recommendDecisionBackends", () => {
+  const record = (shadowBackend: string, shadowProvider: string, verified: boolean, shadowLatencyMs: number) => ({
+    id: crypto.randomUUID(), timestamp: new Date(0).toISOString(), requestFingerprint: "decision:test", operation: "select_one" as const,
+    productionBackend: "rules", shadowBackend, productionProvider: "local", shadowProvider,
+    productionModel: "rules", shadowModel: shadowBackend, productionResult: { status: "ok" as const, resultIds: ["a"], scores: [1] },
+    shadowResult: { status: "ok" as const, resultIds: ["a"], scores: [1] }, productionLatencyMs: 1, shadowLatencyMs,
+    agreement: { comparable: true, agreed: true, score: 1, method: "top_one" as const },
+    confidenceProvenance: { production: "derived" as const, shadow: "provider" as const },
+    confidence: { production: { source: "derived", kind: "derived" }, shadow: { source: "provider", kind: "native" } },
+    evaluationOutcome: { status: verified ? "verified" : "rejected" }
+  });
+  const repeat = <T>(count: number, make: (index: number) => T): T[] => Array.from({ length: count }, (_, index) => make(index));
+
+  it("prefers measured independent quality and uses latency only to break ties", () => {
+    const records = [
+      ...repeat(5, () => record("nemotron", "gateway", true, 900)),
+      ...repeat(4, (index) => record("astra-pro", "cloud", index < 3, 400)),
+      ...repeat(4, () => record("claude-opus", "anthropic", true, 1_500))
+    ];
+
+    const [recommendation] = recommendDecisionBackends(records);
+    expect(recommendation).toMatchObject({
+      operation: "select_one",
+      reason: "measured_quality",
+      recommended: { backend: "nemotron", independentlyEvaluated: 5, independentlyVerified: 5, independentVerificationRate: 1 },
+      alternatives: [{ backend: "claude-opus" }, { backend: "astra-pro", independentVerificationRate: 0.75 }]
+    });
+  });
+
+  it("refuses to recommend a backend that has too few independent verdicts", () => {
+    const records = [
+      ...repeat(2, () => record("nemotron", "gateway", true, 100)),
+      ...repeat(2, () => record("claude-opus", "anthropic", true, 100))
+    ];
+
+    expect(recommendDecisionBackends(records)).toEqual([
+      { operation: "select_one", reason: "insufficient_evidence", recommended: null, alternatives: [] }
     ]);
   });
 });

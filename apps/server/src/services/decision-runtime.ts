@@ -6,6 +6,7 @@ import {
   ModelRegistry,
   RulesDecisionAdapter,
   aggregateDecisionBenchmarks,
+  recommendDecisionBackends,
   type DecisionExecutor,
   type DecisionAdapter,
   type DecisionRequest,
@@ -113,7 +114,14 @@ export class ServerDecisionRuntime implements DecisionExecutor {
 
   benchmarkSnapshot() {
     const records = this.store.list();
-    return { enabledRecords: records.length, pending: this.executor.pendingCount, aggregates: aggregateDecisionBenchmarks(records), records };
+    return {
+      enabledRecords: records.length,
+      pending: this.executor.pendingCount,
+      aggregates: aggregateDecisionBenchmarks(records),
+      // Shadow-only: what the measurements would prefer per operation. Production responses are untouched.
+      recommendations: recommendDecisionBackends(records),
+      records
+    };
   }
 
   async close(): Promise<void> {
