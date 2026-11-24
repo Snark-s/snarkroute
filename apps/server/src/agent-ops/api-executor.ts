@@ -33,8 +33,9 @@ export function parsePlan(text: string): z.infer<typeof plan> | undefined {
  * is not a provider quota: 20.11.2026 the word "credits" in it parked the free executor as quota_exhausted.
  */
 export function apiFailureClass(reason: string): "rate_limited" | "quota_exhausted" | "model_unavailable" | "process" {
-  // A model that answered with no text is unusable for this turn too (20.11.2026: ERNIE preview, dots preview).
-  if (/requires explicit permission|PAID_PERMISSION_REQUIRED|excluded for this task|AUTOMATION_POLICY_DENIED|model unavailable|not found|did not return text|returned no text|empty (response|answer)|пустой ответ|не вернула (текст|действия)/i.test(reason)) return "model_unavailable";
+  // A model that answered with no text is unusable for this turn too (20.11.2026: ERNIE preview, dots preview), and so
+  // is one OpenRouter no longer serves (24.11.2026: «Model is not available through OpenRouter», four attempts burned).
+  if (/requires explicit permission|PAID_PERMISSION_REQUIRED|excluded for this task|AUTOMATION_POLICY_DENIED|model unavailable|is not available|not available through|no endpoints|not found|did not return text|returned no text|empty (response|answer)|пустой ответ|не вернула (текст|действия)/i.test(reason)) return "model_unavailable";
   if (/\b429\b|rate.?limit|too many requests/i.test(reason)) return "rate_limited";
   if (/quota|лимит|insufficient (balance|funds|credits)|out of credits|\b402\b/i.test(reason)) return "quota_exhausted";
   return "process";

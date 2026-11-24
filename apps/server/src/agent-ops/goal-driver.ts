@@ -93,10 +93,15 @@ const HARD = /архитектур|подсистем|рефактор|мигр�
 const SIMPLE_GOAL = /документ|описани|отч[её]т|анализ|исследова|справк|инструкц|паспорт|readme|перевод/i;
 const NEXT_STEP_LINE = /^\s*СЛЕДУЮЩИЙ ШАГ:\s*(простой|сложный)(?![а-яё])[\s:—–-]*(.*)$/im;
 
-export function codeStepQuality(goal: GoalView, lastAnswer?: string): { quality: StepQuality; why: string } {
+/** Failed stages after `since` in a row (24.11.2026: a step is not made strong by failures under rules since replaced). */
+function failuresSince(goal: GoalView, since = Number.NEGATIVE_INFINITY): number {
+  return trailingFailures({ ...goal, stages: goal.stages.filter(stage => stage.state !== "failed" || Date.parse(stage.updatedAt) >= since) });
+}
+
+export function codeStepQuality(goal: GoalView, lastAnswer?: string, since?: number): { quality: StepQuality; why: string } {
   const open = goal.measures?.filter(measure => !measure.done).map(measure => measure.label).join("\n") ?? "";
   if (HARD.test(`${goal.title}\n${open}`)) return { quality: "high", why: "цель труднообратима или меняет несколько модулей" };
-  if (trailingFailures(goal)) return { quality: "high", why: "прошлый этап не принят: ступень сильнее (D-17)" };
+  if (failuresSince(goal, since)) return { quality: "high", why: "прошлый этап не принят: ступень сильнее (D-17)" };
   const next = goal.stages.at(-1)?.state === "verified" && lastAnswer ? NEXT_STEP_LINE.exec(lastAnswer) : null;
   if (next?.[1] === "сложный") return { quality: "high", why: "прошлый этап назвал следующий шаг сложным" };
   if (next?.[1] === "простой") return HARD.test(next[2] ?? "") ? { quality: "high", why: "следующий шаг назван простым, но он труднообратим" }
@@ -107,10 +112,10 @@ export function codeStepQuality(goal: GoalView, lastAnswer?: string): { quality:
 }
 
 /** D-23: a step in the outside world (Buzha) is strong only when it is hard to undo or the previous one was refused. */
-export function outsideStepQuality(goal: GoalView): { quality: StepQuality; why: string } {
+export function outsideStepQuality(goal: GoalView, since?: number): { quality: StepQuality; why: string } {
   const open = goal.measures?.filter(measure => !measure.done).map(measure => measure.label).join("\n") ?? "";
   if (HARD.test(`${goal.title}\n${open}`)) return { quality: "high", why: "цель труднообратима или касается денег и безопасности" };
-  if (trailingFailures(goal)) return { quality: "high", why: "прошлый этап не принят: ступень сильнее (D-17)" };
+  if (failuresSince(goal, since)) return { quality: "high", why: "прошлый этап не принят: ступень сильнее (D-17)" };
   return { quality: "normal", why: "сначала простой исполнитель Бужи (D-23)" };
 }
 
@@ -292,7 +297,7 @@ export class GoalDriver {
       const requestKey = `goal-driver:${goal.id}:${goal.stages.length + 1}:${goal.stages.at(-1)?.id ?? "start"}`;
       const factoryGoal = factoryDown && FACTORY.test(goal.title);
       const route: GoalRoute = factoryGoal ? "outside" : goalRoute(goal);
-      const { quality, why: qualityWhy } = route === "code" ? codeStepQuality(goal, await this.lastAnswer(goal)) : outsideStepQuality(goal);
+      const { quality, why: qualityWhy } = route === "code" ? codeStepQuality(goal, await this.lastAnswer(goal), this.deps.failuresSince) : outsideStepQuality(goal, this.deps.failuresSince);
       const { taskId } = await this.deps.submit(goal, route, stagePrompt(goal, route, factoryGoal ? [FACTORY_DOWN_NOTE] : []), requestKey, quality);
       pass.started = { goalId: goal.id, taskId, route, quality, why: qualityWhy };
     }

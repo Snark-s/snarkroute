@@ -85,6 +85,8 @@ describe("free models that answer with no text (20.11.2026)", () => {
     expect(outcome.resetsAt).toBeTruthy();
     expect(outcome.message).toContain("Все бесплатные модели");
     expect(apiFailureClass('OpenRouter model "x" did not return text. No credits were charged.')).toBe("model_unavailable");
+    // 24.11.2026: goal 14's step burned four attempts on this one.
+    expect(apiFailureClass("Model is not available through OpenRouter. No credits were charged.")).toBe("model_unavailable");
   });
 });
 

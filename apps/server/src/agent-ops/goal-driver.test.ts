@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GoalDriver, codeStageTask, codeStepQuality, goalRoute, stagePrompt, trailingFailures } from "./goal-driver";
+import { GoalDriver, codeStageTask, outsideStepQuality, codeStepQuality, goalRoute, stagePrompt, trailingFailures } from "./goal-driver";
 import { ApiAgentExecutor } from "./api-executor";
 import { ClaudeCodeExecutor, CodexExecutor, LocalRouteExecutor, OpenCodeExecutor } from "./executors";
 import { rankExecutors } from "./router";
@@ -107,6 +107,13 @@ describe("goal driver (Tove pushes every goal)", () => {
     // A failure after the moment still pauses.
     const fresh = fixture([goal("g", { stages: [...old, stage("t7", "failed", 1)] })], {}, { failuresSince: NOW - 20 * 3_600_000 });
     expect((await fresh.driver.tick()).skipped[0].why).toMatch(/\(2 ч\)/);
+  });
+
+  it("failures under replaced rules make a step neither paused nor strong (24.11.2026)", () => {
+    const g = goal("g", { title: "14. Мост: клик", stages: [stage("t1", "failed", 30), stage("t2", "failed", 20)] });
+    expect(outsideStepQuality(g).quality).toBe("high");
+    expect(outsideStepQuality(g, NOW - 10 * 3_600_000)).toMatchObject({ quality: "normal" });
+    expect(codeStepQuality(g, undefined, NOW - 10 * 3_600_000).quality).toBe("normal");
   });
 
   it("a goal the owner held gets no stage until he releases it", async () => {
