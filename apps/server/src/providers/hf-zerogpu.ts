@@ -102,8 +102,12 @@ export function parseGradioSse(text: string): unknown[] {
   for (const line of text.split(/\r?\n/)) {
     if (line.startsWith("event:")) event = line.slice(6).trim();
     if (line.startsWith("data:") && event === "error") {
-      const error = JSON.parse(line.slice(5)) as {error?: string; message?: string};
-      checkQuota(error.error || error.message || "Gradio generation failed", 400);
+      const raw = line.slice(5).trim();
+      let parsed: unknown = raw;
+      try { parsed = JSON.parse(raw) as unknown; } catch {}
+      const detail = parsed && typeof parsed === "object" ? parsed as {error?: string; message?: string} : undefined;
+      const message = typeof parsed === "string" ? parsed : detail?.error || detail?.message || raw;
+      checkQuota(message || "Gradio generation failed", 400);
     }
     if (line.startsWith("data:") && event === "complete") {
       const result = JSON.parse(line.slice(5)) as unknown;

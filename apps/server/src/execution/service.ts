@@ -66,7 +66,7 @@ export async function createRouteExecutor() {
   const kieVideoRunner = guardProviderRunner("kie", createKieNodeRunner("video.generate"));
   const segmindVideoRunner = guardProviderRunner("segmind", createSegmindNodeRunner("video"));
   const h3VideoRunner = productionH3Runner;
-  const hfZeroGpuVideoRunner = createHfZeroGpuRunner("video");
+  const hfZeroGpuVideoRunner = guardProviderRunner("hf_zerogpu", createHfZeroGpuRunner("video"));
   executor.registerNodeRunner("ai.video.generate", (input) => {
     const executionProvider = String(input.params.executionProvider ?? input.params.provider ?? "openrouter");
     const providerModelId = String(input.params.providerModelId ?? input.params.model ?? "");

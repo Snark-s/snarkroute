@@ -175,7 +175,7 @@ export function createRemoteImageNodeRunner(modelResolver: ReturnType<typeof cre
   const localFlux3Runner = createNativeFlux3NodeRunner();
   const localQwenEditRunner = createQwenEditNodeRunner();
   const stableDiffusionRunner = createStableDiffusionNodeRunner({ baseUrl: stableDiffusionConfig().baseUrl });
-  const hfZeroGpuImageRunner = createHfZeroGpuRunner("image");
+  const hfZeroGpuImageRunner = guardProviderRunner("hf_zerogpu", createHfZeroGpuRunner("image"));
   return async (input) => {
     const executionProvider = stringValue(input.params.executionProvider ?? input.params.provider);
     const providerModelId = stringValue(input.params.providerModelId) ?? stringValue(input.params.model) ?? "image.nano-banana";
