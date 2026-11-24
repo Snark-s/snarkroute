@@ -14,21 +14,26 @@ export type RouteCandidate = { executorId: string; label: string; suitable: bool
 
 export type RoutingInput = { spec: TaskSpec; policy: AgentPolicy; adapters: ExecutorAdapter[]; probes: Map<string, ExecutorProbe>; preference?: "local" | "subscription"; availability?: (id: string, tier: ExecutorTier) => { usable: boolean; reason?: string };
   /** D-17 rung of the task's current approach; a paid executor fits only on council/top. */
-  rung?: LadderRung };
+  rung?: LadderRung;
+  /** D-23: an earlier attempt of this task by an executor below "high" was not accepted — the next one must be strong. */
+  escalate?: boolean };
 
 /**
- * Order of cost tiers among equally suitable and available executors (design api-executors §2.3): an open subscription
- * first, then a free cloud executor (stronger than the local 8B model), local, and paid last; in the owner's free
- * schedule local stays first.
+ * Order of cost tiers among equally suitable and available executors. D-23 (owner, 24.11.2026: «Легкие задачи должны
+ * делатся простыми моделями. Умные — только если без них совсем никак»): the simplest that can do it first, at any
+ * hour — local, free cloud, the subscriptions, paid (D-17) last. The preference is kept for callers; it no longer
+ * puts the subscriptions first by day.
  */
-export function tierOrder(preference: "local" | "subscription"): ExecutorTier[] {
-  return preference === "local" ? ["local", "subscription", "free", "paid"] : ["subscription", "free", "local", "paid"];
+export function tierOrder(preference: "local" | "subscription" = "local"): ExecutorTier[] {
+  // "subscription" is asked only while the local executor waits for GPU/RAM: then it goes last, the free cloud first.
+  return preference === "local" ? ["local", "free", "subscription", "paid"] : ["free", "subscription", "local", "paid"];
 }
 const SUITABLE_NOTE: Record<ExecutorTier, string> = { local: "подходит, локально и бесплатно", subscription: "подходит, по подписке без доплат",
   free: "подходит, бесплатная облачная модель", paid: "подходит, платный API в недельном лимите провайдера (D-17)" };
 
-export function routingPreference(schedule: ScheduleRule[], preferLocalInFreeSchedule: boolean, now = new Date()): "local" | "subscription" {
-  return preferLocalInFreeSchedule && schedule.some(rule => rule.mode === "free" && !validateScheduleRule(rule) && ruleMatches(rule, ownerClock(now))) ? "local" : "subscription";
+/** D-23: the simplest executor first at any hour; the owner's computer mode still closes heavy local work by itself. */
+export function routingPreference(_schedule: ScheduleRule[], _preferLocalInFreeSchedule: boolean, _now = new Date()): "local" | "subscription" {
+  return "local";
 }
 
 export function inferTaskKind(spec: TaskSpec): NonNullable<NonNullable<TaskSpec["requirements"]>["kind"]> {
@@ -43,12 +48,17 @@ const qualityRank = { basic: 0, normal: 1, high: 2 } as const;
 
 export function rankExecutors(input: RoutingInput): RouteCandidate[] {
   const kind = inferTaskKind(input.spec);
-  const quality = input.spec.requirements?.quality ?? (kind === "code_edit" || kind === "code_review" ? "high" : "normal");
+
   const context = input.spec.requirements?.contextTokens ?? estimateTokens(input.spec);
   const needsEdits = kind === "code_edit" && input.spec.permissions?.fileWrite !== false;
   const permitted = input.adapters.filter(adapter => executorPermitted(input.policy, adapter)).map(adapter => adapter.id);
   const allowed = new Set(input.spec.allowedExecutors?.length ? input.spec.allowedExecutors.filter(id => permitted.includes(id)) : permitted);
   const preferred = input.spec.executor && input.spec.executor !== "auto" ? input.spec.executor : undefined;
+  // D-23: "normal" unless the submitter asks for more; strong after an unaccepted weaker attempt or on rungs 2–4 — but
+  // only where a strong executor for this kind is allowed at all, or the task would wait for one forever.
+  const asked = input.spec.requirements?.quality ?? "normal";
+  const strongAllowed = input.adapters.some(adapter => allowed.has(adapter.id) && adapter.profile.quality === "high" && adapter.profile.kinds.includes(kind));
+  const quality = (input.escalate || (input.rung && input.rung !== "tool")) && strongAllowed ? "high" : asked;
 
   const candidates = input.adapters.map(adapter => {
     const probe = input.probes.get(adapter.id);

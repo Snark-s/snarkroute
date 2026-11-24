@@ -836,7 +836,8 @@ export class AgentTaskService {
   /** ignorePin: the preferred local executor is waiting for GPU/RAM, so the other allowed executors compete on equal terms. */
   rank(task: AgentTask, preference = this.deps.preferredTier?.(), ignorePin = false): RouteCandidate[] {
     const policy = this.deps.registry.policyForAgent(task.agentId);
-    return rankExecutors({ spec: ignorePin ? { ...task.spec, executor: "auto" } : task.spec, policy, adapters: this.deps.adapters, probes: this.probes, preference, availability: (id, tier) => this.deps.ledger.availability(id, tier), rung: task.ladder?.rung });
+    return rankExecutors({ spec: ignorePin ? { ...task.spec, executor: "auto" } : task.spec, policy, adapters: this.deps.adapters, probes: this.probes, preference, availability: (id, tier) => this.deps.ledger.availability(id, tier), rung: task.ladder?.rung,
+      escalate: weakerAttemptRefused(task, this.deps.adapters) });
   }
 
   private async tryStart(task: AgentTask, subscriptionFallback = false): Promise<void> {
@@ -1712,4 +1713,17 @@ export function notExecuted(task: AgentTask, effect: EffectRecord): boolean {
   const attempt = task.attempts.find(item => item.n === effect.attempt);
   if (!attempt?.endedAt || attempt.outcome === "unknown" || ["timeout", "cancelled"].includes(attempt.failureClass ?? "")) return false;
   return !(attempt.toolCalls ?? []).some(call => call.ok && call.effectKey === check.effectKey);
+}
+
+/** Failures that say nothing about the executor's ability: limits, access and cancels do not escalate (D-23). */
+const NOT_ABILITY: readonly string[] = ["quota_exhausted", "rate_limited", "auth", "model_unavailable", "cancelled"];
+/**
+ * D-23: an attempt by an executor below "high" ended and the task is routed again — so it was not accepted. The next
+ * attempt goes to a strong executor instead of trying the weak ones over and over (the ladder's own rung change waits
+ * for four attempts of one approach).
+ */
+export function weakerAttemptRefused(task: AgentTask, adapters: readonly ExecutorAdapter[]): boolean {
+  const quality = new Map(adapters.map(adapter => [adapter.id, adapter.profile.quality]));
+  return task.attempts.some(attempt => attempt.endedAt && quality.has(attempt.executor) && quality.get(attempt.executor) !== "high"
+    && !NOT_ABILITY.includes(attempt.failureClass ?? ""));
 }

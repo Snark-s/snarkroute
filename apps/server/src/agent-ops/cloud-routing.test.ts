@@ -20,14 +20,15 @@ describe("cloud executors in routing", () => {
   const byId = (candidates: ReturnType<typeof rank>) => Object.fromEntries(candidates.map(candidate => [candidate.executorId, candidate]));
   const normal = { requirements: { kind: "analysis", quality: "normal" } };
 
-  it("prefers an open subscription and takes a free cloud executor before the local model when subscriptions are closed", () => {
-    expect(rank(normal)[0].executorId).toBe("codex_cli");
-    const closed = rank(normal, { closed: ["codex_cli", "claude_code"] });
-    expect(closed[0].tier).toBe("free");
-    expect(closed.map(c => c.executorId).indexOf("opencode_cli")).toBeLessThan(closed.map(c => c.executorId).indexOf("local_route"));
-    expect(tierOrder("subscription")).toEqual(["subscription", "free", "local", "paid"]);
-    // In the owner's free schedule the local model still goes first.
-    expect(rank(normal, { preference: "local" })[0].executorId).toBe("local_route");
+  it("D-23: the simplest executor first at any hour — local, free cloud, then the subscriptions", () => {
+    // 24.11.2026, owner: «Легкие задачи должны делатся простыми моделями. Умные — только если без них совсем никак».
+    const ids = rank(normal, { preference: "local" }).filter(c => c.suitable).map(c => c.executorId);
+    expect(ids[0]).toBe("local_route");
+    expect(ids.indexOf("opencode_cli")).toBeLessThan(ids.indexOf("codex_cli"));
+    expect(tierOrder("local")).toEqual(["local", "free", "subscription", "paid"]);
+    // While the local executor waits for GPU/RAM, the free cloud goes first and local last.
+    expect(tierOrder("subscription")).toEqual(["free", "subscription", "local", "paid"]);
+    expect(rank(normal, { preference: "subscription" })[0].tier).toBe("free");
   });
 
   it("keeps quality high tasks with the subscriptions", () => {
@@ -54,11 +55,20 @@ describe("cloud executors in routing", () => {
 
   it("D-22: free OpenRouter models are the last resort, after OpenCode and after the local model", () => {
     const ids = (candidates: ReturnType<typeof rank>) => candidates.filter(c => c.suitable && c.available).map(c => c.executorId);
-    const closed = ids(rank(normal, { closed: ["codex_cli", "claude_code"] }));
-    expect(closed.indexOf("opencode_cli")).toBeLessThan(closed.indexOf("local_route"));
-    expect(closed.indexOf("local_route")).toBeLessThan(closed.indexOf("api_free"));
+    const closed = ids(rank(normal, { closed: ["codex_cli", "claude_code"], preference: "local" }));
+    // D-23 puts local first; D-22 keeps free OpenRouter after everything else.
+    expect(closed.indexOf("local_route")).toBeLessThan(closed.indexOf("opencode_cli"));
+    expect(closed.indexOf("opencode_cli")).toBeLessThan(closed.indexOf("api_free"));
     // Only when nothing else is free does it go first.
-    expect(ids(rank(normal, { closed: ["codex_cli", "claude_code", "opencode_cli", "local_route"] }))[0]).toBe("api_free");
+    expect(ids(rank(normal, { closed: ["codex_cli", "claude_code", "opencode_cli", "qoder_cli", "local_route"], preference: "local" }))[0]).toBe("api_free");
+  });
+
+  it("D-23: after a refused attempt by a weaker executor the next one is strong, unless no strong one is allowed", () => {
+    const strong = byId(rankExecutors({ spec: { goal: "x", ...normal }, policy, adapters, probes, preference: "local", escalate: true } as never));
+    expect(strong.local_route.suitable).toBe(false);
+    expect(strong.codex_cli.suitable).toBe(true);
+    const onlyWeak = byId(rankExecutors({ spec: { goal: "x", ...normal, allowedExecutors: ["local_route"] }, policy, adapters, probes, preference: "local", escalate: true } as never));
+    expect(onlyWeak.local_route.suitable).toBe(true);
   });
 
   it("respects requirements.web: OpenCode has web tools, the API tool loop does not", () => {

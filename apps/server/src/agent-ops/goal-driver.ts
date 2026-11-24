@@ -98,7 +98,16 @@ export function codeStepQuality(goal: GoalView, lastAnswer?: string): { quality:
   if (next?.[1] === "простой") return HARD.test(next[2] ?? "") ? { quality: "high", why: "следующий шаг назван простым, но он труднообратим" }
     : { quality: "normal", why: "прошлый принятый этап назвал следующий шаг простым" };
   if (SIMPLE_GOAL.test(goal.title)) return { quality: "normal", why: "цель — текст или анализ" };
-  return { quality: "high", why: "размер шага неизвестен" };
+  // D-23: size unknown is not a reason for a strong executor; a refused weak attempt escalates by itself.
+  return { quality: "normal", why: "размер шага неизвестен: сначала простой исполнитель (D-23)" };
+}
+
+/** D-23: a step in the outside world (Buzha) is strong only when it is hard to undo or the previous one was refused. */
+export function outsideStepQuality(goal: GoalView): { quality: StepQuality; why: string } {
+  const open = goal.measures?.filter(measure => !measure.done).map(measure => measure.label).join("\n") ?? "";
+  if (HARD.test(`${goal.title}\n${open}`)) return { quality: "high", why: "цель труднообратима или касается денег и безопасности" };
+  if (trailingFailures(goal)) return { quality: "high", why: "прошлый этап не принят: ступень сильнее (D-17)" };
+  return { quality: "normal", why: "сначала простой исполнитель Бужи (D-23)" };
 }
 
 export function stageSummary(stage: GoalView["stages"][number]): string {
@@ -279,7 +288,7 @@ export class GoalDriver {
       const requestKey = `goal-driver:${goal.id}:${goal.stages.length + 1}:${goal.stages.at(-1)?.id ?? "start"}`;
       const factoryGoal = factoryDown && FACTORY.test(goal.title);
       const route: GoalRoute = factoryGoal ? "outside" : goalRoute(goal);
-      const { quality, why: qualityWhy } = route === "code" ? codeStepQuality(goal, await this.lastAnswer(goal)) : { quality: "high" as const, why: "внешний мир ведёт Бужа" };
+      const { quality, why: qualityWhy } = route === "code" ? codeStepQuality(goal, await this.lastAnswer(goal)) : outsideStepQuality(goal);
       const { taskId } = await this.deps.submit(goal, route, stagePrompt(goal, route, factoryGoal ? [FACTORY_DOWN_NOTE] : []), requestKey, quality);
       pass.started = { goalId: goal.id, taskId, route, quality, why: qualityWhy };
     }

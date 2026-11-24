@@ -369,7 +369,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
         if (route === "outside") {
           // D-21: while Codex and Claude are closed by the owner's reserves, Buzha's free cloud role takes the step; the strong
           // review still decides (forceStrong).
-          const { task } = await buzha.submit(tove, { content, requestKey, quality: "high", qualityFallback: "free_cloud", goalId: goal.id });
+          // D-23: Buzha's step is strong only when the driver says so; a normal one starts with her simplest role.
+          const { task } = await buzha.submit(tove, { content, requestKey, quality, ...(quality === "high" ? { qualityFallback: "free_cloud" as const } : {}), goalId: goal.id });
           return { taskId: task.id };
         }
         const { task } = await taskService.submit(tove, codeStageTask(goal, content, requestKey, repoRoot, quality));

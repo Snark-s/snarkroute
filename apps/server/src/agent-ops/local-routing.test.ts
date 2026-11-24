@@ -27,10 +27,10 @@ describe("unified local/subscription routing", () => {
     expect(rank("local", [], { requirements: { kind: "code_edit", quality: "high" } }).find(c => c.executorId === "jabberwock")?.suitable).toBe(false);
   });
   it("uses subscriptions if the preferred local executor is unavailable instead of waiting forever", () => expect(rank("local", ["jabberwock"])[0].executorId).toBe("codex_cli"));
-  it("takes the local window from the owner's schedule, with no fixed hours", () => {
+  it("D-23: the simplest executor first at any hour, not only in the owner's free window", () => {
     const schedule = [{ id: "night", days: [1], from: "22:15", to: "06:45", mode: "free" as const }];
     expect(routingPreference(schedule, true, new Date("2026-11-09T20:00:00Z"))).toBe("local");
-    expect(routingPreference(schedule, true, new Date("2026-11-09T10:00:00Z"))).toBe("subscription");
-    expect(routingPreference(schedule, false, new Date("2026-11-09T20:00:00Z"))).toBe("subscription");
+    expect(routingPreference(schedule, true, new Date("2026-11-09T10:00:00Z"))).toBe("local");
+    expect(routingPreference(schedule, false, new Date("2026-11-09T20:00:00Z"))).toBe("local");
   });
 });

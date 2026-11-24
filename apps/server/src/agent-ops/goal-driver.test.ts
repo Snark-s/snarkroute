@@ -190,9 +190,9 @@ describe("how strong an executor a goal step needs", () => {
     expect(codeStepQuality(goal("r", { title: "Рефакторинг очереди: документация и код" })).quality).toBe("high");
     const refused = goal("f", { title: "Документация очереди", stages: [stage("t1", "verified"), stage("t2", "failed")] });
     expect(codeStepQuality(refused, "СЛЕДУЮЩИЙ ШАГ: простой — тест")).toMatchObject({ quality: "high", why: "прошлый этап не принят: ступень сильнее (D-17)" });
-    // A hint from a stage that was not accepted does not count, and no hint means unknown size.
-    expect(codeStepQuality(goal("c", { stages: [stage("t1", "cancelled")] }), "СЛЕДУЮЩИЙ ШАГ: простой — тест").quality).toBe("high");
-    expect(codeStepQuality(goal("u", { title: "Самообучающийся выбор моделей" })).quality).toBe("high");
+    // A hint from a stage that was not accepted does not count; unknown size starts with the simplest executor (D-23).
+    expect(codeStepQuality(goal("c", { stages: [stage("t1", "cancelled")] }), "СЛЕДУЮЩИЙ ШАГ: простой — тест").quality).toBe("normal");
+    expect(codeStepQuality(goal("u", { title: "Самообучающийся выбор моделей" })).quality).toBe("normal");
   });
 
   it("a normal step is not pinned, so the router gives it to a free cloud executor while the subscriptions are closed", () => {
