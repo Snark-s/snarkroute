@@ -19,7 +19,7 @@ import type { AgentOpsStore } from "./store";
 import {
   TERMINAL_STATES, WAITING_STATES,
   OWNER_REASONS,
-  type AgentIdentity, type AgentTask, type Attempt, type ComputerMode, type FailureClass, type OwnerReason, type TaskEvent, type TaskSpec, type TaskState
+  type AgentIdentity, type AgentTask, type Attempt, type ComputerMode, type EffectRecord, type FailureClass, type OwnerReason, type TaskEvent, type TaskSpec, type TaskState
 } from "./types";
 import { changedPaths, createWorktree, gitTopLevel, killProcessTree, processAlive, processImage, runCheck, snapshotWorkspace } from "./workspace";
 
@@ -542,7 +542,8 @@ export class AgentTaskService {
       if (effect.state === "pending" || effect.state === "refused") continue;
       const result = await this.check(task, effect.check);
       effect.checkedAt = this.iso(); effect.detail = result.detail;
-      effect.state = result.ok ? "confirmed" : "unknown";
+      effect.state = result.ok ? "confirmed" : notExecuted(task, effect) ? "refused" : "unknown";
+      if (effect.state === "refused") effect.detail = `Действие не выполнено: попытка ${effect.attempt} завершилась штатно, сервер не записал успешного вызова. ${result.detail}`;
     }
     await this.deps.store.saveTask(task);
     return !(task.effects ?? []).some(effect => effect.state === "unknown" || effect.state === "started");
@@ -1696,4 +1697,19 @@ function provenNoExternalEffects(task: AgentTask): boolean {
 function failureLabel(failure: FailureClass): string {
   return ({ quota_exhausted: "лимит подписки исчерпан", rate_limited: "временное ограничение частоты", auth: "ошибка авторизации", network: "сеть или сервис недоступны",
     process: "сбой процесса", timeout: "превышено время", model_unavailable: "модель недоступна", cancelled: "отменено", verification: "проверка не прошла", budget: "исчерпан бюджет задачи" } as Record<FailureClass, string>)[failure];
+}
+
+/**
+ * A reserved tool action that provably did not happen. 21–24.11.2026: two Buzha steps reserved browser_navigate, the
+ * server recorded that call as failed, and the attempt ended on its own (out of model turns) — yet the tasks parked in
+ * unknown_outcome, and one held Buzha's Chrome Profile 13 for three days. The server records every tool call when it
+ * returns; an attempt that ended normally (not killed by a timeout or a cancel) has no call in flight, so no successful
+ * call with this effect's key means the action was not performed.
+ */
+export function notExecuted(task: AgentTask, effect: EffectRecord): boolean {
+  const check = effect.check;
+  if (check.type !== "tool_used" || !check.effectKey) return false;
+  const attempt = task.attempts.find(item => item.n === effect.attempt);
+  if (!attempt?.endedAt || attempt.outcome === "unknown" || ["timeout", "cancelled"].includes(attempt.failureClass ?? "")) return false;
+  return !(attempt.toolCalls ?? []).some(call => call.ok && call.effectKey === check.effectKey);
 }

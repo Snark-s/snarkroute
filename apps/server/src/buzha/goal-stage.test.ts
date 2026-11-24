@@ -26,7 +26,7 @@ describe("a task given to Buzha as a step of a goal is a stage of that goal", ()
     const checked: string[] = [], f = await fixture(goalId => { checked.push(goalId); });
     await f.service.submit(f.asker, { content: "Добавь одну работу в портфолио", requestKey: "k1", quality: "high", goalId: "g-1" });
     expect(checked).toEqual(["g-1"]);
-    expect(f.specs[0]).toMatchObject({ goalId: "g-1", budget: { maxTurns: 16 } });
+    expect(f.specs[0]).toMatchObject({ goalId: "g-1", budget: { maxTurns: 30 } });
   });
   it("a goal the requester may not drive is refused before anything is recorded; without goalId nothing changes", async () => {
     const f = await fixture(() => { throw new Error("Добавлять этапы к цели может её автор или исполнитель."); });

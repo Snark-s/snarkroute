@@ -13,7 +13,8 @@ const run = (args, why) => {
   if (result.status !== 0) process.exit(result.status ?? 1);
 };
 
-if (!existsSync("node_modules/.pnpm")) run(["install", "--offline", "--prod=false"], "Зависимостей нет");
-else console.log("Зависимости на месте.");
+// Always: the root store can be there while the workspace packages have no node_modules of their own (22.11.2026:
+// «Зависимости на месте», then «tsc not found» in packages/protocol). On a complete install this takes seconds.
+run(["install", "--offline", "--prod=false"], "Зависимости");
 if (!existsSync("packages/model-catalog/dist")) run(["--filter", "@snarkroute/server^...", "build"], "Пакеты рабочей области не собраны");
 else console.log("Пакеты рабочей области собраны.");
