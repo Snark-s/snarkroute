@@ -199,6 +199,7 @@ export class GoalDriver {
   /** Why this goal is not driven now, or undefined if it is. */
   private hold(goal: GoalView, factoryDown: boolean): string | undefined {
     if (goal.ownerQuestion) return "вопрос у Секретаря";
+    if (goal.paused) return "цель приостановлена владельцем";
     if (FACTORY.test(goal.title) && !factoryDown) return "цель ведёт сама Фабрика (D-08)";
     if (goal.measures?.length && goal.measures.every(measure => measure.done)) return "все условия выполнены";
     if (goal.stages.some(stage => !TERMINAL_STATES.has(stage.state))) return "этап уже идёт";

@@ -306,6 +306,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     return { ok: true, goal: await ops.goals.close((request.params as { id: string }).id, identity, body.state, body.note) };
   }));
 
+  app.post(`${ROOT}/goals/:id/hold`, handle(async (ops, identity, request) => { const body = (request.body ?? {}) as { paused?: unknown; note?: unknown }; return { ok: true, goal: await ops.goals.hold((request.params as { id: string }).id, identity, body.paused === true, typeof body.note === "string" ? body.note : undefined) }; }));
   app.post(`${ROOT}/goals/:id/measure`, handle(async (ops, identity, request) => ({ ok: true, goal: await ops.goals.measure((request.params as { id: string }).id, identity, ((request.body ?? {}) as { measures?: unknown }).measures) })));
   app.post(`${ROOT}/goals/:id/ask`, handle(async (ops, identity, request) => ({ ok: true, goal: await ops.goals.ask((request.params as { id: string }).id, identity, (request.body ?? {}) as { reason?: unknown; text?: unknown }) })));
   app.post(`${ROOT}/goals/:id/answer`, handle(async (ops, identity, request) => ({ ok: true, goal: await ops.goals.answer((request.params as { id: string }).id, identity, ((request.body ?? {}) as { answer?: unknown }).answer) })));

@@ -188,6 +188,14 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
     inputSchema: { goalId: z.string().min(1).max(40), state: z.enum(["done", "cancelled"]), note: z.string().max(2000).optional() }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
   }, async input => run(async (ops, identity) => ops.goals.close(input.goalId, identity, input.state, input.note))());
 
+  server.registerTool("agent_goal_hold", {
+    description: "Hold (paused: true) or release (paused: false) an active goal: while held, Tove's goal driver starts no stage for it and the Secretary does not report it as stalled. Open stages are not touched; the result lists them so the owner can pause them in the Workshop.",
+    inputSchema: { goalId: z.string().min(1).max(40), paused: z.boolean(), note: z.string().max(500).optional() }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+  }, async input => run(async (ops, identity) => {
+    const goal = await ops.goals.hold(input.goalId, identity, input.paused, input.note);
+    return { goal: { id: goal.id, title: goal.title, paused: goal.paused ?? null }, openStages: goal.stages.filter(stage => !["verified", "failed", "cancelled"].includes(stage.state)).map(stage => ({ id: stage.id, state: stage.state })) };
+  })());
+
   server.registerTool("agent_goal_ask", {
     description: "Your goal cannot move without the owner: put the question ON THE GOAL instead of leaving it in a chat. Allowed reasons (D-03): needs_money, owner_decision, external_barrier, unobtainable_info; a failing tool is a repair task, not a question. The question comes to the owner from the Secretary (Workshop → Секретарь → «Вопросы агентов», plus a letter and a Telegram note) and is answered there; the Tasks tab only marks the goal as waiting. The answer arrives in your mailbox and in goal.ownerAnswers.",
     inputSchema: { goalId: z.string().min(1).max(40), reason: z.enum(["needs_money", "owner_decision", "external_barrier", "unobtainable_info"]), text: z.string().min(1).max(2000).describe("What to decide and the options, in plain words; first option is your recommendation.") },

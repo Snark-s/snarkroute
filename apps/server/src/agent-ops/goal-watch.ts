@@ -24,7 +24,7 @@ export type StalledGoal = { goalId: string; title: string; hours: number; income
 export function stalledGoals(goals: GoalView[], now: number, hours = 24): StalledGoal[] {
   const out: StalledGoal[] = [];
   for (const goal of goals) {
-    if (goal.state !== "active" || goal.ownerQuestion) continue;
+    if (goal.state !== "active" || goal.ownerQuestion || goal.paused) continue;
     const last = Math.max(Date.parse(goal.createdAt), ...goal.stages.map(stage => Date.parse(stage.updatedAt)).filter(Number.isFinite));
     const idle = (now - last) / 3_600_000;
     if (idle >= hours) out.push({ goalId: goal.id, title: goal.title, hours: Math.floor(idle), income: isIncomeGoal(goal) });

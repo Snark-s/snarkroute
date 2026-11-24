@@ -36,6 +36,18 @@ describe("Goal progress is measured against its criterion", () => {
   });
 });
 
+describe("A goal the owner holds", () => {
+  it("is held and released by its driver or the owner, and survives a restart", async () => {
+    // 24.11.2026: three repair goals burned the week's Codex quota; the owner: «Да, приостанови».
+    const f = await fixture();
+    const held = await f.goals.hold(f.goal.id, f.agent, true, "сжигает квоту без результата");
+    expect(held.paused).toMatchObject({ by: f.agent.id, note: "сжигает квоту без результата" });
+    const again = new GoalService({ store: f.store, tasks: f.tasks }); await again.init();
+    expect(again.view(again.require(f.goal.id, f.owner)).paused?.note).toBe("сжигает квоту без результата");
+    expect((await f.goals.hold(f.goal.id, f.owner, false)).paused).toBeUndefined();
+  });
+});
+
 describe("A goal that needs the owner says so on the goal, not in a chat", () => {
   it("the question marks the goal «нужен ты» and is delivered once", async () => {
     const f = await fixture();

@@ -35,6 +35,12 @@ export type Goal = {
    * avatar and cover while the Tasks tab said «не начата».
    */
   measures?: GoalMeasure[];
+  /**
+   * The owner held the goal: the driver starts no stage and the Secretary does not count it as stalled. 24.11.2026:
+   * three repair goals failed step after step (1 of 16, 1 of 11, 0 of 6 accepted) and burned the week's Codex quota
+   * in two days; the owner: «Да, приостанови».
+   */
+  paused?: { at: string; by: string; note?: string };
 };
 export type GoalMeasure = { id: string; label: string; done: boolean; value?: string; checkedAt: string; source: string; by: string };
 export type GoalProgress = {
@@ -206,6 +212,22 @@ export class GoalService {
   }
 
   /** done needs every stage finished (or the owner's word); cancel also cancels unfinished stages. */
+  /**
+   * Hold or release a goal. Its open stages are not touched: only their submitter or the owner controls a task, so the
+   * view lists them and the owner pauses them in the Workshop if they should not run either.
+   */
+  async hold(id: string, identity: AgentIdentity, paused: boolean, note?: string): Promise<GoalView> {
+    const goal = this.require(id, identity);
+    if (!this.canDrive(goal, identity) && identity.policy.level < 3) throw new AgentOpsError("NOT_YOUR_GOAL", "Приостановить цель может владелец, её автор, исполнитель или доверенный агент.", {}, 403);
+    if (goal.state !== "active") throw new AgentOpsError("GOAL_CLOSED", `Цель ${id} уже закрыта.`);
+    const at = this.iso();
+    if (paused) goal.paused = { at, by: identity.id, ...(note ? { note: note.slice(0, 500) } : {}) };
+    else delete goal.paused;
+    goal.updatedAt = at;
+    await this.save();
+    return this.view(goal);
+  }
+
   async close(id: string, identity: AgentIdentity, state: "done" | "cancelled", note?: string): Promise<GoalView> {
     const goal = this.require(id, identity);
     if (!this.canDrive(goal, identity)) throw new AgentOpsError("NOT_YOUR_GOAL", "Закрыть цель может владелец, её автор или исполнитель.", {}, 403);

@@ -19,7 +19,8 @@ describe("goal watch", () => {
 
   it("a goal is stalled after a day without stage movement; a fresh stage or an open owner question is not", () => {
     const goals = [goal("15. Фабрика: доход"), goal("moving", { stages: [stage(2)] }), goal("old stage", { stages: [stage(30)] }),
-      goal("asked", { ownerQuestion: { reason: "owner_decision", text: "?", at: "", by: "" } }), goal("new", { createdAt: hoursAgo(3) }), goal("done", { state: "done" })];
+      goal("asked", { ownerQuestion: { reason: "owner_decision", text: "?", at: "", by: "" } }), goal("new", { createdAt: hoursAgo(3) }), goal("done", { state: "done" }),
+      goal("held", { paused: { at: hoursAgo(1), by: "owner" } })];
     const stalled = stalledGoals(goals, NOW);
     expect(stalled.map(g => [g.goalId, g.hours, g.income])).toEqual([["15. Фабрика: доход", 72, true], ["old stage", 30, false]]);
     expect(goalWatchLines(stalled, { income: 0, system: 3 }).join("\n")).toMatch(/по доходу — 0, по самой Мастерской и прочему — 3[\s\S]*⚠ 15\. Фабрика: доход — 72 ч · доход/);

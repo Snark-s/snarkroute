@@ -109,6 +109,15 @@ describe("goal driver (Tove pushes every goal)", () => {
     expect((await fresh.driver.tick()).skipped[0].why).toMatch(/\(2 ч\)/);
   });
 
+  it("a goal the owner held gets no stage until he releases it", async () => {
+    // 24.11.2026: three repair goals burned the week's Codex quota with failed steps; the owner: «Да, приостанови».
+    const held = fixture([goal("g", { paused: { at: "2026-11-24T10:00:00Z", by: "owner" } })]);
+    expect((await held.driver.tick()).skipped).toEqual([{ goalId: "g", why: "цель приостановлена владельцем" }]);
+    expect(held.submitted).toHaveLength(0);
+    const released = fixture([goal("g")]);
+    expect((await released.driver.tick()).started?.goalId).toBe("g");
+  });
+
   it("asks the owner through the goal question when a stage wrote НУЖЕН ВЛАДЕЛЕЦ, and does not start another step", async () => {
     const f = fixture([goal("g", { stages: [stage("t1", "verified")] })], { t1: "Сделано.\nНУЖЕН ВЛАДЕЛЕЦ: external_barrier: FL.ru просит SMS-код на номер владельца." });
     const pass = await f.driver.tick();
