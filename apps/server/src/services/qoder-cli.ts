@@ -38,18 +38,24 @@ export function resolveQoderCommand(env: NodeJS.ProcessEnv = process.env, exists
 
 export type QoderRunRequest = {
   workdir: string; prompt: string; model?: string; allowedTools: string[]; disallowedTools: string[];
+  /** The built-in tools the run has at all (--tools); everything else (Agent, ImageGen, Cron…, Workflow) is absent. */
+  tools: string[];
   extraEnv?: Record<string, string>; timeoutMs: number; signal?: AbortSignal; onEvent?: (event: QoderEvent) => void;
 };
 export type QoderEvent = { type: "tool"; tool: string; input: unknown } | { type: "text"; text: string } | { type: "session"; sessionId: string };
 export type QoderRunResult = { text: string; sessionId: string; turns: number; usage: { inputTokens: number; outputTokens: number }; credits: number; tools: string[] };
 
-export function qoderRunArgs(request: Pick<QoderRunRequest, "workdir" | "model" | "allowedTools" | "disallowedTools">): string[] {
+export function qoderRunArgs(request: Pick<QoderRunRequest, "workdir" | "model" | "allowedTools" | "disallowedTools" | "tools">): string[] {
   return ["-p", "--output-format", "stream-json", "-w", request.workdir, "--no-session-persistence",
     // An agent run never updates the CLI under the owner's feet.
     "--settings", JSON.stringify({ general: { enableAutoUpdate: false } }),
+    // No MCP servers from the owner's ~/.qoder in agent runs (checked live 24.11.2026: mcp_servers [] with these flags).
+    "--mcp-config", JSON.stringify({ mcpServers: {} }), "--strict-mcp-config",
     ...(request.model ? ["--model", request.model] : []),
     ...(request.allowedTools.length ? ["--allowed-tools", request.allowedTools.join(",")] : []),
-    ...(request.disallowedTools.length ? ["--disallowed-tools", request.disallowedTools.join(",")] : [])];
+    ...(request.disallowedTools.length ? ["--disallowed-tools", request.disallowedTools.join(",")] : []),
+    // Variadic: kept last so it cannot swallow another flag; the prompt arrives through stdin.
+    "--tools", ...(request.tools.length ? request.tools : [""])];
 }
 
 export function classifyQoderFailure(text: string): QoderFailureCode {

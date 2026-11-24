@@ -62,9 +62,12 @@
 - `qoder_cli` (21.11.2026, владелец: «Да, подключай») — Qoder CLI (`@qoder-ai/qodercli`, издатель qoder.com / Alibaba)
   на аккаунте владельца: после первого входа пробный Pro, затем бесплатный план с дневными и месячными лимитами (числа Qoder
   не публикует). Запуск `qodercli -p --output-format stream-json -w <папка> --no-session-persistence`, сообщение через
-  stdin, автообновление в запуске выключено. Права — те же правила, что у Claude Code (`--allowed-tools`/
-  `--disallowed-tools`: `Read`, `Edit`, `Bash(pnpm test:*)`, `WebFetch`); в режиме без интерфейса неразрешённое
-  отклоняется. Проверка входа без модели: `qodercli status -o json` (`logged_in`); без входа исполнитель
+  stdin, автообновление и MCP-серверы владельца в запуске выключены (`--mcp-config '{"mcpServers":{}}' --strict-mcp-config`).
+  Набор инструментов — только по контракту (`--tools`: `Read`, `Glob`, `Grep`, при `fileWrite` — `Edit`, `Write`, при shell —
+  `Bash`), правила для `Bash` — как у Claude Code (`Bash(pnpm test:*)`); `Agent`, `ImageGen`/`VideoGen` (тратят кредиты),
+  `Cron…`, `Workflow` и `mcp_*` недоступны. Веба у Qoder 1.1.94 нет (живое событие `init`, 24.11.2026), поэтому задачи с
+  `requirements.web` ему не достаются. В режиме без интерфейса неразрешённое отклоняется. Живая проверка 24.11: чтение и
+  запись файла, около 0,04 кредита за маленькую задачу. Проверка входа без модели: `qodercli status -o json` (`logged_in`); без входа исполнитель
   «обнаружен», но не доступен. Входит только владелец: `qodercli login`. Лимит («Billing daily count exceeded», «User
   quota exhausted») — `quota_exhausted`; время сброса берётся из «Access resets at …», иначе повторная проверка через
   час. Условия Qoder (2.3): аккаунт только для личного использования владельцем, токен и вход никому не передаются.

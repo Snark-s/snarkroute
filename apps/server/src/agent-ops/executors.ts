@@ -373,6 +373,18 @@ export function qoderResetsAt(message: string, now = Date.now()): string | undef
 const QODER_LIMIT_RECHECK_MS = 60 * 60_000;
 
 /**
+ * Qoder's tools from the task contract (checked live 24.11.2026 against the run's init event). Qoder 1.1.94 has no
+ * WebFetch/WebSearch, and by default offers Agent, ImageGen/VideoGen (spend credits), Cron…, Workflow and MCP calls;
+ * --tools keeps only reading, editing (fileWrite) and Bash (shell), and Bash is limited to the same rules as Claude Code.
+ */
+export function qoderTools(task: AgentTask): { tools: string[]; allowed: string[]; disallowed: string[] } {
+  const claude = claudeAllowedTools(task);
+  const tools = ["Read", "Glob", "Grep", ...(claude.includes("Edit") ? ["Edit", "Write"] : []), ...(claude.some(tool => tool.startsWith("Bash")) ? ["Bash"] : [])];
+  const allowed = claude.filter(tool => tools.includes(tool.replace(/\(.*$/, "")));
+  return { tools, allowed, disallowed: ["mcp_call", "mcp_get", "mcp_list", "Agent"] };
+}
+
+/**
  * Qoder CLI (21.11.2026, owner: «Да, подключай») — the second free cloud executor after OpenCode, on the owner's own Qoder
  * account (trial, then the free plan's daily and monthly limits). The same tool rules as Claude Code (Qoder accepts
  * Read/Edit/Bash(…)/WebFetch rules); a run without shell provably touched nothing outside the workspace.
@@ -380,7 +392,8 @@ const QODER_LIMIT_RECHECK_MS = 60 * 60_000;
 export class QoderExecutor implements ExecutorAdapter {
   readonly id = "qoder_cli";
   readonly label = "Qoder CLI · бесплатный план владельца";
-  readonly profile: ExecutorProfile = { kinds: ["code_edit", "code_review", "analysis", "text"], editsFiles: true, shell: true, maxContextTokens: 128_000, quality: "normal", pause: "none", costTier: "free", order: 4, web: true, permissionBase: CLOUD_PERMISSION_BASE };
+  // No web: Qoder 1.1.94 offers no WebFetch/WebSearch tool (live init event, 24.11.2026).
+  readonly profile: ExecutorProfile = { kinds: ["code_edit", "code_review", "analysis", "text"], editsFiles: true, shell: true, maxContextTokens: 128_000, quality: "normal", pause: "none", costTier: "free", order: 4, web: false, permissionBase: CLOUD_PERMISSION_BASE };
   private cached?: { at: number; probe: ExecutorProbe };
 
   constructor(private readonly deps: { model?: () => string | undefined; command?: () => QoderCommand | undefined; status?: typeof qoderStatus; run?: typeof runQoder; env?: () => NodeJS.ProcessEnv } = {}) {}
@@ -411,7 +424,7 @@ export class QoderExecutor implements ExecutorAdapter {
     const attempt = context.task.attempts.at(-1)?.n ?? 1, writes: Promise<void>[] = [], model = this.deps.model?.() || undefined;
     try {
       const result = await (this.deps.run ?? runQoder)({
-        workdir: context.workdir, model, allowedTools: claudeAllowedTools(context.task), disallowedTools: claudeDisallowedTools(context.task), extraEnv: context.env,
+        workdir: context.workdir, model, ...(({ tools, allowed, disallowed }) => ({ tools, allowedTools: allowed, disallowedTools: disallowed }))(qoderTools(context.task)), extraEnv: context.env,
         prompt: context.brief.trim() ? `${context.brief.trim()}\n\n---\n\n${context.prompt}` : context.prompt, timeoutMs: context.timeoutMs, signal: context.signal,
         onEvent: event => {
           if (event.type === "tool") {

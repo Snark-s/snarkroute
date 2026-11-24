@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ClaudeCodeExecutor, CodexExecutor, OpenCodeExecutor, QoderExecutor, qoderResetsAt } from "./executors";
+import { ClaudeCodeExecutor, CodexExecutor, OpenCodeExecutor, QoderExecutor, qoderResetsAt, qoderTools } from "./executors";
 import { rankExecutors } from "./router";
 import { QoderCliError, classifyQoderFailure, newQoderState, parseQoderLine, qoderRunArgs, resolveQoderCommand, type QoderRunRequest } from "../services/qoder-cli";
 
@@ -11,12 +11,26 @@ const command = () => ({ command: "qodercli", prefix: [], source: "test" });
 
 describe("Qoder CLI transport", () => {
   it("runs headless with stream-json in the workspace, without auto-update, with the contract's tool rules", () => {
-    const args = qoderRunArgs({ workdir: "C:/w", allowedTools: ["Read", "Bash(pnpm test:*)"], disallowedTools: ["WebFetch"] });
+    const args = qoderRunArgs({ workdir: "C:/w", allowedTools: ["Read", "Bash(pnpm test:*)"], disallowedTools: ["mcp_call"], tools: ["Read", "Bash"] });
     expect(args.slice(0, 6)).toEqual(["-p", "--output-format", "stream-json", "-w", "C:/w", "--no-session-persistence"]);
     expect(JSON.parse(args[args.indexOf("--settings") + 1])).toEqual({ general: { enableAutoUpdate: false } });
     expect(args[args.indexOf("--allowed-tools") + 1]).toBe("Read,Bash(pnpm test:*)");
-    expect(args[args.indexOf("--disallowed-tools") + 1]).toBe("WebFetch");
+    expect(args[args.indexOf("--disallowed-tools") + 1]).toBe("mcp_call");
     expect(args).not.toContain("--model");
+    // No MCP servers of the owner's ~/.qoder; the variadic --tools comes last.
+    expect(args[args.indexOf("--mcp-config") + 1]).toBe(JSON.stringify({ mcpServers: {} }));
+    expect(args).toContain("--strict-mcp-config");
+    expect(args.slice(args.indexOf("--tools"))).toEqual(["--tools", "Read", "Bash"]);
+  });
+
+  // Live 24.11.2026: Qoder 1.1.94 offers no web tools, and by default Agent, ImageGen/VideoGen, Cron, Workflow and MCP calls.
+  it("gives the run only the contract's tools: reading always, editing with fileWrite, Bash with shell", () => {
+    const tests = qoderTools(task({}, [{ type: "command", command: "pnpm", args: ["vitest"] }]));
+    expect(tests.tools).toEqual(["Read", "Glob", "Grep", "Edit", "Write", "Bash"]);
+    expect(tests.allowed).toEqual(expect.arrayContaining(["Read", "Edit", "Write", "Bash(pnpm test:*)", "Bash(pnpm:*)"]));
+    expect(tests.allowed.some(tool => /^(LS|MultiEdit|WebFetch|WebSearch)$/.test(tool))).toBe(false);
+    expect(tests.disallowed).toEqual(expect.arrayContaining(["mcp_call", "Agent"]));
+    expect(qoderTools(task({ shell: "none", fileWrite: false, network: true })).tools).toEqual(["Read", "Glob", "Grep"]);
   });
 
   it("parses Claude-Code-style events: tool_use, the final result, credits and usage", () => {
@@ -62,7 +76,8 @@ describe("QoderExecutor", () => {
     expect(ok).toMatchObject({ ok: true, summary: "Итог", externalEffects: "none", provider: "qoder" });
     expect(seen!.allowedTools).toContain("Read");
     expect(seen!.allowedTools.some(tool => tool.startsWith("Bash"))).toBe(false);
-    expect(seen!.disallowedTools).toEqual(expect.arrayContaining(["WebFetch", "WebSearch"]));
+    expect(seen!.tools).not.toContain("Bash");
+    expect(seen!.disallowedTools).toEqual(expect.arrayContaining(["mcp_call", "Agent"]));
     expect(seen!.prompt).toContain("Бриф");
     const capped = await new QoderExecutor({ run: async () => { throw new QoderCliError("QUOTA", "Billing daily count exceeded"); } }).run(context({ shell: "tests" }));
     expect(capped).toMatchObject({ ok: false, failureClass: "quota_exhausted" });
