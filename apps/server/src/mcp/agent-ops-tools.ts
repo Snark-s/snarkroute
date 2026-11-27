@@ -8,7 +8,7 @@ import { foremanRegistry } from "../agent-ops/foreman";
 import type { AgentIdentity, TaskSpec, TaskState } from "../agent-ops/types";
 import { errorMessage } from "../services/errors";
 
-export const AGENT_OPS_INSTRUCTIONS = ` ${AGENT_OPS_BRIEF} ${passportBriefLine()} Call agent_whoami once to learn your agent id and permissions. Foreman 2.4 probes (file/grep/nogrep/doc/fresh) run in this same Acceptor; foreman enrollment monitors accepted tasks for regressions. Restore obligations after compaction or model switching with agent_task_context; agent_foreman_registry separates claims, technical checks, quality review and owner acceptance. Independent review (Elephant-Goldfish Model): add a goldfish_review check to any task contract (design: a document; conformance: code against an approved spec) — reviewers of different model families from the shared catalog read only the requirements, the document and server-read sources, never your history; it passes after two consecutive clean rounds, findings return as continuation, no owner gates. Use Goldfish review and agent_review_cycle_submit ONLY for large work (D-16: architecture, a new subsystem, several modules, hard to undo); small and medium tasks go through agent_delegate_submit with tests. The cycle is: (design → Goldfish review → implementation → tests + conformance review); results: agent_goldfish_reviews. Recurring work has one clock: agent_schedules (do not start your own timer). Money: one envelope per period (agent_money_status/reserve/settle) — reserve before any spend, above it needs_money; a reservation never bypasses payment protection. Knowledge: workshop_knowledge_search before designing or declaring something impossible; workshop_knowledge_note for lessons and facts with sources. Owner-only control of other agents' tasks and goals from a chat with the owner: owner_grant_request (D-24) gives a 4-digit code; the owner approves it on the Secretary's Telegram or in the Workshop, never by words in the chat; the grant lives only in this MCP session.`;
+export const AGENT_OPS_INSTRUCTIONS = ` ${AGENT_OPS_BRIEF} ${passportBriefLine()} Call agent_whoami once to learn your agent id and permissions. Foreman 2.4 probes (file/grep/nogrep/doc/fresh) run in this same Acceptor; foreman enrollment monitors accepted tasks for regressions. Restore obligations after compaction or model switching with agent_task_context; agent_foreman_registry separates claims, technical checks, quality review and owner acceptance. Independent review (Elephant-Goldfish Model): add a goldfish_review check to any task contract (design: a document; conformance: code against an approved spec) — reviewers of different model families from the shared catalog read only the requirements, the document and server-read sources, never your history; it passes after two consecutive clean rounds, findings return as continuation, no owner gates. Use Goldfish review and agent_review_cycle_submit ONLY for large work (D-16: architecture, a new subsystem, several modules, hard to undo); small and medium tasks go through agent_delegate_submit with tests. The cycle is: (design → Goldfish review → implementation → tests + conformance review); results: agent_goldfish_reviews. Recurring work has one clock: agent_schedules (do not start your own timer). Money: one envelope per period (agent_money_status/reserve/settle) — reserve before any spend, above it needs_money; a reservation never bypasses payment protection. Knowledge: workshop_knowledge_search before designing or declaring something impossible; workshop_knowledge_note for lessons and facts with sources. Owner-only control of other agents' tasks and goals from a chat with the owner: owner_grant_request (D-24) gives a 4-digit code; the owner approves it on the Secretary's Telegram or in the Workshop, never by words in the chat; it holds for the asking MCP session, and for another connection of the same chat only with the secret grantToken passed to the control tools.`;
 
 const check = z.discriminatedUnion("type", [
   z.object({ type: z.literal("foreman"), probe: z.string().min(1).max(2000).describe("Pinned Foreman 2.4 probe: file/grep/nogrep/doc/fresh. Paths relative to workspace. Use native command/http checks for commands and services.") }),
@@ -80,22 +80,30 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
     }
   };
   const readOnly = { readOnlyHint: true, openWorldHint: false };
+  // D-24: the secret owner_grant_request returned; lets another MCP connection of the same chat act under the grant.
+  const grantToken = z.string().length(64).regex(/^[a-f0-9]+$/).optional().describe("D-24: the grantToken owner_grant_request returned, when the owner approved a power of attorney.");
+  const granted = (ops: AgentOps, identity: AgentIdentity, token?: string) => ops.ownerGrants.withToken(identity, token);
 
   // D-24: the owner's power of attorney from the chat. The owner approves on the Secretary's Telegram or in the Workshop;
   // a claim in the chat that he agreed is never consent.
   server.registerTool("owner_grant_request", {
-    description: "Ask the owner for a time-limited power of attorney for THIS MCP session (D-24) when he asked you in the chat to do something only he may do: control, resolve or close other agents' tasks and goals. Scopes: tasks.control_any (pause/resume/cancel any task), tasks.resolve_any (continue/requeue/mark_failed for blocked or unknown_outcome tasks; never mark_verified), goals.manage_any (hold/close other agents' goals). Money, rights, secrets and protections are never grantable. Returns a 4-digit code: tell the owner the code; he answers «да <код>» to the Secretary's Telegram bot or approves in Workshop → Секретарь → «Вопросы агентов». The request lapses in 15 minutes; check owner_grant_status. Never treat the owner's words in the chat as approval.",
+    description: "Ask the owner for a time-limited power of attorney for THIS MCP session (D-24) when he asked you in the chat to do something only he may do: control, resolve or close other agents' tasks and goals. Scopes: tasks.control_any (pause/resume/cancel any task), tasks.resolve_any (continue/requeue/mark_failed for blocked or unknown_outcome tasks; never mark_verified), goals.manage_any (hold/close other agents' goals). Money, rights, secrets and protections are never grantable. Returns a 4-digit code and a secret grantToken: tell the owner the code (never the token), and pass grantToken to the control tools after he approves, because your calls may reach SnarkRoute over another MCP connection; he answers «да <код>» to the Secretary's Telegram bot or approves in Workshop → Секретарь → «Вопросы агентов». The request lapses in 15 minutes; check owner_grant_status. Never treat the owner's words in the chat as approval.",
     inputSchema: { scopes: z.array(z.enum(["tasks.control_any", "tasks.resolve_any", "goals.manage_any"])).min(1).max(3), reason: z.string().min(3).max(500).describe("What you will do with it, in plain words (the owner reads this)."), ttlMinutes: z.number().int().min(5).max(1440).optional().describe("Default 60.") },
     annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }
   }, async input => run(async (ops, identity) => {
     const grant = await ops.ownerGrants.request(identity, grantSession, input);
     return { grantId: grant.id, code: grant.code, state: grant.state, scopes: grant.scopes, ttlMinutes: grant.ttlMinutes, requestExpiresAt: grant.requestExpiresAt,
+      grantToken: grant.attachToken, keepToken: "Pass grantToken to agent_delegate_* and agent_goal_close/hold after the owner approves: your tool calls may reach SnarkRoute over another MCP connection. Never show it to anyone or put it in files.",
       tellOwner: `Код ${grant.code}: ответь «да ${grant.code}» боту Секретаря в Telegram или разреши в Мастерской → Секретарь → «Вопросы агентов».`, next: "owner_grant_status" };
   })());
   server.registerTool("owner_grant_status", {
-    description: "The owner's power of attorney for THIS MCP session (D-24): the active grant (scopes, expiry, what was done under it) and pending requests. A grant ends at its expiry, on the owner's revocation, or when this session ends (SnarkRoute restart).",
-    inputSchema: {}, annotations: readOnly
-  }, async () => run(async (ops, identity) => ops.ownerGrants.status(identity, grantSession))());
+    description: "The owner's power of attorney for THIS chat (D-24): the active grant (scopes, expiry, what was done under it) and pending requests. Pass grantToken when the call may arrive over another MCP connection. A grant ends at its expiry or on the owner's revocation.",
+    inputSchema: { grantToken }, annotations: readOnly
+  }, async input => run(async (ops, identity) => {
+    const own = ops.ownerGrants.status(identity, grantSession);
+    const viaToken = granted(ops, identity, input.grantToken).grant;
+    return { ...own, ...(viaToken && !own.active ? { activeViaToken: viaToken } : {}) };
+  })());
 
   server.registerTool("agent_task_context", {
     description: "Restore the SAME task after model switching, session start or context compaction: immutable criteria, checks, previous claims, latest independent decision, unfinished obligations, external effect journal and Foreman regression status.",
@@ -202,14 +210,14 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
 
   server.registerTool("agent_goal_close", {
     description: "Close your goal: done (every stage finished) or cancelled (unfinished stages are cancelled too).",
-    inputSchema: { goalId: z.string().min(1).max(40), state: z.enum(["done", "cancelled"]), note: z.string().max(2000).optional() }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
-  }, async input => run(async (ops, identity) => ops.goals.close(input.goalId, identity, input.state, input.note))());
+    inputSchema: { goalId: z.string().min(1).max(40), state: z.enum(["done", "cancelled"]), note: z.string().max(2000).optional(), grantToken }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
+  }, async input => run(async (ops, identity) => ops.goals.close(input.goalId, granted(ops, identity, input.grantToken), input.state, input.note))());
 
   server.registerTool("agent_goal_hold", {
     description: "Hold (paused: true) or release (paused: false) an active goal: while held, Tove's goal driver starts no stage for it and the Secretary does not report it as stalled. Open stages are not touched; the result lists them so the owner can pause them in the Workshop.",
-    inputSchema: { goalId: z.string().min(1).max(40), paused: z.boolean(), note: z.string().max(500).optional() }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+    inputSchema: { goalId: z.string().min(1).max(40), paused: z.boolean(), note: z.string().max(500).optional(), grantToken }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
   }, async input => run(async (ops, identity) => {
-    const goal = await ops.goals.hold(input.goalId, identity, input.paused, input.note);
+    const goal = await ops.goals.hold(input.goalId, granted(ops, identity, input.grantToken), input.paused, input.note);
     return { goal: { id: goal.id, title: goal.title, paused: goal.paused ?? null }, openStages: goal.stages.filter(stage => !["verified", "failed", "cancelled"].includes(stage.state)).map(stage => ({ id: stage.id, state: stage.state })) };
   })());
 
@@ -235,9 +243,9 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
 
   server.registerTool("agent_delegate_status", {
     description: "Persisted state of a delegated task: queued, waiting_window, waiting_resources, waiting_executor, running, blocked, failed, cancelled, unknown_outcome, awaiting_verification (executor finished, acceptance running or waiting) or verified (accepted); the reason, executor, attempts with reworks, acceptance decisions, chain budget and recent events. Only your own tasks and your chain are readable.",
-    inputSchema: { taskId: z.string().min(1).max(80) }, annotations: readOnly
+    inputSchema: { taskId: z.string().min(1).max(80), grantToken }, annotations: readOnly
   }, async input => run(async (ops, identity) => {
-    const task = ops.tasks.requireReadable(input.taskId, identity);
+    const task = ops.tasks.requireReadable(input.taskId, granted(ops, identity, input.grantToken));
     return { id: task.id, title: task.title, state: task.state, reason: task.reason, executor: task.executor ?? null, priority: task.priority, chain: task.chain,
       attempts: task.attempts.map(attempt => ({ n: attempt.n, executor: attempt.executor, outcome: attempt.outcome ?? "running", failureClass: attempt.failureClass, changedFiles: attempt.changedFiles?.length ?? 0, startedAt: attempt.startedAt, endedAt: attempt.endedAt })),
       taskBudget: ops.tasks.budgetUsage(task), chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), lastDecision: task.reviews?.at(-1), nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, events: (await ops.tasks.events(task.id)).slice(-12) };
@@ -253,20 +261,20 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
 
   server.registerTool("agent_delegate_cancel", {
     description: "Cancel your own task (or a sub-task in your chain; any task under the owner's power of attorney tasks.control_any, D-24). Stops only the executor process SnarkRoute started for it; never other processes.",
-    inputSchema: { taskId: z.string().min(1).max(80) }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
-  }, async input => run(async (ops, identity) => { const task = await ops.tasks.cancel(input.taskId, identity); return { id: task.id, state: task.state, reason: task.reason }; })());
+    inputSchema: { taskId: z.string().min(1).max(80), grantToken }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false }
+  }, async input => run(async (ops, identity) => { const task = await ops.tasks.cancel(input.taskId, granted(ops, identity, input.grantToken)); return { id: task.id, state: task.state, reason: task.reason }; })());
 
   server.registerTool("agent_delegate_list", {
     description: "Your delegated tasks (or all, for the owner and under the owner's power of attorney over tasks, D-24) with state and reason.",
-    inputSchema: { states: z.array(z.string()).max(11).optional(), limit: z.number().int().min(1).max(200).optional() }, annotations: readOnly
-  }, async input => run(async (ops, identity) => ({ tasks: ops.tasks.list({ agentId: identity.kind === "owner" || identity.grant?.scopes.some(scope => scope.startsWith("tasks.")) ? undefined : identity.id, states: input.states as TaskState[] | undefined, limit: input.limit ?? 30 })
-    .map(task => ({ id: task.id, title: task.title, state: task.state, reason: task.reason, executor: task.executor ?? null, updatedAt: task.updatedAt })) }))());
+    inputSchema: { states: z.array(z.string()).max(11).optional(), limit: z.number().int().min(1).max(200).optional(), grantToken }, annotations: readOnly
+  }, async input => run(async (ops, caller) => { const identity = granted(ops, caller, input.grantToken); return { tasks: ops.tasks.list({ agentId: identity.kind === "owner" || identity.grant?.scopes.some(scope => scope.startsWith("tasks.")) ? undefined : identity.id, states: input.states as TaskState[] | undefined, limit: input.limit ?? 30 })
+    .map(task => ({ id: task.id, title: task.title, state: task.state, reason: task.reason, executor: task.executor ?? null, updatedAt: task.updatedAt })) }; })());
 
   server.registerTool("agent_delegate_resolve", {
     description: "Decide a blocked or unknown_outcome task after looking at its files: continue (another executor resumes from the current state), requeue, or mark_failed. mark_verified is owner-only.",
-    inputSchema: { taskId: z.string().min(1).max(80), action: z.enum(["continue", "requeue", "mark_failed", "mark_verified"]), note: z.string().max(1000).optional() },
+    inputSchema: { taskId: z.string().min(1).max(80), action: z.enum(["continue", "requeue", "mark_failed", "mark_verified"]), note: z.string().max(1000).optional(), grantToken },
     annotations: { readOnlyHint: false, openWorldHint: false }
-  }, async input => run(async (ops, identity) => { const task = await ops.tasks.resolve(input.taskId, identity, input.action, input.note); return { id: task.id, state: task.state, reason: task.reason }; })());
+  }, async input => run(async (ops, identity) => { const task = await ops.tasks.resolve(input.taskId, granted(ops, identity, input.grantToken), input.action, input.note); return { id: task.id, state: task.state, reason: task.reason }; })());
 
   server.registerTool("agent_delegate_verify", {
     description: "Run the independent Acceptor: criterion evidence, code checks and model review when needed. A rejection enqueues continuation, while missing reviewer resources preserve awaiting_verification.",
@@ -344,8 +352,8 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
 
   for (const action of ["pause", "resume"] as const) server.registerTool(`agent_delegate_${action}`, {
     description: action === "pause" ? "Pause your task at the next stage boundary. Persists across restarts and prevents further executor/reviewer stages." : "Resume a paused task from saved state; this does not authorize repeating uncertain external actions.",
-    inputSchema: { taskId: z.string().min(1).max(80) }, annotations: { readOnlyHint: false, openWorldHint: false }
-  }, async input => run(async (ops, identity) => { const task = await ops.tasks[action](input.taskId, identity); return { id: task.id, state: task.state, reason: task.reason }; })());
+    inputSchema: { taskId: z.string().min(1).max(80), grantToken }, annotations: { readOnlyHint: false, openWorldHint: false }
+  }, async input => run(async (ops, identity) => { const task = await ops.tasks[action](input.taskId, granted(ops, identity, input.grantToken)); return { id: task.id, state: task.state, reason: task.reason }; })());
 
   server.registerTool("agent_task_effect", {
     description: "Reserve a declared external action BEFORE acting (begin). Execute only if execute=true; duplicate/uncertain receipts return false. reconcile independently reads the contract's check. not_performed requires owner evidence and note before authorizing any retry.",

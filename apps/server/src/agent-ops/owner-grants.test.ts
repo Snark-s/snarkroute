@@ -77,6 +77,31 @@ describe("D-24: the owner's power of attorney from the chat", () => {
     expect(f.service.list()[0].state).toBe("expired");
   });
 
+  it("a second connection of the same chat joins with the one-time secret, and nothing else joins", async () => {
+    // 28.11.2026 live check: the desktop app kept two MCP connections (mcp:claude-code and mcp:local-agent-mode…);
+    // the grant asked in one was invisible to the tools of the other.
+    const f = await grants();
+    const desktop = f.registry.mcpClient("local-agent-mode-snarkroute-via-mcp-remote-0.15.2");
+    const grant = await f.service.request(f.claude, SESSION, { scopes: ["tasks.control_any"], reason: "уборка" });
+    expect(grant.attachToken).toMatch(/^[a-f0-9]{64}$/);
+    // The secret is handed out once, to the asking session; lists and status never show it.
+    expect(JSON.stringify(f.service.list())).not.toContain(grant.attachToken);
+    expect(JSON.stringify(f.service.status(f.claude, SESSION))).not.toContain(grant.attachToken);
+    // Before the owner's answer the secret gives nothing; a wrong secret never does.
+    expect(f.service.withToken(desktop, grant.attachToken).grant).toBeUndefined();
+    await f.service.decide({ code: grant.code }, true, "telegram");
+    expect(f.service.withToken(desktop, "0".repeat(64)).grant).toBeUndefined();
+    expect(f.service.decorate(desktop, OTHER_SESSION).grant).toBeUndefined();
+    // After it the other connection acts under the same grant; the owner sees which name used it.
+    expect(f.service.withToken(desktop, grant.attachToken).grant).toEqual({ id: grant.id, scopes: ["tasks.control_any"] });
+    expect(f.service.list()[0].joined).toEqual([expect.objectContaining({ agentId: desktop.id })]);
+    expect(f.service.decorate(f.claude, SESSION).grant?.id).toBe(grant.id);
+    // Only MCP sessions; revoked or expired grants take nobody in.
+    expect(f.service.withToken(f.registry.app("tove", "Шорёк"), grant.attachToken).grant).toBeUndefined();
+    await f.service.revoke(grant.id, "workshop");
+    expect(f.service.withToken(desktop, grant.attachToken).grant).toBeUndefined();
+  });
+
   it("lapses unanswered, ends on denial and revocation, survives a restart, and limits requests", async () => {
     const f = await grants();
     const first = await f.service.request(f.claude, SESSION, { scopes: ["tasks.control_any"], reason: "раз" });

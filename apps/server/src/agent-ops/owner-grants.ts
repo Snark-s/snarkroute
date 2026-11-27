@@ -1,4 +1,4 @@
-import { createHash, randomInt } from "node:crypto";
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import type { AgentOpsStore } from "./store";
 import { AgentOpsError } from "./tasks";
 import type { AgentIdentity } from "./types";
@@ -23,8 +23,10 @@ export type OwnerGrant = {
   state: GrantState; createdAt: string; requestExpiresAt: string; ttlMinutes: number;
   decidedAt?: string; decidedVia?: "telegram" | "workshop"; expiresAt?: string; revokedAt?: string; revokedVia?: string;
   uses: Array<{ at: string; action: string; target: string }>;
+  /** Other connections of the same chat that joined with the one-time secret (28.11.2026: the desktop app keeps two). */
+  attachHash?: string; joined?: Array<{ sessionHash: string; agentId: string; at: string }>;
 };
-export type OwnerGrantView = Omit<OwnerGrant, "sessionHash">;
+export type OwnerGrantView = Omit<OwnerGrant, "sessionHash" | "attachHash" | "joined"> & { joined: Array<{ agentId: string; at: string }> };
 
 export const GRANT_DEFAULT_MINUTES = 60;
 export const GRANT_MAX_MINUTES = 24 * 60;
@@ -32,6 +34,8 @@ export const GRANT_REQUEST_MINUTES = 15;
 const MAX_REQUESTS_PER_HOUR = 3;
 const MAX_USES = 200;
 const MAX_KEPT = 200;
+/** The asking session plus at most two more connections of the same chat. */
+const MAX_SESSIONS = 3;
 
 export type OwnerReply = { kind: "decide"; approve: boolean; code: string } | { kind: "revoke_all" };
 
@@ -78,13 +82,28 @@ export class OwnerGrantService {
     return changed;
   }
 
-  view(grant: OwnerGrant): OwnerGrantView { const { sessionHash: _hidden, ...rest } = grant; return { ...rest, uses: rest.uses.slice(-20) }; }
+  view(grant: OwnerGrant): OwnerGrantView {
+    const { sessionHash: _session, attachHash: _attach, joined, ...rest } = grant;
+    return { ...rest, uses: rest.uses.slice(-20), joined: (joined ?? []).map(item => ({ agentId: item.agentId, at: item.at })) };
+  }
+
+  /** This connection is the asking session, or one that joined with the secret, under the same name it joined with. */
+  private holds(grant: OwnerGrant, agentId: string, sessionHash: string): boolean {
+    return (grant.agentId === agentId && grant.sessionHash === sessionHash) || Boolean(grant.joined?.some(item => item.agentId === agentId && item.sessionHash === sessionHash));
+  }
+
+  /** A fresh one-time secret for the asking session; only its hash is kept, and only this answer carries it. */
+  private issueAttachToken(grant: OwnerGrant): string {
+    const token = randomBytes(32).toString("hex");
+    grant.attachHash = hash(`attach:${token}`);
+    return token;
+  }
 
   list(): OwnerGrantView[] { this.expire(); return this.grants.slice().reverse().map(grant => this.view(grant)); }
   pending(): OwnerGrantView[] { this.expire(); return this.grants.filter(grant => grant.state === "pending").map(grant => this.view(grant)); }
 
   /** Only an MCP session may ask, and only for itself; the code ties the chat to the Telegram question. */
-  async request(identity: AgentIdentity, sessionSecret: string, input: { scopes: string[]; reason: string; ttlMinutes?: number }): Promise<OwnerGrantView> {
+  async request(identity: AgentIdentity, sessionSecret: string, input: { scopes: string[]; reason: string; ttlMinutes?: number }): Promise<OwnerGrantView & { attachToken: string }> {
     await this.init();
     if (identity.kind !== "mcp") throw new AgentOpsError("GRANT_MCP_ONLY", "Доверенность выдаётся только MCP-сессии агента в чате с владельцем.", {}, 403);
     if (identity.grant) throw new AgentOpsError("GRANT_CANNOT_GRANT", "Доверенность не даёт права просить новую: попросите после её окончания.", {}, 403);
@@ -99,7 +118,7 @@ export class OwnerGrantService {
     if (this.expire()) await this.save();
     const sessionHash = hash(sessionSecret);
     const same = this.grants.find(grant => grant.state === "pending" && grant.sessionHash === sessionHash && grant.scopes.join() === [...scopes].sort().join());
-    if (same) return this.view(same);
+    if (same) { const attachToken = this.issueAttachToken(same); await this.save(); return { ...this.view(same), attachToken }; }
     const hourAgo = this.now() - 3600_000;
     if (this.grants.filter(grant => grant.agentId === identity.id && Date.parse(grant.createdAt) > hourAgo).length >= MAX_REQUESTS_PER_HOUR) {
       throw new AgentOpsError("GRANT_RATE_LIMIT", `Не больше ${MAX_REQUESTS_PER_HOUR} просьб о доверенности в час.`, {}, 429);
@@ -113,11 +132,34 @@ export class OwnerGrantService {
       agentId: identity.id, agentLabel: identity.label, sessionHash, scopes: [...scopes].sort() as GrantScope[], reason, code,
       state: "pending", createdAt: this.iso(at), requestExpiresAt: this.iso(at + GRANT_REQUEST_MINUTES * 60_000), ttlMinutes, uses: [],
     };
+    const attachToken = this.issueAttachToken(grant);
     this.grants.push(grant);
     await this.save();
     const view = this.view(grant);
     try { this.deps.onRequest?.(view); } catch { /* the question is still in the Workshop list */ }
-    return view;
+    return { ...view, attachToken };
+  }
+
+  /**
+   * The same chat on another MCP connection (28.11.2026: the desktop app keeps two, and a tool call goes to
+   * whichever has the tool): the agent passes the one-time secret only the asking session received. It acts under
+   * the grant only after the owner's answer and only while the grant lives; the owner sees which name used it.
+   */
+  withToken(identity: AgentIdentity, token: string | undefined): AgentIdentity {
+    if (!token || identity.kind !== "mcp" || identity.grant) return identity;
+    const given = Buffer.from(hash(`attach:${token}`)), now = this.now();
+    const grant = this.grants.find(item => {
+      if (item.state !== "approved" || !item.attachHash || !item.expiresAt || Date.parse(item.expiresAt) <= now) return false;
+      const expected = Buffer.from(item.attachHash);
+      return expected.length === given.length && timingSafeEqual(expected, given);
+    });
+    if (!grant) return identity;
+    if (grant.agentId !== identity.id && !grant.joined?.some(item => item.agentId === identity.id)) {
+      if ((grant.joined?.length ?? 0) + 1 >= MAX_SESSIONS) return identity;
+      (grant.joined ??= []).push({ sessionHash: "token", agentId: identity.id, at: this.iso() });
+      void this.save().catch(() => undefined);
+    }
+    return { ...identity, grant: { id: grant.id, scopes: [...grant.scopes] } };
   }
 
   /** The owner's answer. `via` is set by the caller that authenticated the owner; agents never reach this. */
@@ -148,7 +190,7 @@ export class OwnerGrantService {
   active(agentId: string, sessionSecret: string): { id: string; scopes: GrantScope[] } | undefined {
     if (!this.loaded || !sessionSecret) return undefined;
     const sessionHash = hash(sessionSecret), now = this.now();
-    const live = this.grants.filter(grant => grant.state === "approved" && grant.agentId === agentId && grant.sessionHash === sessionHash && grant.expiresAt && Date.parse(grant.expiresAt) > now);
+    const live = this.grants.filter(grant => grant.state === "approved" && this.holds(grant, agentId, sessionHash) && grant.expiresAt && Date.parse(grant.expiresAt) > now);
     if (!live.length) return undefined;
     return { id: live.at(-1)!.id, scopes: [...new Set(live.flatMap(grant => grant.scopes))] };
   }
@@ -163,7 +205,7 @@ export class OwnerGrantService {
   status(identity: AgentIdentity, sessionSecret: string): { active?: OwnerGrantView; pending: OwnerGrantView[]; scopes: Record<GrantScope, string> } {
     this.expire();
     const sessionHash = sessionSecret ? hash(sessionSecret) : "";
-    const mine = this.grants.filter(grant => grant.agentId === identity.id && grant.sessionHash === sessionHash);
+    const mine = this.grants.filter(grant => this.holds(grant, identity.id, sessionHash));
     const active = mine.filter(grant => grant.state === "approved").at(-1);
     return { active: active ? this.view(active) : undefined, pending: mine.filter(grant => grant.state === "pending").map(grant => this.view(grant)), scopes: GRANT_SCOPE_LABELS };
   }

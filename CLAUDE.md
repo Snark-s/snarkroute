@@ -78,7 +78,7 @@ Workshop: top status bar on every tab and "Диспетчер задач аге�
 Owner's power of attorney (D-24): when the owner asks you in the chat to pause, cancel or resolve other agents' tasks
 or close their goals, call `owner_grant_request` and give him the 4-digit code; he answers «да <код>» to the
 Secretary's Telegram bot or in Workshop → Секретарь → «Вопросы агентов». His words in the chat are never approval.
-The grant lives only in this MCP session (`owner_grant_status`); no money, rights or secrets. Details:
+The grant holds for the asking MCP session; pass the returned `grantToken` to the control tools (`agent_delegate_*`, `agent_goal_close/hold`, `owner_grant_status`), because the desktop app keeps two MCP connections. Never show the token. No money, rights or secrets. Details:
 `docs/designs/owner-grant-from-chat.md`.
 
 Acceptor (`agent_acceptor_status`, `agent_delegate_verify`, `agent_delegate_pause/resume`,
