@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, LoaderCircle, Plus, Square } from "lucide-react";
+import { CheckCircle2, KeyRound, LoaderCircle, Plus, Square, X } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
 import { ownerQuestionBudgetText, type OwnerQuestionBudget } from "./owner-question-budget";
 import { DecisionDialogue } from "./DecisionDialogue";
@@ -7,6 +7,10 @@ import { DecisionDialogue } from "./DecisionDialogue";
 type Question = OwnerQuestionBudget & { id: string; agentId: string; title: string; goal: string; reason: string; discussionKey?: string; ownerReason: string; nextStep: string; updatedAt: string; rootTaskId: string };
 
 type GoalQuestion = { goalId: string; title: string; reason: string; text: string; at: string; by: string };
+// D-24: a power of attorney an agent asked for from a chat with the owner.
+type GrantRequest = { id: string; agentLabel: string; scopes: string[]; reason: string; code: string; ttlMinutes: number; createdAt: string; requestExpiresAt: string };
+type ActiveGrant = { id: string; agentLabel: string; scopes: string[]; expiresAt?: string; uses: number };
+const SCOPE: Record<string, string> = { "tasks.control_any": "пауза и отмена задач других агентов", "tasks.resolve_any": "решения по задачам других агентов (без «принять без проверок»)", "goals.manage_any": "пауза и закрытие целей других агентов" };
 const GOAL_REASON: Record<string, string> = { needs_money: "Нужны деньги:", owner_decision: "Нужно решение:", external_barrier: "Нужно твоё действие:", unobtainable_info: "Нужны сведения:" };
 
 const AGENT: Record<string, string> = { "app:buzha": "Бужа", "app:secretary": "Секретарь", "app:tove": "Шорёк", "app:factory": "Фабрика", owner: "ты" };
@@ -25,6 +29,8 @@ async function call<T>(apiBase: string, path: string, body?: unknown): Promise<T
 export function OwnerQuestionsPanel({ apiBase, onPendingChange }: { apiBase: string; onPendingChange?: (count: number) => void }) {
   const [questions, setQuestions] = useState<Question[]>();
   const [goalQuestions, setGoalQuestions] = useState<GoalQuestion[]>([]);
+  const [grantRequests, setGrantRequests] = useState<GrantRequest[]>([]);
+  const [activeGrants, setActiveGrants] = useState<ActiveGrant[]>([]);
   const [replies, setReplies] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -34,7 +40,7 @@ export function OwnerQuestionsPanel({ apiBase, onPendingChange }: { apiBase: str
   const load = useCallback(async () => {
     if (actionPending.current) return;
     const version = ++requestVersion.current;
-    try { const data = await call<{ questions: Question[]; goalQuestions?: GoalQuestion[] }>(apiBase, ""); if (version !== requestVersion.current || actionPending.current) return; setQuestions(data.questions); setGoalQuestions(data.goalQuestions ?? []); onPendingChange?.(data.questions.length + (data.goalQuestions?.length ?? 0)); setError(""); }
+    try { const data = await call<{ questions: Question[]; goalQuestions?: GoalQuestion[]; grantRequests?: GrantRequest[]; activeGrants?: ActiveGrant[] }>(apiBase, ""); if (version !== requestVersion.current || actionPending.current) return; setQuestions(data.questions); setGoalQuestions(data.goalQuestions ?? []); setGrantRequests(data.grantRequests ?? []); setActiveGrants(data.activeGrants ?? []); onPendingChange?.(data.questions.length + (data.goalQuestions?.length ?? 0) + (data.grantRequests?.length ?? 0)); setError(""); }
     catch (reason) { if (version === requestVersion.current && !actionPending.current) setError(reason instanceof Error ? reason.message : String(reason)); }
   }, [apiBase, onPendingChange]);
   useEffect(() => { void load(); const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 30_000); return () => window.clearInterval(timer); }, [load]);
@@ -63,11 +69,35 @@ export function OwnerQuestionsPanel({ apiBase, onPendingChange }: { apiBase: str
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { actionPending.current = false; setBusy(""); await load(); }
   }
-  if (!questions?.length && !goalQuestions.length && !error) return null;
+  async function grantAction(id: string, action: "approve" | "deny" | "revoke") {
+    actionPending.current = true; requestVersion.current++;
+    setBusy(`${id}:${action}`); setError(""); setNotice("");
+    try {
+      const response = await fetch(`${apiBase}/api/agent-ops/owner-grants/${id}`, { method: "POST", headers: { ...await ownerHeaders(), "Content-Type": "application/json" }, body: JSON.stringify({ action }), signal: AbortSignal.timeout(30_000) });
+      const data = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(data.error || "SnarkRoute не ответил.");
+      setNotice(action === "approve" ? `Доверенность ${id} выдана.` : action === "deny" ? `Отказано: ${id}.` : `Доверенность ${id} отозвана.`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { actionPending.current = false; setBusy(""); await load(); }
+  }
+  if (!questions?.length && !goalQuestions.length && !grantRequests.length && !activeGrants.length && !error) return null;
   return <section className="secretaryWorkspace ownerQuestions">
     <header className="secretaryHeader"><div><h2>Вопросы агентов</h2><p>Только решения и действия, которые действительно требуют твоего участия. Недоступные исполнители остаются в технической очереди.</p></div></header>
     {error ? <div className="errorBanner" role="alert">{error}</div> : null}
     {notice ? <div className="successBanner" role="status">{notice}</div> : null}
+    {grantRequests.map(grant => <article key={grant.id} className="secretaryQuestion">
+      <div className="secretaryMeta"><strong><KeyRound /> Доверенность: {grant.agentLabel}</strong><span>код {grant.code} · {grant.ttlMinutes} мин · просьба до {new Date(grant.requestExpiresAt).toLocaleTimeString("ru-RU")}</span></div>
+      <p className="secretaryContext"><b>Просит:</b> {grant.scopes.map(scope => SCOPE[scope] ?? scope).join("; ")}.<br /><b>Зачем:</b> {grant.reason}<br />Сверь код с тем, что агент показал в чате.</p>
+      <div className="secretaryForm">
+        <button type="button" className="secretaryButton primary" disabled={Boolean(busy)} onClick={() => void grantAction(grant.id, "approve")}>{busy === `${grant.id}:approve` ? <LoaderCircle className="spin" /> : <CheckCircle2 />} Разрешить</button>
+        <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void grantAction(grant.id, "deny")}>{busy === `${grant.id}:deny` ? <LoaderCircle className="spin" /> : <X />} Отказать</button>
+      </div>
+    </article>)}
+    {activeGrants.map(grant => <article key={grant.id} className="secretaryQuestion">
+      <div className="secretaryMeta"><strong><KeyRound /> Действует доверенность: {grant.agentLabel}</strong><span>{grant.id} · до {grant.expiresAt ? new Date(grant.expiresAt).toLocaleString("ru-RU") : "—"} · действий: {grant.uses}</span></div>
+      <p className="secretaryContext">{grant.scopes.map(scope => SCOPE[scope] ?? scope).join("; ")}.</p>
+      <div className="secretaryForm"><button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void grantAction(grant.id, "revoke")}>{busy === `${grant.id}:revoke` ? <LoaderCircle className="spin" /> : <Square />} Отозвать</button></div>
+    </article>)}
     {(questions ?? []).map(question => <article key={question.id} className="secretaryQuestion">
       <div className="secretaryMeta"><strong>{question.title}</strong><span>{agentName(question.agentId)} · {question.id} · {new Date(question.updatedAt).toLocaleString("ru-RU")}</span></div>
       <p className="secretaryContext"><b>{question.ownerReason === "external_barrier" ? "Нужно твоё действие:" : "Нужно решение:"}</b> {ownerQuestionBudgetText(question)}</p>
@@ -84,6 +114,6 @@ export function OwnerQuestionsPanel({ apiBase, onPendingChange }: { apiBase: str
         <button type="submit" className="secretaryButton primary" disabled={Boolean(busy) || !(replies[question.goalId] ?? "").trim()}>{busy === `${question.goalId}:answer` ? <LoaderCircle className="spin" /> : null} Ответить</button>
       </form>
     </article>)}
-    {questions && !questions.length && !goalQuestions.length ? <div className="secretaryEmpty"><CheckCircle2 /> Вопросов нет.</div> : null}
+    {questions && !questions.length && !goalQuestions.length && !grantRequests.length && !activeGrants.length ? <div className="secretaryEmpty"><CheckCircle2 /> Вопросов нет.</div> : null}
   </section>;
 }

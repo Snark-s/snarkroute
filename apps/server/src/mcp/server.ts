@@ -68,7 +68,9 @@ export function createAeMcpServer(bridge: AeBridgeService = aeBridgeService, jab
   registerCozyClayTools(server);
   registerTesseractTools(server);
   registerTechRadarTools(server);
-  registerAgentOpsTools(server, ops => ops.registry.mcpClient(server.server.getClientVersion()?.name, server.server.getClientVersion()?.title as string | undefined));
+  // D-24: the owner's power of attorney belongs to this MCP session (this server instance), never to a client name.
+  const grantSession = `${randomUUID()}${randomUUID()}`;
+  registerAgentOpsTools(server, ops => ops.ownerGrants.decorate(ops.registry.mcpClient(server.server.getClientVersion()?.name, server.server.getClientVersion()?.title as string | undefined), grantSession), grantSession);
   registerBuzhaTools(server, ops => ops.registry.mcpClient(server.server.getClientVersion()?.name, server.server.getClientVersion()?.title as string | undefined));
   if (jabberwock) registerJabberwockTools(server, jabberwock);
   return server;

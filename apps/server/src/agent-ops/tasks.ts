@@ -13,7 +13,7 @@ import { lockKeysOverlap, normalizeLockKey, workspaceLockKey, type LockManager }
 import { BUZHA_BROWSER_LOCK } from "../buzha/channel-tools";
 import type { QuotaLedger } from "./quota-ledger";
 import type { Lease, ResourceDispatcher } from "./resources";
-import { rankExecutors, type RouteCandidate } from "./router";
+import { NOT_PERMITTED_REASON, rankExecutors, WRONG_KIND_REASON, type RouteCandidate } from "./router";
 import { DEFAULT_MAX_STRATEGIES, LADDER, RUNG_LABEL, ladderRung } from "./ladder";
 import type { AgentOpsStore } from "./store";
 import {
@@ -73,6 +73,12 @@ export function consecutiveTechnicalFailures(attempts: Array<{ outcome?: string;
   return count;
 }
 
+/** Who did it, as the journal shows it: the agent itself, and the owner's grant it acted under (D-24). */
+/** How long a failed parent may still be resumed before its waiting children are cancelled as orphans. */
+const ORPHAN_GRACE_MS = 24 * 3600_000;
+
+export function actorOf(identity: AgentIdentity): string { return identity.grant ? `${identity.id} по доверенности ${identity.grant.id}` : identity.id; }
+
 export class AgentOpsError extends Error {
   constructor(readonly code: string, message: string, readonly details: Record<string, unknown> = {}, readonly status = 409) {
     super(message);
@@ -101,6 +107,8 @@ export type TaskServiceDeps = {
   goldfish?: import("./goldfish").GoldfishReviewService;
   /** Tests run without spawning a real `git`/checks. */
   workspace?: { snapshot?: typeof snapshotWorkspace; alive?: typeof processAlive };
+  /** D-24: an act done under the owner's power of attorney (journal of the grant). */
+  onGrantUse?: (grantId: string, action: string, target: string) => void;
   /** Called when a task stops on a question only the owner can answer. */
   onOwnerQuestion?: (task: AgentTask) => void;
   /** Best-effort, after independent acceptance (e.g. F: a lesson from the Acceptor's returns). */
@@ -137,12 +145,12 @@ export class AgentTaskService {
   private closed = false;
   private auditing?: Promise<void>;
 
-  private goals?: { assertCanAttach(goalId: string, identity: AgentIdentity): void };
+  private goals?: { assertCanAttach(goalId: string, identity: AgentIdentity): void; closedState?(goalId: string): string | undefined };
 
   constructor(private readonly deps: TaskServiceDeps) {}
 
   /** D1: the goal layer checks that a stage may join its goal. */
-  attachGoals(goals: { assertCanAttach(goalId: string, identity: AgentIdentity): void }): void { this.goals = goals; }
+  attachGoals(goals: { assertCanAttach(goalId: string, identity: AgentIdentity): void; closedState?(goalId: string): string | undefined }): void { this.goals = goals; }
 
   private now(): number { return this.deps.now?.() ?? Date.now(); }
   private iso(): string { return new Date(this.now()).toISOString(); }
@@ -208,6 +216,8 @@ export class AgentTaskService {
   /** Owner, the submitting agent, and agents of the same delegation chain may read a task; nobody else. */
   canRead(task: AgentTask, identity: AgentIdentity): boolean {
     if (identity.kind === "owner" || task.agentId === identity.id || task.chain.agents.includes(identity.id)) return true;
+    // D-24: a power of attorney over other agents' tasks lets the session see them too.
+    if (identity.grant?.scopes.some(scope => scope.startsWith("tasks."))) return true;
     const own = identity.taskId ? this.tasks.get(identity.taskId) : undefined;
     return Boolean(own && own.chain.rootTaskId === task.chain.rootTaskId);
   }
@@ -430,7 +440,7 @@ export class AgentTaskService {
 
   async cancel(id: string, identity: AgentIdentity, reason = "Отмена"): Promise<AgentTask> {
     const task = this.require(id);
-    this.assertControl(task, identity);
+    this.assertControl(task, identity, "tasks.control_any", "cancel");
     if (TERMINAL_STATES.has(task.state)) return task;
     task.cancelRequestedAt = this.iso();
     task.pauseRequestedAt = undefined;
@@ -446,16 +456,19 @@ export class AgentTaskService {
       const attempt = task.attempts.at(-1);
       if (attempt?.pid && await this.alive(attempt.pid, attempt.pidImage)) killProcessTree(attempt.pid);
       this.watching.delete(id);
-      await this.finish(task, "cancelled", `${reason} (${identity.id}).`);
+      await this.finish(task, "cancelled", `${reason} (${actorOf(identity)}).`);
     } else {
-      await this.finish(task, "cancelled", `${reason} (${identity.id}).`);
+      await this.finish(task, "cancelled", `${reason} (${actorOf(identity)}).`);
     }
     return task;
   }
 
+  /** The system ends a task it owns the reason for (a closed goal, an orphan); `why` names that reason in the journal. */
+  cancelAsSystem(id: string, why: string, reason: string): Promise<AgentTask> { return this.cancel(id, this.deps.registry.owner(why), reason); }
+
   /** Pause at the current stage boundary; never start another stage while paused. */
   async pause(id: string, identity: AgentIdentity): Promise<AgentTask> {
-    const task = this.require(id); this.assertControl(task, identity);
+    const task = this.require(id); this.assertControl(task, identity, "tasks.control_any", "pause");
     if (task.state === "verified" && task.spec.foreman) {
       task.pauseRequestedAt = this.iso(); this.verifying.get(id)?.abort();
       await this.persist(task, "foreman_monitor_paused", "Мониторинг принятой задачи приостановлен; прежняя приёмка сохранена."); return task;
@@ -469,7 +482,7 @@ export class AgentTaskService {
   }
 
   async resume(id: string, identity: AgentIdentity): Promise<AgentTask> {
-    const task = this.require(id); this.assertControl(task, identity);
+    const task = this.require(id); this.assertControl(task, identity, "tasks.control_any", "resume");
     if (task.state === "verified" && task.spec.foreman && task.pauseRequestedAt) {
       task.pauseRequestedAt = undefined; if (task.foreman) task.foreman.nextCheckAt = this.iso();
       await this.persist(task, "foreman_monitor_resumed", "Мониторинг принятой задачи возобновлён."); this.kick(); return task;
@@ -570,7 +583,7 @@ export class AgentTaskService {
 
   private async resolveOnce(id: string, identity: AgentIdentity, action: "requeue" | "continue" | "mark_failed" | "mark_verified", note?: string, decision?: { id: string; discussionUrl: string }): Promise<AgentTask> {
     const task = this.require(id);
-    this.assertControl(task, identity);
+    this.assertControl(task, identity, "tasks.resolve_any", `resolve:${action}`);
     if (decision) {
       if (action !== "continue" || !/^decision-[a-f0-9]{24}$/.test(decision.id) || !decision.discussionUrl.startsWith("/api/agent-ops/secretary/discussions/")) throw new AgentOpsError("BAD_REQUEST", "Некорректная квитанция решения.", {}, 400);
       const receipt = task.ownerDecisions?.find(item => item.id === decision.id);
@@ -593,7 +606,7 @@ export class AgentTaskService {
       task.reviewPending = false;
       await this.finish(task, "verified", `Подтверждено владельцем${note ? `: ${note}` : ""}.`);
     } else if (action === "mark_failed") {
-      await this.finish(task, "failed", `Отмечено как ошибка (${identity.id})${note ? `: ${note}` : ""}.`);
+      await this.finish(task, "failed", `Отмечено как ошибка (${actorOf(identity)})${note ? `: ${note}` : ""}.`);
     } else {
       if (!(await this.reconcileEffects(task))) throw new AgentOpsError("UNKNOWN_EFFECT", "Исход внешнего действия неизвестен. Сначала восстановите его состояние через журнал действий.");
       // No await between this receipt and setState's task mutation/save; both reach the same task.json.
@@ -684,10 +697,12 @@ export class AgentTaskService {
     }
   }
 
-  private assertControl(task: AgentTask, identity: AgentIdentity): void {
+  private assertControl(task: AgentTask, identity: AgentIdentity, scope: "tasks.control_any" | "tasks.resolve_any" = "tasks.control_any", action = "control"): void {
     if (identity.kind === "owner" || task.agentId === identity.id) return;
     if (identity.taskId && task.chain.agents.includes(identity.id)) return;
     if (identity.taskId && this.tasks.get(identity.taskId)?.chain.rootTaskId === task.chain.rootTaskId && task.chain.parentTaskId === identity.taskId) return;
+    // D-24: the owner granted this MCP session the scope; the act is journaled under the grant.
+    if (identity.grant?.scopes.includes(scope)) { this.deps.onGrantUse?.(identity.grant.id, action, task.id); return; }
     throw new AgentOpsError("NOT_OWNER", `Задачей ${task.id} управляет ${task.agentId}.`, {}, 403);
   }
 
@@ -789,6 +804,7 @@ export class AgentTaskService {
     for (const task of this.tasks.values()) if (task.state === "awaiting_verification" && task.reviewPending && !task.pauseRequestedAt && !task.cancelRequestedAt && !this.verifying.has(task.id)
       && (!task.nextAttemptAt || Date.parse(task.nextAttemptAt) <= this.now())) void this.runVerification(task).catch(error => this.recoverVerificationError(task, error));
 
+    await this.reapOrphans();
     const waiting = [...this.tasks.values()].filter(task => WAITING_STATES.has(task.state) && !this.running.has(task.id) && !task.pauseRequestedAt && !this.verifying.has(task.id) && (!task.nextAttemptAt || Date.parse(task.nextAttemptAt) <= this.now()))
       .sort((a, b) => this.effectivePriority(b) - this.effectivePriority(a) || a.createdAt.localeCompare(b.createdAt));
     // A heavy task that has waited long blocks lower-priority heavy work from overtaking it again.
@@ -901,6 +917,12 @@ export class AgentTaskService {
     const preferred = task.spec.executor && task.spec.executor !== "auto" ? candidates.find(candidate => candidate.executorId === task.spec.executor) : undefined;
     if (preferred && !preferred.suitable && !task.attempts.length && task.state === "queued") {
       await this.event(task, "routing", `Предпочтённый исполнитель ${preferred.label} не подходит: ${preferred.reasons.join("; ")}.`);
+    }
+    if (!suitable.length && candidates.length && candidates.every(candidate => candidate.reasons.some(reason => reason === NOT_PERMITTED_REASON || reason.startsWith(WRONG_KIND_REASON)))) {
+      // 28.11.2026: t-20261113-abcb063f waited two weeks for an executor its own policy forbade. Nothing in the
+      // catalog can change that, so the task stops with the reason instead of becoming a zombie.
+      await this.finish(task, "failed", `Ни один исполнитель не может взять задачу: её политика или вид работы исключают всех (${candidates.map(candidate => `${candidate.label} — ${candidate.reasons.join(", ")}`).join("; ")}). Ожидание ничего не изменит: поставьте задачу заново с подходящим видом работы или исполнителем.`, "no_executor_possible");
+      return;
     }
     if (!suitable.length) {
       // A missing capability is engineering work, not an owner question: wait and re-read the catalog.
@@ -1564,6 +1586,23 @@ export class AgentTaskService {
   }
 
   /** No usable executor right now: wait and look at the catalog again later; logins and quotas come back. */
+  /**
+   * 28.11.2026 (zombies): a waiting task nobody can receive the result of is cancelled by the system itself — its goal
+   * is closed, or its parent ended unaccepted more than a day ago (a failed parent may still be resumed within that day).
+   */
+  private async reapOrphans(): Promise<void> {
+    for (const task of [...this.tasks.values()]) {
+      if (!WAITING_STATES.has(task.state) || this.running.has(task.id) || this.verifying.has(task.id) || task.cancelRequestedAt) continue;
+      const parent = task.chain.parentTaskId ? this.tasks.get(task.chain.parentTaskId) : undefined;
+      const parentGone = parent && (parent.state === "failed" || parent.state === "cancelled")
+        && this.now() - Date.parse(parent.finishedAt ?? parent.updatedAt) >= ORPHAN_GRACE_MS;
+      const goalClosed = task.spec.goalId ? this.goals?.closedState?.(task.spec.goalId) : undefined;
+      const why = goalClosed ? `цель ${task.spec.goalId} закрыта (${goalClosed})`
+        : parentGone ? `родительская задача ${parent!.id} завершилась без принятого результата (${parent!.state})` : undefined;
+      if (why) await this.cancelAsSystem(task.id, "orphan reaper", `Отменена системой: ${why}`).catch(error => this.event(task, "reap_failed", String(error)));
+    }
+  }
+
   private async waitForExecutor(task: AgentTask, reason: string): Promise<void> {
     task.nextAttemptAt = new Date(this.now() + EXECUTOR_RECHECK_MS).toISOString();
     await this.wait(task, "waiting_executor", `${reason} Перепроверка каталога через ${Math.round(EXECUTOR_RECHECK_MS / 60000)} мин.`);

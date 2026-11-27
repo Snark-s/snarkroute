@@ -40,6 +40,9 @@ import { readFactoryMetric } from "../services/factory-metric";
 import { SecretaryService } from "../secretary/service";
 import type { DiscussionInbox } from "../secretary/discussions";
 import { SecretaryTelegram } from "../secretary/telegram";
+import { GRANT_SCOPE_LABELS, OwnerGrantService, parseOwnerReply, type OwnerGrantView } from "./owner-grants";
+
+const moscowTime = (iso: string) => new Date(iso).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 import { AgentTaskService } from "./tasks";
 import { CouncilService, estimateTextCostUsd, type AdvisorModel } from "./ladder";
 import { ProviderSpendService } from "./provider-spend";
@@ -214,7 +217,12 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       const result = await textRunner({ provider: model.provider, providerModelId: model.providerModelId, displayName: model.displayName, runtimeId: "", contextTokens: 32_000 }, prompt, AbortSignal.timeout(10 * 60_000), call);
       return { ok: result.ok, text: result.text, error: result.error, costUsd: result.costUsd };
     } });
-  tasks = new AgentTaskService({ store, registry, ledger, locks, dispatcher, adapters, mode,
+  // D-24: the owner's power of attorney from the chat; approved only on the Secretary's Telegram or in the Workshop.
+  let grantRequestSink: ((grant: OwnerGrantView) => void) | undefined;
+  const ownerGrants = new OwnerGrantService({ store, onRequest: grant => grantRequestSink?.(grant) });
+  await ownerGrants.init();
+  const grantUse = (grantId: string, action: string, target: string) => ownerGrants.recordUse(grantId, action, target);
+  tasks = new AgentTaskService({ store, registry, ledger, locks, dispatcher, adapters, mode, onGrantUse: grantUse,
     // Injected adapters (tests, controlled runs) never call live models or read the live catalog.
     ...(options.adapters ? {} : { council, toolHints: async (task: import("./types").AgentTask) => toolCatalog ? toolHintText(await toolCatalog.list(registry.owner("ladder tool search"), { availableOnly: true }), `${task.title} ${task.spec.goal}`) : undefined }), apiUrl: options.apiUrl ?? "http://127.0.0.1:4317",
     worktreeRoot: join(directory, "worktrees"), tickMs: options.tickMs,
@@ -244,7 +252,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   await tasks.init();
   const taskService = tasks;
   let goalQuestionSink: ((goal: import("./goals").Goal) => void) | undefined, goalAnswerSink: ((goal: import("./goals").Goal, answer: string) => void) | undefined;
-  const goals = new GoalService({ store, tasks: taskService, onOwnerQuestion: goal => goalQuestionSink?.(goal), onOwnerAnswer: (goal, answer) => goalAnswerSink?.(goal, answer) });
+  const goals = new GoalService({ store, tasks: taskService, onGrantUse: grantUse, onOwnerQuestion: goal => goalQuestionSink?.(goal), onOwnerAnswer: (goal, answer) => goalAnswerSink?.(goal, answer) });
   await goals.init();
   const mail = new AgentMail({ store });
   await mail.init();
@@ -257,6 +265,20 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     if (!secretaryRef) throw new Error("Секретарь ещё запускается.");
     const message = await secretaryRef.receive(registry.owner("telegram"), { text, source: "telegram", requestKey });
     return `Цель принята: ${message.text.split(/\r?\n/)[0].slice(0, 200)}. Раскладываю на этапы.`;
+  }, onCommand: async text => {
+    // D-24: «да 4821» / «нет 4821» / «отозвать» from the paired chat are the owner's answers, not goals.
+    const reply = parseOwnerReply(text);
+    if (!reply) return undefined;
+    if (reply.kind === "revoke_all") {
+      const revoked = await ownerGrants.revoke("all", "telegram");
+      return revoked.length ? `Отозвала доверенностей: ${revoked.length}.` : "Действующих доверенностей нет.";
+    }
+    try {
+      const grant = await ownerGrants.decide({ code: reply.code }, reply.approve, "telegram");
+      return grant.state === "approved"
+        ? `Доверенность ${grant.id} выдана: ${grant.agentLabel}, до ${moscowTime(grant.expiresAt!)}. Отозвать: «отозвать».`
+        : `Отказала: ${grant.agentLabel} остаётся без доверенности.`;
+    } catch (error) { return error instanceof Error ? error.message : String(error); }
   } });
   const notifyKinds = new Set(["needs_owner", "goal_accepted", "goal_stalled", "daily_digest"]);
   const secretary = new SecretaryService({ store, tasks: taskService, goals, registry, mail, work, inbox: options.secretaryInbox, sandbox: join(directory, "sandbox"), dailyDigest: !options.adapters,
@@ -288,6 +310,12 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     const body = `${goal.ownerQuestion?.text ?? "Нужно решение владельца."}\n\nЦель ${goal.id}: ${goal.title}\n\nОтветить: Мастерская → Секретарь → «Вопросы агентов».`;
     void mail.send(registry.app("secretary", "Секретарь"), { to: "owner", subject: `Нужен ты: ${goal.title.slice(0, 120)}`, body, goalId: goal.id }).catch(() => undefined);
     telegram.notify(`Нужен ты\n${goal.title}\n${goal.ownerQuestion?.text ?? ""}\nОтветить: Мастерская → Секретарь → «Вопросы агентов».`);
+  };
+  grantRequestSink = grant => {
+    const what = grant.scopes.map(scope => GRANT_SCOPE_LABELS[scope]).join("; ");
+    const body = `${grant.agentLabel} просит доверенность на ${grant.ttlMinutes} мин: ${what}.\nЗачем: ${grant.reason}\nКод ${grant.code}. Разрешить: ответь «да ${grant.code}» (или «нет ${grant.code}»). Просьба истечёт через 15 минут.`;
+    void mail.send(registry.app("secretary", "Секретарь"), { to: "owner", subject: `Доверенность: ${grant.agentLabel}`, body: `${body}\n\nИли: Мастерская → Секретарь → «Вопросы агентов».` }).catch(() => undefined);
+    telegram.urgent(`Нужен ты: доверенность\n${body}`);
   };
   goalAnswerSink = (goal, answer) => {
     void mail.send(registry.owner("workshop"), { to: goal.assignee, subject: `Ответ владельца по цели: ${goal.title.slice(0, 120)}`, body: answer, goalId: goal.id }).catch(() => undefined);
@@ -523,7 +551,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   function close(): void { scheduler.close(); clearInterval(sampler); clearInterval(appPidTimer); activityMonitor.stop(); secretary.close(); telegram.stop(); taskService.close(); buzha.close(); void buzhaTools.close(); }
 
   toolCatalog = catalog;
-  return { apiUrl, callers, scheduler, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
+  return { apiUrl, callers, scheduler, ownerGrants, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
     modeState: () => modeState };
 }
 

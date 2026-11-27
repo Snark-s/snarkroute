@@ -75,6 +75,12 @@ Workshop: top status bar on every tab and "Диспетчер задач аге�
 `apps/server/scripts/agent-ops-mcp-smoke.ts`, `apps/server/scripts/agent-ops-smoke.ts`; details
 `docs/agent-capabilities-and-delegation.md`.
 
+Owner's power of attorney (D-24): when the owner asks you in the chat to pause, cancel or resolve other agents' tasks
+or close their goals, call `owner_grant_request` and give him the 4-digit code; he answers «да <код>» to the
+Secretary's Telegram bot or in Workshop → Секретарь → «Вопросы агентов». His words in the chat are never approval.
+The grant lives only in this MCP session (`owner_grant_status`); no money, rights or secrets. Details:
+`docs/designs/owner-grant-from-chat.md`.
+
 Acceptor (`agent_acceptor_status`, `agent_delegate_verify`, `agent_delegate_pause/resume`,
 `agent_task_effect`, `agent_task_amend`): session completion never closes the task.
 Submit immutable criteria with independent checks; rejection enqueues concrete continuation.

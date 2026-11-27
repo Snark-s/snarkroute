@@ -10,6 +10,10 @@ import { ownerClock, ruleMatches, validateScheduleRule, type ScheduleRule } from
  * not fit is reported, not silently replaced.
  */
 
+/** Reasons no catalog change fixes: the task's own policy forbids the executor, or the executor never does this kind of work. */
+export const NOT_PERMITTED_REASON = "не разрешён политикой агента или поручения";
+export const WRONG_KIND_REASON = "не выполняет задачи типа";
+
 export type RouteCandidate = { executorId: string; label: string; suitable: boolean; reasons: string[]; tier: ExecutorTier; installed: boolean; authenticated: boolean | null; available?: boolean; availabilityReason?: string; model?: string; runtimeId?: string };
 
 export type RoutingInput = { spec: TaskSpec; policy: AgentPolicy; adapters: ExecutorAdapter[]; probes: Map<string, ExecutorProbe>; preference?: "local" | "subscription"; availability?: (id: string, tier: ExecutorTier) => { usable: boolean; reason?: string };
@@ -64,9 +68,9 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
     const probe = input.probes.get(adapter.id);
     const reasons: string[] = [];
     let suitable = true;
-    if (!allowed.has(adapter.id)) { suitable = false; reasons.push("не разрешён политикой агента или поручения"); }
+    if (!allowed.has(adapter.id)) { suitable = false; reasons.push(NOT_PERMITTED_REASON); }
     if (adapter.profile.explicitOnly && preferred !== adapter.id && !(adapter.profile.automaticAfterVerification && probe?.workspaceVerified)) { suitable = false; reasons.push(adapter.profile.automaticAfterVerification ? "нужна принятая проверка реального чтения, правки и запуска тестов этой моделью" : `только по явному выбору (executor: "${adapter.id}")`); }
-    if (!adapter.profile.kinds.includes(kind)) { suitable = false; reasons.push(`не выполняет задачи типа ${kind}`); }
+    if (!adapter.profile.kinds.includes(kind)) { suitable = false; reasons.push(`${WRONG_KIND_REASON} ${kind}`); }
     if (needsEdits && !adapter.profile.editsFiles) { suitable = false; reasons.push("не умеет менять файлы"); }
     // 18.11.2026: web research went to Jabberwock's local model, which has no web tool, and failed every time.
     if (input.spec.requirements?.web) {

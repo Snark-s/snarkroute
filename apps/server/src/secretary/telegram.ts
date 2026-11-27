@@ -10,6 +10,9 @@ import type { AgentOpsStore } from "../agent-ops/store";
 export type TelegramSettings = { token: string; botName?: string; chatId?: string; pairingCode?: string; minIntervalMinutes?: number };
 type Update = { update_id: number; message?: { message_id: number; chat: { id: number | string }; text?: string } };
 type Fetch = typeof fetch;
+/** D-24: the owner's short answers (grant codes, revocation) are handled before a message becomes a goal. */
+type OnCommand = (text: string) => Promise<string | undefined>;
+type ChannelDeps = { fetch?: Fetch; save?: (settings: TelegramSettings | undefined) => Promise<void>; now?: () => number; onCommand?: OnCommand };
 
 const TOKEN = /^\d+:[\w-]{20,}$/;
 
@@ -27,7 +30,7 @@ export class TelegramChannel {
   private lastSentAt = Number.NEGATIVE_INFINITY;
   private flushTimer?: NodeJS.Timeout;
 
-  constructor(private settings: TelegramSettings, private readonly deps: { fetch?: Fetch; save?: (settings: TelegramSettings | undefined) => Promise<void>; now?: () => number } = {}) {}
+  constructor(private settings: TelegramSettings, private readonly deps: ChannelDeps = {}) {}
 
   private now(): number { return this.deps.now?.() ?? Date.now(); }
   /** Send failures must be visible in the Workshop, not swallowed. */
@@ -44,7 +47,7 @@ export class TelegramChannel {
   }
 
   /** Checks the token with Telegram and starts a pairing: the owner sends the code to the bot. */
-  static async connect(token: string, deps: { fetch?: Fetch; save?: (settings: TelegramSettings | undefined) => Promise<void>; now?: () => number } = {}): Promise<TelegramChannel> {
+  static async connect(token: string, deps: ChannelDeps = {}): Promise<TelegramChannel> {
     const trimmed = token.trim();
     if (!TOKEN.test(trimmed)) throw new Error("Это не похоже на токен бота: он выглядит как 123456789:AA… (выдаёт BotFather).");
     const channel = new TelegramChannel({ token: trimmed, pairingCode: String(randomInt(100000, 999999)) }, deps);
@@ -83,6 +86,12 @@ export class TelegramChannel {
     }
   }
 
+  /** A question that cannot wait for the batch (a grant request lapses in 15 minutes). */
+  urgent(text: string): void {
+    if (!this.settings.chatId) return;
+    void this.sendNow(text).catch(this.remember);
+  }
+
   async flush(): Promise<void> {
     this.flushTimer = undefined;
     if (!this.pending.length) return;
@@ -117,6 +126,8 @@ export class TelegramChannel {
       }
       if (chat !== this.settings.chatId) continue;
       if (/^\/(start|ping|help)\b/i.test(message.text.trim())) { await this.sendNow("На связи. Напиши цель обычным сообщением — я разложу её на этапы и раздам агентам.").catch(this.remember); continue; }
+      const answer = this.deps.onCommand ? await this.deps.onCommand(message.text).catch(error => `Не приняла ответ: ${error instanceof Error ? error.message : String(error)}`) : undefined;
+      if (answer !== undefined) { await this.sendNow(answer).catch(this.remember); continue; }
       const text = message.text.replace(/^\/(goal|цель)(@\w+)?\s*/i, "").trim();
       if (!text || text.startsWith("/")) continue;
       const reply = await onGoal(text, `tg:${update.update_id}`).catch(error => `Не приняла: ${error instanceof Error ? error.message : String(error)}`);
@@ -144,7 +155,7 @@ export class TelegramChannel {
 /** Keeps the bot settings in the agent-ops store (git-ignored, like the agent token secret). */
 export class SecretaryTelegram {
   channel?: TelegramChannel;
-  constructor(private readonly deps: { store: AgentOpsStore; onGoal: (text: string, requestKey: string) => Promise<string>; fetch?: Fetch }) {}
+  constructor(private readonly deps: { store: AgentOpsStore; onGoal: (text: string, requestKey: string) => Promise<string>; onCommand?: OnCommand; fetch?: Fetch }) {}
 
   private save = (settings: TelegramSettings | undefined) => this.deps.store.writeState("telegram-bot", settings ?? {});
 
@@ -152,13 +163,13 @@ export class SecretaryTelegram {
     const saved = await this.deps.store.readState<Partial<TelegramSettings>>("telegram-bot", {});
     const env = telegramConfigFromEnv();
     const settings = saved.token ? saved as TelegramSettings : env ? { token: env.token, chatId: env.chatId } : undefined;
-    if (settings) { this.channel = new TelegramChannel(settings, { fetch: this.deps.fetch, save: this.save }); this.channel.start(this.deps.onGoal); }
+    if (settings) { this.channel = new TelegramChannel(settings, { fetch: this.deps.fetch, save: this.save, onCommand: this.deps.onCommand }); this.channel.start(this.deps.onGoal); }
   }
 
   status() { return this.channel?.status() ?? { configured: false }; }
 
   async connect(token: string) {
-    const next = await TelegramChannel.connect(token, { fetch: this.deps.fetch, save: this.save });
+    const next = await TelegramChannel.connect(token, { fetch: this.deps.fetch, save: this.save, onCommand: this.deps.onCommand });
     this.channel?.stop();
     this.channel = next;
     next.start(this.deps.onGoal);
@@ -167,5 +178,6 @@ export class SecretaryTelegram {
 
   async disconnect() { this.channel?.stop(); this.channel = undefined; await this.save(undefined); return this.status(); }
   notify(text: string) { this.channel?.notify(text); }
+  urgent(text: string) { this.channel?.urgent(text); }
   stop() { this.channel?.stop(); }
 }

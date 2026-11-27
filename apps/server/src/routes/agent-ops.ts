@@ -187,7 +187,23 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     const epoch = ownerEpoch(ops) + 1;
     ownerEpochs.set(ops, epoch);
     await ops.store.writeState("owner-sessions", { epoch, revokedAt: new Date().toISOString() });
-    return { ok: true, epoch };
+    // D-24: powers of attorney end with the sessions.
+    const grants = await ops.ownerGrants.revoke("all", "revoke-all");
+    return { ok: true, epoch, grantsRevoked: grants.length };
+  }));
+
+  // D-24: the owner's powers of attorney. Only the owner session lists, approves, denies and revokes them.
+  app.get(`${ROOT}/owner-grants`, handle(async (ops, identity) => {
+    ownerOnly(identity, "Доверенности");
+    return { ok: true, grants: ops.ownerGrants.list() };
+  }));
+  app.post(`${ROOT}/owner-grants/:id`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Доверенности");
+    const id = (request.params as { id: string }).id;
+    const action = ((request.body ?? {}) as { action?: string }).action;
+    if (action === "approve" || action === "deny") return { ok: true, grant: await ops.ownerGrants.decide({ id }, action === "approve", "workshop") };
+    if (action === "revoke") return { ok: true, revoked: await ops.ownerGrants.revoke(id, "workshop") };
+    throw new AgentOpsError("BAD_REQUEST", "action: approve, deny или revoke.", {}, 400);
   }));
 
   /** A launched agent renews its own token before it expires; the identity never changes. */
@@ -354,7 +370,10 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     // Goal questions belong to the same window: the owner is asked and answers at the Secretary, nowhere else (R-08).
     const goalQuestions = ops.goals.list(identity, { states: ["active"], limit: 500 }).filter(goal => goal.ownerQuestion).map(goal => ({
       goalId: goal.id, title: goal.title, reason: goal.ownerQuestion!.reason, text: goal.ownerQuestion!.text, at: goal.ownerQuestion!.at, by: goal.ownerQuestion!.by }));
-    return { ok: true, questions, goalQuestions };
+    // D-24: a pending power-of-attorney request is a question to the owner too.
+    const grantRequests = ops.ownerGrants.pending().map(grant => ({ id: grant.id, agentId: grant.agentId, agentLabel: grant.agentLabel, scopes: grant.scopes, reason: grant.reason, code: grant.code, ttlMinutes: grant.ttlMinutes, createdAt: grant.createdAt, requestExpiresAt: grant.requestExpiresAt }));
+    const activeGrants = ops.ownerGrants.list().filter(grant => grant.state === "approved").map(grant => ({ id: grant.id, agentLabel: grant.agentLabel, scopes: grant.scopes, expiresAt: grant.expiresAt, uses: grant.uses.length }));
+    return { ok: true, questions, goalQuestions, grantRequests, activeGrants };
   }));
   app.post(`${ROOT}/owner-questions/:id`, handle(async (ops, identity, request) => {
     ownerOnly(identity, "Вопросы агентов");

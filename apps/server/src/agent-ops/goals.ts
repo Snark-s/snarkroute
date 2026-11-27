@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { AgentOpsError, type AgentTaskService } from "./tasks";
+import { actorOf, AgentOpsError, type AgentTaskService } from "./tasks";
 import type { AgentOpsStore } from "./store";
 import { OWNER_REASONS, TERMINAL_STATES, type AgentIdentity, type AgentTask, type OwnerReason } from "./types";
 
@@ -68,7 +68,9 @@ export class GoalService {
 
   constructor(private readonly deps: { store: AgentOpsStore; tasks: AgentTaskService; now?: () => number;
     /** Delivery of a goal question to the owner and of his answer to the driving agent (Secretary letter, Telegram). */
-    onOwnerQuestion?: (goal: Goal) => void; onOwnerAnswer?: (goal: Goal, answer: string) => void }) {}
+    onOwnerQuestion?: (goal: Goal) => void; onOwnerAnswer?: (goal: Goal, answer: string) => void;
+    /** D-24: an act done under the owner's power of attorney (journal of the grant). */
+    onGrantUse?: (grantId: string, action: string, target: string) => void }) {}
 
   private iso(): string { return new Date(this.deps.now?.() ?? Date.now()).toISOString(); }
 
@@ -76,7 +78,7 @@ export class GoalService {
     const saved = await this.deps.store.readState<{ goals?: Goal[] }>("goals", {});
     for (const goal of saved.goals ?? []) this.goals.set(goal.id, goal);
     // Stages refer to goals; the task service asks here before accepting a stage.
-    this.deps.tasks.attachGoals({ assertCanAttach: (goalId, identity) => this.assertCanAttach(goalId, identity) });
+    this.deps.tasks.attachGoals({ assertCanAttach: (goalId, identity) => this.assertCanAttach(goalId, identity), closedState: goalId => { const goal = this.goals.get(goalId); return goal && goal.state !== "active" ? goal.state : undefined; } });
   }
 
   private save(): Promise<void> { return this.deps.store.writeState("goals", { goals: [...this.goals.values()] }); }
@@ -88,6 +90,14 @@ export class GoalService {
 
   private canDrive(goal: Goal, identity: AgentIdentity): boolean {
     return identity.kind === "owner" || goal.createdBy === identity.id || goal.assignee === identity.id;
+  }
+
+  /** Driving rights, or the owner's power of attorney over other agents' goals (D-24), journaled under the grant. */
+  private canManage(goal: Goal, identity: AgentIdentity, action: string): boolean {
+    if (this.canDrive(goal, identity)) return true;
+    if (!identity.grant?.scopes.includes("goals.manage_any")) return false;
+    this.deps.onGrantUse?.(identity.grant.id, action, goal.id);
+    return true;
   }
 
   require(id: string, identity: AgentIdentity): Goal {
@@ -218,7 +228,7 @@ export class GoalService {
    */
   async hold(id: string, identity: AgentIdentity, paused: boolean, note?: string): Promise<GoalView> {
     const goal = this.require(id, identity);
-    if (!this.canDrive(goal, identity) && identity.policy.level < 3) throw new AgentOpsError("NOT_YOUR_GOAL", "Приостановить цель может владелец, её автор, исполнитель или доверенный агент.", {}, 403);
+    if (identity.policy.level < 3 && !this.canManage(goal, identity, paused ? "goal_hold" : "goal_release")) throw new AgentOpsError("NOT_YOUR_GOAL", "Приостановить цель может владелец, её автор, исполнитель или доверенный агент.", {}, 403);
     if (goal.state !== "active") throw new AgentOpsError("GOAL_CLOSED", `Цель ${id} уже закрыта.`);
     const at = this.iso();
     if (paused) goal.paused = { at, by: identity.id, ...(note ? { note: note.slice(0, 500) } : {}) };
@@ -230,11 +240,13 @@ export class GoalService {
 
   async close(id: string, identity: AgentIdentity, state: "done" | "cancelled", note?: string): Promise<GoalView> {
     const goal = this.require(id, identity);
-    if (!this.canDrive(goal, identity)) throw new AgentOpsError("NOT_YOUR_GOAL", "Закрыть цель может владелец, её автор или исполнитель.", {}, 403);
+    if (!this.canManage(goal, identity, `goal_close:${state}`)) throw new AgentOpsError("NOT_YOUR_GOAL", "Закрыть цель может владелец, её автор, исполнитель или агент по доверенности владельца.", {}, 403);
     if (goal.state !== "active") return this.view(goal);
     const open = this.stages(id).filter(task => !TERMINAL_STATES.has(task.state));
     if (state === "done" && open.length && identity.kind !== "owner") throw new AgentOpsError("GOAL_HAS_OPEN_STAGES", `У цели ещё ${open.length} незавершённых этапов.`, { open: open.map(task => task.id) });
-    if (state === "cancelled") for (const task of open) await this.deps.tasks.cancel(task.id, identity, `Цель ${id} отменена`).catch(() => undefined);
+    // 28.11.2026: stages owned by another agent used to survive here (the refusal was swallowed) and wait for weeks.
+    // Whoever may close the goal ends all of its stages; the reason names who closed it.
+    if (state === "cancelled") for (const task of open) await this.deps.tasks.cancelAsSystem(task.id, "goal close", `Цель ${id} отменена (${actorOf(identity)})`);
     const at = this.iso();
     Object.assign(goal, { state, updatedAt: at, closedAt: at, ...(note ? { note: note.slice(0, 2000) } : {}) });
     await this.save();

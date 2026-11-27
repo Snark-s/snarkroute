@@ -67,4 +67,25 @@ describe("D2: the Secretary's Telegram bot", () => {
       expect(sent).toHaveLength(2);
     } finally { vi.useRealTimers(); }
   });
+
+  it("D-24: takes the owner's grant answers only from the paired chat, before they could become goals", async () => {
+    const updates: unknown[] = [];
+    const { sent, fetchImpl } = fakeTelegram(updates);
+    const commands: string[] = [];
+    const onCommand = async (text: string) => { commands.push(text); return /^да \d{4}$/.test(text) ? "Доверенность выдана" : undefined; };
+    const channel = new TelegramChannel({ token: TOKEN, chatId: "42" }, { fetch: fetchImpl, onCommand });
+    const goals: string[] = [];
+    updates.push({ update_id: 1, message: { message_id: 1, chat: { id: 99 }, text: "да 4821" } },
+      { update_id: 2, message: { message_id: 2, chat: { id: 42 }, text: "да 4821" } },
+      { update_id: 3, message: { message_id: 3, chat: { id: 42 }, text: "Найти заказ" } });
+    expect(await channel.pollOnce(async text => { goals.push(text); return "Цель принята"; }, 0)).toBe(1);
+    // A stranger's «да 4821» is never even read as an answer.
+    expect(commands).toEqual(["да 4821", "Найти заказ"]);
+    expect(goals).toEqual(["Найти заказ"]);
+    expect(sent.map(message => [message.chat_id, message.text])).toEqual([["42", "Доверенность выдана"], ["42", "Цель принята"]]);
+    // An urgent note does not wait for the batch interval.
+    channel.urgent("Нужен ты: доверенность");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(sent.at(-1)).toMatchObject({ chat_id: "42", text: "Нужен ты: доверенность" });
+  });
 });

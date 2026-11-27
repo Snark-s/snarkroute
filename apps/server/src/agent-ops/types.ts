@@ -279,4 +279,5 @@ export type AgentPolicy = {
   dailyTaskLimit: number;
 };
 
-export type AgentIdentity = { id: string; kind: AgentKind; label: string; policy: AgentPolicy; taskId?: string };
+/** `grant` (D-24): scopes the owner granted to this MCP session; the identity stays the agent's own. */
+export type AgentIdentity = { id: string; kind: AgentKind; label: string; policy: AgentPolicy; taskId?: string; grant?: { id: string; scopes: Array<"tasks.control_any" | "tasks.resolve_any" | "goals.manage_any"> } };
