@@ -106,6 +106,7 @@ describe.skipIf(!hasChromium)("SnarkBrowser in a real headless Chromium", () => 
     const form = result.form!;
     expect(form.title).toBe("Заявка на выставку");
     expect(form.description).toContain("PNG или MP4 до 60 секунд");
+    expect(form.closingText ?? "").not.toMatch(/Далее|Отправить/); // button captions are not text
     const byLabel = Object.fromEntries(form.fields.map(field => [field.label, field]));
     expect(byLabel["Имя"]).toMatchObject({ kind: "text", required: true, description: "Как подписать работу" });
     expect(byLabel["Формат работы"]).toMatchObject({ kind: "radio", required: true });

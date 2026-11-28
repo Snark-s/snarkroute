@@ -289,6 +289,8 @@ export const PAGE_EXTRACT_SOURCE = String.raw`(opts) => {
       if (consumed.has(el) || !visible(el)) return;
       if (boxes.has(el)) { flush(boxes.get(el)); return; }
       if (fields.some(f => el.contains(f._box))) { for (const child of el.childNodes) walk(child); return; }
+      // Buttons and links are not description text: read such a container child by child.
+      if (el.querySelector('button, a[href], [role="button"]')) { for (const child of el.childNodes) walk(child); return; }
       const t = textOf(el); if (t) current.parts.push(t);
     };
     walk(root);
