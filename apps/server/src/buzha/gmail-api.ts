@@ -64,9 +64,16 @@ export function createBuzhaGmailApi(deps: { fetchImpl?: typeof fetch; credential
   }
   async function api<T>(path: string, options: { method?: string; body?: unknown } = {}): Promise<T> {
     const access = await token();
-    const response = await request(API + path, { method: options.method ?? "GET", headers: {
-      authorization: "Bearer " + access, ...(options.body ? { "content-type": "application/json" } : {})
-    }, ...(options.body ? { body: JSON.stringify(options.body) } : {}), signal: AbortSignal.timeout(20000) });
+    const method = options.method ?? "GET";
+    let response: Response;
+    // A rate-limited READ waits and repeats (1 s, 2 s); a send or modify is never repeated here.
+    for (let attempt = 0; ; attempt++) {
+      response = await request(API + path, { method, headers: {
+        authorization: "Bearer " + access, ...(options.body ? { "content-type": "application/json" } : {})
+      }, ...(options.body ? { body: JSON.stringify(options.body) } : {}), signal: AbortSignal.timeout(20000) });
+      if (response.status !== 429 || method !== "GET" || attempt >= 2) break;
+      await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt));
+    }
     if (!response.ok) fail("gmail_http_" + response.status);
     return await response.json() as T;
   }
@@ -158,10 +165,14 @@ export function createBuzhaGmailApi(deps: { fetchImpl?: typeof fetch; credential
       const list = await api<ListResult & { nextPageToken?: string }>("/messages?maxResults=" + Math.min(100, count - ids.length) + filter + (page ? "&pageToken=" + encodeURIComponent(page) : ""));
       ids.push(...(list.messages ?? [])); page = list.nextPageToken;
     } while (page && ids.length < count);
-    const messages = await Promise.all(ids.map(async item => {
-      const msg = await api<GoogleMessage>("/messages/" + encodeURIComponent(item.id) + "?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Message-ID");
-      const parsed = gmailSummary(msg);
-      return { id: parsed.id, threadId: parsed.threadId, at: parsed.receivedAt, from: parsed.from, to: parsed.to, subject: parsed.subject, messageId: parsed.messageId, snippet: parsed.snippet.slice(0, 300), labels: parsed.labels };
+    // 28.11.2026: 37 metadata reads at once got gmail_http_429; eight at a time stays inside Gmail's per-user rate.
+    const messages: { id: string; threadId: string; at?: string; from: string; to: string; subject: string; messageId: string; snippet: string; labels: string[] }[] = new Array(ids.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(8, ids.length) }, async () => {
+      for (let i = next++; i < ids.length; i = next++) {
+        const parsed = gmailSummary(await api<GoogleMessage>("/messages/" + encodeURIComponent(ids[i].id) + "?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Message-ID"));
+        messages[i] = { id: parsed.id, threadId: parsed.threadId, at: parsed.receivedAt, from: parsed.from, to: parsed.to, subject: parsed.subject, messageId: parsed.messageId, snippet: parsed.snippet.slice(0, 300), labels: parsed.labels };
+      }
     }));
     return { account: ACCOUNT, query: q, observedAt: new Date().toISOString(), messages, complete: !page };
   }
