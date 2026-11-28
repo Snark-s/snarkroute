@@ -153,11 +153,15 @@ export class BuzhaTools {
     if (name === "web_read") return this.web.read(String(args.url ?? ""));
     if (name === "outreach_status") return this.outreach.status();
     if (name === "outreach_history") return this.outreach.history(String(args.query ?? ""));
+    if (name === "outreach_examples") return this.outreach.examples();
     if (name === "outreach_send") {
       if (!this.deps.effect) throw new Error("Журнал внешних действий недоступен; письмо не отправлено.");
       let effectKey = "";
+      // Who actually wrote the letter, from the running attempt: the tool refuses a weak writer and logs the model.
+      const attempt = task.attempts?.at(-1);
+      const author = { executor: task.executor ?? attempt?.executor, model: attempt?.model };
       const result = await this.outreach.send({ to: String(args.to ?? ""), subject: String(args.subject ?? ""), text: String(args.text ?? ""), ...(args.from ? { from: String(args.from) } : {}) },
-        async key => { effectKey = "gmail:outreach:" + key; return (await this.deps.effect!(task, effectKey, "begin", name)).execute; });
+        async key => { effectKey = "gmail:outreach:" + key; return (await this.deps.effect!(task, effectKey, "begin", name)).execute; }, author);
       return { ...result, effectKey };
     }
     if (name === "mail_reply") {

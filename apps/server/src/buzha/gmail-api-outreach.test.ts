@@ -16,6 +16,7 @@ function setup(account: string, sentAlready = false) {
     if (String(url).includes("oauth2")) return json({ access_token: "a", expires_in: 3600, scope: "https://www.googleapis.com/auth/gmail.modify" });
     if (String(url).endsWith("/profile")) return json({ emailAddress: account });
     if (String(url).includes("rfc822msgid")) return json(sentAlready ? { messages: [{ id: "old", threadId: "t-old" }] } : {});
+    if (String(url).endsWith("/drafts")) return json({ id: "r1", message: { id: "new1", threadId: "t1" } });
     if (String(url).endsWith("/messages/send")) return json({ id: "new1", threadId: "t1" });
     if (String(url).includes("/modify")) return json({});
     if (String(url).includes("/messages/new1")) return json({ id: "new1", threadId: "t1", labelIds: ["SENT", "Label_7"], payload: { headers: [{ name: "From", value: ALIAS }] } });
@@ -41,5 +42,11 @@ describe("Gmail API for the owner's mailbox", () => {
     const { api, requests } = setup(OWNER, true);
     expect(await api.sendNew({ from: OWNER, to: "info@a.ru", subject: "s", text: "t", key })).toMatchObject({ alreadySent: true, id: "old" });
     expect(requests.some(r => r.url.endsWith("/messages/send"))).toBe(false);
+  });
+  it("puts a letter into Drafts with the label and never sends it", async () => {
+    const { api, requests } = setup(OWNER);
+    expect(await api.createDraft({ from: OWNER, to: "info@a.ru", subject: "Предложение", text: "Текст", key, labelIds: ["Label_7"] })).toMatchObject({ drafted: true, draftId: "r1", messageGmailId: "new1", labelled: true });
+    expect(requests.some(r => r.url.endsWith("/messages/send"))).toBe(false);
+    expect(Buffer.from(requests.find(r => r.url.endsWith("/drafts"))!.body.message.raw, "base64url").toString("utf8")).toContain("To: info@a.ru");
   });
 });

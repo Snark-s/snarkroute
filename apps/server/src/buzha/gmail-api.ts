@@ -209,5 +209,30 @@ export function createBuzhaGmailApi(deps: { fetchImpl?: typeof fetch; credential
       verified: Boolean(check?.labelIds?.includes("SENT")), actualFrom: check ? addressOf(header(check, "From")) : undefined,
       note: "Google принял отправку; SENT проверен отдельным чтением. Не повторять автоматически." };
   }
-  return { account, inbox, thread, sent, replyInput, reply, search, labels, sendAs, sendNew };
+  /** Owner, 28.11.2026: «на первых порах показывай мне» — the letter waits in the owner's Drafts; he sends it himself. */
+  async function createDraft(input: { from: string; to: string; subject: string; text: string; key: string; labelIds?: string[] }) {
+    if (!/^[a-f0-9]{64}$/.test(input.key)) fail("invalid_idempotency_key");
+    const to = cleanAddress(input.to), from = cleanAddress(input.from);
+    const subject = String(input.subject ?? "").replace(/[\r\n]+/g, " ").trim();
+    if (!subject || subject.length > 200) fail("invalid_subject");
+    if (typeof input.text !== "string" || !input.text.trim() || input.text.length > 10000 || /[\u0000-\u0008]/.test(input.text)) fail("invalid_text");
+    await account();
+    const messageId = `<outreach-${input.key}@${deps.messageIdDomain ?? "buzha.studio"}>`;
+    const already = await api<ListResult>("/messages?q=" + encodeURIComponent(`rfc822msgid:${messageId}`) + "&maxResults=5");
+    if (already.messages?.length) return { drafted: true, alreadyDrafted: true, messageGmailId: already.messages[0].id, threadId: already.messages[0].threadId, messageId };
+    const lines = ["From: " + from, "To: " + to, "Subject: " + mimeHeader(subject), "Message-ID: " + messageId, "MIME-Version: 1.0",
+      "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", Buffer.from(input.text.trim(), "utf8").toString("base64")];
+    const raw = Buffer.from(lines.join("\r\n"), "utf8").toString("base64url");
+    const result = await api<{ id: string; message?: { id: string; threadId: string } }>("/drafts", { method: "POST", body: { message: { raw } } });
+    const gmailId = result.message?.id;
+    if (!validId(result.id) || !gmailId || !validId(gmailId)) fail("draft_result_unverified");
+    const labelled = input.labelIds?.length ? await addLabels(gmailId, input.labelIds) : false;
+    return { drafted: true, alreadyDrafted: false, draftId: result.id, messageGmailId: gmailId, threadId: result.message?.threadId, messageId, from, to, subject, labelled,
+      note: "Письмо лежит в Черновиках владельца; отправит он сам. Это не отправка." };
+  }
+  async function addLabels(id: string, labelIds: string[]) {
+    if (!validId(id) || !labelIds.every(validId)) fail("invalid_message_id");
+    return api("/messages/" + encodeURIComponent(id) + "/modify", { method: "POST", body: { addLabelIds: labelIds } }).then(() => true, () => false);
+  }
+  return { account, inbox, thread, sent, replyInput, reply, search, labels, sendAs, sendNew, createDraft, addLabels };
 }

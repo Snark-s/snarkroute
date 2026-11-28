@@ -29,6 +29,8 @@ function fakeGmail(options: { labelled?: Msg[]; sentToday?: Msg[]; bounces?: Msg
       if (q.startsWith("from:mailer-daemon")) return result(options.bounces);
       return result(options.mailbox);
     },
+    addLabels: async (id: string, labels: string[]) => { calls.push(`label:${id}:${labels.join(",")}`); return true; },
+    createDraft: async (input: { to: string; key: string; labelIds?: string[] }) => { calls.push(`draft:${input.to}:${input.labelIds?.join(",")}`); if (options.sendFails) throw new Error("gmail_http_500"); return { drafted: true, alreadyDrafted: false, draftId: "d-" + input.to, messageGmailId: "m-" + input.to, threadId: "t-" + input.to, messageId: "<x>", labelled: true }; },
     sendNew: async (input: { to: string; key: string; labelIds?: string[] }) => {
       calls.push(`send:${input.to}:${input.labelIds?.join(",")}`);
       if (options.sendFails) throw new Error("gmail_http_500");
@@ -38,18 +40,19 @@ function fakeGmail(options: { labelled?: Msg[]; sentToday?: Msg[]; bounces?: Msg
   return { gmail: gmail as never, calls };
 }
 const msg = (to: string, at = "2026-11-20T09:00:00Z"): Msg => ({ id: "m-" + to, threadId: "th-" + to, at, from: "sirano.d.bergerac@gmail.com", to, subject: "Предложение", messageId: "", snippet: "", labels: ["SENT", "Label_7"] });
+const STRONG = { executor: "buzha_codex", model: "gpt-5.5" };
 const ledger = () => join(mkdtempSync(join(tmpdir(), "outreach-")), "attempts.json");
 
 describe("partner outreach rules held in code", () => {
   it("reads the day: limit left, contacted company domains, replies and the bounce pause", async () => {
     const { gmail } = fakeGmail({ labelled: [msg("hello@studio-a.ru", "2026-11-22T09:00:00Z"), msg("ivan@gmail.com")], sentToday: [msg("x@b.ru", NOW.toISOString())] });
-    const status = await createPartnerOutreach({ gmail, ledgerFile: ledger(), now: () => NOW }).status();
+    const status = await createPartnerOutreach({ gmail, ledgerFile: ledger(), now: () => NOW, mode: () => "send" }).status();
     expect(status.moscowDay).toBe("2026-11-28");
     expect(status.remainingToday).toBe(2);
     expect(status.contactedDomains).toEqual(["studio-a.ru"]); // gmail.com is a public mail domain, not a company
     expect(status.replies[0].from).toContain("studio-a.ru");
     expect(status.pausedForBounces).toBe(false);
-    const paused = await createPartnerOutreach({ gmail: fakeGmail({ bounces: [msg("a@a.ru"), msg("b@b.ru")] }).gmail, ledgerFile: ledger(), now: () => NOW }).status();
+    const paused = await createPartnerOutreach({ gmail: fakeGmail({ bounces: [msg("a@a.ru"), msg("b@b.ru")] }).gmail, ledgerFile: ledger(), now: () => NOW, mode: () => "send" }).status();
     expect(paused.pausedForBounces).toBe(true);
     expect(paused.remainingToday).toBe(0);
   });
@@ -57,9 +60,9 @@ describe("partner outreach rules held in code", () => {
   it("sends one labelled letter after the journal reservation, and records it", async () => {
     const { gmail, calls } = fakeGmail();
     const order: string[] = [];
-    const outreach = createPartnerOutreach({ gmail, ledgerFile: ledger(), now: () => NOW });
-    const sent = await outreach.send({ to: "Info <info@expo-studio.ru>", subject: "Медиаконтент для стендов", text: letter }, async () => { order.push("reserve"); return true; });
-    expect(sent.id).toBe("g-info@expo-studio.ru");
+    const outreach = createPartnerOutreach({ gmail, ledgerFile: ledger(), now: () => NOW, mode: () => "send" });
+    const sent = await outreach.send({ to: "Info <info@expo-studio.ru>", subject: "Медиаконтент для стендов", text: letter }, async () => { order.push("reserve"); return true; }, STRONG);
+    expect((sent as { id?: string }).id).toBe("g-info@expo-studio.ru");
     expect(calls).toContain("send:info@expo-studio.ru:Label_7");
     expect(order).toEqual(["reserve"]);
     expect((await outreach.status()).attemptsToday).toMatchObject([{ to: "info@expo-studio.ru", state: "sent", gmailId: "g-info@expo-studio.ru" }]);
@@ -67,34 +70,34 @@ describe("partner outreach rules held in code", () => {
 
   it("refuses duplicates, a fourth attempt, foreign From and an unsigned letter before reserving anything", async () => {
     let reserved = 0; const reserve = async () => { reserved++; return true; };
-    const seen = createPartnerOutreach({ gmail: fakeGmail({ labelled: [msg("hello@studio-a.ru")] }).gmail, ledgerFile: ledger(), now: () => NOW });
-    await expect(seen.send({ to: "sales@studio-a.ru", subject: "Тема", text: letter }, reserve)).rejects.toThrow(/already_contacted/);
-    const inbox = createPartnerOutreach({ gmail: fakeGmail({ mailbox: [msg("old@agency.ru")] }).gmail, ledgerFile: ledger(), now: () => NOW });
-    await expect(inbox.send({ to: "new@agency.ru", subject: "Тема", text: letter }, reserve)).rejects.toThrow(/already_in_mailbox/);
-    const full = createPartnerOutreach({ gmail: fakeGmail({ sentToday: [msg("a@a.ru"), msg("b@b.ru"), msg("c@c.ru")] }).gmail, ledgerFile: ledger(), now: () => NOW });
-    await expect(full.send({ to: "d@d.ru", subject: "Тема", text: letter }, reserve)).rejects.toThrow(/daily_limit/);
-    const free = createPartnerOutreach({ gmail: fakeGmail().gmail, ledgerFile: ledger(), now: () => NOW });
-    await expect(free.send({ to: "d@d.ru", subject: "Тема", text: letter, from: "other@mail.ru" }, reserve)).rejects.toThrow(/bad_from/);
-    await expect(free.send({ to: "d@d.ru", subject: "Тема", text: letter.replace("Сергей Козинцев", "") }, reserve)).rejects.toThrow(/missing_signature/);
-    await expect(free.send({ to: "noreply@d.ru", subject: "Тема", text: letter }, reserve)).rejects.toThrow(/bad_recipient/);
-    await expect(free.send({ to: "d@d.ru", subject: "Тема", text: "Коротко. https://kozintcev.art/ Сергей Козинцев" }, reserve)).rejects.toThrow(/bad_length/);
+    const seen = createPartnerOutreach({ gmail: fakeGmail({ labelled: [msg("hello@studio-a.ru")] }).gmail, ledgerFile: ledger(), now: () => NOW, mode: () => "send" });
+    await expect(seen.send({ to: "sales@studio-a.ru", subject: "Тема", text: letter }, reserve, STRONG)).rejects.toThrow(/already_contacted/);
+    const inbox = createPartnerOutreach({ gmail: fakeGmail({ mailbox: [msg("old@agency.ru")] }).gmail, ledgerFile: ledger(), now: () => NOW, mode: () => "send" });
+    await expect(inbox.send({ to: "new@agency.ru", subject: "Тема", text: letter }, reserve, STRONG)).rejects.toThrow(/already_in_mailbox/);
+    const full = createPartnerOutreach({ gmail: fakeGmail({ sentToday: [msg("a@a.ru"), msg("b@b.ru"), msg("c@c.ru")] }).gmail, ledgerFile: ledger(), now: () => NOW, mode: () => "send" });
+    await expect(full.send({ to: "d@d.ru", subject: "Тема", text: letter }, reserve, STRONG)).rejects.toThrow(/daily_limit/);
+    const free = createPartnerOutreach({ gmail: fakeGmail().gmail, ledgerFile: ledger(), now: () => NOW, mode: () => "send" });
+    await expect(free.send({ to: "d@d.ru", subject: "Тема", text: letter, from: "other@mail.ru" }, reserve, STRONG)).rejects.toThrow(/bad_from/);
+    await expect(free.send({ to: "d@d.ru", subject: "Тема", text: letter.replace("Сергей Козинцев", "") }, reserve, STRONG)).rejects.toThrow(/missing_signature/);
+    await expect(free.send({ to: "noreply@d.ru", subject: "Тема", text: letter }, reserve, STRONG)).rejects.toThrow(/bad_recipient/);
+    await expect(free.send({ to: "d@d.ru", subject: "Тема", text: "Коротко. https://kozintcev.art/ Сергей Козинцев" }, reserve, STRONG)).rejects.toThrow(/bad_length/);
     // The two letters the free model actually sent on 28.11.2026.
     const korean = letter.replace("интерактивной проекцией", "멀титач-стенами");
-    await expect(free.send({ to: "d@d.ru", subject: "Тема", text: korean }, reserve)).rejects.toThrow(/foreign_script/);
+    await expect(free.send({ to: "d@d.ru", subject: "Тема", text: korean }, reserve, STRONG)).rejects.toThrow(/foreign_script/);
     const third = letter.replace("Я делал", "Сергей Козинцев делал");
-    await expect(free.send({ to: "d@d.ru", subject: "Тема", text: third }, reserve)).rejects.toThrow(/third_person/);
-    await expect(free.send({ to: "d@d.ru", subject: "Полный цикл — партнёрство с Сергеем Козинцевым", text: letter }, reserve)).rejects.toThrow(/third_person/);
+    await expect(free.send({ to: "d@d.ru", subject: "Тема", text: third }, reserve, STRONG)).rejects.toThrow(/third_person/);
+    await expect(free.send({ to: "d@d.ru", subject: "Полный цикл — партнёрство с Сергеем Козинцевым", text: letter }, reserve, STRONG)).rejects.toThrow(/third_person/);
     expect(reserved).toBe(0);
   });
 
   it("an unknown result counts toward the limit and is never retried by the tool", async () => {
     const file = ledger();
-    const failing = createPartnerOutreach({ gmail: fakeGmail({ sendFails: true }).gmail, ledgerFile: file, now: () => NOW });
-    await expect(failing.send({ to: "a@a.ru", subject: "Тема", text: letter }, async () => true)).rejects.toThrow(/неизвестен/);
-    const again = createPartnerOutreach({ gmail: fakeGmail().gmail, ledgerFile: file, now: () => NOW });
+    const failing = createPartnerOutreach({ gmail: fakeGmail({ sendFails: true }).gmail, ledgerFile: file, now: () => NOW, mode: () => "send" });
+    await expect(failing.send({ to: "a@a.ru", subject: "Тема", text: letter }, async () => true, STRONG)).rejects.toThrow(/неизвестен/);
+    const again = createPartnerOutreach({ gmail: fakeGmail().gmail, ledgerFile: file, now: () => NOW, mode: () => "send" });
     expect((await again.status()).remainingToday).toBe(2);
     expect((await again.status()).attemptsToday[0].state).toBe("unknown");
-    const blocked = await again.send({ to: "a@a.ru", subject: "Тема", text: letter }, async () => false).catch(e => e as Error);
+    const blocked = await again.send({ to: "a@a.ru", subject: "Тема", text: letter }, async () => false, STRONG).catch(e => e as Error);
     expect(String(blocked)).toMatch(/already_reserved/);
   });
 
@@ -154,5 +157,37 @@ describe("the daily job", () => {
       submit: async (_i, input) => { tried.push(input.requestKey); if (tried.length === 1) throw new Error("Ключ запроса уже связан с другим поручением"); return { task: { state: "queued" } }; } });
     await changed.run();
     expect(tried).toEqual(["partner-outreach:2026-11-28", "partner-outreach:2026-11-28#2"]);
+  });
+});
+
+describe("owner, 28.11.2026: only a strong model writes, and the owner sees every letter first", () => {
+  it("refuses a letter from the free or local model before reserving anything", async () => {
+    let reserved = 0;
+    const outreach = createPartnerOutreach({ gmail: fakeGmail().gmail, ledgerFile: ledger(), now: () => NOW });
+    for (const executor of ["buzha_free", "buzha_local", undefined])
+      await expect(outreach.send({ to: "d@d.ru", subject: "Тема", text: letter }, async () => { reserved++; return true; }, { executor })).rejects.toThrow(/weak_writer/);
+    expect(reserved).toBe(0);
+  });
+  it("in draft mode the letter lands in the owner's Drafts with the label, and the ledger keeps the writer and model", async () => {
+    const { gmail, calls } = fakeGmail();
+    const outreach = createPartnerOutreach({ gmail, ledgerFile: ledger(), now: () => NOW });
+    const result: any = await outreach.send({ to: "info@expo-studio.ru", subject: "Медиаконтент для стендов", text: letter }, async () => true, STRONG);
+    expect(result).toMatchObject({ drafted: true, messageGmailId: "m-info@expo-studio.ru", author: STRONG });
+    expect(calls).toContain("draft:info@expo-studio.ru:Label_7");
+    expect(calls.some(c => c.startsWith("send:"))).toBe(false);
+    const status = await outreach.status();
+    expect(status.mode).toBe("draft");
+    expect(status.remainingToday).toBe(2);
+    expect(status.attemptsToday[0]).toMatchObject({ state: "drafted", executor: "buzha_codex", model: "gpt-5.5" });
+  });
+  it("a draft the owner has sent gets the label on the sent letter", async () => {
+    const file = ledger();
+    const first = fakeGmail();
+    await createPartnerOutreach({ gmail: first.gmail, ledgerFile: file, now: () => NOW }).send({ to: "info@expo-studio.ru", subject: "Тема", text: letter }, async () => true, STRONG);
+    const sentByOwner = { ...msg("info@expo-studio.ru", NOW.toISOString()), id: "owner-sent", labels: ["SENT"] };
+    const later = fakeGmail({ mailbox: [sentByOwner] });
+    const status = await createPartnerOutreach({ gmail: later.gmail, ledgerFile: file, now: () => NOW }).status();
+    expect(later.calls).toContain("label:owner-sent:Label_7");
+    expect(status.attemptsToday[0].sentByOwner).toBe("owner-sent");
   });
 });

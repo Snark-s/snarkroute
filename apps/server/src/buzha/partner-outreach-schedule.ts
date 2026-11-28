@@ -1,6 +1,6 @@
 import type { ScheduleJob } from "../agent-ops/schedules";
 import type { AgentIdentity, TaskSpec } from "../agent-ops/types";
-import { moscowDay, outreachConnected, OUTREACH_TOOLS, partnerOutreachPrompt } from "./partner-outreach";
+import { moscowDay, outreachConnected, OUTREACH_TOOLS, OUTREACH_WRITERS, partnerOutreachPrompt } from "./partner-outreach";
 import { READER_TOOLS } from "./web-reader";
 
 /** Research reads public pages from the server (owner, 28.11.2026: «Читать без браузера»), so the mailing does not
@@ -12,12 +12,15 @@ export function partnerOutreachContract(): Partial<TaskSpec> {
     expectedResult: "answer.md с журналом рассылки за сутки: найдено, проверено, отклонено и отправлено; для каждого письма компания, email, тема и Gmail ID; ответы партнёров, отказы доставки, конкретная причина недобора.",
     checks: [{ type: "file_content", path: "answer.md" }, { type: "tool_observations" }, { type: "tool_used", tool: "outreach_status" }, { type: "tool_scope", allowed: PARTNER_OUTREACH_TASK_TOOLS }],
     criteria: [{ id: "outreach-report", description: "Рассылка проведена по правилам поручения: состояние почты прочитано через outreach_status; каждое заявленное письмо подтверждено результатом outreach_send с Gmail ID; кандидаты не из реестра охваченных; отчёт содержит числа, письма, ответы, отказы и конкретную причину недобора. Ноль писем допустим при честной причине (лимит, пауза, нет подтверждённых кандидатов).", review: "model", checkIndexes: [0, 1, 2, 3] }],
-    budget: { wallMinutes: 240, activeMinutes: 60, subscriptionRuns: 6, maxTurns: 40, providerCost: 0 },
+    // Owner, 28.11.2026: letters only from a strong model. No free fallback: with Codex and Claude closed the task
+    // waits for them for up to 12 hours (the send tool refuses any other writer anyway).
+    allowedExecutors: [...OUTREACH_WRITERS], executor: "buzha_codex",
+    budget: { wallMinutes: 720, activeMinutes: 60, subscriptionRuns: 6, maxTurns: 40, providerCost: 0 },
     review: { forceStrong: true, maxRuns: 6 }
   };
 }
 
-export function partnerOutreachJob(deps: { submit: (identity: AgentIdentity, input: { content: string; requestKey: string; quality: "high"; qualityFallback: "free_cloud" }, internal: { tools: string[]; contract: Partial<TaskSpec> }) => Promise<unknown>; identity: () => AgentIdentity; now?: () => Date; env?: NodeJS.ProcessEnv }): ScheduleJob {
+export function partnerOutreachJob(deps: { submit: (identity: AgentIdentity, input: { content: string; requestKey: string; quality: "high" }, internal: { tools: string[]; contract: Partial<TaskSpec> }) => Promise<unknown>; identity: () => AgentIdentity; now?: () => Date; env?: NodeJS.ProcessEnv }): ScheduleJob {
   const env = deps.env ?? process.env;
   return {
     id: "partner.outreach", title: "Рассылка мультимедиа-партнёрам: до 3 писем в сутки с почты владельца", owner: "app:buzha", cadence: { dailyAt: "12:00" }, class: "light",
@@ -31,7 +34,7 @@ export function partnerOutreachJob(deps: { submit: (identity: AgentIdentity, inp
       let last: unknown;
       for (let n = 1; n <= 5; n++) {
         try {
-          last = await deps.submit(deps.identity(), { content: partnerOutreachPrompt(day), requestKey: n === 1 ? `partner-outreach:${day}` : `partner-outreach:${day}#${n}`, quality: "high", qualityFallback: "free_cloud" },
+          last = await deps.submit(deps.identity(), { content: partnerOutreachPrompt(day), requestKey: n === 1 ? `partner-outreach:${day}` : `partner-outreach:${day}#${n}`, quality: "high" },
             { tools: PARTNER_OUTREACH_TASK_TOOLS, contract: partnerOutreachContract() });
         } catch (error) {
           // The key already holds this day's task with an older wording of the instruction (28.11: the reader
