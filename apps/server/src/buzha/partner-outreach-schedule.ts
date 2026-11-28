@@ -30,8 +30,15 @@ export function partnerOutreachJob(deps: { submit: (identity: AgentIdentity, inp
       // and Gmail SENT still cap the day at three attempts, so a rerun never adds letters beyond the limit.
       let last: unknown;
       for (let n = 1; n <= 5; n++) {
-        last = await deps.submit(deps.identity(), { content: partnerOutreachPrompt(day), requestKey: n === 1 ? `partner-outreach:${day}` : `partner-outreach:${day}#${n}`, quality: "high", qualityFallback: "free_cloud" },
-          { tools: PARTNER_OUTREACH_TASK_TOOLS, contract: partnerOutreachContract() });
+        try {
+          last = await deps.submit(deps.identity(), { content: partnerOutreachPrompt(day), requestKey: n === 1 ? `partner-outreach:${day}` : `partner-outreach:${day}#${n}`, quality: "high", qualityFallback: "free_cloud" },
+            { tools: PARTNER_OUTREACH_TASK_TOOLS, contract: partnerOutreachContract() });
+        } catch (error) {
+          // The key already holds this day's task with an older wording of the instruction (28.11: the reader
+          // replaced the browser mid-day): Buzha's memory refuses to rebind it, so the next key of the day is used.
+          if (n < 5 && /уже связан|IDEMPOTENCY/i.test(String((error as Error)?.message ?? error) + String((error as { code?: string })?.code ?? ""))) continue;
+          throw error;
+        }
         const state = (last as { task?: { state?: string } })?.task?.state;
         if (state !== "failed" && state !== "cancelled") return last;
       }

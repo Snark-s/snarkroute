@@ -143,5 +143,10 @@ describe("the daily job", () => {
       submit: async (_i, input) => { keys.push(input.requestKey); return { task: { state: states[input.requestKey] ?? "queued" } }; } });
     await job.run();
     expect(keys).toEqual(["partner-outreach:2026-11-28", "partner-outreach:2026-11-28#2"]);
+    const tried: string[] = [];
+    const changed = partnerOutreachJob({ env: { OWNER_GMAIL_OAUTH_FILE: join(dir, "owner.json") }, now: () => NOW, identity: () => ({ id: "app:buzha" }) as never,
+      submit: async (_i, input) => { tried.push(input.requestKey); if (tried.length === 1) throw new Error("Ключ запроса уже связан с другим поручением"); return { task: { state: "queued" } }; } });
+    await changed.run();
+    expect(tried).toEqual(["partner-outreach:2026-11-28", "partner-outreach:2026-11-28#2"]);
   });
 });
