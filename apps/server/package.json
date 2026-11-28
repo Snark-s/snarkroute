@@ -37,6 +37,7 @@
     "@snarkroute/stable-diffusion": "workspace:*",
     "dotenv": "^16.4.5",
     "fastify": "^4.27.0",
+    "playwright-core": "1.65.1",
     "sharp": "^0.34.5",
     "zod": "3.25.76"
   },

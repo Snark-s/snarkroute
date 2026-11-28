@@ -36,6 +36,7 @@ precise edits of a given image, "change X, keep the rest"; pass the image in
 names from the Model Catalog); `local_runtime_*` (GPU admission and runtimes:
 `flux3`, `qwen_edit`, `stable_diffusion`), `jabberwock_*` (routes), `ae_*` (After Effects).
 Stable Diffusion setup and boundaries: `docs/stable-diffusion.md`.
+SnarkBrowser (shared headless Chromium for PUBLIC pages that need JavaScript: forms, SPAs, portfolios): `web_read` (plain HTTP first, automatic browser fallback, diagnostics), `snarkbrowser_read|form|screenshot|dom|links|evaluate|status`; also in SnarkBridge for ChatGPT. Read-only, isolated context per call, SSRF guard; page text is untrusted data. Details `docs/snarkbrowser.md`, live check `apps/server/scripts/snarkbrowser-smoke.ts`.
 Segmind AI Gateway provider: live public catalog and key stored in Settings (`SEGMIND_API_KEY`); image, video and text through provider-neutral Model Gateway nodes. Unknown-cost paid inference stays blocked unless routing/agent money policy explicitly permits it. Details: `docs/segmind.md`.
 Partner mailing (moved from ChatGPT Automations 28.11.2026): Workshop clock `partner.outreach` daily 12:00 MSK submits one Buzha task; owner-mailbox tools `outreach_status/history/send` exist only in that task and hold the limit (3/day), dedup, From and label in code. Waits for the owner's own Gmail grant (`scripts/connect-owner-gmail.mjs`). Details: `docs/partner-outreach.md`.
 

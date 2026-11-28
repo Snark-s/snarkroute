@@ -12,6 +12,7 @@ import { OwnerQuestionsPanel } from "./OwnerQuestionsPanel";
 import { BeamishControl } from "./BeamishControl";
 import { AutonomousAppCard } from "./AutonomousAppCard";
 import { SnarkBridgeCard } from "./SnarkBridgeCard";
+import { SnarkBrowserCard } from "./SnarkBrowserCard";
 import { ModelCatalogCard } from "./ModelCatalogCard";
 import { ProviderMoneyCard } from "./ProviderMoneyCard";
 import { TechRadarCard } from "./TechRadarCard";
@@ -162,6 +163,7 @@ function Launcher() {
       {tab.id === "tools" ? <ProjectPublisherCard /> : null}
       {tab.id === "system" ? <ModelCatalogCard apiBase={apiBase} index={tab.appIds.length} /> : null}
       {tab.id === "system" ? <SnarkBridgeCard apiBase={apiBase} /> : null}
+      {tab.id === "system" ? <SnarkBrowserCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <ProviderMoneyCard apiBase={apiBase} /> : null}
     </section>)}
   </main>;
