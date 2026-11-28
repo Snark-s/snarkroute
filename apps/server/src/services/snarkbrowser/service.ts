@@ -498,7 +498,7 @@ export class SnarkBrowserService {
       } else if (result.ok && extract.signals.loginWall) {
         result.ok = false;
         result.error = { code: "login_required", message: "Страница требует входа (форма с паролем). SnarkBrowser не авторизуется." };
-      } else if (result.ok && (extract.textChars ?? 0) < 20 && !result.form && !result.frames?.length && !include.screenshot && !input.script) {
+      } else if (result.ok && (extract.textChars ?? 0) < 20 && !extract.signals.links && !extract.signals.images && !result.form && !result.frames?.length && !include.screenshot && !input.script) {
         result.ok = false;
         result.error = diagnostics.loadState === "timeout"
           ? { code: "timeout", message: `страница не ответила за ${Math.round(timeoutMs / 1000)} с (бесконечная загрузка), текста нет` }

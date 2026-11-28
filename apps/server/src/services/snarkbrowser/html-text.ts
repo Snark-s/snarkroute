@@ -56,7 +56,9 @@ export function digestHtml(html: string, baseUrl: string, options: { maxChars?: 
   // A short page without scripts is simply short; with scripts the real content may be rendered later.
   if (text.length < 300 && scripts.length > 0) reasons.push(`мало текста без JavaScript (${text.length} символов, скриптов ${scripts.length})`);
   if (/(enable javascript|включите javascript|requires javascript|need to enable javascript|javascript is (disabled|required))/i.test(noscript + " " + text.slice(0, 2000))) reasons.push("страница просит включить JavaScript");
-  if (/<(div|main)[^>]+id=["'](root|app|__next|__nuxt|svelte|main-app)["'][^>]*>\s*<\/(div|main)>/i.test(html)) reasons.push("пустой корневой контейнер одностраничного приложения");
+  // An empty mount point (React/Vue/Next/Nuxt/Svelte/Swagger UI…) is filled by a script, even when the page has some static text around it.
+  const mount = html.match(/<(div|main|section)\b[^>]*\bid=["']([\w-]*(?:root|app|mount|__next|__nuxt|svelte|swagger-ui|application)[\w-]*)["'][^>]*>\s*<\/\1>/i);
+  if (mount) reasons.push(`пустой контейнер #${mount[2]}, его заполняет JavaScript`);
   if (scriptBytes > 200_000 && text.length < 1500) reasons.push("почти весь документ — скрипты");
   return { title, description, text: text.slice(0, maxChars), textChars: text.length, truncated: text.length > maxChars, links, linksTotal, needsBrowser: reasons.length > 0, reasons };
 }

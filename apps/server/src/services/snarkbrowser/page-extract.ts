@@ -57,7 +57,7 @@ export type PageExtract = {
   linksTotal?: number;
   outline?: string;
   form?: ExtractedForm | null;
-  signals: { captcha?: string; loginWall?: boolean; jsRequired?: boolean; bodyChars: number; scripts: number; iframes: number; images: number };
+  signals: { captcha?: string; loginWall?: boolean; jsRequired?: boolean; bodyChars: number; scripts: number; iframes: number; images: number; links: number };
 };
 
 export const PAGE_EXTRACT_SOURCE = String.raw`(opts) => {
@@ -80,7 +80,7 @@ export const PAGE_EXTRACT_SOURCE = String.raw`(opts) => {
     url: location.href, title: oneLine(document.title).slice(0, 300), lang: document.documentElement.lang || undefined,
     meta: { description: meta('description'), canonical: canonical ? canonical.href : undefined, ogTitle: meta('og:title'), ogDescription: meta('og:description'), robots: meta('robots') },
     headings: [], textChars: 0,
-    signals: { bodyChars: 0, scripts: document.scripts.length, iframes: document.querySelectorAll('iframe').length, images: document.images.length }
+    signals: { bodyChars: 0, scripts: document.scripts.length, iframes: document.querySelectorAll('iframe').length, images: document.images.length, links: body.querySelectorAll('a[href]').length }
   };
   for (const h of body.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')) {
     if (out.headings.length >= 80) break;

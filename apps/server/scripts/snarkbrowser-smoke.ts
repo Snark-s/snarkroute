@@ -47,14 +47,14 @@ check(form.image && Boolean(form.body.screenshot?.path), "Yandex Form: full-page
 
 if (only !== "form") {
   // 2. Static HTML: plain HTTP is enough.
-  const plain = await call("web_read", { url: "https://example.com/" });
-  report.staticPage = { ms: plain.ms, ...brief(plain.body) };
+  const plain = await call("web_read", { url: "https://httpbin.org/html" });
+  report.staticPage = { ms: plain.ms, ...brief(plain.body), sample: String(plain.body.result?.text ?? "").slice(0, 200) };
   check(plain.body.ok && plain.body.method === "fetch", "static page read by plain HTTP without the browser");
 
   // 3. JavaScript-rendered page: Swagger UI of httpbin builds its whole content in the browser.
   const spa = await call("web_read", { url: "https://httpbin.org/" });
   report.dynamicPage = { ms: spa.ms, ...brief(spa.body), sample: String(spa.body.result?.text ?? "").slice(0, 300) };
-  check(spa.body.ok && spa.body.method === "browser", "dynamic JS page: automatic fallback to SnarkBrowser");
+  check(spa.body.ok && spa.body.method === "browser" && /HTTP Methods|Request inspection/i.test(String(spa.body.result?.text ?? "")), "dynamic JS page: automatic fallback to SnarkBrowser renders the script-built content");
 
   // 4. The owner's two sites.
   for (const [key, url] of [["artists", "https://artists.ru/projects/ostanovka-v-dolgom-puti-195301"], ["portfolio", "https://snark.myportfolio.com/root-and-crown-from-earth-to-stars"]] as const) {
