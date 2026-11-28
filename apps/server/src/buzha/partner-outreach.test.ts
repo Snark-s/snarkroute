@@ -1,0 +1,137 @@
+import { describe, expect, it } from "vitest";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createPartnerOutreach, OUTREACH_TOOLS, moscowDay } from "./partner-outreach";
+import { partnerOutreachJob, PARTNER_OUTREACH_TASK_TOOLS } from "./partner-outreach-schedule";
+import { BuzhaTools, BUZHA_TOOLS } from "./tools";
+import type { AgentTask } from "../agent-ops/types";
+
+const NOW = new Date("2026-11-28T10:00:00Z"); // 13:00 МСК
+const letter = "Здравствуйте! Предлагаю усилить ваши выставочные стенды интерактивной проекцией, которая удерживает гостей дольше. " +
+  "Видел ваш стенд на Иннопроме с медиафасадом — сильная работа. Я делал «Сияющую шляпу» для EXPO 2025 в Осаке и «Чудо света» в Петропавловской крепости, " +
+  "где световые инсталляции собирали тысячи зрителей за вечер. Буду рад обсудить совместный проект или подключиться к вашему ближайшему тендеру как подрядчик по медиаконтенту. " +
+  "Свяжите меня, пожалуйста, с продюсером. Портфолио: https://kozintcev.art/ С уважением, Сергей Козинцев";
+
+type Msg = { id: string; threadId: string; at?: string; from: string; to: string; subject: string; messageId: string; snippet: string; labels: string[] };
+function fakeGmail(options: { labelled?: Msg[]; sentToday?: Msg[]; bounces?: Msg[]; mailbox?: Msg[]; sendFails?: boolean } = {}) {
+  const calls: string[] = [];
+  const result = (messages: Msg[] = []) => ({ account: "sirano.d.bergerac@gmail.com", query: "", observedAt: NOW.toISOString(), messages, complete: true });
+  const gmail = {
+    account: async () => "sirano.d.bergerac@gmail.com",
+    labels: async () => [{ id: "Label_7", name: "Партнёры/исходящие предложения" }],
+    sendAs: async () => ["sirano.d.bergerac@gmail.com", "sirano@hiero.ru"],
+    thread: async (id: string) => ({ threadId: id, messages: [{ id: "r1", threadId: id, from: "Producer <hello@studio-a.ru>", subject: "Re: предложение", receivedAt: NOW.toISOString(), snippet: "Интересно" }] }),
+    search: async (q: string, _limit?: number, labelIds: string[] = []) => {
+      calls.push(`search:${q}|${labelIds.join(",")}`);
+      if (q.startsWith("in:sent after:")) return result(options.sentToday);
+      if (labelIds.length) return result(options.labelled);
+      if (q.startsWith("from:mailer-daemon")) return result(options.bounces);
+      return result(options.mailbox);
+    },
+    sendNew: async (input: { to: string; key: string; labelIds?: string[] }) => {
+      calls.push(`send:${input.to}:${input.labelIds?.join(",")}`);
+      if (options.sendFails) throw new Error("gmail_http_500");
+      return { sent: true, alreadySent: false, id: "g-" + input.to, threadId: "t-" + input.to, messageId: "<x>", verified: true, labelled: true };
+    }
+  };
+  return { gmail: gmail as never, calls };
+}
+const msg = (to: string, at = "2026-11-20T09:00:00Z"): Msg => ({ id: "m-" + to, threadId: "th-" + to, at, from: "sirano.d.bergerac@gmail.com", to, subject: "Предложение", messageId: "", snippet: "", labels: ["SENT", "Label_7"] });
+const ledger = () => join(mkdtempSync(join(tmpdir(), "outreach-")), "attempts.json");
+
+describe("partner outreach rules held in code", () => {
+  it("reads the day: limit left, contacted company domains, replies and the bounce pause", async () => {
+    const { gmail } = fakeGmail({ labelled: [msg("hello@studio-a.ru", "2026-11-22T09:00:00Z"), msg("ivan@gmail.com")], sentToday: [msg("x@b.ru", NOW.toISOString())] });
+    const status = await createPartnerOutreach({ gmail, ledgerFile: ledger(), now: () => NOW }).status();
+    expect(status.moscowDay).toBe("2026-11-28");
+    expect(status.remainingToday).toBe(2);
+    expect(status.contactedDomains).toEqual(["studio-a.ru"]); // gmail.com is a public mail domain, not a company
+    expect(status.replies[0].from).toContain("studio-a.ru");
+    expect(status.pausedForBounces).toBe(false);
+    const paused = await createPartnerOutreach({ gmail: fakeGmail({ bounces: [msg("a@a.ru"), msg("b@b.ru")] }).gmail, ledgerFile: ledger(), now: () => NOW }).status();
+    expect(paused.pausedForBounces).toBe(true);
+    expect(paused.remainingToday).toBe(0);
+  });
+
+  it("sends one labelled letter after the journal reservation, and records it", async () => {
+    const { gmail, calls } = fakeGmail();
+    const order: string[] = [];
+    const outreach = createPartnerOutreach({ gmail, ledgerFile: ledger(), now: () => NOW });
+    const sent = await outreach.send({ to: "Info <info@expo-studio.ru>", subject: "Медиаконтент для стендов", text: letter }, async () => { order.push("reserve"); return true; });
+    expect(sent.id).toBe("g-info@expo-studio.ru");
+    expect(calls).toContain("send:info@expo-studio.ru:Label_7");
+    expect(order).toEqual(["reserve"]);
+    expect((await outreach.status()).attemptsToday).toMatchObject([{ to: "info@expo-studio.ru", state: "sent", gmailId: "g-info@expo-studio.ru" }]);
+  });
+
+  it("refuses duplicates, a fourth attempt, foreign From and an unsigned letter before reserving anything", async () => {
+    let reserved = 0; const reserve = async () => { reserved++; return true; };
+    const seen = createPartnerOutreach({ gmail: fakeGmail({ labelled: [msg("hello@studio-a.ru")] }).gmail, ledgerFile: ledger(), now: () => NOW });
+    await expect(seen.send({ to: "sales@studio-a.ru", subject: "Тема", text: letter }, reserve)).rejects.toThrow(/already_contacted/);
+    const inbox = createPartnerOutreach({ gmail: fakeGmail({ mailbox: [msg("old@agency.ru")] }).gmail, ledgerFile: ledger(), now: () => NOW });
+    await expect(inbox.send({ to: "new@agency.ru", subject: "Тема", text: letter }, reserve)).rejects.toThrow(/already_in_mailbox/);
+    const full = createPartnerOutreach({ gmail: fakeGmail({ sentToday: [msg("a@a.ru"), msg("b@b.ru"), msg("c@c.ru")] }).gmail, ledgerFile: ledger(), now: () => NOW });
+    await expect(full.send({ to: "d@d.ru", subject: "Тема", text: letter }, reserve)).rejects.toThrow(/daily_limit/);
+    const free = createPartnerOutreach({ gmail: fakeGmail().gmail, ledgerFile: ledger(), now: () => NOW });
+    await expect(free.send({ to: "d@d.ru", subject: "Тема", text: letter, from: "other@mail.ru" }, reserve)).rejects.toThrow(/bad_from/);
+    await expect(free.send({ to: "d@d.ru", subject: "Тема", text: letter.replace("Сергей Козинцев", "") }, reserve)).rejects.toThrow(/missing_signature/);
+    await expect(free.send({ to: "noreply@d.ru", subject: "Тема", text: letter }, reserve)).rejects.toThrow(/bad_recipient/);
+    await expect(free.send({ to: "d@d.ru", subject: "Тема", text: "Коротко. https://kozintcev.art/ Сергей Козинцев" }, reserve)).rejects.toThrow(/bad_length/);
+    expect(reserved).toBe(0);
+  });
+
+  it("an unknown result counts toward the limit and is never retried by the tool", async () => {
+    const file = ledger();
+    const failing = createPartnerOutreach({ gmail: fakeGmail({ sendFails: true }).gmail, ledgerFile: file, now: () => NOW });
+    await expect(failing.send({ to: "a@a.ru", subject: "Тема", text: letter }, async () => true)).rejects.toThrow(/неизвестен/);
+    const again = createPartnerOutreach({ gmail: fakeGmail().gmail, ledgerFile: file, now: () => NOW });
+    expect((await again.status()).remainingToday).toBe(2);
+    expect((await again.status()).attemptsToday[0].state).toBe("unknown");
+    const blocked = await again.send({ to: "a@a.ru", subject: "Тема", text: letter }, async () => false).catch(e => e as Error);
+    expect(String(blocked)).toMatch(/already_reserved/);
+  });
+
+  it("counts Moscow days, not UTC ones", () => {
+    expect(moscowDay(new Date("2026-11-28T21:30:00Z"))).toBe("2026-11-29");
+    expect(moscowDay(new Date("2026-11-28T20:59:00Z"))).toBe("2026-11-28");
+  });
+});
+
+describe("owner-mailbox tools stay inside the scheduled mailing task", () => {
+  const task = (tools: string[]) => ({ id: "t", agentId: "app:buzha", spec: { actor: "buzha", tools, checks: [] }, attempts: [] }) as unknown as AgentTask;
+  it("an ordinary Buzha task (inbound mail, other agents) cannot reach the owner's mailbox", async () => {
+    let called = 0;
+    const tools = new BuzhaTools({ outreach: { status: async () => { called++; return {}; }, history: async () => ({}), send: async () => ({}) } as never, effect: async () => ({ execute: true, state: "started" }) });
+    expect(BUZHA_TOOLS.some(tool => OUTREACH_TOOLS.includes(tool))).toBe(false);
+    await expect(tools.invoke(task(BUZHA_TOOLS), "outreach_status", {})).rejects.toThrow(/вне полномочий/);
+    expect(called).toBe(0);
+    await tools.invoke(task(PARTNER_OUTREACH_TASK_TOOLS), "outreach_status", {});
+    expect(called).toBe(1);
+  });
+  it("outreach_send goes through the task's effects journal with a gmail:outreach key", async () => {
+    const keys: string[] = [];
+    const tools = new BuzhaTools({ outreach: { status: async () => ({}), history: async () => ({}), send: async (_input: unknown, reserve: (key: string) => Promise<boolean>) => { await reserve("a".repeat(64)); return { id: "g1" }; } } as never,
+      effect: async (_task, key, phase) => { keys.push(`${phase}:${key}`); return { execute: true, state: "started" }; } });
+    const result = await tools.invoke(task(PARTNER_OUTREACH_TASK_TOOLS), "outreach_send", { to: "a@a.ru", subject: "s", text: "t" });
+    expect(keys).toEqual(["begin:gmail:outreach:" + "a".repeat(64)]);
+    expect(result.effectKey).toBe("gmail:outreach:" + "a".repeat(64));
+  });
+});
+
+describe("the daily job", () => {
+  it("waits for the owner's Gmail grant, then submits one task per Moscow day with the scoped tools", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "grant-"));
+    const submitted: { requestKey: string; tools: string[]; quality: string }[] = [];
+    const env: NodeJS.ProcessEnv = { OWNER_GMAIL_OAUTH_FILE: join(dir, "owner.json") };
+    const job = partnerOutreachJob({ env, now: () => NOW, identity: () => ({ id: "app:buzha" }) as never, submit: async (_i, input, internal) => { submitted.push({ requestKey: input.requestKey, tools: internal.tools, quality: input.quality }); return {}; } });
+    expect(job.cadence).toEqual({ dailyAt: "12:00" });
+    expect(await job.enabled!()).toBe(false);
+    writeFileSync(join(dir, "owner.json"), "{}");
+    expect(await job.enabled!()).toBe(true);
+    expect(await partnerOutreachJob({ env: { ...env, PARTNER_OUTREACH_ENABLED: "0" }, identity: () => ({}) as never, submit: async () => ({}) }).enabled!()).toBe(false);
+    await job.run();
+    expect(submitted).toEqual([{ requestKey: "partner-outreach:2026-11-28", tools: PARTNER_OUTREACH_TASK_TOOLS, quality: "high" }]);
+    expect(PARTNER_OUTREACH_TASK_TOOLS).not.toContain("browser_click");
+  });
+});

@@ -39,8 +39,11 @@ export function gmailSummary(msg: GoogleMessage) {
     subject: header(msg, "Subject").slice(0, 300), messageId: header(msg, "Message-ID").slice(0, 250),
     snippet: (msg.snippet ?? "").slice(0, 1500), bodyText: plainText(msg.payload), labels: msg.labelIds ?? [] };
 }
-export function createBuzhaGmailApi(deps: { fetchImpl?: typeof fetch; credentialPath?: string } = {}) {
+/** Buzha's own mailbox. The same client serves the owner's mailbox for the partner mailing (partner-outreach.ts)
+ * with its own grant file and account check; the two grants are never mixed. */
+export function createBuzhaGmailApi(deps: { fetchImpl?: typeof fetch; credentialPath?: string; account?: string; messageIdDomain?: string } = {}) {
   const request = deps.fetchImpl ?? fetch;
+  const ACCOUNT = (deps.account ?? BUZHA_GMAIL).toLowerCase();
   let cache: { value: string; expires: number } | undefined;
   async function token() {
     if (cache && cache.expires > Date.now() + 60_000) return cache.value;
@@ -69,14 +72,14 @@ export function createBuzhaGmailApi(deps: { fetchImpl?: typeof fetch; credential
   }
   async function account() {
     const profile = await api<Profile>("/profile");
-    if (profile.emailAddress?.toLowerCase() !== BUZHA_GMAIL) fail("account_mismatch");
+    if (profile.emailAddress?.toLowerCase() !== ACCOUNT) fail("account_mismatch");
     return profile.emailAddress;
   }
   async function thread(id: string) {
     if (!validId(id)) fail("invalid_thread_id");
     await account();
     const data = await api<Thread>("/threads/" + encodeURIComponent(id) + "?format=full");
-    return { channel: "gmail", source: "gmail-api", account: BUZHA_GMAIL, observedAt: new Date().toISOString(),
+    return { channel: "gmail", source: "gmail-api", account: ACCOUNT, observedAt: new Date().toISOString(),
       threadId: data.id, messages: (data.messages ?? []).map(gmailSummary), complete: true };
   }
   async function inbox(limit = 50): Promise<InboxObservation> {
@@ -143,5 +146,57 @@ export function createBuzhaGmailApi(deps: { fetchImpl?: typeof fetch; credential
       verified: verified.messages.some(m => m.id === result.id),
       note: "API принял отправку; подтверждение проверено отдельным чтением Sent. Не повторять автоматически." };
   }
-  return { account, inbox, thread, sent, replyInput, reply };
+  /** Metadata only (headers, snippet, labels): a search result never carries message bodies. */
+  async function search(q: string, limit = 20, labelIds: string[] = []) {
+    if (typeof q !== "string" || (!q.trim() && !labelIds.length) || q.length > 500 || /[\r\n]/.test(q) || !labelIds.every(validId)) fail("invalid_query");
+    await account();
+    const count = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 500) : 20;
+    const ids: { id: string; threadId: string }[] = [];
+    const filter = (q.trim() ? "&q=" + encodeURIComponent(q) : "") + labelIds.map(id => "&labelIds=" + encodeURIComponent(id)).join("");
+    let page: string | undefined;
+    do {
+      const list = await api<ListResult & { nextPageToken?: string }>("/messages?maxResults=" + Math.min(100, count - ids.length) + filter + (page ? "&pageToken=" + encodeURIComponent(page) : ""));
+      ids.push(...(list.messages ?? [])); page = list.nextPageToken;
+    } while (page && ids.length < count);
+    const messages = await Promise.all(ids.map(async item => {
+      const msg = await api<GoogleMessage>("/messages/" + encodeURIComponent(item.id) + "?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Message-ID");
+      const parsed = gmailSummary(msg);
+      return { id: parsed.id, threadId: parsed.threadId, at: parsed.receivedAt, from: parsed.from, to: parsed.to, subject: parsed.subject, messageId: parsed.messageId, snippet: parsed.snippet.slice(0, 300), labels: parsed.labels };
+    }));
+    return { account: ACCOUNT, query: q, observedAt: new Date().toISOString(), messages, complete: !page };
+  }
+  async function labels() {
+    await account();
+    return (await api<{ labels?: { id: string; name: string }[] }>("/labels")).labels ?? [];
+  }
+  /** Verified From addresses of this mailbox (Gmail «Send mail as»). */
+  async function sendAs() {
+    await account();
+    const list = await api<{ sendAs?: { sendAsEmail: string; verificationStatus?: string; isPrimary?: boolean }[] }>("/settings/sendAs");
+    return (list.sendAs ?? []).filter(item => item.isPrimary || item.verificationStatus === "accepted").map(item => item.sendAsEmail.toLowerCase());
+  }
+  /** A new letter (not a reply). Idempotent by key through its own Message-ID; never retried by this method. */
+  async function sendNew(input: { from: string; to: string; subject: string; text: string; key: string; labelIds?: string[] }) {
+    if (!/^[a-f0-9]{64}$/.test(input.key)) fail("invalid_idempotency_key");
+    const to = cleanAddress(input.to), from = cleanAddress(input.from);
+    const subject = String(input.subject ?? "").replace(/[\r\n]+/g, " ").trim();
+    if (!subject || subject.length > 200) fail("invalid_subject");
+    if (typeof input.text !== "string" || !input.text.trim() || input.text.length > 10000 || /[\u0000-\u0008]/.test(input.text)) fail("invalid_text");
+    await account();
+    const messageId = `<outreach-${input.key}@${deps.messageIdDomain ?? "buzha.studio"}>`;
+    const already = await api<ListResult>("/messages?q=" + encodeURIComponent(`in:sent rfc822msgid:${messageId}`) + "&maxResults=5");
+    if (already.messages?.length) return { sent: true, alreadySent: true, id: already.messages[0].id, threadId: already.messages[0].threadId, messageId, verified: true };
+    const lines = ["From: " + from, "To: " + to, "Subject: " + mimeHeader(subject), "Message-ID: " + messageId, "MIME-Version: 1.0",
+      "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", Buffer.from(input.text.trim(), "utf8").toString("base64")];
+    const raw = Buffer.from(lines.join("\r\n"), "utf8").toString("base64url");
+    const result = await api<{ id: string; threadId: string }>("/messages/send", { method: "POST", body: { raw } });
+    if (!validId(result.id)) fail("send_result_unverified");
+    let labelled = false;
+    if (input.labelIds?.length) labelled = await api("/messages/" + encodeURIComponent(result.id) + "/modify", { method: "POST", body: { addLabelIds: input.labelIds } }).then(() => true, () => false);
+    const check = await api<GoogleMessage>("/messages/" + encodeURIComponent(result.id) + "?format=metadata&metadataHeaders=From").catch(() => undefined);
+    return { sent: true, alreadySent: false, id: result.id, threadId: result.threadId, messageId, from, to, subject, labelled,
+      verified: Boolean(check?.labelIds?.includes("SENT")), actualFrom: check ? addressOf(header(check, "From")) : undefined,
+      note: "Google принял отправку; SENT проверен отдельным чтением. Не повторять автоматически." };
+  }
+  return { account, inbox, thread, sent, replyInput, reply, search, labels, sendAs, sendNew };
 }

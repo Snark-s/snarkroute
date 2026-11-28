@@ -27,7 +27,7 @@ import { changedPaths, createWorktree, gitTopLevel, killProcessTree, processAliv
  * Keys of Buzha's write-ahead effects: browser actions (tool:), her SMS reply and her Gmail reply. Until 11.11.2026
  * only "tool:" was accepted, so sms_reply and mail_reply were refused before sending — every time.
  */
-export const BUZHA_EFFECT_KEY = /^(tool|smsreply|gmail:reply):[\w-]{1,64}$/;
+export const BUZHA_EFFECT_KEY = /^(tool|smsreply|gmail:reply|gmail:outreach):[\w-]{1,64}$/;
 /**
  * A wall: the same tool refused with the same text in each of the last `limit` attempts and has not succeeded once
  * in the whole task. On 11.11.2026 sms_reply returned one refusal nine times while the task went through three

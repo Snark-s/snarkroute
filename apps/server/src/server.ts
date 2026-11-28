@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { localServicePort } from "./services/local-service-endpoints";
 import { attachSentinel } from "./services/sentinel-runtime";
 import { agentOpsInstance } from "./agent-ops";
+import { partnerOutreachJob } from "./buzha/partner-outreach-schedule";
 // Local mode has one port authority. API_PORT may only confirm, never override it.
 const declaredPort = localServicePort("snarkroute");
 if (process.env.API_PORT?.trim() && Number(process.env.API_PORT) !== declaredPort) {
@@ -25,6 +26,10 @@ export function startServer() {
       note: "Проверка паспорта — раз в сутки внутри прохода. Без общего такта Смотритель идёт по своему таймеру.", run: job.run });
     return true;
   } });
+  // The owner's partner mailing, moved from ChatGPT Automations (28.11.2026), runs on the same Workshop clock.
+  void agentOpsInstance()?.then(ops => {
+    if (ops) ops.scheduler.register(partnerOutreachJob({ submit: (identity, input, internal) => ops.buzha.submitTrusted(identity, input, internal), identity: () => ops.registry.app("buzha", "Бужа") }));
+  }).catch(error => app.log.error(error));
   void listenWithPortRetry(app, { port, host }).catch((error) => {
     app.log.error(error);
     process.exit(1);

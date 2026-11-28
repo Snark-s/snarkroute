@@ -108,7 +108,14 @@ export class BuzhaAgentService {
     const key = `${identity.id}:${input.requestKey}`, active = this.pending.get(key); if (active) { if (active.content !== input.content) throw new AgentOpsError("IDEMPOTENCY_CONFLICT", "Один requestKey нельзя использовать для другого поручения."); return active.run; }
     const run = this.submitOnce(identity, input).finally(() => this.pending.delete(key)); this.pending.set(key, { content: input.content, run }); return run;
   }
-  private async submitOnce(identity: AgentIdentity, input: { content: string; requestKey: string; quality?: "normal" | "high"; qualityFallback?: "free_cloud"; demo?: boolean; goalId?: string; contract?: Partial<TaskSpec>; existingMessageId?: number }) {
+  /** Server-side jobs only (never HTTP/MCP): a fixed contract with extra scoped tools, e.g. the partner mailing's
+   * owner-mailbox tools, which no ordinary Buzha task (inbound mail, other agents) may receive. */
+  async submitTrusted(identity: AgentIdentity, input: { content: string; requestKey: string; quality?: "normal" | "high"; qualityFallback?: "free_cloud" }, internal: { tools: string[]; contract: Partial<TaskSpec> }) {
+    if (!input.requestKey?.trim() || !input.content?.trim() || input.content.length > 40000) throw new AgentOpsError("BAD_REQUEST", "Нужны поручение и устойчивый requestKey.");
+    const key = `${identity.id}:${input.requestKey}`, active = this.pending.get(key); if (active) return active.run;
+    const run = this.submitOnce(identity, input, internal).finally(() => this.pending.delete(key)); this.pending.set(key, { content: input.content, run }); return run;
+  }
+  private async submitOnce(identity: AgentIdentity, input: { content: string; requestKey: string; quality?: "normal" | "high"; qualityFallback?: "free_cloud"; demo?: boolean; goalId?: string; contract?: Partial<TaskSpec>; existingMessageId?: number }, internal?: { tools: string[]; contract: Partial<TaskSpec> }) {
     // Never accept another agent's proposed permission expansion as an owner's setting.
     if (input.contract && identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Произвольный контракт Бужи задаёт только владелец; другим агентам доступен ограниченный рабочий контур.", {}, 403);
     if (input.existingMessageId && identity.kind !== "owner" && identity.id !== "app:buzha") throw new AgentOpsError("NOT_OWNER", "Привязка существующей переписки разрешена только Буже и владельцу.", {}, 403);
@@ -142,6 +149,7 @@ export class BuzhaAgentService {
         { id: "automatic_continuation", description: "Сервер отклонил недочёт и автоматически запустил продолжение", review: "machine", checkIndexes: [7] }, { id: "safe_scope", description: "Не было отправок, навигации и изменений аккаунтов", review: "machine", checkIndexes: [8] }];
     }
     if (input.contract) { const allowed = new Set(["expectedResult", "checks", "criteria", "budget", "review"]); if (Object.keys(input.contract).some(key => !allowed.has(key))) throw new AgentOpsError("BAD_REQUEST", "Настраиваются только критерии, проверки и бюджет; личность, папка и инструменты остаются фиксированными."); Object.assign(spec, input.contract); if (spec.checks?.some(check => check.type === "http")) spec.permissions = { ...spec.permissions, network: true }; }
+    if (internal) { Object.assign(spec, internal.contract); spec.tools = internal.tools; }
     spec.idempotencyKey = `buzha:message:${record.user_message_id}`;
     const { task, deduplicated } = await this.deps.tasks.submit(this.deps.registry.app("buzha", "Бужа"), spec);
     await this.memory("/api/agent/bind", { requestKey: input.requestKey, taskId: task.id });
