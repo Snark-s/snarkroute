@@ -59,6 +59,9 @@ export function digestHtml(html: string, baseUrl: string, options: { maxChars?: 
   // An empty mount point (React/Vue/Next/Nuxt/Svelte/Swagger UI…) is filled by a script, even when the page has some static text around it.
   const mount = html.match(/<(div|main|section)\b[^>]*\bid=["']([\w-]*(?:root|app|mount|__next|__nuxt|svelte|swagger-ui|application)[\w-]*)["'][^>]*>\s*<\/\1>/i);
   if (mount) reasons.push(`пустой контейнер #${mount[2]}, его заполняет JavaScript`);
+  // A client-side framework with little text: the main content is most likely rendered by scripts.
+  const framework = html.match(/data-reactroot|__NEXT_DATA__|window\.__NUXT__|ng-version=|data-v-app|data-server-rendered|react-dom(?:\.production)?(?:\.min)?\.js|vue(?:\.runtime)?(?:\.global)?(?:\.prod)?(?:\.min)?\.js|swagger-ui-bundle|ember(?:\.min)?\.js|svelte-[a-z0-9]{6}/i);
+  if (framework && text.length < 2000 && !reasons.length) reasons.push(`клиентский фреймворк (${framework[0].slice(0, 40)}) и мало текста (${text.length} символов)`);
   if (scriptBytes > 200_000 && text.length < 1500) reasons.push("почти весь документ — скрипты");
   return { title, description, text: text.slice(0, maxChars), textChars: text.length, truncated: text.length > maxChars, links, linksTotal, needsBrowser: reasons.length > 0, reasons };
 }

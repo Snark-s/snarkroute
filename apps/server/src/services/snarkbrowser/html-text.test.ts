@@ -19,4 +19,11 @@ describe("plain-HTTP digest", () => {
     expect(digestHtml("<html><body><noscript>Please enable JavaScript</noscript><script>x()</script></body></html>", "https://a.example/").needsBrowser).toBe(true);
     expect(digestHtml("<html><body><div id=\"__next\"></div><script>x()</script></body></html>", "https://a.example/").reasons.length).toBeGreaterThan(0);
   });
+
+  it("asks for the browser when a client-side framework renders the content around a pre-rendered shell", () => {
+    const shell = `<html><body><div id="swagger-ui"><div data-reactroot="" class="swagger-ui"><h2>API</h2><p>${"Short intro text of the service. ".repeat(25)}</p></div></div><script src="/swagger-ui-bundle.js"></script></body></html>`;
+    expect(digestHtml(shell, "https://a.example/").reasons.join(" ")).toContain("клиентский фреймворк");
+    const article = `<html><body><article>${"<p>Long static article paragraph with plenty of words in it.</p>".repeat(60)}</article><script src="/react-dom.production.min.js"></script></body></html>`;
+    expect(digestHtml(article, "https://a.example/").needsBrowser).toBe(false);
+  });
 });
