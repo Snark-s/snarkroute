@@ -25,7 +25,10 @@ describe("Buzha SMS replies stay bound to an owner's existing conversation", () 
     await gate.configure({ url: "http://192.168.0.110:2846", username: "sms", password: "test-secret" });
     await expect(gate.replyToOwner("owner-1", "Ответ")).rejects.toThrow(/не привязан/);
     await expect(gate.pairOwnerNumber("+79991234567")).rejects.toThrow(/Нет входящих SMS/);
+    expect((await gate.inbox()).messages.map(m => m.fromOwner)).toEqual([undefined, undefined, undefined]);  // no number bound: unknown
     await gate.pairOwnerNumber("+79990001122");
+    // Buzha's watcher gives a task only to SMS she can answer: those from the bound owner number.
+    expect(Object.fromEntries((await gate.inbox()).messages.map(m => [m.id, m.fromOwner]))).toEqual({ "owner-1": true, "otp-1": true, "other-1": false });
     expect(await gate.status()).toMatchObject({ ownerNumberConfigured: true, ownerNumberLast4: "1122" });
     expect(JSON.stringify(await gate.status())).not.toContain("+79990001122");
     await expect(gate.replyToOwner("other-1", "Ответ")).rejects.toThrow(/только на недавнюю SMS/);

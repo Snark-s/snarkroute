@@ -10,7 +10,7 @@ import { join } from "node:path";
  * stored encrypted in the agent-ops data folder and never returned to the UI, agents or logs.
  * Docs: https://docs.sms-gate.app/features/reading-messages/
  */
-export type SmsMessage = { id: string; sender: string; text: string; receivedAt: string; sim?: number };
+export type SmsMessage = { id: string; sender: string; text: string; receivedAt: string; sim?: number; fromOwner?: boolean };
 type Stored = { url: string; username: string; iv: string; tag: string; data: string; savedAt: string; ownerNumber?: string };
 type SentRecord = { messageId: string; requestId: string; startedAt: string; state: "started" | "accepted" | "rejected" };
 export type SentReply = { messageId: string; requestId: string; startedAt: string; gatewayState: SentRecord["state"]; phoneState: string; delivered: boolean; error?: string };
@@ -207,7 +207,10 @@ export class SmsGateway {
     const list = (Array.isArray(raw) ? raw : (raw as { messages?: unknown[] })?.messages ?? []) as Array<Record<string, unknown>>;
     const sender = options.sender?.trim().toLowerCase();
     const messages = list.map(item => ({ id: String(item.id ?? ""), sender: String(item.sender ?? ""), text: String(item.contentPreview ?? item.message ?? item.text ?? ""),
-      receivedAt: String(item.createdAt ?? item.receivedAt ?? ""), ...(typeof item.simNumber === "number" ? { sim: item.simNumber } : {}) }))
+      receivedAt: String(item.createdAt ?? item.receivedAt ?? ""), ...(typeof item.simNumber === "number" ? { sim: item.simNumber } : {}),
+      // Replies go only to the bound owner number, so anyone else's SMS can never be answered.
+      // Without a bound number nothing is known, so the field stays absent and every SMS still gets a task.
+      ...(config.ownerNumber ? { fromOwner: normalizeSmsNumber(String(item.sender ?? "")) === config.ownerNumber } : {}) }))
       .filter(message => (!since || Date.parse(message.receivedAt) >= Date.parse(since)) && (!sender || message.sender.toLowerCase().includes(sender)))
       .sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt)).slice(0, limit);
     this.lastCount = messages.length;

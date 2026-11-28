@@ -2,7 +2,25 @@ import type { InboxChannel, InboxObservation, InboxMessage } from "./channel-too
 
 const CHANNELS: InboxChannel[] = ["gmail", "telegram", "sms"];
 type ChannelStatus = { available: boolean; reason?: string; observedAt?: string; lastTaskId?: string; baselineAt?: string; idStrategy?: string };
-type State = { version: 1; seen: Record<InboxChannel, string[]>; channels: Partial<Record<InboxChannel, ChannelStatus>> };
+type Triaged = { channel: InboxChannel; id: string; at: string; from: string; reason: string };
+type State = { version: 1; seen: Record<InboxChannel, string[]>; channels: Partial<Record<InboxChannel, ChannelStatus>>; triaged?: Triaged[] };
+
+// Mailboxes that never read replies: a model cannot do anything useful with their letters.
+const NO_REPLY_LOCAL = /^(?:no-?reply|do-?not-?reply|donotreply|mailer-daemon|postmaster|notifications?|notify|alerts?|bounces?)(?:[+._-].*)?$/i;
+
+/** Why an inbound message needs no task at all, decided by code without a model; undefined = it gets a task.
+ * Only messages Buzha can never answer: SMS from anyone but the bound owner number (sms_reply refuses them)
+ * and letters from no-reply mailboxes. The owner's own letters and SMS always get a task. */
+export function noTaskReason(channel: InboxChannel, message: InboxMessage): string | undefined {
+  if (message.trusted) return undefined;
+  if (channel === "sms" && message.fromOwner === false) return "SMS не с номера владельца: Бужа отвечает по SMS только владельцу";
+  if (channel === "gmail") {
+    const from = message.summary.split(" | ")[0] ?? "";
+    const address = (/<([^<>\s]+@[^<>\s]+)>/.exec(from)?.[1] ?? /([^\s<>]+@[^\s<>]+)/.exec(from)?.[1] ?? "").toLowerCase();
+    if (address && NO_REPLY_LOCAL.test(address.split("@")[0]!)) return `автоматическое письмо с адреса без ответа (${address})`;
+  }
+  return undefined;
+}
 const fresh = (): State => ({ version: 1, seen: { gmail: [], telegram: [], sms: [] }, channels: {} });
 
 /** Inbox change detection, called by Buzha's EXISTING recovery heartbeat. No timers,
@@ -20,7 +38,8 @@ export class BuzhaCommunications {
     now?: () => number;
   }) {}
   private now() { return this.deps.now?.() ?? Date.now(); }
-  status() { return { enabled: true, clock: "workshop-scheduler", intervalSeconds: 60, running: Boolean(this.running), channels: structuredClone(this.state.channels) }; }
+  status() { return { enabled: true, clock: "workshop-scheduler", intervalSeconds: 60, running: Boolean(this.running), channels: structuredClone(this.state.channels),
+    triaged: { note: "без задачи и без модели: ответить на них нельзя", recent: structuredClone((this.state.triaged ?? []).slice(-10)) } }; }
   close() { this.closed = true; }
   poll(force = false): Promise<void> {
     if (this.closed) return Promise.resolve();
@@ -49,6 +68,16 @@ export class BuzhaCommunications {
             for (const message of observed.messages.filter(message => !this.state.seen[channel].includes(message.id)).slice(0, 8)) {
               if (this.closed) return;
               if (this.state.seen[channel].includes(message.id)) continue;
+              const reason = noTaskReason(channel, message);
+              if (reason) {
+                // Recorded and visible in buzha_status; no queue task, no model call, nothing waits for a strong executor.
+                const from = message.summary.split(" | ").slice(0, channel === "gmail" ? 2 : 1).join(" | ").slice(0, 200);
+                this.state.triaged = [...(this.state.triaged ?? []), { channel, id: message.id, at: new Date(this.now()).toISOString(), from, reason }].slice(-50);
+                this.state.seen[channel].push(message.id);
+                this.state.seen[channel] = this.state.seen[channel].slice(-5000);
+                await this.deps.store.writeState("buzha-communications", this.state);
+                continue;
+              }
               const result = await this.deps.submit(inboundGoal(channel, message, observed.source), `buzha:inbound:${channel}:${message.id}`);
               // Queue failure or lost reply leaves the cursor unchanged. The canonical inbox
               // and shared task idempotency recover the same task on the next poll/restart.

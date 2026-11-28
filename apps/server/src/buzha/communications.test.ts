@@ -81,6 +81,28 @@ describe("Buzha inbox events use the existing heartbeat and shared queue", () =>
     expect(f.submitted.size).toBe(1); expect(f.saved().seen.gmail).toContain("lost");
   });
 
+  it("letters from no-reply mailboxes and SMS from strangers get no task and wait for no model; the owner's always do", async () => {
+    // 27-28.11.2026: three Google security notices and a Beeline ad sat a day waiting for Codex/Claude to confirm "no reply".
+    const f = fixture(); const sms: any[] = [];
+    const read = f.deps.read; f.deps.read = async (channel: string) => channel === "sms" ? { available: true, messages: sms } as any : read(channel);
+    const service = new BuzhaCommunications(f.deps as any); await service.poll();
+    f.messages.unshift(
+      { id: "g1", summary: "Google <no-reply@accounts.google.com> | Оповещение системы безопасности | Добавлен Authenticator" },
+      { id: "g2", summary: "GitHub <notifications@github.com> | New sign-in" },
+      { id: "c1", summary: "Client <anna@studio.example> | Вопрос по заказу | Сколько стоит?" },
+      { id: "o1", summary: "Owner <noreply@owner.example> | Тест", trusted: true });
+    sms.unshift({ id: "s1", summary: "SMS от beeline", fromOwner: false }, { id: "s2", summary: "SMS от +79990001122", fromOwner: true },
+      { id: "s3", summary: "SMS от 900" });  // owner number not bound: keep the old behaviour
+    f.advance(); await service.poll();
+    expect([...f.submitted.keys()].sort()).toEqual(["buzha:inbound:gmail:c1", "buzha:inbound:gmail:o1", "buzha:inbound:sms:s2", "buzha:inbound:sms:s3"]);
+    const triaged = service.status().triaged.recent;
+    expect(triaged.map(t => t.id).sort()).toEqual(["g1", "g2", "s1"]);
+    expect(triaged.find(t => t.id === "g1")).toMatchObject({ from: "Google <no-reply@accounts.google.com> | Оповещение системы безопасности" });
+    expect(JSON.stringify(service.status())).not.toContain("Добавлен Authenticator");  // no message bodies in status
+    f.advance(); await new BuzhaCommunications(f.deps as any).poll();
+    expect(f.submissions()).toBe(4);  // the cursor moved past them: nothing comes back after a restart
+  });
+
   it("does not submit after shutdown even if an inbox read finishes late", async () => {
     const f = fixture(), service = new BuzhaCommunications(f.deps as any); await service.poll();
     f.messages.unshift({ id: "late", summary: "client" }); f.advance();

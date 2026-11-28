@@ -332,7 +332,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       const status = await buzhaTools.invoke(inboxTask, "sms_status", {});
       if (!status.configured) return { available: false, reason: "not_configured", messages: [] };
       const result = await buzhaTools.invoke(inboxTask, "sms_inbox", { limit: 100 });
-      return { available: true, source: result.source, observedAt: result.observedAt, messages: result.messages.map((message: any) => ({ id: createHash("sha256").update(JSON.stringify([message.id, message.sender, message.receivedAt, message.text])).digest("hex"), summary: `SMS от ${message.sender}`, receivedAt: message.receivedAt })) };
+      return { available: true, source: result.source, observedAt: result.observedAt, messages: result.messages.map((message: any) => ({ id: createHash("sha256").update(JSON.stringify([message.id, message.sender, message.receivedAt, message.text])).digest("hex"), summary: `SMS от ${message.sender}`, receivedAt: message.receivedAt, ...(typeof message.fromOwner === "boolean" ? { fromOwner: message.fromOwner } : {}) })) };
     }
     if (channel === "gmail") return await buzhaTools.invoke(inboxTask, "mail_inbox", {}) as InboxObservation;
     // Paused by the owner: answer without taking Buzha's browser lock or opening Profile 13.
