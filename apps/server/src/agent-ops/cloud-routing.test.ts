@@ -71,6 +71,29 @@ describe("cloud executors in routing", () => {
     expect(onlyWeak.local_route.suitable).toBe(true);
   });
 
+  it("D-25: after the local model's refused attempt, while every strong executor is closed, a free cloud one that has not tried yet takes it", () => {
+    // 27.11.2026: five of Buzha's inbox tasks waited days for buzha_codex/buzha_claude after qwen3:8b's answer was
+    // returned for more work, while buzha_free stood idle.
+    const closed = (id: string) => ({ usable: !["codex_cli", "claude_code"].includes(id) });
+    const after = (tried: string[]) => byId(rankExecutors({ spec: { goal: "x", ...normal }, policy, adapters, probes, preference: "local", escalate: true, refusedWeak: tried, availability: closed } as never));
+    const step = after(["local_route"]);
+    expect(step.local_route.suitable).toBe(false);
+    expect(step.opencode_cli.suitable).toBe(true);
+    expect(step.opencode_cli.reasons.join(" ")).toContain("D-25");
+    expect(step.api_paid.suitable).toBe(false);
+    // The one that already tried does not get it again; when every free one has tried, the task waits for a strong one.
+    expect(after(["local_route", "opencode_cli"]).opencode_cli.suitable).toBe(false);
+    expect(after(["local_route", "opencode_cli"]).api_free.suitable).toBe(true);
+    expect(after(["local_route", "opencode_cli", "api_free"]).api_free.suitable).toBe(false);
+    // An open strong executor keeps D-23: no step down while it can take the task.
+    const open = byId(rankExecutors({ spec: { goal: "x", ...normal }, policy, adapters, probes, preference: "local", escalate: true, refusedWeak: ["local_route"], availability: () => ({ usable: true }) } as never));
+    expect(open.opencode_cli.suitable).toBe(false);
+    expect(open.codex_cli.suitable).toBe(true);
+    // A task that asked for high itself is not lowered (that is D-21's consent).
+    const asked = byId(rankExecutors({ spec: { goal: "x", requirements: { kind: "analysis", quality: "high" } }, policy, adapters, probes, preference: "local", escalate: true, refusedWeak: ["local_route"], availability: closed } as never));
+    expect(asked.opencode_cli.suitable).toBe(false);
+  });
+
   it("respects requirements.web: OpenCode has web tools, the API tool loop does not", () => {
     const web = byId(rank({ requirements: { kind: "analysis", quality: "normal", web: true }, permissions: { network: true, shell: "none" } }, { closed: ["codex_cli", "claude_code"] }));
     expect(web.opencode_cli.suitable).toBe(true);

@@ -853,7 +853,7 @@ export class AgentTaskService {
   rank(task: AgentTask, preference = this.deps.preferredTier?.(), ignorePin = false): RouteCandidate[] {
     const policy = this.deps.registry.policyForAgent(task.agentId);
     return rankExecutors({ spec: ignorePin ? { ...task.spec, executor: "auto" } : task.spec, policy, adapters: this.deps.adapters, probes: this.probes, preference, availability: (id, tier) => this.deps.ledger.availability(id, tier), rung: task.ladder?.rung,
-      escalate: weakerAttemptRefused(task, this.deps.adapters) });
+      escalate: weakerAttemptRefused(task, this.deps.adapters), refusedWeak: refusedWeakExecutors(task, this.deps.adapters) });
   }
 
   private async tryStart(task: AgentTask, subscriptionFallback = false): Promise<void> {
@@ -1762,7 +1762,12 @@ const NOT_ABILITY: readonly string[] = ["quota_exhausted", "rate_limited", "auth
  * for four attempts of one approach).
  */
 export function weakerAttemptRefused(task: AgentTask, adapters: readonly ExecutorAdapter[]): boolean {
+  return refusedWeakExecutors(task, adapters).length > 0;
+}
+
+/** D-25: the weak executors whose attempts of this task ended unaccepted; none of them is offered the task again. */
+export function refusedWeakExecutors(task: AgentTask, adapters: readonly ExecutorAdapter[]): string[] {
   const quality = new Map(adapters.map(adapter => [adapter.id, adapter.profile.quality]));
-  return task.attempts.some(attempt => attempt.endedAt && quality.has(attempt.executor) && quality.get(attempt.executor) !== "high"
-    && !NOT_ABILITY.includes(attempt.failureClass ?? ""));
+  return [...new Set(task.attempts.filter(attempt => attempt.endedAt && quality.has(attempt.executor) && quality.get(attempt.executor) !== "high"
+    && !NOT_ABILITY.includes(attempt.failureClass ?? "")).map(attempt => attempt.executor))];
 }

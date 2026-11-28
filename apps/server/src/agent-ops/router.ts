@@ -20,7 +20,9 @@ export type RoutingInput = { spec: TaskSpec; policy: AgentPolicy; adapters: Exec
   /** D-17 rung of the task's current approach; a paid executor fits only on council/top. */
   rung?: LadderRung;
   /** D-23: an earlier attempt of this task by an executor below "high" was not accepted — the next one must be strong. */
-  escalate?: boolean };
+  escalate?: boolean;
+  /** D-25: executors below "high" whose attempt of this task was not accepted (they caused `escalate`). */
+  refusedWeak?: string[] };
 
 /**
  * Order of cost tiers among equally suitable and available executors. D-23 (owner, 24.11.2026: «Легкие задачи должны
@@ -107,6 +109,19 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
       if (!candidate.onlyQualityShort || candidate.tier !== "free" || !candidate.available) continue;
       candidate.suitable = true;
       candidate.reasons = [`качество ниже требуемого, но исполнители нужного качества закрыты: бесплатный облачный исполнитель по D-21, результат проверит сильный рецензент`];
+    }
+  }
+
+  // D-25 (owner, 28.11.2026: «Да, исправь»): D-23 made a refused weak attempt escalate straight to the subscriptions,
+  // so Buzha's inbox tasks waited days for buzha_codex/buzha_claude after the local model's try while buzha_free stood
+  // idle. The order of D-23 still holds one step at a time: while every strong executor is closed, a free cloud
+  // executor that has not tried this task yet takes it; the strong review decides. Only for quality raised by escalation.
+  if (input.escalate && quality === "high" && asked !== "high" && !candidates.some(candidate => candidate.suitable && candidate.available)) {
+    const tried = new Set(input.refusedWeak ?? []);
+    for (const candidate of candidates) {
+      if (!candidate.onlyQualityShort || candidate.tier !== "free" || !candidate.available || tried.has(candidate.executorId)) continue;
+      candidate.suitable = true;
+      candidate.reasons = ["слабая попытка не принята, сильные исполнители закрыты: следующий по D-23 — бесплатный облачный, который ещё не пробовал (D-25); результат проверит сильный рецензент"];
     }
   }
 
