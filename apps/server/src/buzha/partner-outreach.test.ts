@@ -133,5 +133,15 @@ describe("the daily job", () => {
     await job.run();
     expect(submitted).toEqual([{ requestKey: "partner-outreach:2026-11-28", tools: PARTNER_OUTREACH_TASK_TOOLS, quality: "high" }]);
     expect(PARTNER_OUTREACH_TASK_TOOLS).not.toContain("browser_click");
+    expect(PARTNER_OUTREACH_TASK_TOOLS).toEqual(expect.arrayContaining(["web_search", "web_read"]));
+  });
+  it("a rerun after a failed day task starts a fresh one; a living one is returned as is", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "grant-")); writeFileSync(join(dir, "owner.json"), "{}");
+    const keys: string[] = [];
+    const states: Record<string, string> = { "partner-outreach:2026-11-28": "failed", "partner-outreach:2026-11-28#2": "running" };
+    const job = partnerOutreachJob({ env: { OWNER_GMAIL_OAUTH_FILE: join(dir, "owner.json") }, now: () => NOW, identity: () => ({ id: "app:buzha" }) as never,
+      submit: async (_i, input) => { keys.push(input.requestKey); return { task: { state: states[input.requestKey] ?? "queued" } }; } });
+    await job.run();
+    expect(keys).toEqual(["partner-outreach:2026-11-28", "partner-outreach:2026-11-28#2"]);
   });
 });

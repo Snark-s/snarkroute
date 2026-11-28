@@ -25,9 +25,17 @@ export function partnerOutreachJob(deps: { submit: (identity: AgentIdentity, inp
     enabled: () => env.PARTNER_OUTREACH_ENABLED !== "0" && outreachConnected(env),
     run: async () => {
       const day = moscowDay((deps.now ?? (() => new Date()))());
-      // One task per Moscow day: a restart or a manual run the same day returns the same task.
-      return deps.submit(deps.identity(), { content: partnerOutreachPrompt(day), requestKey: `partner-outreach:${day}`, quality: "high", qualityFallback: "free_cloud" },
-        { tools: PARTNER_OUTREACH_TASK_TOOLS, contract: partnerOutreachContract() });
+      // One task per Moscow day: a restart or a manual run the same day returns the same task while it lives.
+      // After it failed or was cancelled, the owner's manual run starts a fresh one; the send tool's own day ledger
+      // and Gmail SENT still cap the day at three attempts, so a rerun never adds letters beyond the limit.
+      let last: unknown;
+      for (let n = 1; n <= 5; n++) {
+        last = await deps.submit(deps.identity(), { content: partnerOutreachPrompt(day), requestKey: n === 1 ? `partner-outreach:${day}` : `partner-outreach:${day}#${n}`, quality: "high", qualityFallback: "free_cloud" },
+          { tools: PARTNER_OUTREACH_TASK_TOOLS, contract: partnerOutreachContract() });
+        const state = (last as { task?: { state?: string } })?.task?.state;
+        if (state !== "failed" && state !== "cancelled") return last;
+      }
+      return last;
     }
   };
 }
