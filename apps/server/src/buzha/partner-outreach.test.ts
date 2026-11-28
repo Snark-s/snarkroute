@@ -78,6 +78,12 @@ describe("partner outreach rules held in code", () => {
     await expect(free.send({ to: "d@d.ru", subject: "Тема", text: letter.replace("Сергей Козинцев", "") }, reserve)).rejects.toThrow(/missing_signature/);
     await expect(free.send({ to: "noreply@d.ru", subject: "Тема", text: letter }, reserve)).rejects.toThrow(/bad_recipient/);
     await expect(free.send({ to: "d@d.ru", subject: "Тема", text: "Коротко. https://kozintcev.art/ Сергей Козинцев" }, reserve)).rejects.toThrow(/bad_length/);
+    // The two letters the free model actually sent on 28.11.2026.
+    const korean = letter.replace("интерактивной проекцией", "멀титач-стенами");
+    await expect(free.send({ to: "d@d.ru", subject: "Тема", text: korean }, reserve)).rejects.toThrow(/foreign_script/);
+    const third = letter.replace("Я делал", "Сергей Козинцев делал");
+    await expect(free.send({ to: "d@d.ru", subject: "Тема", text: third }, reserve)).rejects.toThrow(/third_person/);
+    await expect(free.send({ to: "d@d.ru", subject: "Полный цикл — партнёрство с Сергеем Козинцевым", text: letter }, reserve)).rejects.toThrow(/third_person/);
     expect(reserved).toBe(0);
   });
 
