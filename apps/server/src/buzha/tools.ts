@@ -12,6 +12,7 @@ import { agentOpsDataDirectory } from "../agent-ops/ledger-instance";
 import { readBrowserInbox } from "./channel-tools";
 import { createBuzhaGmailApi } from "./gmail-api";
 import { createPartnerOutreach, OUTREACH_TOOLS } from "./partner-outreach";
+import { createWebReader, READER_TOOLS } from "./web-reader";
 
 const BRIDGE_READ_TOOLS = ["bridge_status", "bridge_capabilities", "browser_sessions", "browser_tabs", "browser_snapshot", "browser_find", "browser_observe_url", "browser_prepare_action", "browser_wait"];
 export const BUZHA_READ_TOOLS = [...BRIDGE_READ_TOOLS,"material_read", "mail_inbox", "mail_thread", "mail_sent", "telegram_inbox", "sms_status", "sms_inbox", "sms_sent"];
@@ -57,9 +58,11 @@ export class BuzhaTools {
     set: (origin: string, tab: string) => this.observerTabs.write({ ...this.observerTabs.read(), [origin]: tab }),
     delete: (origin: string) => { const all = { ...this.observerTabs.read() }; delete all[origin]; this.observerTabs.write(all); }
   };
-  constructor(private readonly deps: { bridge?: (name: string, args: Record<string, unknown>) => Promise<unknown>; memory?: typeof buzhaMemory; delegate?: (task: AgentTask, args: Record<string, unknown>) => Promise<unknown>; effect?: ToolEffect; observerFile?: string; smsInbox?: (options: { since?: string; sender?: string; limit?: number }) => Promise<unknown>; smsStatus?: () => Promise<unknown>; smsSent?: (options: { messageId?: string; limit?: number }) => Promise<unknown>; smsReply?: (messageId: string, text: string) => Promise<{ accepted: boolean; requestId: string }>; gmail?: ReturnType<typeof createBuzhaGmailApi>; outreach?: ReturnType<typeof createPartnerOutreach> } = {}) { this.gmail = deps.gmail ?? createBuzhaGmailApi(); }
+  constructor(private readonly deps: { bridge?: (name: string, args: Record<string, unknown>) => Promise<unknown>; memory?: typeof buzhaMemory; delegate?: (task: AgentTask, args: Record<string, unknown>) => Promise<unknown>; effect?: ToolEffect; observerFile?: string; smsInbox?: (options: { since?: string; sender?: string; limit?: number }) => Promise<unknown>; smsStatus?: () => Promise<unknown>; smsSent?: (options: { messageId?: string; limit?: number }) => Promise<unknown>; smsReply?: (messageId: string, text: string) => Promise<{ accepted: boolean; requestId: string }>; gmail?: ReturnType<typeof createBuzhaGmailApi>; outreach?: ReturnType<typeof createPartnerOutreach>; web?: ReturnType<typeof createWebReader> } = {}) { this.gmail = deps.gmail ?? createBuzhaGmailApi(); }
   private outreachApi?: ReturnType<typeof createPartnerOutreach>;
   private get outreach() { return this.deps.outreach ?? (this.outreachApi ??= createPartnerOutreach()); }
+  private webApi?: ReturnType<typeof createWebReader>;
+  private get web() { return this.deps.web ?? (this.webApi ??= createWebReader()); }
   private async bridge(name: string, args: Record<string, unknown>): Promise<any> {
     if (![...BRIDGE_READ_TOOLS, ...BUZHA_ACTION_TOOLS].includes(name)) throw new Error("Транспорт инструмента не подключён.");
     if (this.deps.bridge) return this.deps.bridge(name, args);
@@ -138,7 +141,7 @@ export class BuzhaTools {
   }
   async invoke(task: AgentTask, name: string, args: Record<string, unknown>): Promise<any> {
     // Owner-mailbox tools exist only in tasks the server's partner schedule creates (submitTrusted); no other task has them in spec.tools.
-    if (task.spec.actor !== "buzha" || task.agentId !== "app:buzha" || ![...BUZHA_TOOLS, ...OUTREACH_TOOLS].includes(name) || !task.spec.tools?.includes(name)) throw new Error("Инструмент вне полномочий задачи Бужи.");
+    if (task.spec.actor !== "buzha" || task.agentId !== "app:buzha" || ![...BUZHA_TOOLS, ...OUTREACH_TOOLS, ...READER_TOOLS].includes(name) || !task.spec.tools?.includes(name)) throw new Error("Инструмент вне полномочий задачи Бужи.");
     // The contract's declared tool scope is enforced before the call, not only judged after the attempt.
     if (!scopedTools(task).includes(name)) throw new Error(`Инструмент ${name} вне области этого контракта (tool_scope); вызов не выполнялся.`);
     if (name === "bridge_status" || name === "bridge_capabilities") return this.bridge(name, {});
@@ -146,6 +149,8 @@ export class BuzhaTools {
     if (name === "mail_inbox") return this.gmail.inbox(typeof args.limit === "number" ? args.limit : undefined);
     if (name === "mail_thread") return this.gmail.thread(String(args.threadId ?? ""));
     if (name === "mail_sent") return this.gmail.sent(String(args.threadId ?? ""));
+    if (name === "web_search") return this.web.search(String(args.query ?? ""));
+    if (name === "web_read") return this.web.read(String(args.url ?? ""));
     if (name === "outreach_status") return this.outreach.status();
     if (name === "outreach_history") return this.outreach.history(String(args.query ?? ""));
     if (name === "outreach_send") {

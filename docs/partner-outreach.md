@@ -12,7 +12,7 @@
 | --- | --- |
 | Такт | `agent_schedules` → `partner.outreach`, ежедневно 12:00 МСК, одна задача на московские сутки (`requestKey partner-outreach:<дата>`) |
 | Исполнитель | Бужа через общую очередь и Приёмщика; `quality: high` с `qualityFallback: free_cloud` (D-21) |
-| Поиск кандидатов | `browser_observe_url` (чтение страниц в фоновой вкладке через SnarkBridge); кликов и форм в этой задаче нет |
+| Поиск кандидатов | `web_search` (HTML-выдача DuckDuckGo, запасной Bing) и `web_read` (`buzha/web-reader.ts`): только GET публичных http(s)-страниц с сервера, локальные и частные адреса закрыты до соединения и после каждого перенаправления, лимит 2 МБ и 15 с, капча — «не читается». Браузер Бужи не нужен (владелец 28.11: «Читать без браузера» — первый запуск упал, потому что окно Chrome Profile 13 было закрыто) |
 | Почта владельца | Gmail API, отдельный ключ `Y:\Приложения\Бужа\data\secrets\owner-gmail-oauth.json`, право `gmail.modify` |
 | Инструменты | `outreach_status`, `outreach_history`, `outreach_send` — только в задачах этого такта (`submitTrusted`) |
 | Код | `apps/server/src/buzha/partner-outreach.ts`, `partner-outreach-schedule.ts`, `gmail-api.ts` |

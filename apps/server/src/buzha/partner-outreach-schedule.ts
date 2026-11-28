@@ -1,9 +1,11 @@
 import type { ScheduleJob } from "../agent-ops/schedules";
 import type { AgentIdentity, TaskSpec } from "../agent-ops/types";
 import { moscowDay, outreachConnected, OUTREACH_TOOLS, partnerOutreachPrompt } from "./partner-outreach";
+import { READER_TOOLS } from "./web-reader";
 
-/** Research is read-only (fresh background tab per page); the owner's mailbox only through the outreach tools. */
-export const PARTNER_OUTREACH_TASK_TOOLS = ["bridge_status", "browser_sessions", "browser_observe_url", "memory_read", "workspace_read", "workspace_write", ...OUTREACH_TOOLS];
+/** Research reads public pages from the server (owner, 28.11.2026: «Читать без браузера»), so the mailing does not
+ * depend on Buzha's Chrome window; the owner's mailbox only through the outreach tools. */
+export const PARTNER_OUTREACH_TASK_TOOLS = [...READER_TOOLS, "memory_read", "workspace_read", "workspace_write", ...OUTREACH_TOOLS];
 
 export function partnerOutreachContract(): Partial<TaskSpec> {
   return {
