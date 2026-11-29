@@ -4,6 +4,7 @@ import { localServicePort } from "./services/local-service-endpoints";
 import { attachSentinel } from "./services/sentinel-runtime";
 import { agentOpsInstance } from "./agent-ops";
 import { partnerOutreachJob } from "./buzha/partner-outreach-schedule";
+import { outreachBridgeOf } from "./routes/buzha-agent";
 // Local mode has one port authority. API_PORT may only confirm, never override it.
 const declaredPort = localServicePort("snarkroute");
 if (process.env.API_PORT?.trim() && Number(process.env.API_PORT) !== declaredPort) {
@@ -28,7 +29,14 @@ export function startServer() {
   } });
   // The owner's partner mailing, moved from ChatGPT Automations (28.11.2026), runs on the same Workshop clock.
   void agentOpsInstance()?.then(ops => {
-    if (ops) ops.scheduler.register(partnerOutreachJob({ submit: (identity, input, internal) => ops.buzha.submitTrusted(identity, input, internal), identity: () => ops.registry.app("buzha", "Бужа") }));
+    if (!ops) return;
+    // 29.11.2026: a day ChatGPT took through SnarkBridge is not submitted to the queue (no Codex spent, one writer a day),
+    // and a day task left without an executor is told to the owner instead of waiting silently.
+    const bridge = outreachBridgeOf(ops);
+    const job = partnerOutreachJob({ submit: (identity, input, internal) => ops.buzha.submitTrusted(identity, input, internal), identity: () => ops.registry.app("buzha", "Бужа"), claimed: day => bridge.claimed(day) });
+    ops.scheduler.register(job);
+    ops.scheduler.register({ id: "partner.outreach.watch", title: "Рассылка: сказать владельцу, если день ждёт исполнителя больше 2 ч", owner: "app:buzha", cadence: { everyMs: 15 * 60_000 }, class: "light",
+      firstDelayMs: 60_000, enabled: job.enabled, run: () => bridge.watch(), note: "Письмо Секретаря владельцу, не чаще раза в сутки; молчит, если день взял ChatGPT." });
   }).catch(error => app.log.error(error));
   void listenWithPortRetry(app, { port, host }).catch((error) => {
     app.log.error(error);

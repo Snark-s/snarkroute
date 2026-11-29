@@ -11,7 +11,7 @@ import { smsGateway } from "../services/sms-gateway";
 import { agentOpsDataDirectory } from "../agent-ops/ledger-instance";
 import { readBrowserInbox } from "./channel-tools";
 import { createBuzhaGmailApi } from "./gmail-api";
-import { createPartnerOutreach, OUTREACH_TOOLS } from "./partner-outreach";
+import { createPartnerOutreach, OUTREACH_TOOLS, sharedPartnerOutreach } from "./partner-outreach";
 import { createWebReader, READER_TOOLS } from "./web-reader";
 
 const BRIDGE_READ_TOOLS = ["bridge_status", "bridge_capabilities", "browser_sessions", "browser_tabs", "browser_snapshot", "browser_find", "browser_observe_url", "browser_prepare_action", "browser_wait"];
@@ -60,7 +60,7 @@ export class BuzhaTools {
   };
   constructor(private readonly deps: { bridge?: (name: string, args: Record<string, unknown>) => Promise<unknown>; memory?: typeof buzhaMemory; delegate?: (task: AgentTask, args: Record<string, unknown>) => Promise<unknown>; effect?: ToolEffect; observerFile?: string; smsInbox?: (options: { since?: string; sender?: string; limit?: number }) => Promise<unknown>; smsStatus?: () => Promise<unknown>; smsSent?: (options: { messageId?: string; limit?: number }) => Promise<unknown>; smsReply?: (messageId: string, text: string) => Promise<{ accepted: boolean; requestId: string }>; gmail?: ReturnType<typeof createBuzhaGmailApi>; outreach?: ReturnType<typeof createPartnerOutreach>; web?: ReturnType<typeof createWebReader> } = {}) { this.gmail = deps.gmail ?? createBuzhaGmailApi(); }
   private outreachApi?: ReturnType<typeof createPartnerOutreach>;
-  private get outreach() { return this.deps.outreach ?? (this.outreachApi ??= createPartnerOutreach()); }
+  private get outreach() { return this.deps.outreach ?? (this.outreachApi ??= sharedPartnerOutreach()); }
   private webApi?: ReturnType<typeof createWebReader>;
   private get web() { return this.deps.web ?? (this.webApi ??= createWebReader()); }
   private async bridge(name: string, args: Record<string, unknown>): Promise<any> {

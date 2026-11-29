@@ -158,6 +158,14 @@ describe("the daily job", () => {
     await changed.run();
     expect(tried).toEqual(["partner-outreach:2026-11-28", "partner-outreach:2026-11-28#2"]);
   });
+  it("29.11.2026: a day ChatGPT took through SnarkBridge is not submitted to the queue", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "grant-")); writeFileSync(join(dir, "owner.json"), "{}");
+    const keys: string[] = [];
+    const job = partnerOutreachJob({ env: { OWNER_GMAIL_OAUTH_FILE: join(dir, "owner.json") }, now: () => NOW, identity: () => ({ id: "app:buzha" }) as never,
+      claimed: async day => day === "2026-11-28", submit: async (_i, input) => { keys.push(input.requestKey); return {}; } });
+    expect(await job.run()).toEqual({ skipped: "claimed_by_chatgpt", day: "2026-11-28" });
+    expect(keys).toEqual([]);
+  });
 });
 
 describe("owner, 28.11.2026: only a strong model writes, and the owner sees every letter first", () => {
@@ -167,6 +175,11 @@ describe("owner, 28.11.2026: only a strong model writes, and the owner sees ever
     for (const executor of ["buzha_free", "buzha_local", undefined])
       await expect(outreach.send({ to: "d@d.ru", subject: "Тема", text: letter }, async () => { reserved++; return true; }, { executor })).rejects.toThrow(/weak_writer/);
     expect(reserved).toBe(0);
+  });
+  it("29.11.2026: ChatGPT through SnarkBridge is an allowed author; the ledger keeps it as the writer", async () => {
+    const outreach = createPartnerOutreach({ gmail: fakeGmail().gmail, ledgerFile: ledger(), now: () => NOW, mode: () => "send" });
+    await outreach.send({ to: "info@expo-studio.ru", subject: "Медиаконтент для стендов", text: letter }, async () => true, { executor: "chatgpt_bridge", model: "ChatGPT через SnarkBridge" });
+    expect((await outreach.status()).attemptsToday[0]).toMatchObject({ state: "sent", executor: "chatgpt_bridge" });
   });
   it("in draft mode the letter lands in the owner's Drafts with the label, and the ledger keeps the writer and model", async () => {
     const { gmail, calls } = fakeGmail();

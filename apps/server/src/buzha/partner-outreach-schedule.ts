@@ -20,7 +20,7 @@ export function partnerOutreachContract(): Partial<TaskSpec> {
   };
 }
 
-export function partnerOutreachJob(deps: { submit: (identity: AgentIdentity, input: { content: string; requestKey: string; quality: "high" }, internal: { tools: string[]; contract: Partial<TaskSpec> }) => Promise<unknown>; identity: () => AgentIdentity; now?: () => Date; env?: NodeJS.ProcessEnv }): ScheduleJob {
+export function partnerOutreachJob(deps: { submit: (identity: AgentIdentity, input: { content: string; requestKey: string; quality: "high" }, internal: { tools: string[]; contract: Partial<TaskSpec> }) => Promise<unknown>; identity: () => AgentIdentity; now?: () => Date; env?: NodeJS.ProcessEnv; claimed?: (day: string) => Promise<boolean> }): ScheduleJob {
   const env = deps.env ?? process.env;
   return {
     id: "partner.outreach", title: "Рассылка мультимедиа-партнёрам: до 3 писем в сутки с почты владельца", owner: "app:buzha", cadence: { dailyAt: "12:00" }, class: "light",
@@ -28,6 +28,8 @@ export function partnerOutreachJob(deps: { submit: (identity: AgentIdentity, inp
     enabled: () => env.PARTNER_OUTREACH_ENABLED !== "0" && outreachConnected(env),
     run: async () => {
       const day = moscowDay((deps.now ?? (() => new Date()))());
+      // 29.11.2026: ChatGPT took the day through SnarkBridge (outreach-bridge.ts): one writer a day, no Codex spent.
+      if (await deps.claimed?.(day)) return { skipped: "claimed_by_chatgpt", day };
       // One task per Moscow day: a restart or a manual run the same day returns the same task while it lives.
       // After it failed or was cancelled, the owner's manual run starts a fresh one; the send tool's own day ledger
       // and Gmail SENT still cap the day at three attempts, so a rerun never adds letters beyond the limit.

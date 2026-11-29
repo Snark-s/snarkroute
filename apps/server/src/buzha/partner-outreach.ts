@@ -19,6 +19,9 @@ export const OUTREACH_LABEL = "Партнёры / исходящие предл�
 export const OUTREACH_TOOLS = ["outreach_status", "outreach_history", "outreach_examples", "outreach_send"];
 /** Owner, 28.11.2026: «Письма должна писать только сильная модель. И на первых порах показывай мне». */
 export const OUTREACH_WRITERS = ["buzha_codex", "buzha_claude"];
+/** Owner, 29.11.2026: ChatGPT through SnarkBridge also writes (outreach-bridge.ts); it is not a queue executor, so it is
+ * an allowed author of the send tool, not an entry of the queue contract's allowedExecutors. */
+export const OUTREACH_AUTHORS = [...OUTREACH_WRITERS, "chatgpt_bridge"];
 export const outreachMode = (env: NodeJS.ProcessEnv = process.env): "draft" | "send" => env.PARTNER_OUTREACH_MODE === "send" ? "send" : "draft";
 export const ownerGmailCredentialPath = (env: NodeJS.ProcessEnv = process.env) => env.OWNER_GMAIL_OAUTH_FILE || join(buzhaHome(), "data", "secrets", "owner-gmail-oauth.json");
 export const outreachConnected = (env: NodeJS.ProcessEnv = process.env) => existsSync(ownerGmailCredentialPath(env));
@@ -109,7 +112,7 @@ export function createPartnerOutreach(deps: { gmail?: Gmail; ledgerFile?: string
     const run = lock.then(() => sendOnce(input, reserve, author)); lock = run.catch(() => undefined); return run;
   }
   async function sendOnce(input: { to: string; subject: string; text: string; from?: string }, reserve: (key: string) => Promise<boolean>, author: LetterAuthor) {
-    if (!OUTREACH_WRITERS.includes(author.executor ?? "")) throw new OutreachRefused("weak_writer", `Письма от имени Сергея пишет только сильная модель (${OUTREACH_WRITERS.join(", ")}); сейчас ${author.executor ?? "неизвестно"}. Письмо не создано.`);
+    if (!OUTREACH_AUTHORS.includes(author.executor ?? "")) throw new OutreachRefused("weak_writer", `Письма от имени Сергея пишет только сильная модель (${OUTREACH_AUTHORS.join(", ")}); сейчас ${author.executor ?? "неизвестно"}. Письмо не создано.`);
     const to = addressOf(String(input.to ?? "")), from = addressOf(String(input.from ?? OWNER_GMAIL));
     const subject = String(input.subject ?? "").replace(/[\r\n]+/g, " ").trim(), text = String(input.text ?? "").trim();
     if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(to) || ROBOT.test(to) || OUTREACH_FROM.includes(to)) throw new OutreachRefused("bad_recipient", "Нужен публичный адрес компании, не служебный и не собственный.");
@@ -155,6 +158,11 @@ export function createPartnerOutreach(deps: { gmail?: Gmail; ledgerFile?: string
   }
   return { status, history, examples, send };
 }
+
+/** One instance for the whole server: Buzha's queue tools and the ChatGPT bridge share the send lock, so two writers
+ * at the same moment cannot both pass the three-per-day check. */
+let sharedOutreach: ReturnType<typeof createPartnerOutreach> | undefined;
+export const sharedPartnerOutreach = () => (sharedOutreach ??= createPartnerOutreach());
 
 /** The standing instruction of the ChatGPT automation 6af5bef8840c8191a6b1831026c9a432, adapted to SnarkRoute tools. */
 export function partnerOutreachPrompt(day: string) {
