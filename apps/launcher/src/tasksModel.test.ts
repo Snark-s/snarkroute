@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+import { attemptChips, goalBucket, modelLabel, OWNER_JOB, taskBucket, usageByBucket, type GoalLike, type QueueTask } from "./tasksModel";
+
+const NOW = Date.parse("2026-11-30T00:00:00Z");
+const task = (id: string, patch: Partial<QueueTask> = {}): QueueTask => ({ id, title: "Задача", state: "verified", reason: "", agentId: "app:tove", createdAt: "2026-11-29T10:00:00Z", updatedAt: "2026-11-29T10:00:00Z", spec: {}, ...patch });
+
+describe("Tasks tab, 30.11.2026: mine first, then regular, then service", () => {
+  it("a goal is the owner's only when he put it in, never when an agent did through MCP", () => {
+    expect(goalBucket({ id: "g1", source: "telegram", createdBy: "app:secretary", state: "active" })).toBe("mine");
+    expect(goalBucket({ id: "g2", source: "agent", createdBy: "mcp:local-agent-mode", state: "active" })).toBe("service");
+    expect(goalBucket({ id: "g3", source: "workshop", createdBy: "mcp:claude-code", state: "active" })).toBe("service");
+  });
+  it("tasks: owner's own, regular by their job, sub-tasks follow their parent, the rest is service", () => {
+    const goals = new Map<string, GoalLike>([["g-agent", { id: "g-agent", source: "agent", createdBy: "mcp:x", state: "active" }]]);
+    const mailing = task("t-mail", { agentId: "app:buzha", title: "Ежедневная адресная коммерческая рассылка Сергея Козинцева за 2026-11-29" });
+    const sub = task("t-sub", { agentId: "task:t-mail", title: "commit it", chain: { parentTaskId: "t-mail" } });
+    const all = new Map([mailing, sub].map(t => [t.id, t]));
+    expect(taskBucket(task("t1", { agentId: "owner" }), goals, all)).toBe("mine");
+    expect(taskBucket(task("t2", { agentId: "app:buzha", spec: { inputs: ["requested-by:owner"] } }), goals, all)).toBe("mine");
+    expect(taskBucket(mailing, goals, all)).toBe("regular");
+    expect(taskBucket(sub, goals, all)).toBe("regular");
+    expect(taskBucket(task("t3", { spec: { goalId: "g-agent" } }), goals, all)).toBe("service");
+    expect(taskBucket(task("t4", { agentId: "mcp:golden-button-test" }), goals, all)).toBe("service");
+  });
+  it("the owner's regular jobs are the mailing, the digest, Buzha's inbox and his own night jobs", () => {
+    expect(["partner.outreach", "secretary.digest", "buzha.communications", "owner.night-jobs.notices"].every(id => OWNER_JOB.test(id))).toBe(true);
+    expect(["sentinel", "tove.goal-driver", "partner.outreach.watch", "pricing.provider-prices"].some(id => OWNER_JOB.test(id))).toBe(false);
+  });
+});
+
+describe("Tasks tab: which models worked and how much was spent", () => {
+  it("names models plainly and groups attempts per model", () => {
+    expect(modelLabel("buzha_codex", "gpt-5.6-sol")).toBe("Codex · gpt-5.6-sol");
+    expect(modelLabel("buzha_free", "nvidia/nemotron-3-ultra-550b-a55b:free")).toBe("бесплатная · nemotron-3-ultra-550b-a55b");
+    expect(modelLabel("codex_cli")).toBe("Codex");
+    expect(attemptChips([{ executor: "codex_cli", model: "gpt-5.6-sol", outcome: "succeeded" }, { executor: "codex_cli", model: "gpt-5.6-sol", outcome: "failed" }, { executor: "buzha_local", model: "qwen3:8b", outcome: "succeeded" }, { executor: "codex_cli", resourceWait: true }]))
+      .toEqual([{ label: "Codex · gpt-5.6-sol", count: 2, ok: 1, subscription: true }, { label: "локально · qwen3:8b", count: 1, ok: 1, subscription: false }]);
+  });
+  it("counts the week's smart and cheap attempts per bucket, older tasks left out", () => {
+    const goals = new Map<string, GoalLike>();
+    const rows = usageByBucket([
+      task("a", { agentId: "owner", attempts: [{ executor: "chatgpt_shift", outcome: "succeeded" }] }),
+      task("b", { attempts: [{ executor: "codex_cli", model: "gpt-5.6-sol" }, { executor: "opencode_cli", model: "opencode/deepseek" }], reviews: [{ reviewer: { executor: "codex_cli", model: "gpt-5.6-sol" } }] }),
+      task("old", { createdAt: "2026-11-01T00:00:00Z", attempts: [{ executor: "codex_cli" }] })
+    ], goals, NOW);
+    expect(rows.find(r => r.bucket === "mine")).toMatchObject({ tasks: 1, subscription: 1, cheap: 0 });
+    expect(rows.find(r => r.bucket === "service")).toMatchObject({ tasks: 1, subscription: 1, cheap: 1, reviews: 1 });
+  });
+});

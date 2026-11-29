@@ -1,0 +1,78 @@
+/**
+ * The Tasks tab sorted the way the owner reads it (30.11.2026: «Мне в первую очередь важны задачи, которые я явно
+ * поставил. И регулярные. Во вторую очередь — кто жрёт сколько ресурсов»): mine, regular, spending, service.
+ * Pure functions, so the sorting is tested apart from the page.
+ */
+export type Bucket = "mine" | "regular" | "service";
+export type Attempt = { executor?: string; model?: string; outcome?: string; resourceWait?: boolean; startedAt?: string };
+export type Review = { decision?: string; reviewer?: { executor?: string; model?: string; level?: string } | null };
+export type QueueTask = { id: string; title: string; state: string; reason: string; agentId: string; createdAt?: string; updatedAt: string;
+  spec: { goalId?: string; inputs?: string[] }; chain?: { parentTaskId?: string }; attempts?: Attempt[]; reviews?: Review[] };
+export type GoalLike = { id: string; source: string; createdBy: string; state: string };
+export type Job = { id: string; title: string; owner: string; cadence: string; runs: number; failures: number; lastOk?: boolean; lastFinishedAt?: string; lastError?: string; lastSkipped?: string; nextDueAt?: string; running?: boolean };
+
+/** Goals the owner put in himself: from the Workshop form, Telegram or ChatGPT, never by an agent through MCP. */
+const OWNER_SOURCES = new Set(["workshop", "telegram", "chatgpt"]);
+export const goalBucket = (goal: GoalLike): Bucket => OWNER_SOURCES.has(goal.source) && !goal.createdBy.startsWith("mcp:") ? "mine" : "service";
+
+/** Regular work the owner relies on, by scheduler job; the rest of the clock is service. */
+export const OWNER_JOB = /^(partner\.outreach$|secretary\.digest$|buzha\.communications$|owner\.)/;
+const REGULAR_TASKS: Array<{ job: string; title: RegExp }> = [
+  { job: "partner.outreach", title: /^(Ежедневная адресная коммерческая рассылка|Выполни ежедневную адресную коммерческую рассылку)/ },
+  { job: "buzha.communications", title: /^Обработай новое входящее/ }
+];
+export const regularJobOf = (task: Pick<QueueTask, "title">) => REGULAR_TASKS.find(rule => rule.title.test(task.title))?.job;
+
+export function taskBucket(task: QueueTask, goals: Map<string, GoalLike>, tasks: Map<string, QueueTask>, depth = 0): Bucket {
+  const goal = task.spec.goalId ? goals.get(task.spec.goalId) : undefined;
+  if (goal) return goalBucket(goal);
+  if (task.agentId === "owner" || task.spec.inputs?.includes("requested-by:owner")) return "mine";
+  if (regularJobOf(task)) return "regular";
+  const parent = task.chain?.parentTaskId ? tasks.get(task.chain.parentTaskId) : undefined;
+  if (parent && depth < 16) return taskBucket(parent, goals, tasks, depth + 1);
+  return "service";
+}
+
+const EXECUTOR: Record<string, string> = { codex_cli: "Codex", buzha_codex: "Codex", claude_code: "Claude", buzha_claude: "Claude", chatgpt_shift: "ChatGPT",
+  buzha_local: "локально", jabberwock: "локально", local_route: "локально", buzha_free: "бесплатная", api_free: "бесплатная", api_paid: "платный API",
+  opencode_cli: "OpenCode", qoder_cli: "Qoder", external: "внешний" };
+/** Smart, counted against a subscription: the owner watches these. */
+export const isSubscription = (executor?: string) => /codex|claude|chatgpt/i.test(executor ?? "");
+export function modelLabel(executor?: string, model?: string): string {
+  const who = EXECUTOR[executor ?? ""] ?? executor ?? "?";
+  const name = model ? model.split("/").pop()!.replace(/:free$/, "").replace(/^~/, "") : "";
+  return name && !name.startsWith(who.toLowerCase()) ? `${who} · ${name}` : who;
+}
+
+export type Chip = { label: string; count: number; ok: number; subscription: boolean };
+/** One chip per executor and model with how many attempts it made and how many succeeded. */
+export function attemptChips(attempts: Attempt[] = []): Chip[] {
+  const out = new Map<string, Chip>();
+  for (const a of attempts) {
+    if (a.resourceWait) continue;
+    const label = modelLabel(a.executor, a.model), chip = out.get(label) ?? { label, count: 0, ok: 0, subscription: isSubscription(a.executor) };
+    chip.count++; if (a.outcome === "succeeded") chip.ok++; out.set(label, chip);
+  }
+  return [...out.values()];
+}
+export const reviewerLabels = (reviews: Review[] = []) => [...new Set(reviews.map(r => r.reviewer?.model ? modelLabel(r.reviewer.executor, r.reviewer.model) : "").filter(Boolean))];
+
+export type Usage = { bucket: Bucket; subscription: number; cheap: number; reviews: number; tasks: number; models: Chip[] };
+/** Attempts of the last `days` days per bucket: subscription (Codex, Claude, ChatGPT) apart from free and local ones. */
+export function usageByBucket(tasks: QueueTask[], goals: Map<string, GoalLike>, now = Date.now(), days = 7): Usage[] {
+  const byId = new Map(tasks.map(t => [t.id, t]));
+  const rows = new Map<Bucket, Usage & { chips: Map<string, Chip> }>();
+  for (const bucket of ["mine", "regular", "service"] as Bucket[]) rows.set(bucket, { bucket, subscription: 0, cheap: 0, reviews: 0, tasks: 0, models: [], chips: new Map() });
+  for (const task of tasks) {
+    const at = Date.parse(task.createdAt ?? task.updatedAt);
+    if (!(at >= now - days * 86_400_000)) continue;
+    const row = rows.get(taskBucket(task, goals, byId))!;
+    row.tasks++;
+    for (const chip of attemptChips(task.attempts)) {
+      if (chip.subscription) row.subscription += chip.count; else row.cheap += chip.count;
+      const sum = row.chips.get(chip.label) ?? { ...chip, count: 0, ok: 0 }; sum.count += chip.count; sum.ok += chip.ok; row.chips.set(chip.label, sum);
+    }
+    row.reviews += (task.reviews ?? []).filter(r => isSubscription(r.reviewer?.executor) || /gpt|claude|sonnet|opus/i.test(r.reviewer?.model ?? "")).length;
+  }
+  return [...rows.values()].map(({ chips, ...row }) => ({ ...row, models: [...chips.values()].sort((a, b) => b.count - a.count) }));
+}

@@ -1,0 +1,30 @@
+/* Tasks tab, 30.11.2026: mine → regular → spending → service. */
+.tasksPage .taskBlock { display: flex; flex-direction: column; gap: 10px; padding: 18px 20px; border: 1px solid #2a2e48; border-radius: 14px; background: #12152a; }
+.tasksPage .taskBlock h3 { margin: 0; font-size: 18px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
+.tasksPage .taskBlock h3 small { font-size: 13px; font-weight: 400; color: #9ba3b7; }
+.tasksPage .serviceBlock { background: transparent; border-style: dashed; }
+.tasksPage .serviceBlock > summary { cursor: pointer; list-style: none; }
+.tasksPage .serviceBlock > summary h3 { display: inline-flex; }
+.tasksPage .goalCardNew { border: 1px solid #262b47; border-radius: 12px; background: #161a2e; padding: 12px 14px; }
+.tasksPage .goalCardNew > summary { cursor: pointer; display: flex; flex-direction: column; gap: 4px; list-style: none; }
+.tasksPage .goalCardNew.stalled, .tasksPage .goalCardNew.needs_owner { border-color: #5a3341; }
+.tasksPage .goalTitleLine { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; font-size: 15px; }
+.tasksPage .goalMeta { color: #a3a8c6; font-size: 13px; }
+.tasksPage .goalLate { color: #ffb59c; }
+.tasksPage .chips { display: inline-flex; flex-wrap: wrap; gap: 5px; vertical-align: middle; }
+.tasksPage .chips.muted { color: #7f86a6; }
+.tasksPage .chip { padding: 2px 8px; border-radius: 6px; background: #22263f; color: #c4c8e2; font-size: 12px; white-space: nowrap; }
+.tasksPage .chip.sub { background: #2a2350; color: #ddd6ff; }
+.tasksPage .chip.bad { background: #33222e; color: #f0c4cf; }
+.tasksPage .chipNote { font-size: 12px; color: #9ba3b7; }
+.tasksPage .linkButton { margin-left: 8px; background: none; border: 0; color: #b9adff; cursor: pointer; font: inherit; text-decoration: underline; min-height: 28px; }
+.tasksPage .jobTable { display: flex; flex-direction: column; gap: 6px; }
+.tasksPage .jobLine { display: grid; grid-template-columns: minmax(200px, 1.4fr) minmax(150px, 1fr) minmax(120px, .8fr) minmax(200px, 1.6fr); gap: 4px 14px; align-items: start; padding: 10px 12px; border-radius: 10px; background: #161a2e; font-size: 13px; }
+.tasksPage .jobLine.jobFailed { background: #1d1626; }
+.tasksPage .jobLine small { display: block; color: #8e93b3; font-size: 11px; }
+.tasksPage .jobTitle strong { display: block; font-size: 14px; }
+.tasksPage .usageTable { display: flex; flex-direction: column; gap: 4px; overflow-x: auto; }
+.tasksPage .usageRow { display: grid; grid-template-columns: 120px 70px 130px 160px 150px minmax(240px, 1fr); gap: 10px; align-items: center; padding: 8px 12px; border-radius: 8px; background: #161a2e; font-size: 13px; min-width: 900px; }
+.tasksPage .usageHead { background: transparent; color: #8e93b3; font-size: 12px; }
+.tasksPage .usage-service strong { color: #ffb59c; }
+@media (max-width: 760px) { .tasksPage .jobLine { grid-template-columns: 1fr; } }

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, Flag, LoaderCircle, Plus, RefreshCw, X } from "lucide-react";
+import { CheckCircle2, LoaderCircle, Plus, RefreshCw, X } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
 import { SecretaryBotPanel } from "./SecretaryBotPanel";
+import { attemptChips, goalBucket, OWNER_JOB, regularJobOf, reviewerLabels, taskBucket, usageByBucket, type Bucket, type Job, type QueueTask } from "./tasksModel";
+import "./GoalsPanel.css";
 
 type Stage = { id: string; title: string; state: string; reason: string; after: string[]; agentId: string; updatedAt: string };
 type Progress = { total: number; verified: number; failed: number; cancelled: number; active: number; needsOwner: number; percent: number; status: string };
@@ -19,20 +21,18 @@ export function goalStateText(goal: Pick<Goal, "progress" | "measures">): string
 const OWNER_REASON: Record<string, string> = { needs_money: "нужны деньги", owner_decision: "нужно твоё решение", external_barrier: "внешний барьер", unobtainable_info: "нужны сведения" };
 type Projected = { system: string; externalId: string; title: string; state: string; detail?: string; progress?: string; updatedAt: string };
 const PROJECTED: Record<string, string> = { needs_owner: "нужен ты", stalled: "застряло", active: "в работе", waiting: "ждёт", failed: "не вышло", done: "готово" };
-type Resources = { mode?: { label?: string }; resources?: { gpu?: { usedMiB: number; totalMiB: number }; memory?: { usedMiB: number; totalMiB: number } } | null;
-  leases?: Array<{ id: string; agentId: string; purpose?: string; class: string; vramMiB?: number }>; queue?: { active: number } };
-const gb = (mib?: number) => mib == null ? "?" : (mib / 1024).toFixed(1);
 type Letter = { id: string; from: string; subject: string; body: string; at: string; taskId?: string; goalId?: string };
 type Report = { id: string; at: string; goalId?: string; kind: string; text: string };
-type Task = { id: string; title: string; state: string; reason: string; agentId: string; updatedAt: string; spec: { goalId?: string } };
 
 const STATE: Record<string, string> = {
   queued: "в очереди", waiting_window: "ждёт окна", waiting_resources: "ждёт ресурсов", waiting_executor: "ждёт исполнителя", running: "в работе",
   awaiting_verification: "на приёмке", verified: "принято", failed: "не вышло", cancelled: "отменено", blocked: "нужен ты", paused: "на паузе", unknown_outcome: "исход неясен"
 };
 const STATUS: Record<string, string> = { no_stages: "этапов пока нет", in_progress: "в работе", needs_owner: "нужен ты", all_accepted: "все этапы приняты", stalled: "застряла" };
-const SOURCE: Record<string, string> = { workshop: "Мастерская", chatgpt: "ChatGPT", telegram: "Telegram", agent: "агент", mcp: "MCP" };
+const SOURCE: Record<string, string> = { workshop: "из Мастерской", chatgpt: "из ChatGPT", telegram: "из Telegram", agent: "агент", mcp: "агент через MCP" };
 const TERMINAL = new Set(["verified", "failed", "cancelled"]);
+const WHO: Record<string, string> = { owner: "ты", "app:buzha": "Бужа", "app:tove": "Шорёк", "app:secretary": "Секретарь", "app:factory": "Фабрика" };
+const who = (id: string) => WHO[id] ?? (id.startsWith("mcp:") ? `агент через MCP (${id.slice(4, 30)})` : id.startsWith("task:") ? "подзадача" : id);
 
 async function call<T>(apiBase: string, path: string, method = "GET", body?: unknown): Promise<T> {
   const response = await fetch(`${apiBase}/api/agent-ops${path}`, {
@@ -59,14 +59,16 @@ export function deadlineText(deadline: string | undefined, now = Date.now()): { 
     left: at < now ? `просрочено на ${days} дн.` : days <= 1 ? "меньше суток" : `осталось ${days} дн.` };
 }
 const byDeadline = (a: Goal, b: Goal) => (Date.parse(a.deadline ?? "") || Infinity) - (Date.parse(b.deadline ?? "") || Infinity) || a.createdAt.localeCompare(b.createdAt);
+const when = (iso?: string) => iso ? new Date(iso).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
+const WEEK = 7 * 86_400_000;
 
-/** D6: one picture of what is in work — goals with their stages, and every active task of the shared queue. */
+/** Owner, 30.11.2026: mine first, then regular work, then who spends what; everything else is folded as «Служебное». */
 export function GoalsPanel({ apiBase }: { apiBase: string }) {
   const [goals, setGoals] = useState<Goal[]>();
-  const [tasks, setTasks] = useState<Task[]>([]);
+  const [tasks, setTasks] = useState<QueueTask[]>([]);
+  const [jobs, setJobs] = useState<Job[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
   const [letters, setLetters] = useState<Letter[]>([]);
-  const [resources, setResources] = useState<Resources>();
   const [work, setWork] = useState<{ items: Projected[]; sources: Record<string, { label: string; ok: boolean; error?: string }> }>({ items: [], sources: {} });
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -77,13 +79,12 @@ export function GoalsPanel({ apiBase }: { apiBase: string }) {
 
   const refresh = useCallback(async () => {
     try {
-      const [goalList, taskList, secretary] = await Promise.all([call<{ goals: Goal[] }>(apiBase, "/goals?limit=200"), call<{ tasks: Task[] }>(apiBase, "/tasks?limit=300"),
-        call<{ reports: Report[] }>(apiBase, "/secretary").catch(() => ({ reports: [] as Report[] }))]);
-      const [inbox, registry, status] = await Promise.all([call<{ letters: Letter[] }>(apiBase, "/mail?unacknowledged=1").catch(() => ({ letters: [] as Letter[] })),
-        call<{ items: Projected[]; sources: Record<string, { label: string; ok: boolean; error?: string }> }>(apiBase, "/registry").catch(() => ({ items: [] as Projected[], sources: {} })),
-        call<Resources>(apiBase, "/status").catch(() => undefined)]);
+      const [goalList, taskList, secretary, schedules] = await Promise.all([call<{ goals: Goal[] }>(apiBase, "/goals?limit=200"), call<{ tasks: QueueTask[] }>(apiBase, "/tasks?limit=500"),
+        call<{ reports: Report[] }>(apiBase, "/secretary").catch(() => ({ reports: [] as Report[] })), call<{ jobs: Job[] }>(apiBase, "/schedules").catch(() => ({ jobs: [] as Job[] }))]);
+      const [inbox, registry] = await Promise.all([call<{ letters: Letter[] }>(apiBase, "/mail?unacknowledged=1").catch(() => ({ letters: [] as Letter[] })),
+        call<{ items: Projected[]; sources: Record<string, { label: string; ok: boolean; error?: string }> }>(apiBase, "/registry").catch(() => ({ items: [] as Projected[], sources: {} }))]);
       if (!mounted.current) return;
-      setGoals(goalList.goals); setTasks(taskList.tasks); setReports(secretary.reports); setLetters(inbox.letters); setWork(registry); setResources(status); setError("");
+      setGoals(goalList.goals); setTasks(taskList.tasks); setReports(secretary.reports); setJobs(schedules.jobs); setLetters(inbox.letters); setWork(registry); setError("");
     } catch (reason) { if (mounted.current) setError(reason instanceof Error ? reason.message : "Не удалось прочитать реестр."); }
   }, [apiBase]);
 
@@ -110,107 +111,138 @@ export function GoalsPanel({ apiBase }: { apiBase: string }) {
     await call(apiBase, `/goals/${goal.id}/close`, "POST", { state });
     return state === "done" ? `Цель «${goal.title}» закрыта как достигнутая.` : `Цель «${goal.title}» отменена вместе с незавершёнными этапами.`;
   });
-
-  // Tove's open obstacles are questions to the owner: the answer travels as a letter to app:tove,
-  // and Tove applies it on its next cycle (resolved, or dismissed for «снять»).
+  const stop = (task: QueueTask) => act(task.id, async () => {
+    await call(apiBase, `/tasks/${task.id}/cancel`, "POST", {});
+    return `Задача «${task.title}» остановлена.`;
+  });
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const answer = (item: Projected, dismiss: boolean) => act(item.externalId, async () => {
     const text = dismiss ? "снять — неактуально" : (answers[item.externalId] ?? "").trim();
     if (!text) throw new Error("Напиши ответ или нажми «Снять».");
     await call(apiBase, "/mail", "POST", { to: `app:${item.system}`, subject: `Ответ владельца: ${item.externalId}`, body: text });
     setAnswers(current => { const next = { ...current }; delete next[item.externalId]; return next; });
-    return dismiss ? `Вопрос «${item.title}» снят: Шорёк закроет его в ближайший цикл.` : `Ответ отправлен Шорьку: применит в ближайший цикл.`;
+    return dismiss ? `Вопрос «${item.title}» снят: Шорёк закроет его в ближайший цикл.` : "Ответ отправлен Шорьку: применит в ближайший цикл.";
   });
 
+  const goalMap = new Map((goals ?? []).map(goal => [goal.id, goal]));
+  const taskMap = new Map(tasks.map(task => [task.id, task]));
+  const bucketOf = (task: QueueTask): Bucket => taskBucket(task, goalMap, taskMap);
+  const recent = (task: QueueTask) => Date.parse(task.updatedAt) >= Date.now() - WEEK;
   const active = (goals ?? []).filter(goal => goal.state === "active").sort(byDeadline);
-  const closed = (goals ?? []).filter(goal => goal.state !== "active");
-  const waiting = active.filter(goal => goal.progress.status === "needs_owner").length;
-  const loose = tasks.filter(task => !task.spec.goalId && !TERMINAL.has(task.state));
+  const myGoals = active.filter(goal => goalBucket(goal) === "mine"), serviceGoals = active.filter(goal => goalBucket(goal) === "service");
+  const loose = tasks.filter(task => !task.spec.goalId);
+  const myOpen = loose.filter(task => bucketOf(task) === "mine" && !TERMINAL.has(task.state));
+  const myDone = loose.filter(task => bucketOf(task) === "mine" && TERMINAL.has(task.state) && recent(task));
+  const serviceOpen = loose.filter(task => bucketOf(task) === "service" && !TERMINAL.has(task.state));
+  const ownerJobs = jobs.filter(job => OWNER_JOB.test(job.id)), serviceJobs = jobs.filter(job => !OWNER_JOB.test(job.id));
+  const usage = usageByBucket(tasks, goalMap);
+  const lastOf = (jobId: string) => tasks.filter(task => regularJobOf(task) === jobId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
 
-  return <section className="secretaryWorkspace goalsPanel">
+  return <section className="secretaryWorkspace goalsPanel tasksPage">
     <header className="secretaryHeader">
-      <div><h2>Задачи</h2><p>Цели по порядку срока: что должно получиться, к какому числу, чем подтверждается и сколько принято Приёмщиком.</p></div>
+      <div><h2>Задачи</h2><p>Сначала то, что поставил ты, потом регулярная работа, потом кто сколько тратит. Работа агентов для самих себя — внизу, свёрнута.</p></div>
       <button type="button" className="secretaryButton" onClick={() => void refresh()} disabled={Boolean(busy)}><RefreshCw /> Обновить</button>
     </header>
     {error ? <div className="errorBanner" role="alert">{error}</div> : null}
     {notice ? <div className="successBanner" role="status">{notice}</div> : null}
-    <details className="secretaryArchive goalNew"><summary>Поставить новую цель</summary>
-    <p className="secretaryContext">Секретарь разложит её на этапы и раздаст очереди. Строка «Критерий: …» в подробностях станет критерием подтверждения.</p>
-    <form className="secretaryForm goalForm" onSubmit={event => { event.preventDefault(); void create(); }}>
-      <input placeholder="Новая цель: что должно получиться" value={title} maxLength={200} onChange={event => setTitle(event.target.value)} disabled={Boolean(busy)} />
-      <textarea placeholder="Подробности, ограничения, критерий «готово» (необязательно)" value={description} rows={2} onChange={event => setDescription(event.target.value)} disabled={Boolean(busy)} />
-      <button type="submit" className="secretaryButton primary" disabled={Boolean(busy) || !title.trim()}>{busy === "create" ? <LoaderCircle className="spin" /> : <Plus />} Поставить цель</button>
-    </form></details>
-    <p className="secretarySummary"><strong>{active.length}</strong> целей в работе · <strong className={waiting ? "goalNeedsOwner" : undefined}>{waiting}</strong> ждут твоего ответа у Секретаря · <strong>{loose.length}</strong> задач вне целей</p>
-    {resources ? <p className="secretaryContext goalResources">Ресурсы: {resources.mode?.label ?? "режим неизвестен"} · GPU {gb(resources.resources?.gpu?.usedMiB)}/{gb(resources.resources?.gpu?.totalMiB)} ГБ · RAM {gb(resources.resources?.memory?.usedMiB)}/{gb(resources.resources?.memory?.totalMiB)} ГБ
-      {resources.leases?.length ? ` · заняты: ${resources.leases.map(lease => `${lease.agentId}${lease.purpose ? ` (${lease.purpose})` : ""}${lease.vramMiB ? `, ${gb(lease.vramMiB)} ГБ VRAM` : ""}`).join("; ")}` : " · резервов нет"}</p> : null}
-    {goals && !active.length ? <div className="secretaryEmpty"><CheckCircle2 /> Активных целей нет.</div> : null}
-    {active.length ? <div className="goalTable">
-      <div className="goalRow goalHead"><span>Цель</span><span>Срок</span><span>Критерий подтверждения</span><span>Прогресс</span></div>
-      {active.map(goal => <GoalRow key={goal.id} goal={goal} busy={busy} onClose={state => void close(goal, state)} />)}
-    </div> : null}
-    <SecretaryBotPanel apiBase={apiBase} />
-    {letters.length ? <details className="secretaryArchive" open>
-      <summary>Письма тебе ({letters.length})</summary>
-      <div className="secretaryArchiveList">{letters.map(letter => <article key={letter.id} className="secretaryQuestion">
-        <div className="secretaryMeta"><strong>{letter.subject}</strong><span>{letter.from} · {new Date(letter.at).toLocaleString("ru-RU")}{letter.taskId ? ` · ${letter.taskId}` : ""}{letter.goalId ? ` · ${letter.goalId}` : ""}</span></div>
-        <p className="secretaryContext">{letter.body}</p>
-        <div className="secretaryForm"><button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void act(letter.id, async () => { await call(apiBase, `/mail/${letter.id}/ack`, "POST", {}); return "Получение подтверждено."; })}><CheckCircle2 /> Прочитано</button></div>
-      </article>)}</div>
-    </details> : null}
-    {reports.length ? <details className="secretaryArchive">
-      <summary>Отчёты Секретаря ({reports.length})</summary>
-      <div className="secretaryArchiveList">{reports.slice(0, 30).map(report => <div key={report.id} className={`goalStage report-${report.kind}`}>
-        <span className="goalStageState">{new Date(report.at).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
-        <span className="goalStageTitle">{report.text}</span>
-      </div>)}</div>
-    </details> : null}
-    {work.items.length || Object.keys(work.sources).length ? <details className="secretaryArchive">
-      <summary>Работа других агентов ({work.items.length}){Object.values(work.sources).some(source => !source.ok) ? ` · недоступно: ${Object.values(work.sources).filter(source => !source.ok).map(source => source.label).join(", ")}` : ""}</summary>
-      <div className="secretaryArchiveList">{work.items.map(item => <div key={`${item.system}/${item.externalId}`} className={`goalStage state-${item.state === "needs_owner" ? "blocked" : item.state}`}>
-        <span className="goalStageState">{PROJECTED[item.state] ?? item.state}</span>
-        <span className="goalStageTitle">{work.sources[item.system]?.label ?? item.system}: {item.title}{item.progress ? ` · ${item.progress}` : ""}</span>
-        {item.detail ? <small>{item.detail}</small> : null}
-        {item.system === "tove" && item.externalId.startsWith("obstacle:") ? <form className="secretaryForm obstacleAnswer" onSubmit={event => { event.preventDefault(); void answer(item, false); }}>
-          <input placeholder="Ответ Шорьку" value={answers[item.externalId] ?? ""} maxLength={2000} disabled={Boolean(busy)} onChange={event => setAnswers(current => ({ ...current, [item.externalId]: event.target.value }))} />
-          <button type="submit" className="secretaryButton primary" disabled={Boolean(busy) || !(answers[item.externalId] ?? "").trim()}>{busy === item.externalId ? <LoaderCircle className="spin" /> : null} Ответить</button>
-          <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void answer(item, true)}>Снять</button>
-        </form> : null}
-      </div>)}</div>
-    </details> : null}
-    {loose.length ? <details className="secretaryArchive" open>
-      <summary>Задачи очереди вне целей ({loose.length})</summary>
-      <div className="secretaryArchiveList">{loose.map(task => <StageRow key={task.id} stage={{ ...task, after: [] }} />)}</div>
-    </details> : null}
-    {closed.length ? <details className="secretaryArchive">
-      <summary>Закрытые цели ({closed.length})</summary>
-      <div className="secretaryArchiveList">{closed.map(goal => <GoalCard key={goal.id} goal={goal} busy={busy} />)}</div>
-    </details> : null}
+
+    <section className="taskBlock" aria-labelledby="tasks-mine">
+      <h3 id="tasks-mine">Моё <small>{myGoals.length + myOpen.length} в работе</small></h3>
+      {letters.length ? <details className="secretaryArchive" open>
+        <summary>Письма тебе ({letters.length})</summary>
+        <div className="secretaryArchiveList">{letters.map(letter => <article key={letter.id} className="secretaryQuestion">
+          <div className="secretaryMeta"><strong>{letter.subject}</strong><span>{who(letter.from)} · {when(letter.at)}</span></div>
+          <p className="secretaryContext">{letter.body}</p>
+          <div className="secretaryForm"><button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void act(letter.id, async () => { await call(apiBase, `/mail/${letter.id}/ack`, "POST", {}); return "Получение подтверждено."; })}><CheckCircle2 /> Прочитано</button></div>
+        </article>)}</div>
+      </details> : null}
+      {myGoals.map(goal => <GoalRow key={goal.id} goal={goal} tasks={taskMap} busy={busy} onClose={state => void close(goal, state)} />)}
+      {myOpen.map(task => <TaskLine key={task.id} task={task} busy={busy} onStop={() => void stop(task)} />)}
+      {goals && !myGoals.length && !myOpen.length ? <p className="secretaryContext">Твоих целей и поручений в работе нет.</p> : null}
+      <details className="secretaryArchive goalNew"><summary>Поставить цель</summary>
+        <form className="secretaryForm goalForm" onSubmit={event => { event.preventDefault(); void create(); }}>
+          <input placeholder="Что должно получиться" value={title} maxLength={200} onChange={event => setTitle(event.target.value)} disabled={Boolean(busy)} />
+          <textarea placeholder="Подробности и «Критерий: …» (необязательно)" value={description} rows={2} onChange={event => setDescription(event.target.value)} disabled={Boolean(busy)} />
+          <button type="submit" className="secretaryButton primary" disabled={Boolean(busy) || !title.trim()}>{busy === "create" ? <LoaderCircle className="spin" /> : <Plus />} Поставить цель</button>
+        </form></details>
+      {myDone.length ? <details className="secretaryArchive"><summary>Сделано за неделю ({myDone.length})</summary>
+        <div className="secretaryArchiveList">{myDone.map(task => <TaskLine key={task.id} task={task} busy={busy} />)}</div></details> : null}
+    </section>
+
+    <section className="taskBlock" aria-labelledby="tasks-regular">
+      <h3 id="tasks-regular">Регулярное <small>по расписанию</small></h3>
+      {ownerJobs.length ? <div className="jobTable">{ownerJobs.map(job => <JobLine key={job.id} job={job} last={lastOf(job.id)} />)}</div> : <p className="secretaryContext">Расписание не прочитано.</p>}
+    </section>
+
+    <section className="taskBlock" aria-labelledby="tasks-usage">
+      <h3 id="tasks-usage">Расход за 7 дней <small>попытки моделей по задачам</small></h3>
+      <div className="usageTable" role="table">
+        <div className="usageRow usageHead" role="row"><span role="columnheader">Чьё</span><span role="columnheader">Задач</span><span role="columnheader">Умные (подписки)</span><span role="columnheader">Бесплатные и локальные</span><span role="columnheader">Проверки умной моделью</span><span role="columnheader">Кто больше всех</span></div>
+        {usage.map(row => <div key={row.bucket} className={`usageRow usage-${row.bucket}`} role="row">
+          <span role="cell">{BUCKET[row.bucket]}</span><span role="cell">{row.tasks}</span><strong role="cell">{row.subscription}</strong><span role="cell">{row.cheap}</span><span role="cell">{row.reviews}</span>
+          <span role="cell" className="chips">{row.models.slice(0, 3).map(chip => <Chip key={chip.label} {...chip} />)}</span>
+        </div>)}
+      </div>
+    </section>
+
+    <details className="taskBlock serviceBlock">
+      <summary><h3>Служебное <small>{serviceGoals.length} целей агентов · {serviceOpen.length} задач · {serviceJobs.length} служебных тактов</small></h3></summary>
+      {serviceGoals.map(goal => <GoalRow key={goal.id} goal={goal} tasks={taskMap} busy={busy} onClose={state => void close(goal, state)} service />)}
+      {serviceOpen.map(task => <TaskLine key={task.id} task={task} busy={busy} onStop={() => void stop(task)} />)}
+      <details className="secretaryArchive"><summary>Служебные такты ({serviceJobs.length})</summary><div className="jobTable">{serviceJobs.map(job => <JobLine key={job.id} job={job} />)}</div></details>
+      {work.items.length ? <details className="secretaryArchive"><summary>Работа других агентов ({work.items.length})</summary>
+        <div className="secretaryArchiveList">{work.items.map(item => <div key={`${item.system}/${item.externalId}`} className={`goalStage state-${item.state === "needs_owner" ? "blocked" : item.state}`}>
+          <span className="goalStageState">{PROJECTED[item.state] ?? item.state}</span>
+          <span className="goalStageTitle">{work.sources[item.system]?.label ?? item.system}: {item.title}{item.progress ? ` · ${item.progress}` : ""}</span>
+          {item.detail ? <small>{item.detail}</small> : null}
+          {item.system === "tove" && item.externalId.startsWith("obstacle:") ? <form className="secretaryForm obstacleAnswer" onSubmit={event => { event.preventDefault(); void answer(item, false); }}>
+            <input placeholder="Ответ Шорьку" value={answers[item.externalId] ?? ""} maxLength={2000} disabled={Boolean(busy)} onChange={event => setAnswers(current => ({ ...current, [item.externalId]: event.target.value }))} />
+            <button type="submit" className="secretaryButton primary" disabled={Boolean(busy) || !(answers[item.externalId] ?? "").trim()}>Ответить</button>
+            <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void answer(item, true)}>Снять</button>
+          </form> : null}
+        </div>)}</div></details> : null}
+      {reports.length ? <details className="secretaryArchive"><summary>Отчёты Секретаря ({reports.length})</summary>
+        <div className="secretaryArchiveList">{reports.slice(0, 30).map(report => <div key={report.id} className={`goalStage report-${report.kind}`}><span className="goalStageState">{when(report.at)}</span><span className="goalStageTitle">{report.text}</span></div>)}</div></details> : null}
+      {(goals ?? []).some(goal => goal.state !== "active") ? <details className="secretaryArchive"><summary>Закрытые цели ({(goals ?? []).filter(goal => goal.state !== "active").length})</summary>
+        <div className="secretaryArchiveList">{(goals ?? []).filter(goal => goal.state !== "active").map(goal => <div key={goal.id} className="goalStage state-cancelled"><span className="goalStageState">{goal.state === "done" ? "достигнута" : "отменена"}</span><span className="goalStageTitle">{goal.title}</span><small>{originText(goal)}{goal.note ? ` · ${goal.note}` : ""}</small></div>)}</div></details> : null}
+      <SecretaryBotPanel apiBase={apiBase} />
+    </details>
   </section>;
 }
 
-/** One line per active goal: what, by when, how it is confirmed, how much is accepted. Everything else opens on demand. */
-function GoalRow({ goal, busy, onClose }: { goal: Goal; busy: string; onClose: (state: "done" | "cancelled") => void }) {
-  const ask = goal.ownerQuestion;
-  const { progress } = goal, { criterion, details } = splitGoalText(goal.description), due = deadlineText(goal.deadline);
-  const state = goalStateText(goal);
-  return <details className={`goalRowBox ${progress.status}`} open={Boolean(ask) || undefined}>
-    <summary className="goalRow">
-      <strong>{goal.title}{ask ? <small className="goalNeedsOwner">нужен ты: {OWNER_REASON[ask.reason] ?? ask.reason}</small> : null}</strong>
-      <span className={due?.late ? "goalLate" : undefined}>{due ? <>{due.date}<small>{due.left}</small></> : <em>срок не задан</em>}</span>
-      <span>{criterion ?? <em>критерий не задан</em>}</span>
-      <span><span className="goalProgress" role="progressbar" aria-valuenow={progress.percent} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${progress.percent}%` }} /></span><small>{state}</small></span>
+const BUCKET: Record<Bucket, string> = { mine: "Твоё", regular: "Регулярное", service: "Служебное" };
+const originText = (goal: Goal) => `поставил${goalBucket(goal) === "mine" ? " ты" : ""} ${SOURCE[goal.source] ?? goal.source}${goalBucket(goal) === "mine" ? "" : ` (${who(goal.createdBy)})`} · ${new Date(goal.createdAt).toLocaleDateString("ru-RU")}`;
+
+function Chip({ label, count, ok, subscription }: { label: string; count: number; ok: number; subscription: boolean }) {
+  return <span className={`chip${subscription ? " sub" : ""}${ok === 0 ? " bad" : ""}`} title={`${count} попыток, удачных ${ok}`}>{label}{count > 1 ? ` ×${count}` : ""}</span>;
+}
+function Models({ task }: { task?: QueueTask }) {
+  if (!task) return null;
+  const chips = attemptChips(task.attempts), reviewers = reviewerLabels(task.reviews);
+  if (!chips.length && !reviewers.length) return <span className="chips muted">моделей ещё не было</span>;
+  return <span className="chips">{chips.map(chip => <Chip key={chip.label} {...chip} />)}{reviewers.length ? <span className="chipNote">проверял: {reviewers.join(", ")}</span> : null}</span>;
+}
+
+/** A goal: what, where it came from, what is still missing, its steps with the models that worked on them. */
+function GoalRow({ goal, tasks, busy, onClose, service }: { goal: Goal; tasks: Map<string, QueueTask>; busy: string; onClose: (state: "done" | "cancelled") => void; service?: boolean }) {
+  const ask = goal.ownerQuestion, { progress } = goal, { criterion, details } = splitGoalText(goal.description), due = deadlineText(goal.deadline);
+  const missing = goal.measures?.filter(m => !m.done).map(m => m.label) ?? [];
+  return <details className={`goalCardNew ${progress.status}`} open={Boolean(ask) || undefined}>
+    <summary>
+      <span className="goalTitleLine"><strong>{goal.title}</strong>{ask ? <span className="goalNeedsOwner">нужен ты: {OWNER_REASON[ask.reason] ?? ask.reason}</span> : null}</span>
+      <span className="goalMeta">{originText(goal)}{due ? <> · <span className={due.late ? "goalLate" : undefined}>срок {due.date}, {due.left}</span></> : null}</span>
+      <span className="goalMeta">{missing.length ? `не хватает: ${missing.join("; ")}` : goalStateText(goal)}</span>
+      {service ? <span className="goalMeta">служебная: поставил агент, а не ты</span> : null}
     </summary>
     <div className="goalRowBody">
-      {/* R-08: the owner is asked and answers at the Secretary; here the goal only says that it is waiting. */}
-      {ask ? <div className="goalAsk">
-        <p><strong>Ждёт твоего ответа у Секретаря</strong> · вкладка «Секретарь» → «Вопросы агентов» · {new Date(ask.at).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</p>
-        <p className="goalDetails">{ask.text}</p>
-      </div> : null}
-      {goal.ownerAnswers?.length ? <p className="secretaryContext goalDetails">Последний ответ ({new Date(goal.ownerAnswers[0]!.at).toLocaleDateString("ru-RU")}): {goal.ownerAnswers[0]!.answer}</p> : null}
-      {details ?<p className="secretaryContext goalDetails">{details}</p> : null}
-      <p className="secretaryContext">{SOURCE[goal.source] ?? goal.source} · {goal.assignee} · поставлена {new Date(goal.createdAt).toLocaleDateString("ru-RU")} · {goal.id}</p>
-      {goal.stages.length ? <div className="goalStages">{goal.stages.map(stage => <StageRow key={stage.id} stage={stage} />)}</div> : null}
+      {ask ? <p className="goalAsk"><strong>Ждёт твоего ответа у Секретаря</strong> · {ask.text}</p> : null}
+      {criterion ? <p className="secretaryContext"><strong>Зачтётся, когда:</strong> {criterion}</p> : null}
+      {details ? <p className="secretaryContext goalDetails">{details}</p> : null}
+      {goal.stages.length ? <div className="goalStages">{goal.stages.map(stage => <div key={stage.id} className={`goalStage state-${stage.state}`}>
+        <span className="goalStageState">{STATE[stage.state] ?? stage.state}</span>
+        <span className="goalStageTitle" title={stage.id}>{stage.title}</span>
+        <small>{who(stage.agentId)} · <Models task={tasks.get(stage.id)} /></small>
+      </div>)}</div> : <p className="secretaryContext">Шагов ещё не было.</p>}
       <div className="secretaryForm">
         <button type="button" className="secretaryButton" disabled={Boolean(busy) || progress.active > 0} title={progress.active ? "Есть незавершённые этапы" : undefined} onClick={() => onClose("done")}><CheckCircle2 /> Достигнута</button>
         <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => onClose("cancelled")}><X /> Отменить</button>
@@ -219,25 +251,22 @@ function GoalRow({ goal, busy, onClose }: { goal: Goal; busy: string; onClose: (
   </details>;
 }
 
-function GoalCard({ goal, busy, onClose }: { goal: Goal; busy: string; onClose?: (state: "done" | "cancelled") => void }) {
-  const { progress } = goal;
-  return <article className={`secretaryQuestion goalCard ${progress.status}`}>
-    <div className="secretaryMeta"><strong><Flag /> {goal.title}</strong><span>{SOURCE[goal.source] ?? goal.source} · {goal.assignee} · {new Date(goal.createdAt).toLocaleDateString("ru-RU")}</span></div>
-    {goal.description ? <details><summary className="secretaryContext">Постановка</summary><p className="secretaryContext goalDetails">{goal.description}</p></details> : null}
-    <div className="goalProgress" role="progressbar" aria-valuenow={progress.percent} aria-valuemin={0} aria-valuemax={100}><span style={{ width: `${progress.percent}%` }} /></div>
-    <p className="secretaryContext">{goal.state === "active" ? STATUS[progress.status] ?? progress.status : goal.state === "done" ? "достигнута" : "отменена"} · принято {progress.verified} из {progress.total - progress.cancelled}{progress.failed ? ` · не вышло ${progress.failed}` : ""}{progress.needsOwner ? ` · ждут тебя ${progress.needsOwner}` : ""}{goal.note ? ` · ${goal.note}` : ""}</p>
-    {goal.stages.length ? <div className="goalStages">{goal.stages.map(stage => <StageRow key={stage.id} stage={stage} />)}</div> : null}
-    {onClose ? <div className="secretaryForm">
-      <button type="button" className="secretaryButton" disabled={Boolean(busy) || progress.active > 0} title={progress.active ? "Есть незавершённые этапы" : undefined} onClick={() => onClose("done")}><CheckCircle2 /> Достигнута</button>
-      <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => onClose("cancelled")}><X /> Отменить</button>
-    </div> : null}
-  </article>;
+/** A task without a goal: who set it, its state and the models that worked on it. */
+function TaskLine({ task, busy, onStop }: { task: QueueTask; busy: string; onStop?: () => void }) {
+  return <div className={`goalStage taskLine state-${task.state}`}>
+    <span className="goalStageState">{STATE[task.state] ?? task.state}</span>
+    <span className="goalStageTitle" title={task.id}>{task.title}</span>
+    <small>{who(task.agentId)} · {when(task.updatedAt)} · <Models task={task} />{onStop && !TERMINAL.has(task.state) ? <button type="button" className="linkButton" disabled={Boolean(busy)} onClick={onStop}>остановить</button> : null}</small>
+  </div>;
 }
 
-function StageRow({ stage }: { stage: Stage }) {
-  return <div className={`goalStage state-${stage.state}`}>
-    <span className="goalStageState">{STATE[stage.state] ?? stage.state}</span>
-    <span className="goalStageTitle" title={stage.id}>{stage.title}</span>
-    <small>{stage.agentId}{stage.after.length ? ` · после ${stage.after.join(", ")}` : ""} · {stage.reason}</small>
+/** A regular job: when it last ran and how, when next, and what its last task did with which models. */
+function JobLine({ job, last }: { job: Job; last?: QueueTask }) {
+  const failed = job.lastOk === false || Boolean(last && last.state === "failed");
+  return <div className={`jobLine${failed ? " jobFailed" : ""}`}>
+    <span className="jobTitle"><strong>{job.title}</strong><small>{job.cadence}</small></span>
+    <span><small>последний раз</small>{when(job.lastFinishedAt)} · {job.running ? "идёт" : job.lastSkipped ? `пропуск: ${job.lastSkipped}` : job.lastOk === false ? "ошибка" : job.lastOk ? "ок" : "не запускался"}</span>
+    <span><small>следующий</small>{when(job.nextDueAt)}</span>
+    {last ? <span className="jobLast"><small>последняя задача · {STATE[last.state] ?? last.state}</small><Models task={last} /></span> : <span />}
   </div>;
 }
