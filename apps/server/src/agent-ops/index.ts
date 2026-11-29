@@ -20,6 +20,7 @@ import { ClaudeCodeExecutor, CodexExecutor, LocalRouteExecutor, OpenCodeExecutor
 import { ApiAgentExecutor } from "./api-executor";
 import { freeModelHealth } from "./free-model-health";
 import { JabberwockExecutor } from "./jabberwock-executor";
+import { ChatgptShiftExecutor } from "./chatgpt-shift";
 import { localWorkspaceProofs } from "./local-workspace-proof";
 import { routingPreference } from "./router";
 import { agentOpsDataDirectory, sharedQuotaLedgerReady } from "./ledger-instance";
@@ -172,7 +173,9 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     new LocalRouteExecutor({ pickModel: pickLocalTextModel, runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }),
     new CodexExecutor({ auth: force => subscriptions[1].chatGptSubscription().auth(force), refreshQuota: () => subscriptions[1].chatGptSubscription().refreshQuota(), model: () => process.env.AGENT_OPS_CODEX_MODEL?.trim() || undefined }),
     new ClaudeCodeExecutor({ auth: force => subscriptions[0].claudeSubscription().auth(force), refreshQuota: () => subscriptions[0].claudeSubscription().refreshQuota(), model: () => process.env.AGENT_OPS_CLAUDE_MODEL?.trim() || "sonnet" }),
-    new JabberwockExecutor({ pickModel: () => pickLocalTextModel("Scoped local agent: read files, patch code, run package tests"), proof: workspaceProofs.read, saveProof: workspaceProofs.save })
+    new JabberwockExecutor({ pickModel: () => pickLocalTextModel("Scoped local agent: read files, patch code, run package tests"), proof: workspaceProofs.read, saveProof: workspaceProofs.save }),
+    // 29.11.2026: ChatGPT's hourly shift through SnarkBridge takes text and analysis while Codex and Claude are closed.
+    new ChatgptShiftExecutor()
   ];
   const buzhaTools = new BuzhaTools({ observerFile: buzhaObserverFile(), effect: (task, key, phase, tool, reason) => { if (!tasks) throw new Error("Общая очередь ещё не подключена."); return tasks.toolEffect(task.id, tool, key, phase, reason); }, delegate: async (task, args) => {
     if (!tasks || !task.workdir) throw new Error("Нужна конкретная подзадача и общая очередь.");

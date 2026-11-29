@@ -1,0 +1,35 @@
+import type { FastifyInstance } from "fastify";
+import type { AgentOps } from "../agent-ops";
+import { AgentOpsError } from "../agent-ops/tasks";
+import { CHATGPT_SHIFT_CLIENT, ShiftRefused, chatgptShift } from "../agent-ops/chatgpt-shift";
+import type { AgentIdentity } from "../agent-ops/types";
+import { resolveHttpIdentity } from "./agent-ops";
+
+/** The ChatGPT shift's side of the board (agent-ops/chatgpt-shift.ts), reached through SnarkBridge. */
+export function registerChatgptShiftRoutes(app: FastifyInstance, ready: Promise<AgentOps>) {
+  const who = (identity: AgentIdentity) => {
+    if (identity.id === CHATGPT_SHIFT_CLIENT) return identity.id;
+    if (identity.kind === "owner") return "owner";
+    throw new AgentOpsError("SHIFT_ONLY", "Смену берёт только ChatGPT, подключённый к SnarkBridge.", {}, 403);
+  };
+  const handle = (fn: (ops: AgentOps, by: string, body: any) => Promise<unknown> | unknown) => async (request: any, reply: any) => {
+    try { const ops = await ready; return { ok: true, ...(await fn(ops, who(resolveHttpIdentity(ops, request)), request.body ?? {})) as object }; }
+    catch (error) {
+      const status = error instanceof ShiftRefused || error instanceof AgentOpsError ? error.status : 503;
+      const code = error instanceof ShiftRefused ? error.code.toUpperCase() : error instanceof AgentOpsError ? error.code : "SHIFT_UNAVAILABLE";
+      return reply.code(status).send({ ok: false, code, error: String(error instanceof Error ? error.message : error) });
+    }
+  };
+  const root = "/api/agent-ops/chatgpt-shift";
+  app.post(`${root}/next`, handle(async (ops, by) => {
+    // The check-in makes the executor available: waiting text/analysis tasks are routed to it within seconds,
+    // and next() waits briefly for them, so the shift that opened the door also gets the first ticket.
+    await ops.tasks.refreshExecutorProbes(true).catch(() => undefined);
+    return chatgptShift.next(by);
+  }));
+  app.post(`${root}/read`, handle((_ops, _by, body) => chatgptShift.read(body.ticket_id, body.path)));
+  app.post(`${root}/save`, handle((_ops, _by, body) => chatgptShift.save(body.ticket_id, body.path, body.content)));
+  app.post(`${root}/done`, handle((_ops, _by, body) => chatgptShift.done(body.ticket_id, body.summary, body.model)));
+  app.post(`${root}/fail`, handle((_ops, _by, body) => chatgptShift.fail(body.ticket_id, body.reason)));
+  app.get(`${root}/board`, handle(() => ({ present: chatgptShift.present(), lastSeenAt: chatgptShift.lastSeenAt() ?? null, tickets: chatgptShift.board() })));
+}

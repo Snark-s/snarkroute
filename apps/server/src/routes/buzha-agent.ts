@@ -7,6 +7,7 @@ import { buzhaModels } from "./buzha-model-gateway";
 import { buzhaPrepared } from "../buzha/prepared";
 import { BRIDGE_CLIENT_ID, createOutreachBridge, OutreachBridgeRefused, type OutreachBridge } from "../buzha/outreach-bridge";
 import type { AgentIdentity } from "../agent-ops/types";
+import { registerChatgptShiftRoutes } from "./chatgpt-shift";
 
 const bridges = new WeakMap<object, OutreachBridge>();
 /** One mailing bridge per running agent-ops: the HTTP routes and the Workshop clock share its state and lock. */
@@ -61,6 +62,8 @@ export function registerBuzhaAgentRoutes(app: FastifyInstance, ready: Promise<Ag
   }));
   app.get("/api/agents/buzha/tasks/:id/status", handle(async (ops, request) => ops.buzha.observeTask(request.params.id, resolveHttpIdentity(ops, request))));
   app.get("/api/agents/buzha/tasks/:id/conversation",handle(async(ops,request)=>ops.buzha.conversation(request.params.id,resolveHttpIdentity(ops,request))));
+  // ChatGPT's hourly shift for the shared queue rides on the same SnarkBridge identity (owner, 29.11.2026).
+  registerChatgptShiftRoutes(app, ready);
   // The partner mailing written by ChatGPT through SnarkBridge (owner, 29.11.2026).
   const outreach = "/api/agents/buzha/outreach/bridge";
   app.post(`${outreach}/claim`, handle(async (ops, request) => bridged(() => outreachBridgeOf(ops).claim(bridgeWriter(resolveHttpIdentity(ops, request))))));
