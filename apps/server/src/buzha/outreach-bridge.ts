@@ -22,6 +22,8 @@ export const BRIDGE_WRITER = "chatgpt_bridge";
 export const OUTREACH_PROMPT_HEAD = "Ежедневная адресная коммерческая рассылка Сергея Козинцева мультимедиа-партнёрам за ";
 /** A day task waiting this long for an executor is reported to the owner through the Secretary, once a day. */
 export const OUTREACH_STALL_MS = 2 * 60 * 60_000;
+/** Moscow hours [from, to) in which ChatGPT may take a new mailing day; a day already taken continues outside them. */
+export const OUTREACH_HOURS = [10, 19] as const;
 
 type DayRecord = { claimedAt?: string; by?: string; cancelledTasks?: string[]; reportedAt?: string; reportPath?: string; alertedAt?: string };
 type BridgeState = { days: Record<string, DayRecord>; effects: Record<string, string> };
@@ -74,6 +76,9 @@ export function createOutreachBridge(deps: {
       const day = today(), state = await read(), record = state.days[day];
       if (record?.reportedAt) throw new OutreachBridgeRefused("day_reported", `Рассылка за ${day} уже закрыта отчётом в ${record.reportedAt}.`);
       if (!record?.claimedAt) {
+        // The automation runs hourly (one slot for the mailing and the queue shift): letters go out in working hours only.
+        const hour = new Date(now().getTime() + 3 * 3_600_000).getUTCHours();
+        if (hour < OUTREACH_HOURS[0] || hour >= OUTREACH_HOURS[1]) throw new OutreachBridgeRefused("outside_hours", `Рассылка только с ${OUTREACH_HOURS[0]}:00 до ${OUTREACH_HOURS[1]}:00 по Москве; сейчас ${hour}:xx. Пропусти рассылку в этом запуске.`);
         const tasks = dayTasks(day);
         const done = tasks.find(task => task.state === "verified");
         if (done) throw new OutreachBridgeRefused("day_done", `Рассылку за ${day} уже выполнила очередь (задача ${done.id}). Новых писем сегодня не пиши.`);

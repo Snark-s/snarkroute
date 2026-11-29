@@ -43,6 +43,17 @@ describe("ChatGPT writes the partner mailing through SnarkBridge", () => {
     expect(await f.bridge.claimed(DAY)).toBe(true);
     expect((await f.bridge.claim(CHATGPT)).claim.claimedAt).toBe(claim.claim.claimedAt); // the same day again: same claim
   });
+  it("takes a new day only in Moscow working hours; a taken day continues later", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "outreach-hours-"));
+    let at = new Date("2026-11-29T04:30:00Z"); // 07:30 МСК
+    const make = () => createOutreachBridge({ tasks: () => [], now: () => at, stateFile: join(dir, "state.json"), reportDir: dir, cancel: async () => {},
+      outreach: () => ({ status: async () => ({}), examples: async () => ({}) }) as never });
+    await expect(make().claim(CHATGPT)).rejects.toMatchObject({ code: "outside_hours" });
+    at = new Date("2026-11-29T07:00:00Z"); // 10:00 МСК
+    await make().claim(CHATGPT);
+    at = new Date("2026-11-29T17:30:00Z"); // 20:30 МСК: the same day, already taken
+    expect((await make().claim(CHATGPT)).day).toBe(DAY);
+  });
   it("refuses the day while another writer runs it or after the queue finished it", async () => {
     await expect(setup([task("t-run", "running")]).bridge.claim(CHATGPT)).rejects.toMatchObject({ code: "day_busy" });
     await expect(setup([task("t-pause", "paused")]).bridge.claim(CHATGPT)).rejects.toMatchObject({ code: "day_busy" });
