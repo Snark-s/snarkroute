@@ -1,30 +1,38 @@
-/* Tasks tab, 30.11.2026: mine → regular → spending → service. */
-.tasksPage .taskBlock { display: flex; flex-direction: column; gap: 10px; padding: 18px 20px; border: 1px solid #2a2e48; border-radius: 14px; background: #12152a; }
-.tasksPage .taskBlock h3 { margin: 0; font-size: 18px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
-.tasksPage .taskBlock h3 small { font-size: 13px; font-weight: 400; color: #9ba3b7; }
-.tasksPage .serviceBlock { background: transparent; border-style: dashed; }
-.tasksPage .serviceBlock > summary { cursor: pointer; list-style: none; }
-.tasksPage .serviceBlock > summary h3 { display: inline-flex; }
-.tasksPage .goalCardNew { border: 1px solid #262b47; border-radius: 12px; background: #161a2e; padding: 12px 14px; }
-.tasksPage .goalCardNew > summary { cursor: pointer; display: flex; flex-direction: column; gap: 4px; list-style: none; }
+/* Tasks tab, 30.11.2026: four columns — mine, regular, spending, service — that end at the bottom of the window. */
+.secretaryWorkspace.tasksPage { display: flex; flex-direction: column; gap: 12px; min-height: 520px; overflow: hidden; }
+.tasksPage > .secretaryHeader { flex: none; }
+.tasksPage > .secretaryHeader h2 { margin-bottom: 4px; }
+.tasksPage .taskColumns { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, .85fr) minmax(0, .85fr); gap: 14px; }
+.tasksPage .taskBlock { min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; padding: 0 14px 14px; border: 1px solid #2a2e48; border-radius: 14px; background: #12152a; }
+.tasksPage .taskBlock > h3 { position: sticky; top: 0; z-index: 1; margin: 0 -14px; padding: 14px 14px 10px; background: #12152a; font-size: 17px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; border-bottom: 1px solid #22263f; }
+.tasksPage .taskBlock > h3 small { font-size: 12px; font-weight: 400; color: #9ba3b7; }
+.tasksPage .serviceBlock { background: #0f1222; border-style: dashed; }
+.tasksPage .serviceBlock > h3 { background: #0f1222; }
+.tasksPage .secretaryArchive summary { padding: 8px 0; }
+.tasksPage .goalCardNew { flex: none; border: 1px solid #262b47; border-radius: 12px; background: #161a2e; padding: 10px 12px; }
+.tasksPage .goalCardNew > summary { cursor: pointer; display: flex; flex-direction: column; gap: 3px; list-style: none; }
 .tasksPage .goalCardNew.stalled, .tasksPage .goalCardNew.needs_owner { border-color: #5a3341; }
-.tasksPage .goalTitleLine { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline; font-size: 15px; }
-.tasksPage .goalMeta { color: #a3a8c6; font-size: 13px; }
+.tasksPage .goalTitleLine { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; font-size: 14px; }
+.tasksPage .goalMeta { color: #a3a8c6; font-size: 12px; }
 .tasksPage .goalLate { color: #ffb59c; }
-.tasksPage .chips { display: inline-flex; flex-wrap: wrap; gap: 5px; vertical-align: middle; }
+.tasksPage .goalStage { flex: none; grid-template-columns: 6.5rem 1fr; }
+.tasksPage .chips { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; }
 .tasksPage .chips.muted { color: #7f86a6; }
-.tasksPage .chip { padding: 2px 8px; border-radius: 6px; background: #22263f; color: #c4c8e2; font-size: 12px; white-space: nowrap; }
+.tasksPage .chip { padding: 1px 7px; border-radius: 6px; background: #22263f; color: #c4c8e2; font-size: 11px; white-space: nowrap; }
 .tasksPage .chip.sub { background: #2a2350; color: #ddd6ff; }
 .tasksPage .chip.bad { background: #33222e; color: #f0c4cf; }
-.tasksPage .chipNote { font-size: 12px; color: #9ba3b7; }
+.tasksPage .chipNote { font-size: 11px; color: #9ba3b7; }
 .tasksPage .linkButton { margin-left: 8px; background: none; border: 0; color: #b9adff; cursor: pointer; font: inherit; text-decoration: underline; min-height: 28px; }
 .tasksPage .jobTable { display: flex; flex-direction: column; gap: 6px; }
-.tasksPage .jobLine { display: grid; grid-template-columns: minmax(200px, 1.4fr) minmax(150px, 1fr) minmax(120px, .8fr) minmax(200px, 1.6fr); gap: 4px 14px; align-items: start; padding: 10px 12px; border-radius: 10px; background: #161a2e; font-size: 13px; }
-.tasksPage .jobLine.jobFailed { background: #1d1626; }
-.tasksPage .jobLine small { display: block; color: #8e93b3; font-size: 11px; }
-.tasksPage .jobTitle strong { display: block; font-size: 14px; }
-.tasksPage .usageTable { display: flex; flex-direction: column; gap: 4px; overflow-x: auto; }
-.tasksPage .usageRow { display: grid; grid-template-columns: 120px 70px 130px 160px 150px minmax(240px, 1fr); gap: 10px; align-items: center; padding: 8px 12px; border-radius: 8px; background: #161a2e; font-size: 13px; min-width: 900px; }
-.tasksPage .usageHead { background: transparent; color: #8e93b3; font-size: 12px; }
-.tasksPage .usage-service strong { color: #ffb59c; }
-@media (max-width: 760px) { .tasksPage .jobLine { grid-template-columns: 1fr; } }
+.tasksPage .jobLine { flex: none; display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 10px; background: #161a2e; font-size: 12px; }
+.tasksPage .jobLine.jobFailed { background: #1d1626; border: 1px solid #4a2b37; }
+.tasksPage .jobLine small { color: #8e93b3; font-size: 11px; margin-right: 6px; }
+.tasksPage .jobTitle { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+.tasksPage .jobTitle strong { font-size: 13px; }
+.tasksPage .usageCard { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 10px; background: #161a2e; font-size: 12px; }
+.tasksPage .usageCard small { color: #9ba3b7; font-weight: 400; }
+.tasksPage .usageNumbers { display: flex; flex-direction: column; gap: 2px; color: #c4c8e2; }
+.tasksPage .usageNumbers b { font-size: 15px; color: #fff; margin-right: 4px; }
+.tasksPage .usage-service .usageNumbers span:first-child b { color: #ffb59c; }
+@media (max-width: 1100px) { .tasksPage { height: auto !important; overflow: visible; } .tasksPage .taskColumns { grid-template-columns: 1fr 1fr; } .tasksPage .taskBlock { max-height: 70vh; } }
+@media (max-width: 700px) { .tasksPage .taskColumns { grid-template-columns: 1fr; } }

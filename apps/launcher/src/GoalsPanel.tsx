@@ -76,6 +76,13 @@ export function GoalsPanel({ apiBase }: { apiBase: string }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const mounted = useRef(false);
+  // The page ends at the bottom of the window: its height is measured from where it starts, the columns scroll inside.
+  const pageRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const fit = () => { const el = pageRef.current; if (el) el.style.height = `${Math.max(520, window.innerHeight - (el.getBoundingClientRect().top + window.scrollY) - 16)}px`; };
+    fit(); const late = window.setTimeout(fit, 300); window.addEventListener("resize", fit);
+    return () => { window.clearTimeout(late); window.removeEventListener("resize", fit); };
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -138,14 +145,16 @@ export function GoalsPanel({ apiBase }: { apiBase: string }) {
   const usage = usageByBucket(tasks, goalMap);
   const lastOf = (jobId: string) => tasks.filter(task => regularJobOf(task) === jobId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
 
-  return <section className="secretaryWorkspace goalsPanel tasksPage">
+  return <section ref={pageRef} className="secretaryWorkspace goalsPanel tasksPage">
     <header className="secretaryHeader">
-      <div><h2>Задачи</h2><p>Сначала то, что поставил ты, потом регулярная работа, потом кто сколько тратит. Работа агентов для самих себя — внизу, свёрнута.</p></div>
+      <div><h2>Задачи</h2><p>Твоё · регулярное · кто сколько тратит · служебное. Каждая колонка листается сама.</p></div>
       <button type="button" className="secretaryButton" onClick={() => void refresh()} disabled={Boolean(busy)}><RefreshCw /> Обновить</button>
     </header>
     {error ? <div className="errorBanner" role="alert">{error}</div> : null}
     {notice ? <div className="successBanner" role="status">{notice}</div> : null}
 
+    {/* 30.11.2026, owner: «страница по-прежнему бесконечная… разбей по колонкам». Four columns, each scrolls inside itself. */}
+    <div className="taskColumns">
     <section className="taskBlock" aria-labelledby="tasks-mine">
       <h3 id="tasks-mine">Моё <small>{myGoals.length + myOpen.length} в работе</small></h3>
       {letters.length ? <details className="secretaryArchive" open>
@@ -175,18 +184,16 @@ export function GoalsPanel({ apiBase }: { apiBase: string }) {
     </section>
 
     <section className="taskBlock" aria-labelledby="tasks-usage">
-      <h3 id="tasks-usage">Расход за 7 дней <small>попытки моделей по задачам</small></h3>
-      <div className="usageTable" role="table">
-        <div className="usageRow usageHead" role="row"><span role="columnheader">Чьё</span><span role="columnheader">Задач</span><span role="columnheader">Умные (подписки)</span><span role="columnheader">Бесплатные и локальные</span><span role="columnheader">Проверки умной моделью</span><span role="columnheader">Кто больше всех</span></div>
-        {usage.map(row => <div key={row.bucket} className={`usageRow usage-${row.bucket}`} role="row">
-          <span role="cell">{BUCKET[row.bucket]}</span><span role="cell">{row.tasks}</span><strong role="cell">{row.subscription}</strong><span role="cell">{row.cheap}</span><span role="cell">{row.reviews}</span>
-          <span role="cell" className="chips">{row.models.slice(0, 3).map(chip => <Chip key={chip.label} {...chip} />)}</span>
-        </div>)}
-      </div>
+      <h3 id="tasks-usage">Расход <small>за 7 дней</small></h3>
+      {usage.map(row => <article key={row.bucket} className={`usageCard usage-${row.bucket}`}>
+        <strong>{BUCKET[row.bucket]} <small>· задач {row.tasks}</small></strong>
+        <span className="usageNumbers"><span><b>{row.subscription}</b> умных попыток</span><span><b>{row.cheap}</b> бесплатных и локальных</span><span><b>{row.reviews}</b> проверок умной моделью</span></span>
+        <span className="chips">{row.models.slice(0, 4).map(chip => <Chip key={chip.label} {...chip} />)}</span>
+      </article>)}
     </section>
 
-    <details className="taskBlock serviceBlock">
-      <summary><h3>Служебное <small>{serviceGoals.length} целей агентов · {serviceOpen.length} задач · {serviceJobs.length} служебных тактов</small></h3></summary>
+    <section className="taskBlock serviceBlock" aria-labelledby="tasks-service">
+      <h3 id="tasks-service">Служебное <small>{serviceGoals.length} целей · {serviceOpen.length} задач агентов</small></h3>
       {serviceGoals.map(goal => <GoalRow key={goal.id} goal={goal} tasks={taskMap} busy={busy} onClose={state => void close(goal, state)} service />)}
       {serviceOpen.map(task => <TaskLine key={task.id} task={task} busy={busy} onStop={() => void stop(task)} />)}
       <details className="secretaryArchive"><summary>Служебные такты ({serviceJobs.length})</summary><div className="jobTable">{serviceJobs.map(job => <JobLine key={job.id} job={job} />)}</div></details>
@@ -205,8 +212,9 @@ export function GoalsPanel({ apiBase }: { apiBase: string }) {
         <div className="secretaryArchiveList">{reports.slice(0, 30).map(report => <div key={report.id} className={`goalStage report-${report.kind}`}><span className="goalStageState">{when(report.at)}</span><span className="goalStageTitle">{report.text}</span></div>)}</div></details> : null}
       {(goals ?? []).some(goal => goal.state !== "active") ? <details className="secretaryArchive"><summary>Закрытые цели ({(goals ?? []).filter(goal => goal.state !== "active").length})</summary>
         <div className="secretaryArchiveList">{(goals ?? []).filter(goal => goal.state !== "active").map(goal => <div key={goal.id} className="goalStage state-cancelled"><span className="goalStageState">{goal.state === "done" ? "достигнута" : "отменена"}</span><span className="goalStageTitle">{goal.title}</span><small>{originText(goal)}{goal.note ? ` · ${goal.note}` : ""}</small></div>)}</div></details> : null}
-      <SecretaryBotPanel apiBase={apiBase} />
-    </details>
+      <details className="secretaryArchive"><summary>Бот Секретаря в Telegram</summary><SecretaryBotPanel apiBase={apiBase} /></details>
+    </section>
+    </div>
   </section>;
 }
 
