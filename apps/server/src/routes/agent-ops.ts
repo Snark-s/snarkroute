@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+﻿import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { agentOpsInstance, setAgentOpsTextRunner, startAgentOps, type AgentOps } from "../agent-ops";
 import { agentBrief } from "../agent-ops/agents";
@@ -17,6 +17,7 @@ import { registerForemanRoutes } from "./foreman";
 import { registerSecretaryDiscussionRoutes } from "./secretary-discussions";
 import { taskDiscussionKey } from "../secretary/discussions";
 import { registerAutomationPolicyRoutes } from "./automation-policy";
+import { registerWhiteRabbitRoutes } from "./white-rabbit";
 
 const ROOT = "/api/agent-ops";
 const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
@@ -158,6 +159,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   const ownerOnly = (identity: AgentIdentity, what: string) => {
     if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", `${what}: только владелец (сессия Мастерской).`, { identity: identity.id }, identity.kind === "anonymous" ? 401 : 403);
   };
+  registerWhiteRabbitRoutes(app, handle, ownerOnly);
   const identified = (identity: AgentIdentity) => {
     if (identity.kind === "anonymous") throw new AgentOpsError("IDENTITY_REQUIRED", "Нужна идентификация: токен агента (x-snarkroute-agent-token) или сессия Мастерской.", {}, 401);
   };

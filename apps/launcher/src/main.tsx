@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Brain, CheckCircle2, Circle, Clock3, FolderOpen, Hexagon, LoaderCircle, Music, Paperclip, Pause, Play, Plus, RotateCcw, Route, Send, Sparkles, Square, SquareTerminal, Trash2, Wand2, X } from "lucide-react";
 import { ApiRequestError, codexRetryFromError, confirmedCodexNotice, type CodexHandoffRetry, type CodexHandoffSuccess } from "./codexHandoff";
@@ -21,6 +21,7 @@ import { BridgePanel } from "./BridgePanel";
 import { GoalsPanel } from "./GoalsPanel";
 import { AgentOpsCard, AgentOpsPage, AgentOpsStatusBar, ownerHeaders, useAgentOpsStatus } from "./AgentOpsPanel";
 import { BuzhaPage } from "./BuzhaPanel";
+import { WhiteRabbitCard, WhiteRabbitPage } from "./WhiteRabbit";
 import { TerminalPage, TerminalPanel, TerminalsButton, useServiceLogs, useTerminalContextMenu, showTerminal } from "./ServiceTerminals";
 
 const apiBase = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:4317";
@@ -56,6 +57,7 @@ function App() {
   if (location.pathname.startsWith("/logs")) return <TerminalPage apiBase={apiBase} />;
   if (location.pathname.startsWith("/agent-ops")) return <AgentOpsPage apiBase={apiBase} />;
   if (location.pathname.startsWith("/buzha")) return <BuzhaPage apiBase={apiBase} />;
+  if (location.pathname.startsWith("/white-rabbit")) return <WhiteRabbitPage apiBase={apiBase} />;
   return location.pathname.startsWith("/persona") ? <PersonaAgent /> : <Launcher />;
 }
 
@@ -143,6 +145,7 @@ function Launcher() {
       {tab.id === "secretary" ? <><OwnerQuestionsPanel apiBase={apiBase} onPendingChange={setAgentQuestions} /><SecretaryPanel apiBase={apiBase} onPendingChange={updateSecretaryPending} bridgePending={bridgePending} /><BridgePanel apiBase={apiBase} onPendingChange={setBridgePending} /><SmsGatewayPanel apiBase={apiBase} /></> : null}
       {tab.id === "goals" ? <GoalsPanel apiBase={apiBase} /> : null}
       {tab.id === "system" ? <AgentOpsCard apiBase={apiBase} /> : null}
+      {tab.id === "agents" ? <WhiteRabbitCard /> : null}
       {tab.id === "agents" && livingCanvas ? <TechRadarCard running={livingCanvas.running} busy={busy === "tech-radar"} index={0} onOpen={() => void openApp(livingCanvas, "/tech-radar")} /> : null}
       {tab.appIds.flatMap(id => apps.filter(app => app.id === id)).map((app, appIndex) => {
         const index = appIndex + (tab.id === "agents" ? 1 : 0);
