@@ -70,6 +70,15 @@ export function goldfishCheckProblem(check: GoldfishCheck): string | undefined {
   return undefined;
 }
 
+/**
+ * Files the executor changed, as the server observed them. The instruction packet the local route shell gets
+ * (`.snarkroute/agent-context/<task>.md`, written by jabberwock-executor) is SnarkRoute's own file, not the executor's
+ * work: counting it made every design stage that started on the local shell fail its write boundary forever.
+ */
+function executorChanges(task: AgentTask): string[] {
+  return [...new Set(task.attempts.flatMap(a => a.changedFiles ?? []))].map(p => p.replaceAll("\\", "/")).filter(p => !p.startsWith(".snarkroute/agent-context/"));
+}
+
 export function goldfishKey(check: GoldfishCheck): string {
   return createHash("sha256").update(JSON.stringify([check.mode ?? "design", check.target, check.context ?? [], check.lenses ?? [], check.approvedTask ?? ""])).digest("hex").slice(0, 16);
 }
@@ -217,7 +226,7 @@ export class GoldfishReviewService {
     // EGM's phase write boundary is only a convention there; here the server enforces it from the workspace diff.
     if (mode === "design") {
       const allowed = new Set([check.target, check.resolution ?? "goldfish-resolution.json", ...(check.allowedChanges ?? [])].map(p => p.replaceAll("\\", "/")));
-      const outside = [...new Set(task.attempts.flatMap(a => a.changedFiles ?? []))].map(p => p.replaceAll("\\", "/")).filter(p => !allowed.has(p) && ![...allowed].some(a => a.endsWith("/") && p.startsWith(a)));
+      const outside = executorChanges(task).filter(p => !allowed.has(p) && ![...allowed].some(a => a.endsWith("/") && p.startsWith(a)));
       if (outside.length) return result(false, `Этап проектирования меняет только спецификацию и ответы на ревью; изменены также: ${outside.slice(0, 10).join(", ")}. Код меняет этап реализации после принятия спецификации.`);
     }
     let context = check.context ?? [];
@@ -230,7 +239,7 @@ export class GoldfishReviewService {
         if (!current || current.sha256 !== proof.converged.targetSha256) return result(false, `Принятая спецификация ${check.target} изменена после приёмки (sha256 ${current?.sha256.slice(0, 12) ?? "нет файла"} ≠ ${proof.converged.targetSha256.slice(0, 12)}). Изменение спецификации проходит новое ревью проекта; верните принятую версию.`);
       }
       // The actual changed files, observed by the server, not the executor's list of what it touched.
-      if (!context.length) context = [...new Set(task.attempts.flatMap(a => a.changedFiles ?? []))].filter(p => p !== check.target).slice(0, 30);
+      if (!context.length) context = executorChanges(task).filter(p => p !== check.target.replaceAll("\\", "/")).slice(0, 30);
     }
     const materials = await readMaterials(task.workdir, check.target, context).catch(error => String(error instanceof Error ? error.message : error));
     if (typeof materials === "string") return result(false, materials);

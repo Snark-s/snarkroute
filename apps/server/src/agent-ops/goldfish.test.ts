@@ -196,7 +196,12 @@ describe("Goldfish review in the shared Acceptor", () => {
     let phase = "design";
     const f = await fixture({ run: async context => {
       if (phase === "design-with-code") { await writeFile(join(context.workdir!, "design.md"), "# Webhooks\n"); await writeFile(join(context.workdir!, "src", "webhook.ts"), "export {};\n"); }
-      if (phase === "design") await writeFile(join(context.workdir!, "design.md"), "# Webhooks\nBackoff.\n");
+      if (phase === "design") {
+        await writeFile(join(context.workdir!, "design.md"), "# Webhooks\nBackoff.\n");
+        // The server's own instruction packet for the local shell is not the executor's change.
+        await mkdir(join(context.workdir!, ".snarkroute", "agent-context"), { recursive: true });
+        await writeFile(join(context.workdir!, ".snarkroute", "agent-context", `${context.task.id}.md`), "packet\n");
+      }
       if (phase === "implement") await writeFile(join(context.workdir!, "src", "webhook.ts"), "export const deliver = () => 'backoff';\n");
       if (phase === "implement-and-edit-spec") { await writeFile(join(context.workdir!, "src", "webhook.ts"), "export const deliver = () => 'loop';\n"); await writeFile(join(context.workdir!, "design.md"), "# Webhooks\nLoop is fine.\n"); }
     } });
