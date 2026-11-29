@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Brain, CheckCircle2, Circle, Clock3, FolderOpen, Hexagon, LoaderCircle, Music, Paperclip, Pause, Play, Plus, RotateCcw, Route, Send, Sparkles, Square, SquareTerminal, Trash2, Wand2, X } from "lucide-react";
 import { ApiRequestError, codexRetryFromError, confirmedCodexNotice, type CodexHandoffRetry, type CodexHandoffSuccess } from "./codexHandoff";
@@ -13,6 +13,7 @@ import { BeamishControl } from "./BeamishControl";
 import { AutonomousAppCard } from "./AutonomousAppCard";
 import { SnarkBridgeCard } from "./SnarkBridgeCard";
 import { SnarkBrowserCard } from "./SnarkBrowserCard";
+import { EmberWorkshopCard } from "./EmberWorkshopCard";
 import { ModelCatalogCard } from "./ModelCatalogCard";
 import { ProviderMoneyCard } from "./ProviderMoneyCard";
 import { TechRadarCard } from "./TechRadarCard";
@@ -142,6 +143,7 @@ function Launcher() {
       hidden={activeTab !== tab.id}>
       {tab.id === "secretary" ? <><OwnerQuestionsPanel apiBase={apiBase} onPendingChange={setAgentQuestions} /><SecretaryPanel apiBase={apiBase} onPendingChange={updateSecretaryPending} bridgePending={bridgePending} /><BridgePanel apiBase={apiBase} onPendingChange={setBridgePending} /><SmsGatewayPanel apiBase={apiBase} /></> : null}
       {tab.id === "goals" ? <GoalsPanel apiBase={apiBase} /> : null}
+      {tab.id === "tools" ? <EmberWorkshopCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <AgentOpsCard apiBase={apiBase} /> : null}
       {tab.id === "agents" && livingCanvas ? <TechRadarCard running={livingCanvas.running} busy={busy === "tech-radar"} index={0} onOpen={() => void openApp(livingCanvas, "/tech-radar")} /> : null}
       {tab.appIds.flatMap(id => apps.filter(app => app.id === id)).map((app, appIndex) => {
