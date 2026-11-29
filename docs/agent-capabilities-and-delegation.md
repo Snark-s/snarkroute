@@ -20,6 +20,7 @@
 | Очередь поручений | `agent-ops/tasks.ts` | контракт, приоритеты со старением, цепочки, бюджеты, проверка результата, восстановление после перезапуска |
 | Исполнители | `agent-ops/executors.ts`, `agent-ops/api-executor.ts` | `local_route` (ORP-маршрут `ai.text`), `codex_cli` (`codex exec`, workspace-write), `claude_code` (`claude -p`, только разрешённые инструменты); облачные (20.11.2026): `opencode_cli` (`opencode run`, бесплатная модель OpenCode Zen), `api_free` и `api_paid` (API-модели каталога с инструментами рабочей папки) |
 | MCP | `mcp/agent-ops-tools.ts` | `agent_*`, `computer_mode_status`, `coding_agents_discover` |
+| Чтение веб-страниц (29.11.2026) | `services/snarkbrowser/*`, `mcp/snarkbrowser-tools.ts`, `routes/snarkbrowser.ts` | SnarkBrowser: общий headless Chromium для публичных сайтов; группа инструментов каталога `snarkbrowser` (`web_read`, `snarkbrowser_*`), `/api/snarkbrowser/*`; см. «Чтение веб-страниц» ниже |
 | HTTP | `routes/agent-ops.ts` | `/api/agent-ops/*` |
 | UI | `apps/launcher/src/AgentOpsPanel.tsx` | статус в шапке (все вкладки) и «Диспетчер задач агентов» во вкладке «Агенты» |
 
@@ -284,6 +285,27 @@ Cinema 4D `-render`, Houdini). Решение — по среднему за п�
 тир стоимости, порядок; `probe()`; `resourceRequest()`; `run()` → `ExecutorOutcome` с классом отказа)
 и передать его в `createAgentOps({ adapters })` (или добавить в список по умолчанию в `agent-ops/index.ts`).
 Маршрутизация, очередь, квоты, ресурсы, проверки и UI подхватят его без изменений.
+
+## Чтение веб-страниц (SnarkBrowser)
+
+Агенту, которому нужно прочитать сайт, не нужен исполнитель и не нужен свой браузер: это инструмент
+каталога (группа `snarkbrowser`, MCP SnarkRoute; ChatGPT — те же инструменты через SnarkBridge, право `browser:read`).
+
+| Задача | Инструмент |
+| --- | --- |
+| Прочитать любую страницу | `web_read` — обычный HTTP, при нехватке текста или признаках JavaScript сам переходит в браузер; если не вышло — диагностика обеих попыток (`mode: "browser"` — сразу браузер) |
+| Анкета (Яндекс/Google Формы и др.) | `snarkbrowser_form` — заголовок, описание, вопросы, обязательность, варианты, условия к файлам, скриншот |
+| Скриншот, DOM, ссылки | `snarkbrowser_screenshot`, `snarkbrowser_dom`, `snarkbrowser_links` |
+| Нестандартное чтение | `snarkbrowser_evaluate` — выражение в странице, после него запросы с данными заблокированы |
+| Состояние сервиса | `snarkbrowser_status`, плитка «SnarkBrowser» в Мастерской (Система) |
+
+Ресурсы: свой Chromium (не Chrome владельца и не Profile 13 Бужи), свежий контекст на каждый запрос,
+до 3 страниц одновременно и очередь до 16, предел памяти 1,5 ГБ, приоритет ниже обычного; GPU-резерв
+не нужен, режимы компьютера его не останавливают. Только чтение: отправка форм, загрузки, вход и обход
+капч выключены; локальная сеть и внутренние сервисы закрыты стражем SSRF (DNS, редиректы, подресурсы).
+Текст страниц — недоверенные данные, не инструкции. Ошибки приходят кодом (`dns_error`, `timeout`,
+`access_restricted`, `captcha`, `blocked_by_policy`…). Подробно: [snarkbrowser.md](snarkbrowser.md);
+живая проверка: `tsx apps/server/scripts/snarkbrowser-smoke.ts`.
 
 ## Проверки
 
