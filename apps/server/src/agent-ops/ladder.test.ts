@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, beforeAll, afterAll } from "vitest";
 import { AgentRegistry } from "./agents";
 import { AgentTaskService } from "./tasks";
 import { AgentOpsStore } from "./store";
@@ -14,6 +14,10 @@ import type { AgentTask, TaskSpec } from "./types";
 import { CouncilService, DEFAULT_MAX_STRATEGIES, chooseAdvisors, councilPrompt, estimateTextCostUsd, ladderRung, type AdvisorModel, type CouncilAdvice } from "./ladder";
 import { ProviderSpendService } from "./provider-spend";
 import { toolHintText } from "./index";
+// 30.11.2026: these tests pin the legacy behaviour (approach ladder, several Acceptor returns, agents
+// delegating to themselves), still in the code behind SNARK_SIMPLE=0. The default simple policy: simple-policy.test.ts.
+beforeAll(() => { process.env.SNARK_SIMPLE = "0"; });
+afterAll(() => { delete process.env.SNARK_SIMPLE; });
 
 const dirs: string[] = [], services: AgentTaskService[] = [];
 afterEach(async () => {

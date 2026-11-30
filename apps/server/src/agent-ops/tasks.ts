@@ -15,6 +15,7 @@ import type { QuotaLedger } from "./quota-ledger";
 import type { Lease, ResourceDispatcher } from "./resources";
 import { NOT_PERMITTED_REASON, rankExecutors, WRONG_KIND_REASON, type RouteCandidate } from "./router";
 import { DEFAULT_MAX_STRATEGIES, LADDER, RUNG_LABEL, ladderRung } from "./ladder";
+import { attemptLimit, simplePolicy, strategyLimit } from "./simple-policy";
 import type { AgentOpsStore } from "./store";
 import {
   TERMINAL_STATES, WAITING_STATES,
@@ -241,6 +242,12 @@ export class AgentTaskService {
     if (spec.parentTaskId && !parent) throw new AgentOpsError("PARENT_NOT_FOUND", `Родительская задача ${spec.parentTaskId} не найдена.`, {}, 404);
     if (parent && !identity.taskId && parent.agentId !== identity.id && identity.kind !== "owner") throw new AgentOpsError("PARENT_NOT_OWNED", "Подзадачу можно создать только к своей задаче.", {}, 403);
     if (parent?.cancelRequestedAt || parent?.state === "cancelled") throw new AgentOpsError("PARENT_CANCELLED", "Отменённое поручение не может создавать новые подзадачи.");
+    // Simplification step 1 (simple-policy.ts, 30.11.2026): an agent does not hand its work to itself. A sub-task
+    // is allowed only inside the owner's own work — a step of a goal, or a chain the owner started.
+    if (parent && simplePolicy() && identity.kind !== "owner") {
+      const root = this.tasks.get(parent.chain.rootTaskId) ?? parent;
+      if (!parent.spec.goalId && !spec.goalId && root.agentId !== "owner") throw new AgentOpsError("NO_SELF_DELEGATION", "Подзадачи создаются только в работе владельца (шаг цели или его поручение). Сделай задачу сам своими инструментами; если их не хватает — напиши об этом в answer.md и закончи.", {}, 403);
+    }
     if (parent && identity.taskId) {
       const permission = parent.spec.permissions ?? {}, shellRank = { none: 0, tests: 1, workspace: 2 };
       if (spec.permissions?.network && !permission.network || spec.permissions?.fileWrite !== false && permission.fileWrite === false || shellRank[spec.permissions?.shell ?? "tests"] > shellRank[permission.shell ?? "tests"]) throw new AgentOpsError("PERMISSION_ESCALATION", "Подзадача не расширяет полномочия исходного поручения.", {}, 403);
@@ -373,7 +380,7 @@ export class AgentTaskService {
       waitingMinutes: (task.waiting?.minutes??0)+(WAITING_STATES.has(task.state)||task.waiting?.reason?interval:0), resourceWaitingMinutes: (task.waiting?.resourceMinutes??0)+(task.state==="waiting_resources"||task.waiting?.reason==="resource"?interval:0)+resourceWait,
       pausedMinutes: (task.waiting?.pausedMinutes??0)+(task.state==="paused"?interval:0),
       subscriptionRunsUsed: runs, subscriptionRunsLimit: task.spec.budget?.subscriptionRuns !== undefined ? task.spec.budget.subscriptionRuns + (task.ownerExtraRuns ?? 0) : this.chainBudget(task.chain.rootTaskId).limits.subscriptionRuns,
-      attemptsUsed: task.attempts.filter(attempt => attempt.executor !== "external").length, attemptsLimit: task.spec.retry?.maxAttempts ?? 4, providerCost: 0,
+      attemptsUsed: task.attempts.filter(attempt => attempt.executor !== "external").length, attemptsLimit: this.attemptCap(task), providerCost: 0,
       deadline: task.spec.deadline ?? null };
   }
 
@@ -882,7 +889,7 @@ export class AgentTaskService {
       ].filter(Boolean).join(" ");
       task.dependsOn = undefined;
     }
-    if (this.attemptsOnStrategy(task) >= (task.spec.retry?.maxAttempts ?? 4)) {
+    if (this.attemptsOnStrategy(task) >= this.attemptCap(task)) {
       if (!(await this.rotateStrategy(task, `исчерпаны попытки способа ${task.strategy ?? "approach-1"}`))) { await this.giveUp(task, "последний способ тоже исчерпал попытки"); return; }
     }
     let budget = this.chainBudget(task.chain.rootTaskId);
@@ -1328,7 +1335,7 @@ export class AgentTaskService {
       if (!(await this.reconcileEffects(task)) || task.spec.permissions?.network && !task.effects?.length && !provenNoExternalEffects(task)) { review.decision = "blocked"; review.nextStep = "Сначала восстановить исход внешних действий; неизвестный результат запрещает повтор."; await this.saveReview(task, review); await this.setState(task, "unknown_outcome", review.nextStep); return; }
       await this.saveReview(task, review);
       if (ownerReason) { task.reviewPending = false; await this.block(task, ownerReason, `${review.reason} ${review.nextStep}`, "acceptor_blocked"); return; }
-      if (this.attemptsOnStrategy(task) >= (task.spec.retry?.maxAttempts ?? 4)) {
+      if (this.attemptsOnStrategy(task) >= this.attemptCap(task)) {
         task.reviewPending = false;
         if (!(await this.rotateStrategy(task, `исчерпаны попытки способа ${task.strategy ?? "approach-1"}; не подтверждено: ${review.reason}`.slice(0, 1500)))) { await this.giveUp(task, review.reason.slice(0, 1500)); return; }
       }
@@ -1550,10 +1557,16 @@ export class AgentTaskService {
     return task.attempts.filter(attempt => !attempt.resourceWait && !attempt.budgetContinued && attempt.n > from).length;
   }
 
+  /** Runs allowed on one approach (simple-policy.ts, 30.11.2026): the first run and one return, plus any attempt
+   * the owner added through reviseBudget. */
+  private attemptCap(task: AgentTask): number {
+    return attemptLimit(task.spec, (task.budgetHistory ?? []).filter(entry => entry.nextMaxAttempts !== undefined).length);
+  }
+
   /** Opens the next approach; false when every allowed approach is spent. */
   private async rotateStrategy(task: AgentTask, why: string): Promise<boolean> {
     const rotations = task.strategyRotations ?? 0;
-    if (rotations + 1 >= (task.spec.retry?.maxStrategies ?? DEFAULT_MAX_STRATEGIES)) return false;
+    if (rotations + 1 >= strategyLimit(task.spec, DEFAULT_MAX_STRATEGIES)) return false;
     task.strategyRotations = rotations + 1;
     task.strategy = `approach-${rotations + 2}`;
     task.strategyStartAttempt = task.attempts.at(-1)?.n ?? 0;

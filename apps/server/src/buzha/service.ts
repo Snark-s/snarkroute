@@ -4,6 +4,7 @@ import type { AgentRegistry } from "../agent-ops/agents";
 import type { AgentTaskService } from "../agent-ops/tasks";
 import type { AgentIdentity, AgentTask, TaskSpec } from "../agent-ops/types";
 import { AgentOpsError, normalizeSpec } from "../agent-ops/tasks";
+import { simplePolicy } from "../agent-ops/simple-policy";
 import { buzhaHome, buzhaMemory, buzhaWorkspace } from "./memory";
 import { BUZHA_TOOLS } from "./tools";
 import { BUZHA_EXTERNAL_SCHEDULES, buzhaSchedules, normalizeBuzhaOccurrence } from "./schedules";
@@ -19,6 +20,8 @@ export class BuzhaAgentService {
   private timer?: NodeJS.Timeout;
   private polling?: Promise<void>;
   private lastError = "";
+  /** Request keys Buzha's memory holds without a task: shown, never resubmitted on their own (simple policy). */
+  unbound: string[] = [];
   private pending = new Map<string, { content: string; run: Promise<any> }>();
   constructor(private readonly deps: { tasks: AgentTaskService; registry: AgentRegistry; memory?: typeof buzhaMemory; workspace?: (id: number) => string;runtimeVersion?:Record<string,unknown>; communications?: BuzhaCommunications;
     /** A step of a goal shows as its stage: the requester must be allowed to add stages to that goal. */
@@ -179,11 +182,16 @@ export class BuzhaAgentService {
   private async poll() {
     const memory = await this.memory();
     if (!memory.agent_schedule) await this.memory("/api/agent/schedules", BUZHA_EXTERNAL_SCHEDULES);
+    const unbound: string[] = [];
     for (const work of (memory.agent_work ?? []).slice(0, 100)) {
       if (!work.task_id && TRUSTED_JOB_KEYS.some(rx => rx.test(String(work.request_key)))) continue;
+      // Simplification step 1 (agent-ops/simple-policy.ts): no rescuer. An unbound record is reported, not
+      // resubmitted on its own; whoever sent it sends it again (same requestKey → the same record is bound).
+      if (!work.task_id && simplePolicy()) { unbound.push(String(work.request_key)); continue; }
       if (!work.task_id) { const input = JSON.parse(work.payload); await this.submit(this.deps.registry.owner("recover canonical Buzha inbox"), { ...input, requestKey: work.request_key }); }
       else { const task = this.deps.tasks.get(work.task_id); if (task) await this.memory("/api/agent/update", { task: this.memoryTask(task) }); }
     }
+    this.unbound = unbound;
     // E1: new inbound mail/Telegram/SMS are polled by the Workshop scheduler (agent-ops/schedules.ts), not by this heartbeat.
   }
 }

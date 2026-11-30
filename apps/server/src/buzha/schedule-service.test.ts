@@ -68,11 +68,18 @@ describe("30.11.2026: a trusted job's prompt never comes back as an ordinary Buz
     await expect(f.service.submitTrusted(app,{content:"Рассылка",requestKey:"partner-outreach:2026-11-30",quality:"high"},{tools:["workspace_write"],contract:{budget:{wallMinutes:720}}})).rejects.toThrow(/бюджет/);
     expect(f.works).toEqual([]);expect(f.calls()).toBe(0);
   });
-  it("inbox recovery skips an unbound mailing record and still recovers an ordinary one",async()=>{
-    const f=await fixture();
+  const rows=(f:any)=>{
     f.works.push({request_key:"partner-outreach:2026-11-30",user_message_id:219,payload:JSON.stringify({content:"Рассылка",quality:"high",requesterId:"app:buzha"})});
     f.works.push({request_key:"mail:42",user_message_id:220,payload:JSON.stringify({content:"Ответь клиенту",quality:"normal",requesterId:"app:buzha"})});
+  };
+  it("simple policy: the heartbeat resubmits nothing and shows what is unbound",async()=>{
+    const f=await fixture();rows(f);
     await (f.service as any).poll();
+    expect(f.calls()).toBe(0);expect(f.service.unbound).toEqual(["mail:42"]);
+  });
+  it("SNARK_SIMPLE=0: the old rescuer recovers an ordinary record, still never the mailing",async()=>{
+    const f=await fixture();rows(f);process.env.SNARK_SIMPLE="0";
+    try{await (f.service as any).poll();}finally{delete process.env.SNARK_SIMPLE;}
     expect(f.calls()).toBe(1);
     expect([...f.tasks.values()].map(t=>t.spec.goal)).toEqual(["Ответь клиенту"]);
     expect(f.works[0].task_id).toBeUndefined();

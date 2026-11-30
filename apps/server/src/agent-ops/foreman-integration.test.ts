@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, beforeAll, afterAll } from "vitest";
 import { AgentRegistry } from "./agents";
 import { AgentTaskService, buildTaskPrompt, type TaskServiceDeps } from "./tasks";
 import { AgentOpsStore } from "./store";
@@ -17,6 +17,10 @@ import { registerForemanRoutes } from "../routes/foreman";
 import { resolveHttpIdentity } from "../routes/agent-ops";
 import type { AgentTask, TaskSpec } from "./types";
 import type { ExecutorAdapter } from "./executors";
+// 30.11.2026: these tests pin the legacy behaviour (approach ladder, several Acceptor returns, agents
+// delegating to themselves), still in the code behind SNARK_SIMPLE=0. The default simple policy: simple-policy.test.ts.
+beforeAll(() => { process.env.SNARK_SIMPLE = "0"; });
+afterAll(() => { delete process.env.SNARK_SIMPLE; });
 
 const dirs: string[] = [], services: AgentTaskService[] = [];
 // These are persisted end-to-end cycles with real Python subprocesses, not unit checks.
