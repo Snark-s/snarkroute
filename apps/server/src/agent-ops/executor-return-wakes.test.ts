@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 import { AgentTaskService } from "./tasks";
 import { AgentOpsStore } from "./store";
 import { AgentRegistry } from "./agents";
@@ -10,6 +10,10 @@ import { LockManager } from "./locks";
 import { ResourceDispatcher } from "./resources";
 import { defaultComputerModeState, effectiveComputerMode } from "./computer-mode";
 import type { ExecutorAdapter } from "./executors";
+// 30.11.2026: these queue-mechanics tests run agents' tasks on a subscription executor, several Acceptor
+// returns and the approach ladder: the legacy behaviour behind SNARK_SIMPLE=0. The default policy: simple-policy.test.ts.
+beforeAll(() => { process.env.SNARK_SIMPLE = "0"; });
+afterAll(() => { delete process.env.SNARK_SIMPLE; });
 
 // 13.11.2026: the ChatGPT window reopened at 02:03, but tasks waiting for an executor slept their 30-minute recheck.
 describe("an executor that comes back wakes the tasks waiting for it", () => {

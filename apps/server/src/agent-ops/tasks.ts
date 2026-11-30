@@ -15,7 +15,7 @@ import type { QuotaLedger } from "./quota-ledger";
 import type { Lease, ResourceDispatcher } from "./resources";
 import { NOT_PERMITTED_REASON, rankExecutors, WRONG_KIND_REASON, type RouteCandidate } from "./router";
 import { DEFAULT_MAX_STRATEGIES, LADDER, RUNG_LABEL, ladderRung } from "./ladder";
-import { attemptLimit, simplePolicy, strategyLimit } from "./simple-policy";
+import { attemptLimit, simplePolicy, SMART_OWNER_ONLY_REASON, strategyLimit } from "./simple-policy";
 import type { AgentOpsStore } from "./store";
 import {
   TERMINAL_STATES, WAITING_STATES,
@@ -146,12 +146,25 @@ export class AgentTaskService {
   private closed = false;
   private auditing?: Promise<void>;
 
-  private goals?: { assertCanAttach(goalId: string, identity: AgentIdentity): void; closedState?(goalId: string): string | undefined };
+  private goals?: { assertCanAttach(goalId: string, identity: AgentIdentity): void; closedState?(goalId: string): string | undefined; ownerGoal?(goalId: string): boolean };
 
   constructor(private readonly deps: TaskServiceDeps) {}
 
   /** D1: the goal layer checks that a stage may join its goal. */
-  attachGoals(goals: { assertCanAttach(goalId: string, identity: AgentIdentity): void; closedState?(goalId: string): string | undefined }): void { this.goals = goals; }
+  attachGoals(goals: { assertCanAttach(goalId: string, identity: AgentIdentity): void; closedState?(goalId: string): string | undefined; ownerGoal?(goalId: string): boolean }): void { this.goals = goals; }
+
+  /**
+   * Simplification step 2 (simple-policy.ts, 30.11.2026): whose work this is. Week 23–30.11: 109 smart-model runs,
+   * of them 47 on Tove's steps of agents' goals (2 accepted), 26 on agents' sub-tasks (0), 25 on an agent's
+   * Goldfish review (0). The owner: «на мои задачи всем плевать». Smart models (subscription tier) serve the
+   * owner's work: his own tasks, steps of his goals, and the regular jobs of Buzha and the Secretary.
+   */
+  ownerWork(task: AgentTask): boolean {
+    const root = this.tasks.get(task.chain.rootTaskId) ?? task;
+    const goalId = task.spec.goalId ?? root.spec.goalId;
+    if (goalId) return this.goals?.ownerGoal?.(goalId) ?? true;
+    return root.agentId === "owner" || root.agentId === "app:buzha" || root.agentId === "app:secretary";
+  }
 
   private now(): number { return this.deps.now?.() ?? Date.now(); }
   private iso(): string { return new Date(this.now()).toISOString(); }
@@ -859,8 +872,10 @@ export class AgentTaskService {
   /** ignorePin: the preferred local executor is waiting for GPU/RAM, so the other allowed executors compete on equal terms. */
   rank(task: AgentTask, preference = this.deps.preferredTier?.(), ignorePin = false): RouteCandidate[] {
     const policy = this.deps.registry.policyForAgent(task.agentId);
-    return rankExecutors({ spec: ignorePin ? { ...task.spec, executor: "auto" } : task.spec, policy, adapters: this.deps.adapters, probes: this.probes, preference, availability: (id, tier) => this.deps.ledger.availability(id, tier), rung: task.ladder?.rung,
+    const ranked = rankExecutors({ spec: ignorePin ? { ...task.spec, executor: "auto" } : task.spec, policy, adapters: this.deps.adapters, probes: this.probes, preference, availability: (id, tier) => this.deps.ledger.availability(id, tier), rung: task.ladder?.rung,
       escalate: weakerAttemptRefused(task, this.deps.adapters), refusedWeak: refusedWeakExecutors(task, this.deps.adapters) });
+    if (!simplePolicy() || this.ownerWork(task)) return ranked;
+    return ranked.map(candidate => candidate.tier === "subscription" ? { ...candidate, suitable: false, reasons: [...candidate.reasons, SMART_OWNER_ONLY_REASON] } : candidate);
   }
 
   private async tryStart(task: AgentTask, subscriptionFallback = false): Promise<void> {
@@ -929,6 +944,11 @@ export class AgentTaskService {
       // 28.11.2026: t-20261113-abcb063f waited two weeks for an executor its own policy forbade. Nothing in the
       // catalog can change that, so the task stops with the reason instead of becoming a zombie.
       await this.finish(task, "failed", `Ни один исполнитель не может взять задачу: её политика или вид работы исключают всех (${candidates.map(candidate => `${candidate.label} — ${candidate.reasons.join(", ")}`).join("; ")}). Ожидание ничего не изменит: поставьте задачу заново с подходящим видом работы или исполнителем.`, "no_executor_possible");
+      return;
+    }
+    if (!suitable.length && candidates.some(candidate => candidate.reasons.includes(SMART_OWNER_ONLY_REASON))) {
+      // Step 2: an agent's own work that only a smart model could do stops at once and says so — no waiting.
+      await this.finish(task, "failed", `Это работа агента, а не владельца: ${SMART_OWNER_ONLY_REASON}. Бесплатные и локальные исполнители её не берут (${candidates.filter(c => c.tier !== "subscription").map(c => `${c.label} — ${c.reasons.join(", ")}`).join("; ") || "их нет"}). Если задача нужна владельцу — пусть поставит её сам или сделает шагом своей цели.`, "no_executor_possible");
       return;
     }
     if (!suitable.length) {

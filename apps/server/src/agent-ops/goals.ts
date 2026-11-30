@@ -52,6 +52,12 @@ export type GoalProgress = {
 export type GoalView = Goal & { progress: GoalProgress; stages: Array<{ id: string; title: string; state: AgentTask["state"]; reason: string; after: string[]; agentId: string; updatedAt: string }> };
 
 const SOURCES: GoalSource[] = ["workshop", "chatgpt", "telegram", "agent", "mcp"];
+
+/** The owner's goal: he set it himself in the Workshop, Telegram or ChatGPT, not an agent or an MCP client.
+ * The same rule as the Tasks page's «Моё» column (apps/launcher/src/tasksModel.ts, goalBucket). */
+export function isOwnerGoal(goal: Pick<Goal, "source" | "createdBy">): boolean {
+  return ["workshop", "telegram", "chatgpt"].includes(goal.source) && !goal.createdBy.startsWith("mcp:");
+}
 const MAX_GOALS = 2000;
 
 export function goalProgress(stages: AgentTask[]): GoalProgress {
@@ -78,7 +84,8 @@ export class GoalService {
     const saved = await this.deps.store.readState<{ goals?: Goal[] }>("goals", {});
     for (const goal of saved.goals ?? []) this.goals.set(goal.id, goal);
     // Stages refer to goals; the task service asks here before accepting a stage.
-    this.deps.tasks.attachGoals({ assertCanAttach: (goalId, identity) => this.assertCanAttach(goalId, identity), closedState: goalId => { const goal = this.goals.get(goalId); return goal && goal.state !== "active" ? goal.state : undefined; } });
+    this.deps.tasks.attachGoals({ assertCanAttach: (goalId, identity) => this.assertCanAttach(goalId, identity), closedState: goalId => { const goal = this.goals.get(goalId); return goal && goal.state !== "active" ? goal.state : undefined; },
+      ownerGoal: goalId => { const goal = this.goals.get(goalId); return Boolean(goal && isOwnerGoal(goal)); } });
   }
 
   private save(): Promise<void> { return this.deps.store.writeState("goals", { goals: [...this.goals.values()] }); }

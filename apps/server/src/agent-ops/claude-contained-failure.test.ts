@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 import { AgentTaskService } from "./tasks";
 import { AgentOpsStore } from "./store";
 import { AgentRegistry } from "./agents";
@@ -11,6 +11,10 @@ import { ResourceDispatcher } from "./resources";
 import { defaultComputerModeState, effectiveComputerMode } from "./computer-mode";
 import { ClaudeCodeExecutor } from "./executors";
 import { ClaudeCliError, type ClaudeCodeRequest, type ClaudeCodeResult } from "../services/claude-code-cli";
+// 30.11.2026: these queue-mechanics tests run agents' tasks on a subscription executor, several Acceptor
+// returns and the approach ladder: the legacy behaviour behind SNARK_SIMPLE=0. The default policy: simple-policy.test.ts.
+beforeAll(() => { process.env.SNARK_SIMPLE = "0"; });
+afterAll(() => { delete process.env.SNARK_SIMPLE; });
 
 // 19.11.2026: Tove's web-research sessions (no shell, web read-only) crashed with exit code 1; being network-permitted
 // they froze in unknown_outcome with retries forbidden, although they could not have acted outside the workspace.

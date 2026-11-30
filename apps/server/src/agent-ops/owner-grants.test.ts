@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, beforeAll, afterAll } from "vitest";
 import { AgentRegistry } from "./agents";
 import { defaultComputerModeState, effectiveComputerMode } from "./computer-mode";
 import type { ExecutorAdapter } from "./executors";
@@ -13,6 +13,10 @@ import { ResourceDispatcher } from "./resources";
 import { AgentOpsStore } from "./store";
 import { AgentTaskService } from "./tasks";
 import type { AgentTask } from "./types";
+// 30.11.2026: these queue-mechanics tests run agents' tasks on a subscription executor, several Acceptor
+// returns and the approach ladder: the legacy behaviour behind SNARK_SIMPLE=0. The default policy: simple-policy.test.ts.
+beforeAll(() => { process.env.SNARK_SIMPLE = "0"; });
+afterAll(() => { delete process.env.SNARK_SIMPLE; });
 
 const dirs: string[] = [];
 const services: AgentTaskService[] = [];

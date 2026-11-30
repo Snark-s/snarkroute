@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 import { AgentTaskService, toolWall } from "./tasks";
 import { AgentOpsStore } from "./store";
 import { AgentRegistry } from "./agents";
@@ -12,6 +12,10 @@ import { ResourceDispatcher } from "./resources";
 import { defaultComputerModeState, effectiveComputerMode } from "./computer-mode";
 import type { ExecutorAdapter } from "./executors";
 import type { Attempt } from "./types";
+// 30.11.2026: these queue-mechanics tests run agents' tasks on a subscription executor, several Acceptor
+// returns and the approach ladder: the legacy behaviour behind SNARK_SIMPLE=0. The default policy: simple-policy.test.ts.
+beforeAll(() => { process.env.SNARK_SIMPLE = "0"; });
+afterAll(() => { delete process.env.SNARK_SIMPLE; });
 
 const REFUSAL = "Действие должно принадлежать действующему инструментальному исполнителю.";
 const call = (tool: string, ok: boolean, error?: string) => ({ id: randomUUID(), attempt: 1, at: "2026-11-11T18:41:03Z", tool, arguments: {}, ok, result: ok ? { fine: true } : { error } });

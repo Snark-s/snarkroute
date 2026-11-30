@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 import { AgentTaskService } from "./tasks";
 import { AgentOpsStore } from "./store";
 import { AgentRegistry } from "./agents";
@@ -11,6 +11,10 @@ import { ResourceDispatcher } from "./resources";
 import { defaultComputerModeState, effectiveComputerMode } from "./computer-mode";
 import { ClaudeCodeExecutor } from "./executors";
 import type { ClaudeCodeRequest, ClaudeCodeResult } from "../services/claude-code-cli";
+// 30.11.2026: these queue-mechanics tests run agents' tasks on a subscription executor, several Acceptor
+// returns and the approach ladder: the legacy behaviour behind SNARK_SIMPLE=0. The default policy: simple-policy.test.ts.
+beforeAll(() => { process.env.SNARK_SIMPLE = "0"; });
+afterAll(() => { delete process.env.SNARK_SIMPLE; });
 
 // 19.11.2026: four of Tove's web-research tasks hit Claude Code's --max-turns 8. The CLI stopped cleanly between
 // turns (exit code 1, empty result), SnarkRoute read a crash, and the network-permitted tasks froze in unknown_outcome
