@@ -12,6 +12,7 @@ import { defaultComputerModeState, effectiveComputerMode } from "./computer-mode
 import type { ExecutorAdapter } from "./executors";
 import type { TaskSpec } from "./types";
 import { attemptLimit, simplePolicy, strategyLimit, SIMPLE_MAX_ATTEMPTS } from "./simple-policy";
+import { isOwnerGoal } from "./goals";
 
 const dirs: string[] = [], services: AgentTaskService[] = [];
 afterEach(async () => {
@@ -84,6 +85,13 @@ describe("simplification step 1 (owner, 30.11.2026): links fail loudly instead o
     const { task: owners } = await f.service.submit(f.owner, { ...f.spec, goal: "Owner's own" });
     expect(f.service.ownerWork(owners)).toBe(true);
     expect(f.service.rank(owners).find(c => c.executorId === "codex_cli")?.suitable).toBe(true);
+  });
+
+  it("an agent's goal the owner kept counts as his; other agents' goals do not", () => {
+    expect(isOwnerGoal({ source: "agent", createdBy: "mcp:local-agent-mode" })).toBe(false);
+    expect(isOwnerGoal({ source: "agent", createdBy: "mcp:local-agent-mode", ownerAdopted: { at: "2026-11-30T20:00:00Z" } })).toBe(true);
+    expect(isOwnerGoal({ source: "workshop", createdBy: "owner" })).toBe(true);
+    expect(isOwnerGoal({ source: "chatgpt", createdBy: "mcp:snarkbridge-chatgpt" })).toBe(false);
   });
 
   it("an agent's running task may not hand its work to a sub-task; the owner's chain and a goal step may", async () => {

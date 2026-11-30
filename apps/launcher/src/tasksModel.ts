@@ -8,12 +8,13 @@ export type Attempt = { executor?: string; model?: string; outcome?: string; res
 export type Review = { decision?: string; reviewer?: { executor?: string; model?: string; level?: string } | null };
 export type QueueTask = { id: string; title: string; state: string; reason: string; agentId: string; createdAt?: string; updatedAt: string;
   spec: { goalId?: string; inputs?: string[] }; chain?: { parentTaskId?: string }; attempts?: Attempt[]; reviews?: Review[] };
-export type GoalLike = { id: string; source: string; createdBy: string; state: string };
+export type GoalLike = { id: string; source: string; createdBy: string; state: string; ownerAdopted?: { at: string } };
 export type Job = { id: string; title: string; owner: string; cadence: string; runs: number; failures: number; lastOk?: boolean; lastFinishedAt?: string; lastError?: string; lastSkipped?: string; nextDueAt?: string; running?: boolean };
 
 /** Goals the owner put in himself: from the Workshop form, Telegram or ChatGPT, never by an agent through MCP. */
 const OWNER_SOURCES = new Set(["workshop", "telegram", "chatgpt"]);
-export const goalBucket = (goal: GoalLike): Bucket => OWNER_SOURCES.has(goal.source) && !goal.createdBy.startsWith("mcp:") ? "mine" : "service";
+// The same rule as the server's isOwnerGoal (agent-ops/goals.ts): an agent's goal the owner kept is his.
+export const goalBucket = (goal: GoalLike): Bucket => goal.ownerAdopted || OWNER_SOURCES.has(goal.source) && !goal.createdBy.startsWith("mcp:") ? "mine" : "service";
 
 /** Regular work the owner relies on, by scheduler job; the rest of the clock is service. */
 export const OWNER_JOB = /^(partner\.outreach$|secretary\.digest$|buzha\.communications$|owner\.)/;

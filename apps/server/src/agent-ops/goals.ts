@@ -41,6 +41,9 @@ export type Goal = {
    * in two days; the owner: «Да, приостанови».
    */
   paused?: { at: string; by: string; note?: string };
+  /** An agent's goal the owner chose to keep as his own (30.11.2026: goal 15, «Оставить и цель, и Фабрику»):
+   * it counts as the owner's work — smart models and the «Моё» column. */
+  ownerAdopted?: { at: string; note?: string };
 };
 export type GoalMeasure = { id: string; label: string; done: boolean; value?: string; checkedAt: string; source: string; by: string };
 export type GoalProgress = {
@@ -55,8 +58,8 @@ const SOURCES: GoalSource[] = ["workshop", "chatgpt", "telegram", "agent", "mcp"
 
 /** The owner's goal: he set it himself in the Workshop, Telegram or ChatGPT, not an agent or an MCP client.
  * The same rule as the Tasks page's «Моё» column (apps/launcher/src/tasksModel.ts, goalBucket). */
-export function isOwnerGoal(goal: Pick<Goal, "source" | "createdBy">): boolean {
-  return ["workshop", "telegram", "chatgpt"].includes(goal.source) && !goal.createdBy.startsWith("mcp:");
+export function isOwnerGoal(goal: Pick<Goal, "source" | "createdBy" | "ownerAdopted">): boolean {
+  return Boolean(goal.ownerAdopted) || ["workshop", "telegram", "chatgpt"].includes(goal.source) && !goal.createdBy.startsWith("mcp:");
 }
 const MAX_GOALS = 2000;
 
