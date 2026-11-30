@@ -3,11 +3,17 @@ import { join } from "node:path";
 import type { AgentRegistry } from "../agent-ops/agents";
 import type { AgentTaskService } from "../agent-ops/tasks";
 import type { AgentIdentity, AgentTask, TaskSpec } from "../agent-ops/types";
-import { AgentOpsError } from "../agent-ops/tasks";
+import { AgentOpsError, normalizeSpec } from "../agent-ops/tasks";
 import { buzhaHome, buzhaMemory, buzhaWorkspace } from "./memory";
 import { BUZHA_TOOLS } from "./tools";
 import { BUZHA_EXTERNAL_SCHEDULES, buzhaSchedules, normalizeBuzhaOccurrence } from "./schedules";
 import type { BuzhaCommunications } from "./communications";
+
+/** Request keys of server-side jobs that submit through submitTrusted with their own tools and contract. Buzha's
+ * memory keeps only the prompt, so an unbound record of such a job must never be "recovered" as an ordinary task:
+ * 30.11.2026 the partner mailing came back without its mailbox tools and Codex spent 13 runs on a task that could
+ * not send a single letter. The job itself retries on its next run with the full contract. */
+export const TRUSTED_JOB_KEYS = [/^partner-outreach:/];
 
 export class BuzhaAgentService {
   private timer?: NodeJS.Timeout;
@@ -112,6 +118,8 @@ export class BuzhaAgentService {
    * owner-mailbox tools, which no ordinary Buzha task (inbound mail, other agents) may receive. */
   async submitTrusted(identity: AgentIdentity, input: { content: string; requestKey: string; quality?: "normal" | "high"; qualityFallback?: "free_cloud" }, internal: { tools: string[]; contract: Partial<TaskSpec> }) {
     if (!input.requestKey?.trim() || !input.content?.trim() || input.content.length > 40000) throw new AgentOpsError("BAD_REQUEST", "Нужны поручение и устойчивый requestKey.");
+    // A contract the queue would refuse is refused here, before Buzha's memory records the prompt (30.11.2026).
+    normalizeSpec({ title: "check", actor: "buzha", goal: input.content, ...internal.contract, tools: internal.tools } as TaskSpec);
     const key = `${identity.id}:${input.requestKey}`, active = this.pending.get(key); if (active) return active.run;
     const run = this.submitOnce(identity, input, internal).finally(() => this.pending.delete(key)); this.pending.set(key, { content: input.content, run }); return run;
   }
@@ -172,6 +180,7 @@ export class BuzhaAgentService {
     const memory = await this.memory();
     if (!memory.agent_schedule) await this.memory("/api/agent/schedules", BUZHA_EXTERNAL_SCHEDULES);
     for (const work of (memory.agent_work ?? []).slice(0, 100)) {
+      if (!work.task_id && TRUSTED_JOB_KEYS.some(rx => rx.test(String(work.request_key)))) continue;
       if (!work.task_id) { const input = JSON.parse(work.payload); await this.submit(this.deps.registry.owner("recover canonical Buzha inbox"), { ...input, requestKey: work.request_key }); }
       else { const task = this.deps.tasks.get(work.task_id); if (task) await this.memory("/api/agent/update", { task: this.memoryTask(task) }); }
     }

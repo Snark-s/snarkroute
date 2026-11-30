@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPartnerOutreach, OUTREACH_TOOLS, moscowDay } from "./partner-outreach";
-import { partnerOutreachJob, PARTNER_OUTREACH_TASK_TOOLS } from "./partner-outreach-schedule";
+import { createPartnerOutreach, OUTREACH_TOOLS, OUTREACH_WRITERS, moscowDay, partnerOutreachPrompt } from "./partner-outreach";
+import { partnerOutreachContract, partnerOutreachJob, PARTNER_OUTREACH_TASK_TOOLS } from "./partner-outreach-schedule";
 import { BuzhaTools, BUZHA_TOOLS } from "./tools";
-import type { AgentTask } from "../agent-ops/types";
+import { normalizeSpec } from "../agent-ops/tasks";
+import type { AgentTask, TaskSpec } from "../agent-ops/types";
 
 const NOW = new Date("2026-11-28T10:00:00Z"); // 13:00 МСК
 const letter = "Здравствуйте! Предлагаю усилить ваши выставочные стенды интерактивной проекцией, которая удерживает гостей дольше. " +
@@ -165,6 +166,14 @@ describe("the daily job", () => {
       claimed: async day => day === "2026-11-28", submit: async (_i, input) => { keys.push(input.requestKey); return {}; } });
     expect(await job.run()).toEqual({ skipped: "claimed_by_chatgpt", day: "2026-11-28" });
     expect(keys).toEqual([]);
+  });
+  it("30.11.2026: the queue accepts the day's contract, and it never hands the mailing to a sub-task", () => {
+    const contract = partnerOutreachContract();
+    // wallMinutes 720 was refused with «Некорректный бюджет» on every run from 28.11 to 30.11.
+    expect(() => normalizeSpec({ title: "t", actor: "buzha", goal: partnerOutreachPrompt("2026-11-30"), ...contract, tools: PARTNER_OUTREACH_TASK_TOOLS } as TaskSpec)).not.toThrow();
+    expect(PARTNER_OUTREACH_TASK_TOOLS).not.toContain("delegate");
+    expect(contract.allowedExecutors).toEqual([...OUTREACH_WRITERS]);
+    expect(contract.allowedExecutors).not.toEqual(expect.arrayContaining(["codex_cli"]));
   });
 });
 

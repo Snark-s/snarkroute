@@ -13,9 +13,13 @@ export function partnerOutreachContract(): Partial<TaskSpec> {
     checks: [{ type: "file_content", path: "answer.md" }, { type: "tool_observations" }, { type: "tool_used", tool: "outreach_status" }, { type: "tool_scope", allowed: PARTNER_OUTREACH_TASK_TOOLS }],
     criteria: [{ id: "outreach-report", description: "Рассылка проведена по правилам поручения: состояние почты прочитано через outreach_status; каждое заявленное письмо подтверждено результатом outreach_send с Gmail ID; кандидаты не из реестра охваченных; отчёт содержит числа, письма, ответы, отказы и конкретную причину недобора. Ноль писем допустим при честной причине (лимит, пауза, нет подтверждённых кандидатов).", review: "model", checkIndexes: [0, 1, 2, 3] }],
     // Owner, 28.11.2026: letters only from a strong model. No free fallback: with Codex and Claude closed the task
-    // waits for them for up to 12 hours (the send tool refuses any other writer anyway).
+    // waits for them for up to 10 hours (the send tool refuses any other writer anyway).
+    // 30.11.2026: was 720 minutes, above normalizeSpec's 600 cap — every daily run since 28.11 was refused with
+    // «Некорректный бюджет», and Buzha's inbox recovery then resubmitted the prompt as an ordinary task without
+    // the mailbox tools, which burned Codex on a sub-task that could never send. No "delegate" in the tool list:
+    // the mailing never leaves Buzha's own writers.
     allowedExecutors: [...OUTREACH_WRITERS], executor: "buzha_codex",
-    budget: { wallMinutes: 720, activeMinutes: 60, subscriptionRuns: 6, maxTurns: 40, providerCost: 0 },
+    budget: { wallMinutes: 600, activeMinutes: 60, subscriptionRuns: 6, maxTurns: 40, providerCost: 0 },
     review: { forceStrong: true, maxRuns: 6 }
   };
 }

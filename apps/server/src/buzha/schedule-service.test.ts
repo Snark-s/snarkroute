@@ -61,3 +61,20 @@ describe("ChatGPT source handoff uses the shared queue, never a second clock",()
     await expect(f.service.scheduleTrigger(f.source,{...f.input,scheduledFor:"2026-10-30T01:07:50Z"})).rejects.toThrow(/сверки/);expect(f.calls()).toBe(1);
   });
 });
+describe("30.11.2026: a trusted job's prompt never comes back as an ordinary Buzha task",()=>{
+  const app={id:"app:buzha",kind:"app"} as any;
+  it("refuses a contract the queue would refuse before Buzha's memory records the prompt",async()=>{
+    const f=await fixture();
+    await expect(f.service.submitTrusted(app,{content:"Рассылка",requestKey:"partner-outreach:2026-11-30",quality:"high"},{tools:["workspace_write"],contract:{budget:{wallMinutes:720}}})).rejects.toThrow(/бюджет/);
+    expect(f.works).toEqual([]);expect(f.calls()).toBe(0);
+  });
+  it("inbox recovery skips an unbound mailing record and still recovers an ordinary one",async()=>{
+    const f=await fixture();
+    f.works.push({request_key:"partner-outreach:2026-11-30",user_message_id:219,payload:JSON.stringify({content:"Рассылка",quality:"high",requesterId:"app:buzha"})});
+    f.works.push({request_key:"mail:42",user_message_id:220,payload:JSON.stringify({content:"Ответь клиенту",quality:"normal",requesterId:"app:buzha"})});
+    await (f.service as any).poll();
+    expect(f.calls()).toBe(1);
+    expect([...f.tasks.values()].map(t=>t.spec.goal)).toEqual(["Ответь клиенту"]);
+    expect(f.works[0].task_id).toBeUndefined();
+  });
+});
