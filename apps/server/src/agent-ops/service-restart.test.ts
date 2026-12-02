@@ -54,6 +54,15 @@ describe("agents restart SnarkRoute and SnarkBridge (D-19)", () => {
     await expect(service.restart(who("mcp:claude-code"), "snarkroute", "ninth today")).rejects.toMatchObject({ code: "RESTART_DAILY_LIMIT" });
   });
 
+  it("the SnarkBridge watch does not spend the agents' daily budget but keeps the in-flight guard", async () => {
+    const { service, restart, advance } = await setup();
+    for (let n = 0; n < 10; n++) { await service.watchRestart(`no answer ${n}`); advance(30 * 60_000); }
+    expect(restart.snarkbridge).toHaveBeenCalledTimes(10);
+    await expect(service.restart(who("mcp:claude-code"), "snarkroute", "agents keep their budget")).resolves.toMatchObject({ ok: true });
+    const busy = await setup([{ id: "t-send", state: "running", effects: [{ state: "started" }] } as unknown as AgentTask]);
+    await expect(busy.service.watchRestart("no answer")).rejects.toMatchObject({ code: "RESTART_EFFECT_IN_FLIGHT" });
+  });
+
   it("a failed restart is logged as failed", async () => {
     const { service, restart } = await setup();
     restart.snarkbridge.mockRejectedValueOnce(new Error("watchdog busy"));

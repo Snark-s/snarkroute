@@ -13,6 +13,9 @@ export type RestartService = "snarkroute" | "snarkbridge";
 export type RestartGrant = { allowedAgents: string[]; decision?: string };
 export type RestartEntry = { at: string; service: RestartService; agentId: string; reason: string; outcome: "started" | "refused" | "failed"; detail?: string };
 
+/** The 30-minute SnarkBridge check on the Workshop clock (owner, 02.12.2026). Its restarts are paced by that clock. */
+export const BRIDGE_WATCH_ID = "system:snarkbridge-watch";
+
 const MIN_INTERVAL_MS = 5 * 60_000, DAILY_LIMIT = 8;
 
 export class ServiceRestart {
@@ -39,10 +42,20 @@ export class ServiceRestart {
     const grant = await this.grant();
     if (identity.kind !== "owner" && !grant.allowedAgents.includes(identity.id))
       throw new AgentOpsError("RESTART_NOT_GRANTED", `Перезапуск служб владелец разрешил только: ${grant.allowedAgents.join(", ") || "никому"} (D-19). Попросите перезапуск у агента из этого списка.`, { agentId: identity.id }, 403);
+    return this.perform(identity.id, service, reason);
+  }
+
+  /**
+   * The owner's standing order: the Workshop clock restarts a SnarkBridge that does not answer. It does not spend the
+   * agents' daily budget; the journal, the 5-minute interval and the in-flight guard are the same.
+   */
+  async watchRestart(reason: string) { return this.perform(BRIDGE_WATCH_ID, "snarkbridge", reason); }
+
+  private async perform(agentId: string, service: RestartService, reason: string) {
     const why = String(reason ?? "").trim();
     if (why.length < 5) throw new AgentOpsError("RESTART_REASON_REQUIRED", "Нужна причина перезапуска (она пишется в журнал).", {}, 400);
     const refuse = async (detail: string, code: string) => {
-      await this.log({ service, agentId: identity.id, reason: why, outcome: "refused", detail });
+      await this.log({ service, agentId, reason: why, outcome: "refused", detail });
       throw new AgentOpsError(code, detail, {}, 409);
     };
     // Only a live task can be acting right now. A task cancelled or finished earlier keeps its "started" receipt for
@@ -52,14 +65,14 @@ export class ServiceRestart {
     const now = this.now(), started = (await this.journal(500)).filter(entry => entry.outcome === "started");
     const last = started.filter(entry => entry.service === service).at(-1);
     if (last && now - Date.parse(last.at) < MIN_INTERVAL_MS) await refuse(`${service} уже перезапускали в ${last.at} (${last.agentId}); следующий перезапуск не раньше чем через 5 минут после предыдущего.`, "RESTART_TOO_SOON");
-    if (started.filter(entry => now - Date.parse(entry.at) < 24 * 3600_000).length >= DAILY_LIMIT) await refuse(`За сутки уже ${DAILY_LIMIT} перезапусков: похоже на петлю. Нужна диагностика, а не новый перезапуск.`, "RESTART_DAILY_LIMIT");
+    if (agentId !== BRIDGE_WATCH_ID && started.filter(entry => entry.agentId !== BRIDGE_WATCH_ID && now - Date.parse(entry.at) < 24 * 3600_000).length >= DAILY_LIMIT) await refuse(`За сутки уже ${DAILY_LIMIT} перезапусков: похоже на петлю. Нужна диагностика, а не новый перезапуск.`, "RESTART_DAILY_LIMIT");
     try {
       const result = await this.deps.restart[service]();
-      await this.log({ service, agentId: identity.id, reason: why, outcome: "started" });
+      await this.log({ service, agentId, reason: why, outcome: "started" });
       return { ok: true, service, startedAt: new Date(now).toISOString(), result };
     } catch (error) {
       const detail = String(error instanceof Error ? error.message : error).slice(0, 500);
-      await this.log({ service, agentId: identity.id, reason: why, outcome: "failed", detail });
+      await this.log({ service, agentId, reason: why, outcome: "failed", detail });
       throw new AgentOpsError("RESTART_FAILED", `Перезапуск ${service} не начался: ${detail}`, {}, 503);
     }
   }
