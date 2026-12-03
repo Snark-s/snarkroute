@@ -78,11 +78,26 @@ export function parseVerdicts(answer: string, letters: Letter[]): Verdict[] {
   });
 }
 
+/** Reading is safe to repeat. 03.12.2026: the very first scheduled pass met a connection Yandex dropped, and the next
+ * one was hours away. Yandex words a dropped connection differently each time (the bridge even reports one during login
+ * as a rejected password), so everything is repeated except a clear refusal. */
+const REFUSAL = /permission|not configured|unknown folder|message not found|larger than/i;
+export async function retryRead<T>(read: () => Promise<T>, pausesMs = [5_000, 20_000, 60_000]): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try { return await read(); } catch (error) {
+      let message = error instanceof Error ? error.message : String(error);
+      try { message = (JSON.parse(message.slice(message.indexOf("{"))) as { error?: { message?: string } }).error?.message ?? message; } catch { /* plain text */ }
+      if (attempt >= pausesMs.length || REFUSAL.test(message)) throw new Error(message);
+      await new Promise(resolve => setTimeout(resolve, pausesMs[attempt]));
+    }
+  }
+}
+
 /** Only these three bridge tools, only this folder: nothing is marked, moved, deleted or sent. */
 export async function bridgeMailReader(): Promise<MailReader> {
   const { callSnarkBridge, connectSnarkBridge } = await import("../buzha/tools");
-  const client = await connectSnarkBridge("SnarkRoute-OwnerMail");
-  const call = (name: "yandex_mail_folders" | "yandex_mail_search" | "yandex_mail_read", args: Record<string, unknown>) => callSnarkBridge(client, name, args);
+  const client = await retryRead(() => connectSnarkBridge("SnarkRoute-OwnerMail"));
+  const call = (name: "yandex_mail_folders" | "yandex_mail_search" | "yandex_mail_read", args: Record<string, unknown>) => retryRead(() => callSnarkBridge(client, name, args));
   try {
     const folders = await call("yandex_mail_folders", {}) as Array<{ folder_id: string; name: string }>;
     // He calls it «SnarkRout»; in the mailbox it is «SnarkRouter». It may be nested.
@@ -131,7 +146,11 @@ export class OwnerMailDigest {
         const letters: Letter[] = [];
         for (const header of fresh.slice(at, at + BATCH)) {
           // One unreadable letter (over 10 MB, just moved) must not stop the folder: it is judged by its header.
-          const body = await mail.read(header.uid).catch(error => `(текст не прочитан: ${error instanceof Error ? error.message.slice(0, 120) : "ошибка"})`);
+          // A dropped connection is different: the pass fails and the letters wait for the next one.
+          const body = await mail.read(header.uid).catch(error => {
+            if (/message not found|larger than/i.test(String(error))) return "(текст письма недоступен)";
+            throw error;
+          });
           letters.push({ uid: header.uid, from: header.from, subject: header.subject, date: header.date, ...markLinks(body) });
         }
         const verdicts = parseVerdicts(await this.deps.ask(SYSTEM_PROMPT, buildPrompt(letters, this.now().toISOString().slice(0, 10))), letters);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hardReject, OwnerMailDigest, parseVerdicts, markLinks, type Letter, type Verdict } from "./digest";
+import { hardReject, OwnerMailDigest, parseVerdicts, markLinks, retryRead, type Letter, type Verdict } from "./digest";
 
 const letter = (uid: number, over: Partial<Letter> = {}): Letter => ({ uid, from: "a@b.c", subject: `Тема ${uid}`, date: "Thu, 03 Dec 2026 10:00:00 +0300", text: "текст [L1]", links: [`https://example.org/${uid}`], ...over });
 const verdict = (uid: number, over: Partial<Verdict> = {}): Verdict => ({ uid, kind: "festival", useful: true, title: `Фестиваль ${uid}`, summary: "Подать фильм.", reason: "подходит", filmfreeway: false, country: "Japan", feeUsd: 0, deadline: "2027-01-10", link: 1, ...over });
@@ -65,6 +65,16 @@ describe("owner mail digest (owner's rules of 03.12.2026)", () => {
 
   it("numbers links instead of passing them to the model", () => {
     expect(markLinks("a https://x.y/1. b (https://x.y/2) https://x.y/1")).toEqual({ text: "a [L1] b ([L2] [L1]", links: ["https://x.y/1", "https://x.y/2"] });
+  });
+
+  it("repeats a dropped read, but not a refusal", async () => {
+    let calls = 0;
+    const dropped = '{"error": {"message": "[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred"}}';
+    expect(await retryRead(async () => { if (++calls < 3) throw new Error(dropped); return "ok"; }, [1, 1])).toBe("ok");
+    await expect(retryRead(async () => { throw new Error(dropped); }, [1])).rejects.toThrow(/^\[SSL/);
+    calls = 0;
+    await expect(retryRead(async () => { calls++; throw new Error("Client permission denied: mail:read"); }, [1, 1])).rejects.toThrow(/permission/);
+    expect(calls).toBe(1);
   });
 
   it("refuses an answer that is not the agreed JSON", () => {
