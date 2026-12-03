@@ -18,6 +18,7 @@ import { AGENT_OPS_INSTRUCTIONS, registerAgentOpsTools } from "./agent-ops-tools
 import { opsContext } from "../agent-ops/context";
 import { BUZHA_INSTRUCTIONS, registerBuzhaTools } from "./buzha-tools";
 import { SNARKBROWSER_INSTRUCTIONS, registerSnarkBrowserTools } from "./snarkbrowser-tools";
+import { YUE2_STUDIO_INSTRUCTIONS, registerYue2StudioTools } from "./yue2-studio-tools";
 
 const instructions = "This server controls local Adobe After Effects and exposes shared SnarkRoute runtime state. Before making After Effects changes, call ae_list_sessions. Before starting heavy local inference, call local_runtime_admission with intent=workload and surface any warnings or blockers instead of blindly starting another GPU-heavy runtime. If exactly one AE session is connected, tools may select it automatically; otherwise pass sessionId. For non-standard operations use ae_run_arbitrary_jsx. JSX executes directly in the currently open After Effects project through the SnarkRoute CEP panel. Arbitrary JSX is intentionally unrestricted and can access the AE DOM and ExtendScript File/Folder APIs. Timeouts stop waiting for a reply but cannot reliably interrupt ExtendScript already running.";
 const transports = new Map<string, StreamableHTTPServerTransport>();
@@ -61,7 +62,7 @@ async function handleExisting(request: FastifyRequest, reply: FastifyReply): Pro
 }
 
 export function createAeMcpServer(bridge: AeBridgeService = aeBridgeService, jabberwock?: JabberwockMcpContext): McpServer {
-  const server = new McpServer({ name: "snarkroute-after-effects", version: "0.1.0" }, { capabilities: { logging: {} }, instructions: instructions + buzhaInstructions + IMAGE_TOOL_INSTRUCTIONS + MODEL_EXPOSURE_INSTRUCTIONS + COZYCLAY_TOOL_INSTRUCTIONS + TESSERACT_TOOL_INSTRUCTIONS + TECH_RADAR_INSTRUCTIONS + SNARKBROWSER_INSTRUCTIONS + AGENT_OPS_INSTRUCTIONS + (jabberwock ? " Jabberwock routes use the jabberwock_* tools and persistent Supervisor API. Create one route; it runs without per-step client calls. Never transport route operations or results through a ChatGPT web composer." : "") });
+  const server = new McpServer({ name: "snarkroute-after-effects", version: "0.1.0" }, { capabilities: { logging: {} }, instructions: instructions + buzhaInstructions + IMAGE_TOOL_INSTRUCTIONS + MODEL_EXPOSURE_INSTRUCTIONS + COZYCLAY_TOOL_INSTRUCTIONS + TESSERACT_TOOL_INSTRUCTIONS + TECH_RADAR_INSTRUCTIONS + SNARKBROWSER_INSTRUCTIONS + YUE2_STUDIO_INSTRUCTIONS + AGENT_OPS_INSTRUCTIONS + (jabberwock ? " Jabberwock routes use the jabberwock_* tools and persistent Supervisor API. Create one route; it runs without per-step client calls. Never transport route operations or results through a ChatGPT web composer." : "") });
   registerAeTools(server, bridge);
   registerLocalRuntimeTools(server);
   registerImageTools(server);
@@ -70,6 +71,7 @@ export function createAeMcpServer(bridge: AeBridgeService = aeBridgeService, jab
   registerCozyClayTools(server);
   registerTesseractTools(server);
   registerTechRadarTools(server);
+  registerYue2StudioTools(server);
   // D-24: the owner's power of attorney belongs to this MCP session (this server instance), never to a client name.
   const grantSession = `${randomUUID()}${randomUUID()}`;
   registerAgentOpsTools(server, ops => ops.ownerGrants.decorate(ops.registry.mcpClient(server.server.getClientVersion()?.name, server.server.getClientVersion()?.title as string | undefined), grantSession), grantSession);
