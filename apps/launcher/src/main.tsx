@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowLeft, ArrowRight, ArrowUpRight, Brain, CheckCircle2, Circle, Clock3, FolderOpen, Hexagon, LoaderCircle, Music, Paperclip, Pause, Play, Plus, RotateCcw, Route, Send, Sparkles, Square, SquareTerminal, Trash2, Wand2, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, Brain, CheckCircle2, Circle, Clock3, Hexagon, LoaderCircle, Music, Paperclip, Pause, Play, Plus, RotateCcw, Route, Send, Sparkles, Square, SquareTerminal, Trash2, Wand2, X } from "lucide-react";
 import { ApiRequestError, codexRetryFromError, confirmedCodexNotice, type CodexHandoffRetry, type CodexHandoffSuccess } from "./codexHandoff";
 import { parsePersonaModelPreferences, type AutoStrategy } from "./personaModelPreferences";
 import "./styles.css";
@@ -25,7 +25,7 @@ import { TerminalPage, TerminalPanel, TerminalsButton, useServiceLogs, useTermin
 
 const apiBase = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:4317";
 
-type AppCard = { external?: boolean; managed?: boolean; pending?: number | null; id: string; name: string; description: string; url: string; running: boolean; status?: string; generating?: boolean; error?: string; accent: string; icon: string; controllable?: boolean };
+type AppCard = { external?: boolean; desktop?: boolean; managed?: boolean; pending?: number | null; id: string; name: string; description: string; url: string; running: boolean; status?: string; generating?: boolean; error?: string; accent: string; icon: string; controllable?: boolean };
 type ProviderRoute = { provider: string; providerModelId: string; storedModelId?: string; inputTypes?: string[]; availability?: { status?: string; configured?: boolean } };
 type Model = { id: string; canonicalModelId?: string; displayName: string; inputTypes?: string[]; providerRoutes?: ProviderRoute[] };
 type AutoAttempt = { role: string; display_name?: string; model: string; provider: string; estimated_cost?: number | null; actual_cost?: number | null; result_status: string };
@@ -89,6 +89,13 @@ function Launcher() {
     // A page outside this computer (Секретарь on claude.ai): just open it, nothing to start.
     if (app.external) { window.open(app.url, `snarkroute-${app.id}`, "noopener"); return; }
     const cardId = section ? "tech-radar" : app.id;
+    // A desktop program (YuE2 Studio) opens its own window: no browser tab.
+    if (app.desktop && !section) {
+      setBusy(cardId); setError("");
+      try { await api(`/api/system/apps/${encodeURIComponent(app.id)}/open`, { method: "POST" }); await refresh(); }
+      catch (reason) { setError(message(reason)); } finally { setBusy(""); }
+      return;
+    }
     setBusy(cardId); setError("");
     const popup = window.open("about:blank", `snarkroute-${cardId}`);
     try {
@@ -102,11 +109,6 @@ function Launcher() {
     } finally { setBusy(""); }
   }
 
-  async function yueAction(action: "stop" | "outputs") {
-    setBusy(`yue2-${action}`); setError("");
-    try { await api(`/api/system/apps/yue2/${action}`, { method: "POST" }); await refresh(); }
-    catch (reason) { setError(message(reason)); } finally { setBusy(""); }
-  }
 
   return <main className="launcherPage workshopHome">
     <header className="workshopHeader">
@@ -157,7 +159,7 @@ function Launcher() {
             : <span className={app.running ? "status on" : "status"}>{app.running ? <CheckCircle2 /> : <Circle />}{app.id === "cozyclay" ? (app.status === "error" || app.status === "occupied" ? "ошибка" : app.status === "unavailable" ? "нет установки" : app.status === "starting" ? "запускается" : app.running ? "работает" : "готово") : app.id === "stable_diffusion" ? (app.status === "starting" ? "запускается" : app.status === "error" ? "ошибка" : app.running ? "работает" : "готово") : app.id === "yue2" ? yueStatus(app) : app.external ? "claude.ai" : app.running ? "открыто" : "готово"}</span>}{busy === app.id ? <LoaderCircle className="spin" /> : <ArrowUpRight />}</span>
           </button>
           {app.id === "stable_diffusion" ? <span className="cardActions"><button title="Показать терминал Stable Diffusion" onClick={() => showTerminal(app.id)}><SquareTerminal /> Терминал</button></span> : null}
-          {app.id === "yue2" ? <span className="cardActions"><button title="Открыть результаты" onClick={() => void yueAction("outputs")} disabled={!app.running}><FolderOpen /> Результаты</button><button title="Остановить YuE2" onClick={() => void yueAction("stop")} disabled={!app.running}><Square /> Остановить</button></span> : null}
+          
         </div>;
       })}
       {tab.id === "tools" ? <ProjectPublisherCard /> : null}
@@ -178,7 +180,7 @@ function pendingWord(count: number) {
 }
 
 function yueStatus(app: AppCard) {
-  return ({ stopped: "остановлен", starting: "запускается", loading: "загружается", ready: "готов", generating: "генерирует", error: "ошибка" } as Record<string, string>)[app.status ?? "stopped"] ?? app.status;
+  return ({ unavailable: "нет установки", stopped: "готово", starting: "запускается", ready: "открыто", error: "ошибка" } as Record<string, string>)[app.status ?? "stopped"] ?? app.status;
 }
 
 function LocalRuntimeControl() {

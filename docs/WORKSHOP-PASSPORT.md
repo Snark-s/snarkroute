@@ -81,7 +81,7 @@ Foreman 2.4 — расширение того же Приёмщика, отде�
 | PersonaCore мост | 8766 |
 | Шорёк / Фабрика / Бужа | 4890 / 4891 / 8796 |
 | Ollama / Bonsai | 11434 / 8092 |
-| FLUX.3 / Qwen-edit / Stable Diffusion / апскейл / YuE2 / H3 | 8093 / 8094 / 7860 / 8091 / 7862 / 18080 |
+| FLUX.3 / Qwen-edit / Stable Diffusion / апскейл / YuE2 (WSL) / YuE2 Studio (плашка) / H3 | 8093 / 8094 / 7860 / 8091 / 7862 / 8791 / 18080 |
 
 ## Репозитории
 

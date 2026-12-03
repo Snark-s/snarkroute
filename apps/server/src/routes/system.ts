@@ -6,7 +6,8 @@ import type { FastifyInstance } from "fastify";
 import { repoRoot } from "../server-paths";
 import { errorMessage } from "../services/errors";
 import { readSystemUpdateStatus, updateFromGitHub } from "../services/system-update";
-import { openYue2Outputs, readYue2Status, startYue2, stopYue2, yue2Config } from "../services/yue2-local";
+import { openYue2Outputs, readYue2Status, startYue2, stopYue2 } from "../services/yue2-local";
+import { openYue2Studio, readYue2StudioStatus } from "../services/yue2-studio";
 import { readBonsaiStatus, startBonsai, stopBonsai } from "../services/bonsai-local";
 import { launcherControlRequest } from "../services/launcher-restart";
 import { isLoopbackAddress, isLoopbackHost } from "./after-effects";
@@ -44,7 +45,7 @@ type SystemAppDefinition = {
   accent: string;
   icon: string;
   /** "external": a page outside this computer (e.g. a claude.ai artifact); opened by URL, never started. */
-  service?: "yue2" | "imaginarium" | "autonomous" | "external" | "cozyclay" | "stable_diffusion";
+  service?: "yue2" | "yue2_studio" | "imaginarium" | "autonomous" | "external" | "cozyclay" | "stable_diffusion";
 };
 
 /** Секретарь: the owner's decision inbox — a claude.ai page over the «Решения» sheet of the agent registry. */
@@ -62,7 +63,8 @@ export const systemAppCatalog: readonly SystemAppDefinition[] = [
   { id: "brandeshmyg", name: "Брандешмыг", description: "Инструменты как отдельные приложения", url: `http://127.0.0.1:${brandeshmygPort}`, port: brandeshmygPort, packageName: "@snarkroute/brandeshmyg", accent: "lime", icon: "/brandeshmyg-icon.png" },
   { id: "h3", name: "H3", description: "Пространственная студия", url: `http://127.0.0.1:${studioPort}/h3`, port: studioPort, packageName: "@snarkroute/studio", accent: "cyan", icon: "/h3-studio-icon.png" },
   { id: "persona", name: "Jabberwock", description: "Продолжение задач с общей памятью", url: `http://127.0.0.1:${launcherPort}/persona`, port: launcherPort, packageName: "@snarkroute/launcher", accent: "rose", icon: "/jabberwock-icon.png" },
-  { id: "yue2", name: "YuE2", description: "Локальная генерация музыки", url: yue2Config.url, port: yue2Config.port, accent: "cyan", icon: "/yue2-icon.png", service: "yue2" },
+  // The tile opens YuE2 Studio 5.5 (desktop window, native engine); the older WSL service stays the `yue2` runtime.
+  { id: "yue2", name: "YuE2 Studio", description: "Песни на локальном движке · своё окно", url: localServiceUrl("yue2_studio"), port: localServicePort("yue2_studio"), accent: "cyan", icon: "/yue2-icon.png", service: "yue2_studio" },
   { id: "stable_diffusion", name: "Stable Diffusion", description: "Генерация изображений · AUTOMATIC1111 WebUI", url: localServiceUrl("stable_diffusion"), port: localServicePort("stable_diffusion"), accent: "rose", icon: "/stable-diffusion-icon.png", service: "stable_diffusion" },
   { id: "beamish", name: "Бимиш", description: "Snark’s Imaginarium · живая графика на JavaScript", url: `http://127.0.0.1:${imaginariumPort}`, port: imaginariumPort, accent: "amber", icon: "/beamish-icon.png", service: "imaginarium" },
   { id: "cozyclay", name: "CozyClay", description: "3D-постановка сцен и камеры для AI-видео", url: cozyClayUrl(), port: localServicePort("cozyclay"), accent: "amber", icon: "hexagon", service: "cozyclay" },
@@ -401,6 +403,10 @@ export async function registerSystemRoutes(app: FastifyInstance) {
         const state = await readCozyClayStatus();
         return { ...entry, running: state.running, status: state.status, error: state.error, managed: state.managed, generating: false };
       }
+      if (service === "yue2_studio") {
+        const state = await readYue2StudioStatus();
+        return { ...entry, running: state.running, status: state.status, error: state.error, generating: false, desktop: true };
+      }
       if (service === "imaginarium") {
         const state = await readImaginariumStatus();
         return { ...entry, running: state.running, status: state.status, generating: false, error: state.error };
@@ -460,6 +466,15 @@ export async function registerSystemRoutes(app: FastifyInstance) {
         return { ok: true, url: target.url, started: before.status !== "ready", status: "ready" };
       } catch (error) {
         return reply.code(503).send({ ok: false, error: errorMessage(error), ...await readImaginariumStatus() });
+      }
+    }
+    if (target.service === "yue2_studio") {
+      if (!local(request)) return reply.code(403).send({ ok: false, error: "Local launcher client required" });
+      try {
+        const state = await openYue2Studio();
+        return { ok: true, url: target.url, started: state.started, status: state.status, desktop: true };
+      } catch (error) {
+        return reply.code(503).send({ ok: false, error: errorMessage(error) });
       }
     }
     if (target.service === "yue2") {

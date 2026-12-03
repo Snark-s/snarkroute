@@ -178,6 +178,16 @@
                                                    "value":  "YuE2"
                                                }
                               },
+                     "yue2_studio":  {
+                                  "port":  8791,
+                                  "protocol":  "http",
+                                  "healthPath":  "/health",
+                                  "watch":  "when_running",
+                                  "identity":  {
+                                                   "field":  "runtime",
+                                                   "value":  "native"
+                                               }
+                              },
                      "freetoken":  {
                                        "port":  1919,
                                        "protocol":  "http",
@@ -242,6 +252,7 @@
                   "tove":  "../../Приложения/Tove",
                   "factory":  "../../Приложения/Factory",
                   "buzha": "../../Приложения/Бужа",
-                  "cozyclay":  "Y:\\Приложения\\CozyClay"
+                  "cozyclay":  "Y:\\Приложения\\CozyClay",
+                  "yue2_studio":  "Y:\\Приложения\\YuE2-Studio"
               }
 }
