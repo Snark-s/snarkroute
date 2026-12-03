@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { hardReject, OwnerMailDigest, parseVerdicts, markLinks, retryRead, type Letter, type Verdict } from "./digest";
 
 const letter = (uid: number, over: Partial<Letter> = {}): Letter => ({ uid, from: "a@b.c", subject: `Тема ${uid}`, date: "Thu, 03 Dec 2026 10:00:00 +0300", text: "текст [L1]", links: [`https://example.org/${uid}`], ...over });
-const verdict = (uid: number, over: Partial<Verdict> = {}): Verdict => ({ uid, kind: "festival", useful: true, title: `Фестиваль ${uid}`, summary: "Подать фильм.", reason: "подходит", filmfreeway: false, country: "Japan", feeUsd: 0, deadline: "2027-01-10", link: 1, ...over });
+const verdict = (uid: number, over: Partial<Verdict> = {}): Verdict => ({ uid, kind: "festival", useful: true, title: `Фестиваль ${uid}`, summary: "Подать фильм.", reason: "подходит", filmfreeway: false, country: "Japan", feeUsd: 0, deadline: "2027-01-10", link: 1, picks: [], ...over });
 
 function setup(letters: Letter[], answer: (letters: Letter[]) => string) {
   const saved: Record<string, unknown> = {};
@@ -38,6 +38,15 @@ describe("owner mail digest (owner's rules of 03.12.2026)", () => {
     await morning.delivered();
     expect((await digest.morning()).lines).toEqual([]);
     expect(state().log.map(entry => entry.kept)).toEqual([true, false, false, true]);
+  });
+
+  it("lists the PhilPapers articles that may interest him, each with a short retelling", async () => {
+    const { digest } = setup([letter(1, { from: "PhilPapers <noreply@philpapers.org>", subject: "New items in your PhilPapers digest" })], () => reply([verdict(1, {
+      kind: "digest", title: "PhilPapers: новые статьи", summary: "Идентичность и сознание ИИ.", link: null,
+      picks: [{ title: "A. Author, Continuity of Persons", summary: "Продолжение субъекта через память.", link: 1 }, { title: "B. Author, LLM Beliefs", summary: "Есть ли у моделей убеждения.", link: null }, { title: "", summary: "без названия", link: null }] })]));
+    await digest.run();
+    expect((await digest.morning()).lines).toEqual(["Почта, папка SnarkRouter (1):", "• PhilPapers: новые статьи (до 2027-01-10) — Идентичность и сознание ИИ. Письмо «New items in your PhilPapers digest»",
+      "   – A. Author, Continuity of Persons — Продолжение субъекта через память. https://example.org/1", "   – B. Author, LLM Beliefs — Есть ли у моделей убеждения."]);
   });
 
   it("keeps the cursor and tells the owner when the letters were not judged", async () => {

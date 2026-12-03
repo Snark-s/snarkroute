@@ -18,8 +18,13 @@ const WINDOW = 50, BATCH = 10, KEEP_LOG = 300, KEEP_SEEN = 1000, FIRST_DAYS = 30
 export type Letter = { uid: number; from: string; subject: string; date: string; text: string; links: string[] };
 export type Header = Pick<Letter, "uid" | "from" | "subject" | "date">;
 export type MailReader = { list: () => Promise<Header[]>; read: (uid: number) => Promise<string>; close: () => Promise<void> };
-export type Verdict = { uid: number; kind: string; useful: boolean; title: string; summary: string; reason: string; filmfreeway: boolean; country: string; feeUsd: number | null; deadline: string; link: number | null };
-export type DigestItem = { uid: number; title: string; summary: string; from: string; subject: string; feeUsd: number | null; festival: boolean; deadline: string; url?: string };
+export type ArticlePick = { title: string; summary: string; link: number | null };
+export type Verdict = { uid: number; kind: string; useful: boolean; title: string; summary: string; reason: string; filmfreeway: boolean; country: string; feeUsd: number | null; deadline: string; link: number | null; picks: ArticlePick[] };
+export type DigestItem = { uid: number; title: string; summary: string; from: string; subject: string; feeUsd: number | null; festival: boolean; deadline: string; url?: string; picks?: Array<{ title: string; summary: string; url?: string }> };
+
+/** PhilPapers news digests (owner, 03.12.2026): a list of what may interest him, each with a short retelling. */
+export const isPhilPapers = (header: Pick<Letter, "from" | "subject">) => /philpapers/i.test(`${header.from} ${header.subject}`);
+const MAX_PICKS = 8;
 export type LogEntry = { uid: number; at: string; subject: string; kept: boolean; reason: string };
 type State = { seen: string[]; overflow?: boolean; pending: DigestItem[]; log: LogEntry[]; lastOkAt?: string; lastError?: string };
 
@@ -27,14 +32,14 @@ type State = { seen: string[]; overflow?: boolean; pending: DigestItem[]; log: L
 export const letterKey = (header: Header) => createHash("sha256").update(`${header.from}|${header.subject}|${header.date}`).digest("hex").slice(0, 20);
 
 /** Links become [L1], [L2]… so the model can point at a link but cannot invent one. */
-export function markLinks(body: string): { text: string; links: string[] } {
+export function markLinks(body: string, limits = { chars: 6000, links: 40 }): { text: string; links: string[] } {
   const links: string[] = [];
   const text = body.replace(/https?:\/\/[^\s<>"']+/gi, found => {
     const url = found.replace(/[).,;\]]+$/, "");
-    if (!links.includes(url)) { if (links.length >= 40) return ""; links.push(url); }
+    if (!links.includes(url)) { if (links.length >= limits.links) return ""; links.push(url); }
     return `[L${links.indexOf(url) + 1}]`;
   });
-  return { text: text.replace(/[\u200b-\u200f\u00ad\u034f\ufeff]/g, "").replace(/[ \t\r\u00a0]+/g, " ").replace(/\s*\n\s*/g, "\n").trim().slice(0, 6000), links };
+  return { text: text.replace(/[\u200b-\u200f\u00ad\u034f\ufeff]/g, "").replace(/[ \t\r\u00a0]+/g, " ").replace(/\s*\n\s*/g, "\n").trim().slice(0, limits.chars), links };
 }
 
 /** The owner's rules, independent of what the model thought. Returns why the letter is dropped, or undefined. */
@@ -54,8 +59,9 @@ export const SYSTEM_PROMPT = `Ты разбираешь почту Сергея 
 Полезно (useful=true): заказы, вакансии и сотрудничество по его профилю; гранты, резиденции, опен-коллы, выставки; фестивали, куда реально подходят его работы и которые чего-то стоят (репутация, приз, показ, нет или мал взнос); ответы и решения по его заявкам; личные письма, требующие ответа; деньги, договоры, сроки, безопасность аккаунтов.
 Не полезно (useful=false): реклама, массовые рассылки без конкретной возможности, фестивали-однодневки с ежемесячными наградами за взнос, фестивали не его профиля (игровые полные метры, документальные, студенческие, региональные для местных), фестивали в Индии, фестивали через FilmFreeway со взносом больше $20, истёкший срок.
 
-Для каждого письма верни объект: uid; kind — "festival" (приглашение подать работу на фестиваль или кинопремию) | "opencall" | "work" | "application" (ответ по заявке) | "personal" | "money" | "service" | "promo"; useful; title — о чём, до 100 знаков; summary — суть и что сделать, одно-два предложения по-русски; reason — почему полезно или нет, коротко; filmfreeway — подача через FilmFreeway; country — страна проведения фестиваля по-английски или ""; feeUsd — наименьший взнос за короткометражный фильм, который доступен сейчас, в долларах (пересчитай валюту; бесплатно = 0; не указан = null); deadline — ГГГГ-ММ-ДД или ""; link — номер главной ссылки N из пометки [LN] или null.
+Для каждого письма верни объект: uid; kind — "festival" (приглашение подать работу на фестиваль или кинопремию) | "opencall" | "work" | "application" (ответ по заявке) | "personal" | "money" | "service" | "digest" (дайджест новых статей PhilPapers) | "promo"; useful; title — о чём, до 100 знаков; summary — суть и что сделать, одно-два предложения по-русски; reason — почему полезно или нет, коротко; filmfreeway — подача через FilmFreeway; country — страна проведения фестиваля по-английски или ""; feeUsd — наименьший взнос за короткометражный фильм, который доступен сейчас, в долларах (пересчитай валюту; бесплатно = 0; не указан = null); deadline — ГГГГ-ММ-ДД или ""; link — номер главной ссылки N из пометки [LN] или null.
 Одно письмо с несколькими возможностями: один объект, в summary назови лучшие. Ничего не придумывай.
+Дайджест новых статей PhilPapers (kind "digest"): выбери статьи, которые ему могут быть интересны, и верни их в picks — до ${MAX_PICKS} объектов {title — название и автор; summary — краткий пересказ по-русски по тексту письма, одно-два предложения, и чем статья ему пригодится; link — номер ссылки на статью из [LN] или null}, самые интересные первыми. Его философские интересы: философия сознания; личная идентичность как процесс и что делает продолжение продолжением того же субъекта (память, ветвление, перенос между носителями); сознание и убеждения ИИ и языковых моделей, распознавание чужого разума; зависимость сознания от субстрата; агентность и память искусственных агентов; эстетика движущегося изображения, анимации, иммерсивных сред и VR. Есть хоть одна такая статья — useful=true, в summary общая тема выбранного; нет — useful=false и пустой picks. У остальных писем picks — пустой список.
 Ответ: {"letters":[...]} — ровно по одному объекту на каждое письмо.`;
 
 export function buildPrompt(letters: Letter[], today: string): string {
@@ -74,7 +80,9 @@ export function parseVerdicts(answer: string, letters: Letter[]): Verdict[] {
     if (!row || typeof row.useful !== "boolean") throw new Error(`модель пропустила письмо ${letter.uid}`);
     return { uid: letter.uid, kind: line(row.kind, 20), useful: row.useful, title: line(row.title, 120) || letter.subject.slice(0, 120), summary: line(row.summary, 400), reason: line(row.reason, 200),
       filmfreeway: row.filmfreeway === true, country: line(row.country, 60), feeUsd: typeof row.feeUsd === "number" && Number.isFinite(row.feeUsd) && row.feeUsd >= 0 ? row.feeUsd : null,
-      deadline: /^\d{4}-\d{2}-\d{2}$/.test(String(row.deadline ?? "")) ? String(row.deadline) : "", link: Number.isInteger(row.link) ? Number(row.link) : null };
+      deadline: /^\d{4}-\d{2}-\d{2}$/.test(String(row.deadline ?? "")) ? String(row.deadline) : "", link: Number.isInteger(row.link) ? Number(row.link) : null,
+      picks: (Array.isArray(row.picks) ? row.picks : []).filter((pick): pick is Record<string, unknown> => Boolean(pick) && typeof pick === "object")
+        .map(pick => ({ title: line(pick.title, 200), summary: line(pick.summary, 300), link: Number.isInteger(pick.link) ? Number(pick.link) : null })).filter(pick => pick.title).slice(0, MAX_PICKS) };
   });
 }
 
@@ -105,7 +113,7 @@ export async function bridgeMailReader(): Promise<MailReader> {
     if (!folder) throw new Error(`в Яндекс-почте нет папки «${OWNER_MAIL_FOLDER}»`);
     return {
       list: async () => (await call("yandex_mail_search", { folder, limit: WINDOW }) as { items: Header[] }).items,
-      read: async uid => (await call("yandex_mail_read", { folder, uid, max_chars: 16000 }) as { body: string }).body,
+      read: async uid => (await call("yandex_mail_read", { folder, uid, max_chars: 32000 }) as { body: string }).body,
       close: () => client.close()
     };
   } catch (error) { await client.close().catch(() => undefined); throw error; }
@@ -151,7 +159,7 @@ export class OwnerMailDigest {
             if (/message not found|larger than/i.test(String(error))) return "(текст письма недоступен)";
             throw error;
           });
-          letters.push({ uid: header.uid, from: header.from, subject: header.subject, date: header.date, ...markLinks(body) });
+          letters.push({ uid: header.uid, from: header.from, subject: header.subject, date: header.date, ...markLinks(body, isPhilPapers(header) ? { chars: 24000, links: 150 } : undefined) });
         }
         const verdicts = parseVerdicts(await this.deps.ask(SYSTEM_PROMPT, buildPrompt(letters, this.now().toISOString().slice(0, 10))), letters);
         // Read again: the morning digest may have taken the pending items while the model was thinking.
@@ -162,7 +170,8 @@ export class OwnerMailDigest {
           const keep = verdict.useful && !rejected;
           if (keep) {
             const url = verdict.link ? letter.links[verdict.link - 1] : undefined;
-            next.pending.push({ uid: verdict.uid, title: verdict.title, summary: verdict.summary, from: letter.from, subject: letter.subject, feeUsd: verdict.feeUsd, festival: verdict.kind === "festival", deadline: verdict.deadline, ...(url && url.length <= 300 ? { url } : {}) });
+            next.pending.push({ uid: verdict.uid, title: verdict.title, summary: verdict.summary, from: letter.from, subject: letter.subject, feeUsd: verdict.feeUsd, festival: verdict.kind === "festival", deadline: verdict.deadline, ...(url && url.length <= 300 ? { url } : {}),
+              ...(verdict.picks.length ? { picks: verdict.picks.map(pick => { const link = pick.link ? letter.links[pick.link - 1] : undefined; return { title: pick.title, summary: pick.summary, ...(link && link.length <= 300 ? { url: link } : {}) }; }) } : {}) });
             kept++;
           }
           next.log.push({ uid: verdict.uid, at: this.now().toISOString(), subject: letter.subject, kept: keep, reason: rejected ?? verdict.reason });
@@ -190,12 +199,13 @@ export class OwnerMailDigest {
       clearTimeout(timer);
     }
     const state = await this.state(), shown = new Set(state.pending.map(item => item.uid));
-    const lines = state.pending.map(item => {
+    const lines = state.pending.flatMap(item => {
       const facts = [item.festival ? item.feeUsd === null ? "взнос не указан" : item.feeUsd === 0 ? "без взноса" : `взнос $${item.feeUsd}` : "", item.deadline ? `до ${item.deadline}` : ""].filter(Boolean).join(", ");
-      return `• ${item.title}${facts ? ` (${facts})` : ""} — ${item.summary} ${item.url ?? `Письмо «${item.subject.slice(0, 80)}»`}`;
+      const head = `• ${item.title}${facts ? ` (${facts})` : ""} — ${item.summary} ${item.url ?? `Письмо «${item.subject.slice(0, 80)}»`}`;
+      return [head, ...(item.picks ?? []).map(pick => `   – ${pick.title} — ${pick.summary}${pick.url ? ` ${pick.url}` : ""}`)];
     });
     return {
-      lines: [lines.length ? `Почта, папка ${OWNER_MAIL_FOLDER} (${lines.length}):` : "", ...lines, state.lastError ? `Почта ${OWNER_MAIL_FOLDER}: последняя проверка не удалась — ${state.lastError}` : "",
+      lines: [lines.length ? `Почта, папка ${OWNER_MAIL_FOLDER} (${state.pending.length}):` : "", ...lines, state.lastError ? `Почта ${OWNER_MAIL_FOLDER}: последняя проверка не удалась — ${state.lastError}` : "",
         state.overflow ? `Почта ${OWNER_MAIL_FOLDER}: за раз пришло больше ${WINDOW} писем, самые старые из них не разобраны.` : ""].filter(Boolean),
       delivered: async () => {
         const latest = await this.state();
