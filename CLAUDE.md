@@ -40,6 +40,11 @@ SnarkBrowser (shared headless Chromium for PUBLIC pages that need JavaScript: fo
 Segmind AI Gateway provider: live public catalog and key stored in Settings (`SEGMIND_API_KEY`); image, video and text through provider-neutral Model Gateway nodes. Unknown-cost paid inference stays blocked unless routing/agent money policy explicitly permits it. Details: `docs/segmind.md`.
 Partner mailing (moved from ChatGPT Automations 28.11.2026): Workshop clock `partner.outreach` daily 12:00 MSK submits one Buzha task; owner-mailbox tools `outreach_status/history/send` exist only in that task and hold the limit (3/day), dedup, From and label in code. Waits for the owner's own Gmail grant (`scripts/connect-owner-gmail.mjs`). Details: `docs/partner-outreach.md`.
 
+Owner's Yandex mail is already connected through SnarkBridge (`yandex_mail_status|folders|search|read|mark|move|trash|draft|send`;
+`tools:yandex-mail`): never set up a second access. Private mailbox: read only what the owner asked for, send only on his explicit word.
+Folder `SnarkRouter` is judged at 08:30 and 18:00 MSK (`apps/server/src/owner-mail/digest.ts`), useful letters go into the Secretary's
+morning digest. Details: `docs/yandex-mail.md`.
+
 Text through the owner's Claude Pro/Max plan: provider `claude_subscription`,
 models `subscriptions/anthropic/{opus,sonnet,haiku}` in the shared catalog, run by
 the official Claude Code CLI (`claude -p`, no tools, no API key, quota-aware;

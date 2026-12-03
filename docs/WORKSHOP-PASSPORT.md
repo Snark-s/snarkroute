@@ -110,7 +110,7 @@ Foreman 2.4 — расширение того же Приёмщика, отде�
 - `docs/agent-acceptor.md` — контракт задачи, Приёмщик, внешние действия; `docs/escalation-ladder.md` — лестница эскалации и деньги провайдеров API.
 - `docs/foreman-integration.md` — общая справка о Foreman, использование, границы и подтверждённая живая проверка.
 - `docs/CONNECTING-NEW-ENTITY.md` — правила подключения и неизменные правила.
-- `docs/buzha-agent.md` — постоянная Бужа.
+- [Яндекс-почта владельца](yandex-mail.md) уже подключена через SnarkBridge (`yandex_mail_*`, `tools:yandex-mail`): второй доступ не заводить. Папка SnarkRouter разбирается в 08:30 и 18:00 МСК, полезное — в утренней сводке Секретаря. `docs/buzha-agent.md` — постоянная Бужа.
 - `docs/buzha-communications-handoff.md` — каналы Бужи и передача Клоду для этапа E.
 - `docs/decisions/REGISTRY.md` — реестр решений.
 - `Y:\Приложения\Tove\docs\SHILO.md` — мотивация Шорька.

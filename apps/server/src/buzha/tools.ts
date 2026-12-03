@@ -43,6 +43,26 @@ export function buzhaBridgeUrl(port: (name: "snarkbridge_local" | "snarkbridge_m
   return `http://127.0.0.1:${chosen}/mcp`;
 }
 
+/** The server's one way to SnarkBridge; callers keep their own short list of tools, the bridge keeps the permissions. */
+export async function connectSnarkBridge(initiator: string): Promise<Client> {
+  const root = localServiceHome("snarkbridge"); if (!root) throw new Error("SnarkBridge не зарегистрирован.");
+  const token = (await readFile(join(root, ".client-auth", "tunnel-bearer"), "utf8")).trim();
+  const authorization = /^Bearer /i.test(token) ? token : `Bearer ${token}`;
+  const client = new Client({ name: initiator, version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(buzhaBridgeUrl()), { requestInit: { headers: { authorization, "x-snarkbridge-initiator": initiator } } }));
+  return client;
+}
+
+export async function callSnarkBridge(client: Client, name: string, args: Record<string, unknown>): Promise<any> {
+  const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 45000 });
+  const blocks = Array.isArray(result.content) ? result.content as Array<{ type: string; text?: string }> : [];
+  if (result.isError) throw new Error(blocks.filter(c => c.type === "text").map(c => c.text).join("\n") || "SnarkBridge отклонил действие.");
+  const structured = result.structuredContent as any;
+  if (structured) return Object.keys(structured).length === 1 && "result" in structured ? structured.result : structured;
+  const raw = blocks.filter(c => c.type === "text").map(c => c.text).join("\n");
+  try { return JSON.parse(raw); } catch { throw new Error("SnarkBridge вернул неподтверждённый результат инструмента."); }
+}
+
 /** Tool exposure is not a second permission policy: the existing authenticated
  * SnarkBridge authority evaluates every routine or protected browser action. */
 export class BuzhaTools {
@@ -66,21 +86,8 @@ export class BuzhaTools {
   private async bridge(name: string, args: Record<string, unknown>): Promise<any> {
     if (![...BRIDGE_READ_TOOLS, ...BUZHA_ACTION_TOOLS].includes(name)) throw new Error("Транспорт инструмента не подключён.");
     if (this.deps.bridge) return this.deps.bridge(name, args);
-    this.client ??= (async () => {
-      const root = localServiceHome("snarkbridge"); if (!root) throw new Error("SnarkBridge не зарегистрирован.");
-      const token = (await readFile(join(root, ".client-auth", "tunnel-bearer"), "utf8")).trim();
-      const authorization = /^Bearer /i.test(token) ? token : `Bearer ${token}`;
-      const client = new Client({ name: "SnarkRoute-Buzha", version: "1" });
-      await client.connect(new StreamableHTTPClientTransport(new URL(buzhaBridgeUrl()), { requestInit: { headers: { authorization, "x-snarkbridge-initiator": "SnarkRoute-Buzha" } } }));
-      return client;
-    })().catch(error => { this.client = undefined; throw error; });
-    const result = await (await this.client).callTool({ name, arguments: args }, undefined, { timeout: 45000 });
-    const blocks = Array.isArray(result.content) ? result.content as Array<{ type: string; text?: string }> : [];
-    if (result.isError) throw new Error(blocks.filter(c => c.type === "text").map(c => c.text).join("\n") || "SnarkBridge отклонил действие.");
-    const structured = result.structuredContent as any;
-    if (structured) return Object.keys(structured).length === 1 && "result" in structured ? structured.result : structured;
-    const raw = blocks.filter(c => c.type === "text").map(c => c.text).join("\n");
-    try { return JSON.parse(raw); } catch { throw new Error("SnarkBridge вернул неподтверждённый результат инструмента."); }
+    this.client ??= connectSnarkBridge("SnarkRoute-Buzha").catch(error => { this.client = undefined; throw error; });
+    return callSnarkBridge(await this.client, name, args);
   }
   private async observeUrl(args: Record<string, unknown>): Promise<any> {
     if (typeof args.url !== "string" || args.url.length > 2000) throw new Error("Нужен URL для независимого чтения.");

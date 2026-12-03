@@ -1,0 +1,74 @@
+import { describe, expect, it } from "vitest";
+import { hardReject, OwnerMailDigest, parseVerdicts, markLinks, type Letter, type Verdict } from "./digest";
+
+const letter = (uid: number, over: Partial<Letter> = {}): Letter => ({ uid, from: "a@b.c", subject: `Тема ${uid}`, date: "Thu, 03 Dec 2026 10:00:00 +0300", text: "текст [L1]", links: [`https://example.org/${uid}`], ...over });
+const verdict = (uid: number, over: Partial<Verdict> = {}): Verdict => ({ uid, kind: "festival", useful: true, title: `Фестиваль ${uid}`, summary: "Подать фильм.", reason: "подходит", filmfreeway: false, country: "Japan", feeUsd: 0, deadline: "2027-01-10", link: 1, ...over });
+
+function setup(letters: Letter[], answer: (letters: Letter[]) => string) {
+  const saved: Record<string, unknown> = {};
+  const reads: number[] = [];
+  const digest = new OwnerMailDigest({
+    store: { readState: async <T>(name: string, fallback: T) => structuredClone((saved[name] ?? fallback) as T), writeState: async (name, value) => { saved[name] = structuredClone(value); } },
+    enabled: () => true, now: () => Date.UTC(2026, 11, 4),
+    open: async () => ({ list: async () => [...letters].reverse().slice(0, 50), close: async () => undefined,
+      read: async uid => { reads.push(uid); return `текст https://example.org/${uid}`; } }),
+    ask: async (_system, prompt) => answer(JSON.parse(prompt.slice(prompt.indexOf("["))) as Letter[])
+  });
+  return { digest, saved, reads, state: () => saved["owner-mail-digest"] as { seen?: string[]; pending: Array<{ uid: number }>; log: Array<{ uid: number; kept: boolean; reason: string }>; lastError?: string } };
+}
+const reply = (rows: Verdict[]) => JSON.stringify({ letters: rows });
+
+describe("owner mail digest (owner's rules of 03.12.2026)", () => {
+  it("drops Indian festivals and FilmFreeway festivals above $20 whatever the model says", () => {
+    expect(hardReject(verdict(1, { country: "India" }), letter(1))).toMatch(/индийский/);
+    expect(hardReject(verdict(1, { country: "Индия" }), letter(1))).toMatch(/индийский/);
+    expect(hardReject(verdict(1, { country: "Indiana, USA" }), letter(1))).toBeUndefined();
+    expect(hardReject(verdict(1, { feeUsd: 25 }), letter(1, { links: ["https://filmfreeway.com/X"] }))).toMatch(/\$25/);
+    expect(hardReject(verdict(1, { feeUsd: 20, filmfreeway: true }), letter(1))).toBeUndefined();
+    expect(hardReject(verdict(1, { feeUsd: 25 }), letter(1))).toBeUndefined();
+    expect(hardReject(verdict(1, { kind: "work", country: "India" }), letter(1))).toBeUndefined();
+  });
+
+  it("puts only useful letters into one morning digest, with the letter's own link", async () => {
+    const { digest, state } = setup([letter(1), letter(2), letter(3), letter(4)], () => reply([verdict(1), verdict(2, { useful: false }), verdict(3, { country: "India" }), verdict(4, { kind: "work", title: "Заказ", link: 9 })]));
+    expect(await digest.run()).toEqual({ read: 4, kept: 2 });
+    const morning = await digest.morning();
+    expect(morning.lines).toEqual(["Почта, папка SnarkRouter (2):", "• Фестиваль 1 (без взноса, до 2027-01-10) — Подать фильм. https://example.org/1", "• Заказ (до 2027-01-10) — Подать фильм. Письмо «Тема 4»"]);
+    expect((await digest.morning()).lines).toHaveLength(3); // not delivered yet
+    await morning.delivered();
+    expect((await digest.morning()).lines).toEqual([]);
+    expect(state().log.map(entry => entry.kept)).toEqual([true, false, false, true]);
+  });
+
+  it("keeps the cursor and tells the owner when the letters were not judged", async () => {
+    let broken = true;
+    const { digest, state } = setup([letter(1), letter(2)], () => broken ? reply([verdict(1)]) : reply([verdict(1), verdict(2)]));
+    await expect(digest.run()).rejects.toThrow(/пропустила письмо 2/);
+    expect(state().seen ?? []).toEqual([]);
+    expect((await digest.morning()).lines[0]).toMatch(/последняя проверка не удалась/);
+    broken = false;
+    await digest.run();
+    expect(state().seen).toHaveLength(2);
+    expect((await digest.morning()).lines[0]).toBe("Почта, папка SnarkRouter (2):");
+  });
+
+  it("goes through the folder in batches, skips old letters and never reads one twice, even after deletions", async () => {
+    const all = [letter(1, { date: "Thu, 01 Oct 2026 10:00:00 +0300" }), ...Array.from({ length: 25 }, (_, index) => letter(index + 2))];
+    const { digest, reads } = setup(all, letters => reply(letters.map(item => verdict(item.uid, { useful: false }))));
+    expect(await digest.run()).toEqual({ read: 25, kept: 0 });
+    expect(reads).not.toContain(1);
+    all.pop();
+    expect(await digest.run()).toEqual({ read: 0, kept: 0 });
+    all.push(letter(3, { subject: "Новое в пересозданной папке" }));
+    expect(await digest.run()).toEqual({ read: 1, kept: 0 });
+  });
+
+  it("numbers links instead of passing them to the model", () => {
+    expect(markLinks("a https://x.y/1. b (https://x.y/2) https://x.y/1")).toEqual({ text: "a [L1] b ([L2] [L1]", links: ["https://x.y/1", "https://x.y/2"] });
+  });
+
+  it("refuses an answer that is not the agreed JSON", () => {
+    expect(() => parseVerdicts("всё хорошо", [letter(1)])).toThrow(/JSON/);
+    expect(() => parseVerdicts('{"letters":{}}', [letter(1)])).toThrow(/letters/);
+  });
+});

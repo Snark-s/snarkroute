@@ -13,6 +13,7 @@ import { currentOpsContext, opsContext } from "./context";
 import { GoldfishReviewService } from "./goldfish";
 import { WorkshopScheduler, type ScheduleSource } from "./schedules";
 import { registerOwnerNightJobs } from "./owner-night-jobs";
+import { OwnerMailDigest } from "../owner-mail/digest";
 import { MoneyEnvelopeService } from "./money";
 import { WorkshopKnowledge, knowledgeHintText, lessonFromAcceptedTask } from "./knowledge";
 import { repoRoot } from "../server-paths";
@@ -284,8 +285,21 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     } catch (error) { return error instanceof Error ? error.message : String(error); }
   } });
   const notifyKinds = new Set(["needs_owner", "goal_accepted", "goal_stalled", "daily_digest"]);
+  // Private letters: only the owner's subscriptions (Claude, then ChatGPT), no tools, no free clouds, no paid API.
+  const ownerMail = new OwnerMailDigest({ store, ask: async (system, prompt) => {
+    const problems: string[] = [];
+    for (const route of [
+      { id: "claude_code", chat: () => subscriptions[0].claudeSubscription().chat({ modelRef: "subscriptions/anthropic/sonnet", systemPrompt: system, prompt, caller: "owner-mail-digest", timeoutMs: 240_000 }) },
+      { id: "codex_cli", chat: () => subscriptions[1].chatGptSubscription().chat({ modelRef: "subscriptions/openai/default", systemPrompt: system, prompt, caller: "owner-mail-digest", timeoutMs: 240_000 }) }
+    ]) {
+      const allowed = ledger.availability(route.id, "subscription");
+      if (!allowed.usable) { problems.push(`${route.id}: ${allowed.reason}`); continue; }
+      try { return (await route.chat()).text; } catch (error) { problems.push(`${route.id}: ${error instanceof Error ? error.message : String(error)}`); }
+    }
+    throw new Error(`подписки сейчас не могут разобрать письма (${problems.join("; ")})`);
+  } });
   const secretary = new SecretaryService({ store, tasks: taskService, goals, registry, mail, work, inbox: options.secretaryInbox, sandbox: join(directory, "sandbox"), dailyDigest: !options.adapters,
-    ...(!options.adapters ? { factoryMetric: readFactoryMetric } : {}),
+    ...(!options.adapters ? { factoryMetric: readFactoryMetric, mailDigest: () => ownerMail.morning() } : {}),
     workSummary: async () => {
       const { items, sources } = await work.list();
       const asks = items.filter(item => item.state === "needs_owner");
@@ -386,6 +400,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     };
     scheduler.register({ id: "secretary.cycle", title: "Секретарь: цели, этапы, обсуждения, сводки Foreman", owner: "app:secretary", cadence: { everyMs: 5000 }, class: "light",
       note: "Один проход событий Секретаря; повторный вызов ждёт идущий.", run: () => secretary.tick() });
+    for (const job of ownerMail.jobs()) scheduler.register(job); // before the digest, which waits for a running pass
     scheduler.register({ id: "secretary.digest", title: "Секретарь: утренняя сводка владельцу", owner: "app:secretary", cadence: { dailyAt: "09:00" }, class: "light",
       note: "Одна сводка в день; после перезапуска пропущенная приходит один раз.", run: () => secretary.maybeDigest() });
     scheduler.register({ id: "local.wake", title: "Поднять Ollama в свободное окно, если подписки недоступны", owner: "system", cadence: { everyMs: 10 * 60_000 }, class: "light",
@@ -846,6 +861,7 @@ async function loadAgentApps() {
 
 function defaultToolGroups(): ToolGroup[] {
   return [
+    { id: "yandex-mail", title: "Яндекс-почта владельца · SnarkBridge", summary: "Личная Яндекс-почта владельца уже подключена через SnarkBridge (IMAP/SMTP, пароль в Windows). Чтение — только по просьбе владельца, отправка — по его прямому указанию. Папка SnarkRouter разбирается в 08:30 и 18:00 МСК, полезное — в утренней сводке. docs/yandex-mail.md", cost: "local", resources: "сеть", tools: ["yandex_mail_status", "yandex_mail_folders", "yandex_mail_search", "yandex_mail_read", "yandex_mail_mark", "yandex_mail_move", "yandex_mail_trash", "yandex_mail_draft", "yandex_mail_send"], available: async () => fetch(`http://127.0.0.1:${localServicePort("snarkbridge_mcp")}/health`, { signal: AbortSignal.timeout(3000) }).then(response => response.ok, () => false) },
     { id: "tesseract", title: "Tesseract · редактируемые 3D-сцены", summary: "Локальный CLI: проект, native JSON-правки, PNG и MP4. Без облачной генерации; проекты сохраняются.", cost: "local", resources: "GPU через общий диспетчер; профиль 7 GiB VRAM", tools: ["tesseract_status", "tesseract_project", "tesseract_render"], available: async () => (await tesseractService.status()).installed === true, probe: () => tesseractService.catalogStatus() },
     { id: "acceptor", title: "Приёмщик", summary: "Долговечная приёмка по критериям и независимым доказательствам; продолжение через общую очередь, пауза, отмена, журнал внешних действий. Модельная проверка может ждать ресурсов.", cost: "mixed",
       tools: ["agent_acceptor_inspect", "agent_acceptor_status", "agent_delegate_verify", "agent_delegate_pause", "agent_delegate_resume", "agent_task_effect", "agent_task_amend", "agent_task_context", "agent_foreman_registry"], available: async () => true },

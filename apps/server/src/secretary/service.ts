@@ -71,7 +71,7 @@ export class SecretaryService {
   private lastError = "";
   discussions!: SecretaryDiscussions;
 
-  constructor(private readonly deps: { store: AgentOpsStore; tasks: AgentTaskService; goals: GoalService; registry: AgentRegistry; sandbox: string; mail?: AgentMail; work?: WorkRegistry; inbox?: DiscussionInbox; now?: () => number; onReport?: (report: SecretaryReport) => void; workSummary?: () => Promise<{ needsOwner: number; stalled: number; active: number; needsOwnerItems?: Array<{ where: string; title: string; what: string; url?: string }> }>; factoryMetric?: () => Promise<FactoryMetric>; dailyDigest?: boolean }) {}
+  constructor(private readonly deps: { store: AgentOpsStore; tasks: AgentTaskService; goals: GoalService; registry: AgentRegistry; sandbox: string; mail?: AgentMail; work?: WorkRegistry; inbox?: DiscussionInbox; now?: () => number; onReport?: (report: SecretaryReport) => void; workSummary?: () => Promise<{ needsOwner: number; stalled: number; active: number; needsOwnerItems?: Array<{ where: string; title: string; what: string; url?: string }> }>; factoryMetric?: () => Promise<FactoryMetric>; mailDigest?: () => Promise<{ lines: string[]; delivered: () => Promise<void> }>; dailyDigest?: boolean }) {}
 
   private iso(): string { return new Date(this.deps.now?.() ?? Date.now()).toISOString(); }
   private identity(): AgentIdentity { return this.deps.registry.app(SECRETARY.id, SECRETARY.label); }
@@ -162,12 +162,15 @@ export class SecretaryService {
     // 14.11.2026 assessment: the owner's one number (income vs the system itself) and goals nobody moves.
     const now = this.deps.now?.() ?? Date.now(), allTasks = this.deps.tasks.list({ limit: 10000 });
     const watch = goalWatchLines(stalledGoals(goals, now), acceptedByKind(allTasks, this.deps.goals.list(this.identity(), { limit: 500 }), now));
-    const text = [`Сводка на ${day}: целей в работе ${goals.length}.`, ...lines, ...facts, ...watch, factoryLine,
+    // 03.12.2026: useful letters of the owner's Yandex folder (owner-mail/digest.ts).
+    const letters = await this.deps.mailDigest?.().catch(error => ({ lines: [`Почта владельца: раздел сводки не собран — ${error instanceof Error ? error.message : String(error)}`], delivered: async () => undefined }));
+    const text = [`Сводка на ${day}: целей в работе ${goals.length}.`, ...(letters?.lines ?? []), ...lines, ...facts, ...watch, factoryLine,
       asks.length ? `Нужен ты у других агентов (${asks.length}):` : "", ...asks,
       elsewhere ? `Ещё у других агентов: застряло — ${elsewhere.stalled}, в работе — ${elsewhere.active}. Подробности: Мастерская → «Задачи» → «Работа других агентов».` : ""].filter(Boolean).join("\n");
     this.state.lastDigest = day;
     this.report("daily_digest", text, undefined, `digest:${day}:${force ? Date.now() : ""}`);
     await this.save();
+    await letters?.delivered().catch(() => undefined); // a failure here only repeats the letters tomorrow
     return this.state.reports.at(-1);
   }
 
