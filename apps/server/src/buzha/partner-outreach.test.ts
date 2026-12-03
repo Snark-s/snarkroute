@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPartnerOutreach, OUTREACH_TOOLS, OUTREACH_WRITERS, moscowDay, partnerOutreachPrompt } from "./partner-outreach";
+import { createPartnerOutreach, isSigned, speaksOfHimselfInThirdPerson, OUTREACH_TOOLS, OUTREACH_WRITERS, moscowDay, partnerOutreachPrompt } from "./partner-outreach";
 import { partnerOutreachContract, partnerOutreachJob, PARTNER_OUTREACH_TASK_TOOLS } from "./partner-outreach-schedule";
 import { BuzhaTools, BUZHA_TOOLS } from "./tools";
 import { normalizeSpec } from "../agent-ops/tasks";
@@ -91,6 +91,30 @@ describe("partner outreach rules held in code", () => {
     expect(reserved).toBe(0);
   });
 
+  it("03.12.2026: the owner introduces himself in the first person; the third person stays refused", async () => {
+    const intro = letter.replace("Здравствуйте! ", "Здравствуйте! Меня зовут Сергей Козинцев, я независимый художник и режиссёр мультимедиа. ");
+    const outreach = createPartnerOutreach({ gmail: fakeGmail().gmail, ledgerFile: ledger(), now: () => NOW });
+    expect(await outreach.send({ to: "hello@pitch.ru", subject: "Мультимедийный контент для музейных пространств", text: intro }, async () => true, STRONG)).toMatchObject({ drafted: true });
+    const end = " Я делал шоу.\n\nПортфолио: https://kozintcev.art/\nСергей Козинцев";
+    for (const fine of ["Я — Сергей Козинцев, художник.", "Вам пишет Сергей Козинцев.", "Меня зовут Сергей.", "Здравствуйте, Сергей!", "My name is Sergey Kozintcev.", "I'm Sergey Kozintsev, an artist."])
+      expect([fine, speaksOfHimselfInThirdPerson(fine + end)]).toEqual([fine, false]);
+    for (const signature of ["С уважением,\nСергей Козинцев\nhttps://kozintcev.art/\n+7 900 000-00-00", "Сергей Козинцев, режиссёр мультимедиа\nkozintcev.art", "Best regards,\nSergey Kozintcev"])
+      expect([signature, speaksOfHimselfInThirdPerson("Меня зовут Сергей Козинцев. Я делал шоу.\n\n" + signature), isSigned("Текст.\n" + signature)]).toEqual([signature, false, true]);
+    for (const wrong of ["Меня зовут Сергей Козинцев. Сергей делал шоу.", "Сергей Козинцев создаёт медиафасады.", "Предлагаю проекты Сергея.", "Буду рад сотрудничеству с Козинцевым.", "Здравствуйте, Сергей Козинцев предлагает контент.", "Sergey creates shows."])
+      expect([wrong, speaksOfHimselfInThirdPerson(wrong + end)]).toEqual([wrong, true]);
+    await expect(outreach.send({ to: "d@d.ru", subject: "Тема", text: intro.replace(" С уважением, Сергей Козинцев", "") }, async () => true, STRONG)).rejects.toThrow(/missing_signature/);
+  });
+  it("a letter is checked without reading reply threads; an unread thread is reported, not hidden", async () => {
+    const { gmail } = fakeGmail({ labelled: [msg("hello@studio-a.ru", "2026-11-22T09:00:00Z")] });
+    let threads = 0; (gmail as { thread: unknown }).thread = async () => { threads++; throw new Error("gmail_http_403_rateLimitExceeded"); };
+    const outreach = createPartnerOutreach({ gmail, ledgerFile: ledger(), now: () => NOW });
+    await outreach.send({ to: "d@d.ru", subject: "Тема", text: letter }, async () => true, STRONG);
+    expect(threads).toBe(0);
+    expect(await outreach.journal()).toMatchObject({ remainingToday: 2, attemptsToday: [{ to: "d@d.ru", state: "drafted" }] });
+    const status = await outreach.status();
+    expect(status.repliesComplete).toBe(false);
+    expect(status.repliesNote).toContain("1 из 1");
+  });
   it("an unknown result counts toward the limit and is never retried by the tool", async () => {
     const file = ledger();
     const failing = createPartnerOutreach({ gmail: fakeGmail({ sendFails: true }).gmail, ledgerFile: file, now: () => NOW, mode: () => "send" });

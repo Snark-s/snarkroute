@@ -121,11 +121,12 @@ export function createOutreachBridge(deps: {
   async function report(by: string, text: unknown) {
     const day = await requireClaim(by);
     if (typeof text !== "string" || text.trim().length < 80 || text.length > 60_000) throw new OutreachBridgeRefused("bad_report", "Нужен отчёт от 80 до 60 000 символов: найдено, проверено, отклонено, отправлено, причина недобора.", 400);
-    const status = await outreach().status();
+    // 03.12.2026: the report was lost to a Gmail 403 (per-minute quota); closing the day needs only the tool's journal.
+    const status = await outreach().journal();
     const path = join(reportDir, `partner-outreach-${day}-chatgpt`, "answer.md");
     await mkdir(dirname(path), { recursive: true });
     const ledger = status.attemptsToday.map(a => `- ${a.to} · ${a.subject} · ${a.state}${a.gmailId ? ` · ${a.gmailId}` : ""} · ${a.executor ?? "?"} · ${a.model ?? "?"}`).join("\n") || "- писем нет";
-    await writeFile(path, `${text.trim()}\n\n---\nЖурнал инструмента за ${day} (из outreach_status, не со слов модели):\n${ledger}\n`);
+    await writeFile(path, `${text.trim()}\n\n---\nЖурнал инструмента за ${day} (журнал попыток, не со слов модели):\n${ledger}\n`);
     return serial(async () => {
       const state = await read(); state.days[day] = { ...state.days[day], reportedAt: now().toISOString(), reportPath: path }; await write(state);
       return { day, reportPath: path, attemptsToday: status.attemptsToday, remainingToday: status.remainingToday };

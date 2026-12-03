@@ -30,6 +30,32 @@ describe("Gmail API for the owner's mailbox", () => {
   it("refuses a grant of another account", async () => {
     await expect(setup("someone-else@example.com").api.account()).rejects.toThrow(/account_mismatch/);
   });
+  it("03.12.2026: a 403 of the per-minute quota waits and repeats a read; a refused permission and a send do not", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "gmail-")), credentialPath = join(dir, "grant.json");
+    writeFileSync(credentialPath, JSON.stringify({ client_id: "test", client_secret: "test", refresh_token: "test" }));
+    let reason = "rateLimitExceeded", refusals = 2; const waits: number[] = [], calls: string[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
+      if (String(url).includes("oauth2")) return json({ access_token: "a", expires_in: 3600 });
+      calls.push(String(url).replace(/^.*users\/me/, ""));
+      if (String(url).endsWith("/profile")) return json({ emailAddress: OWNER });
+      if (String(url).includes("rfc822msgid")) return json({});
+      if (refusals-- > 0) return json({ error: { errors: [{ domain: "usageLimits", reason }] } }, 403);
+      return json(String(url).includes("/messages/m1") ? { id: "m1", threadId: "t1" } : String(url).includes("/messages?") ? { messages: [{ id: "m1", threadId: "t1" }] } : { labels: [] });
+    }) as unknown as typeof fetch;
+    const api = createBuzhaGmailApi({ fetchImpl, credentialPath, account: OWNER, wait: async ms => { waits.push(ms); } });
+    expect(await api.labels()).toEqual([]);
+    expect(waits).toEqual([1000, 2000]);
+    await api.search("", 10, ["Label_7"], { reuse: true }); await api.search("", 10, ["Label_7"], { reuse: true });
+    expect(calls.filter(c => c.startsWith("/messages/m1"))).toHaveLength(1);
+    expect(calls.filter(c => c === "/profile")).toHaveLength(1);
+    refusals = 1;
+    await expect(api.sendNew({ from: OWNER, to: "info@a.ru", subject: "s", text: "t", key })).rejects.toThrow("gmail_http_403_rateLimitExceeded");
+    expect(calls.filter(c => c === "/messages/send")).toHaveLength(1);
+    reason = "insufficientPermissions"; refusals = 1;
+    await expect(api.labels()).rejects.toThrow("gmail_http_403_insufficientPermissions");
+    expect(waits).toHaveLength(2);
+  });
   it("sends a new letter with its own Message-ID, labels it and verifies SENT", async () => {
     const { api, requests } = setup(OWNER);
     const result = await api.sendNew({ from: ALIAS, to: "Info <info@a.ru>", subject: "Предложение", text: "Текст", key, labelIds: ["Label_7"] });

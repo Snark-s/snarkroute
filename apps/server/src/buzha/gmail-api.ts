@@ -13,6 +13,14 @@ const API = "https://gmail.googleapis.com/gmail/v1/users/me";
 const TOKEN = "https://oauth2.googleapis.com/token";
 const CREDENTIAL_PATH = () => process.env.BUZHA_GMAIL_OAUTH_FILE || join(buzhaHome(), "data", "secrets", "gmail-oauth.json");
 function fail(reason: string): never { throw new Error("BUZHA_GMAIL_API: " + reason); }
+/** Gmail reports an exhausted per-minute quota as 403 with a usageLimits reason as well as 429 (03.12.2026). */
+export async function gmailFailure(response: Response): Promise<{ limited: boolean; code: string }> {
+  if (response.status === 429) return { limited: true, code: "gmail_http_429" };
+  if (response.status !== 403) return { limited: false, code: "gmail_http_" + response.status };
+  const body = await response.json().catch(() => undefined) as { error?: { errors?: { reason?: string }[] } } | undefined;
+  const reason = (body?.error?.errors?.[0]?.reason ?? "").replace(/[^a-zA-Z]/g, "").slice(0, 60);
+  return { limited: reason === "rateLimitExceeded" || reason === "userRateLimitExceeded", code: "gmail_http_403" + (reason ? "_" + reason : "") };
+}
 function validId(id: unknown): id is string { return typeof id === "string" && /^[a-zA-Z0-9_-]{1,120}$/.test(id); }
 function header(msg: GoogleMessage, name: string) { return msg.payload?.headers?.find(h => h.name.toLowerCase() === name.toLowerCase())?.value ?? ""; }
 /** RFC 2047: a raw UTF-8 header arrived as «Re: Ð¢ÐµÑ Ñ‚» (13.11.2026, the first reply to the owner's «Тест»). */
@@ -41,10 +49,14 @@ export function gmailSummary(msg: GoogleMessage) {
 }
 /** Buzha's own mailbox. The same client serves the owner's mailbox for the partner mailing (partner-outreach.ts)
  * with its own grant file and account check; the two grants are never mixed. */
-export function createBuzhaGmailApi(deps: { fetchImpl?: typeof fetch; credentialPath?: string; account?: string; messageIdDomain?: string } = {}) {
+export function createBuzhaGmailApi(deps: { fetchImpl?: typeof fetch; credentialPath?: string; account?: string; messageIdDomain?: string; wait?: (ms: number) => Promise<void> } = {}) {
   const request = deps.fetchImpl ?? fetch;
   const ACCOUNT = (deps.account ?? BUZHA_GMAIL).toLowerCase();
+  const wait = deps.wait ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
   let cache: { value: string; expires: number } | undefined;
+  let checked: { token: string; email: string } | undefined;
+  type Headers = { id: string; threadId: string; at?: string; from: string; to: string; subject: string; messageId: string; snippet: string; labels: string[] };
+  const headers = new Map<string, Headers>();
   async function token() {
     if (cache && cache.expires > Date.now() + 60_000) return cache.value;
     let credential: Credential;
@@ -65,21 +77,24 @@ export function createBuzhaGmailApi(deps: { fetchImpl?: typeof fetch; credential
   async function api<T>(path: string, options: { method?: string; body?: unknown } = {}): Promise<T> {
     const access = await token();
     const method = options.method ?? "GET";
-    let response: Response;
-    // A rate-limited READ waits and repeats (1 s, 2 s); a send or modify is never repeated here.
+    // A rate-limited READ waits and repeats (1, 2, 4, 8, 16 s: the quota is per minute); a send or modify never is.
     for (let attempt = 0; ; attempt++) {
-      response = await request(API + path, { method, headers: {
+      const response = await request(API + path, { method, headers: {
         authorization: "Bearer " + access, ...(options.body ? { "content-type": "application/json" } : {})
       }, ...(options.body ? { body: JSON.stringify(options.body) } : {}), signal: AbortSignal.timeout(20000) });
-      if (response.status !== 429 || method !== "GET" || attempt >= 2) break;
-      await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt));
+      if (response.ok) return await response.json() as T;
+      const failure = await gmailFailure(response);
+      if (!failure.limited || method !== "GET" || attempt >= 5) return fail(failure.code);
+      await wait(1000 * 2 ** attempt);
     }
-    if (!response.ok) fail("gmail_http_" + response.status);
-    return await response.json() as T;
   }
+  /** An access token belongs to one account for life, so one profile read per token proves it (it was 37 per status). */
   async function account() {
+    const access = await token();
+    if (checked?.token === access) return checked.email;
     const profile = await api<Profile>("/profile");
     if (profile.emailAddress?.toLowerCase() !== ACCOUNT) fail("account_mismatch");
+    checked = { token: access, email: profile.emailAddress };
     return profile.emailAddress;
   }
   async function thread(id: string) {
@@ -153,8 +168,9 @@ export function createBuzhaGmailApi(deps: { fetchImpl?: typeof fetch; credential
       verified: verified.messages.some(m => m.id === result.id),
       note: "API принял отправку; подтверждение проверено отдельным чтением Sent. Не повторять автоматически." };
   }
-  /** Metadata only (headers, snippet, labels): a search result never carries message bodies. */
-  async function search(q: string, limit = 20, labelIds: string[] = []) {
+  /** Metadata only (headers, snippet, labels): a search result never carries message bodies. reuse: headers of a sent
+   * letter never change, so the registry does not read them again on every call (its labels may then be old). */
+  async function search(q: string, limit = 20, labelIds: string[] = [], options: { reuse?: boolean } = {}) {
     if (typeof q !== "string" || (!q.trim() && !labelIds.length) || q.length > 500 || /[\r\n]/.test(q) || !labelIds.every(validId)) fail("invalid_query");
     await account();
     const count = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 500) : 20;
@@ -166,12 +182,15 @@ export function createBuzhaGmailApi(deps: { fetchImpl?: typeof fetch; credential
       ids.push(...(list.messages ?? [])); page = list.nextPageToken;
     } while (page && ids.length < count);
     // 28.11.2026: 37 metadata reads at once got gmail_http_429; eight at a time stays inside Gmail's per-user rate.
-    const messages: { id: string; threadId: string; at?: string; from: string; to: string; subject: string; messageId: string; snippet: string; labels: string[] }[] = new Array(ids.length);
+    const messages: Headers[] = new Array(ids.length);
     let next = 0;
     await Promise.all(Array.from({ length: Math.min(8, ids.length) }, async () => {
       for (let i = next++; i < ids.length; i = next++) {
+        const known = options.reuse ? headers.get(ids[i].id) : undefined;
+        if (known) { messages[i] = known; continue; }
         const parsed = gmailSummary(await api<GoogleMessage>("/messages/" + encodeURIComponent(ids[i].id) + "?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Message-ID"));
         messages[i] = { id: parsed.id, threadId: parsed.threadId, at: parsed.receivedAt, from: parsed.from, to: parsed.to, subject: parsed.subject, messageId: parsed.messageId, snippet: parsed.snippet.slice(0, 300), labels: parsed.labels };
+        if (options.reuse) headers.set(ids[i].id, messages[i]);
       }
     }));
     return { account: ACCOUNT, query: q, observedAt: new Date().toISOString(), messages, complete: !page };

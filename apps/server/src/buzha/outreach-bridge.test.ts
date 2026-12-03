@@ -15,9 +15,10 @@ const task = (id: string, state: string, createdAt = "2026-11-29T06:00:04Z", day
 function setup(tasks: AgentTask[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "outreach-bridge-"));
   const cancelled: string[] = [], letters: { input: unknown; author: unknown }[] = [], notes: { subject: string; body: string }[] = [];
-  const reserved: string[] = [];
+  const reserved: string[] = [], gmailDown = { now: false };
   const outreach = {
-    status: async () => ({ moscowDay: DAY, remainingToday: 3 - letters.length, attemptsToday: letters.map((_, i) => ({ to: `a${i}@x.ru`, subject: "Тема", state: "sent", gmailId: `g${i}`, executor: BRIDGE_WRITER, model: "ChatGPT" })) }),
+    status: async () => { if (gmailDown.now) throw new Error("BUZHA_GMAIL_API: gmail_http_403_rateLimitExceeded"); return { moscowDay: DAY, remainingToday: 3 - letters.length, attemptsToday: letters.map((_, i) => ({ to: `a${i}@x.ru`, subject: "Тема", state: "sent", gmailId: `g${i}`, executor: BRIDGE_WRITER, model: "ChatGPT" })) }; },
+    journal: async () => ({ remainingToday: 3 - letters.length, attemptsToday: letters.map((_, i) => ({ to: `a${i}@x.ru`, subject: "Тема", state: "sent", gmailId: `g${i}`, executor: BRIDGE_WRITER, model: "ChatGPT" })) }),
     examples: async () => ({ letters: [] }),
     history: async (query: string) => ({ query, messages: [] }),
     send: async (input: unknown, reserve: (key: string) => Promise<boolean>, author: unknown) => {
@@ -28,7 +29,7 @@ function setup(tasks: AgentTask[] = []) {
   const bridge = createOutreachBridge({ tasks: () => tasks, now: () => NOW, stateFile: join(dir, "state.json"), reportDir: join(dir, "work"), outreach: () => outreach as never,
     cancel: async id => { cancelled.push(id); const t = tasks.find(x => x.id === id); if (t) (t as { state: string }).state = "cancelled"; },
     notify: async (subject, body) => { notes.push({ subject, body }); } });
-  return { bridge, cancelled, letters, notes, dir, reserved };
+  return { bridge, cancelled, letters, notes, dir, reserved, gmailDown };
 }
 
 describe("ChatGPT writes the partner mailing through SnarkBridge", () => {
@@ -79,6 +80,14 @@ describe("ChatGPT writes the partner mailing through SnarkBridge", () => {
     expect(readFileSync(done.reportPath, "utf8")).toMatch(/Журнал инструмента за 2026-11-29[\s\S]*a0@x\.ru · Тема · sent · g0 · chatgpt_bridge/);
     await expect(f.bridge.claim(CHATGPT)).rejects.toMatchObject({ code: "day_reported" });
     await expect(f.bridge.send(CHATGPT, { to: "b@x.ru", subject: "Тема", text: "..." })).rejects.toMatchObject({ code: "day_reported" });
+  });
+  it("03.12.2026: the report is saved and the day closed even when Gmail answers 403", async () => {
+    const f = setup();
+    await f.bridge.claim(CHATGPT);
+    f.gmailDown.now = true;
+    const done = await f.bridge.report(CHATGPT, "Отчёт: найдено 11, проверено 1, отправлено 0. Причина недобора: Gmail временно не отвечает, письма не создавались.");
+    expect(readFileSync(done.reportPath, "utf8")).toContain("писем нет");
+    await expect(f.bridge.claim(CHATGPT)).rejects.toMatchObject({ code: "day_reported" });
   });
   it("tells the owner once when the day task waits for an executor longer than two hours, and stays quiet once ChatGPT took the day", async () => {
     const fresh = setup([task("t-new", "waiting_executor", new Date(NOW.getTime() - OUTREACH_STALL_MS + 60_000).toISOString())]);
