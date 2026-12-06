@@ -64,7 +64,10 @@ def ensure_runtime_bin_on_path(executable: str, environment: dict[str, str]) -> 
 def prepare_sigma_profile(arguments: list[str], environment: dict[str, str], app_dir: Path) -> list[str]:
     """Explicit experimental SGLang profile; ordinary launch is unchanged."""
     raw = environment.get("H3_NATIVE_SIGMA_EXTRA_STEPS")
+    tail = environment.get("H3_NATIVE_TAIL_STEPS")
     if raw is None:
+        if tail is not None:
+            raise RuntimeError("Native tail currently requires an explicit sigma profile")
         return arguments
     import math
     try:
@@ -74,6 +77,14 @@ def prepare_sigma_profile(arguments: list[str], environment: dict[str, str], app
         raise RuntimeError("Invalid native H3 sigma profile") from exc
     if not 1 <= count <= 8 or not math.isfinite(cutoff) or not 0 < cutoff <= 1:
         raise RuntimeError("Native sigma profile requires 1..8 extra steps and cutoff in (0,1]")
+    if tail is not None:
+        try:
+            steps = int(tail)
+            strength = float(environment.get("H3_NATIVE_TAIL_STRENGTH", "0.15"))
+        except ValueError as exc:
+            raise RuntimeError("Invalid native H3 tail profile") from exc
+        if not 1 <= steps <= 12 or not math.isfinite(strength) or not 0 < strength <= .5:
+            raise RuntimeError("Native tail requires 1..12 updates and strength in (0,0.5]")
     extension = "app.backends.h3_native_sigma_extension"
     existing = environment.get("SGLANG_EXTERNAL_MODEL_PACKAGE")
     if existing not in (None, "", extension):

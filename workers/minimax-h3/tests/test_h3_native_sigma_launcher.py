@@ -26,4 +26,11 @@ class NativeSigmaLauncherTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 prepare_sigma_profile(args,{"H3_NATIVE_SIGMA_EXTRA_STEPS":"3",**extra},Path("/worker"))
 
+    def test_tail_explicit(self):
+        env={"H3_NATIVE_SIGMA_EXTRA_STEPS":"3","H3_NATIVE_TAIL_STEPS":"4"}
+        self.assertEqual(prepare_sigma_profile([],env,Path("/worker")),["--backend","sglang"])
+        for bad in ({"H3_NATIVE_TAIL_STEPS":"4"},{"H3_NATIVE_SIGMA_EXTRA_STEPS":"3","H3_NATIVE_TAIL_STEPS":"13"},{"H3_NATIVE_SIGMA_EXTRA_STEPS":"3","H3_NATIVE_TAIL_STEPS":"4","H3_NATIVE_TAIL_STRENGTH":"0.9"}):
+            with self.assertRaises(RuntimeError):
+                prepare_sigma_profile([],bad,Path("/worker"))
+
 if __name__=="__main__": unittest.main()
