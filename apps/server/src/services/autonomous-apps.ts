@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { repoRoot } from "../server-paths";
 import { registerLocalRuntimeController, registerLocalRuntimeEndpoint } from "./local-runtime-registry";
 import { registerServiceLogProvider } from "./service-logs";
@@ -10,14 +10,14 @@ import { localServiceHome, localServicePort } from "./local-service-endpoints";
 import { launchBackgroundService, PYTHON_LOG_ENV } from "./background-process";
 
 /*
- * Tove (Шорёк) and Factory (Фабрика): independent Python applications next to SnarkRoute.
+ * Tove (Шорёк), Factory (Фабрика), Бужа and Dance2Music: independent Python applications next to SnarkRoute.
  * The Мастерская only starts them through their own single-instance launchers and asks them
  * to stop through their own shutdown API. Their state comes from their health endpoints
  * (identity-checked), never from a PID alone. They are detached, so closing the Мастерская
  * or restarting SnarkRoute does not stop them.
  */
 
-export type AutonomousAppId = "tove" | "factory" | "buzha";
+export type AutonomousAppId = "tove" | "factory" | "buzha" | "dance2music";
 export type AutonomousAppState = "stopped" | "starting" | "ready" | "working" | "paused" | "paused_gpu" | "error" | "stopping" | "unavailable";
 
 export type AutonomousAppStatus = {
@@ -32,7 +32,15 @@ export type AutonomousAppStatus = {
   error?: string;
 };
 
-type Definition = { id: AutonomousAppId; service: string; label: string; port: number; dir: string; module: string };
+type Definition = {
+  id: AutonomousAppId; service: string; label: string; port: number; dir: string; module: string;
+  /** Interpreter of the app's own environment (relative to dir); default AUTONOMOUS_APPS_PYTHON or "python". */
+  python?: string;
+  /** The app's log, relative to dir; default data/logs/<module>.log. */
+  log?: string;
+  /** How long a start may take before it is reported as failed; default 45 s. */
+  startTimeoutMs?: number;
+};
 
 const appsRoot = () => join(repoRoot, "..", "..", "Приложения");
 
@@ -42,11 +50,16 @@ export const autonomousApps: Record<AutonomousAppId, Definition> = {
   factory: { id: "factory", service: "factory", label: "Фабрика", port: Number(process.env.FACTORY_PORT ?? 4891),
     dir: process.env.FACTORY_DIR ?? join(appsRoot(), "Factory"), module: "factory" },
   buzha: { id: "buzha", service: "buzha", label: "Бужа", port: localServicePort("buzha"),
-    dir: localServiceHome("buzha") ?? join(appsRoot(), "Бужа"), module: "buzha" }
+    dir: localServiceHome("buzha") ?? join(appsRoot(), "Бужа"), module: "buzha" },
+  // Dance2Music: dance → music research app. Its GPU stages queue for dispatcher leases with the agent
+  // token it gets here; a cold start imports torch, hence the longer start timeout.
+  dance2music: { id: "dance2music", service: "dance2music", label: "Dance2Music", port: localServicePort("dance2music"),
+    dir: localServiceHome("dance2music") ?? join(appsRoot(), "Dance2Music"), module: "d2m",
+    python: join(".venv", "Scripts", "python.exe"), log: join("logs", "dance2music.log"), startTimeoutMs: 150_000 }
 };
 
 export function isAutonomousAppId(id: string): id is AutonomousAppId {
-  return id === "tove" || id === "factory" || id === "buzha";
+  return id === "tove" || id === "factory" || id === "buzha" || id === "dance2music";
 }
 
 type Deps = {
@@ -82,7 +95,7 @@ const defaultDeps: Deps = {
   },
   spawnLauncher: async (definition) => {
     // The app's own launcher is idempotent and detaches the daemon; this child exits right away.
-    const python = process.env.AUTONOMOUS_APPS_PYTHON ?? "python";
+    const python = definition.python ? join(definition.dir, definition.python) : process.env.AUTONOMOUS_APPS_PYTHON ?? "python";
     const { SNARKROUTE_LAUNCHER_TOKEN: _token, API_PORT: _apiPort, ...env } = process.env;
     // Every app agent learns at start who it is in SnarkRoute and where the capability catalog lives.
     const { agentOpsLaunchEnv } = await import("../agent-ops");
@@ -102,7 +115,8 @@ const defaultDeps: Deps = {
     child.on("error", () => undefined);
     child.unref();
   },
-  installed: (definition) => existsSync(definition.id === "buzha" ? join(definition.dir, "server.py") : join(definition.dir, definition.module, "launcher.py")),
+  installed: (definition) => existsSync(definition.id === "buzha" ? join(definition.dir, "server.py") : join(definition.dir, definition.module, "launcher.py"))
+    && (!definition.python || existsSync(join(definition.dir, definition.python))),
   now: () => Date.now(),
   wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   intentFile: () => join(repoRoot, "data", "autonomous-apps-intent.json")
@@ -159,7 +173,7 @@ export async function readAutonomousAppStatus(id: AutonomousAppId): Promise<Auto
   }
 }
 
-export async function startAutonomousApp(id: AutonomousAppId, timeoutMs = 45_000): Promise<AutonomousAppStatus> {
+export async function startAutonomousApp(id: AutonomousAppId, timeoutMs = autonomousApps[id].startTimeoutMs ?? 45_000): Promise<AutonomousAppStatus> {
   const pending = inflight.get(id);
   if (pending) return pending; // repeated clicks never start a second instance
   const run = (async () => {
@@ -215,7 +229,8 @@ export function registerAutonomousApps() {
       provider: "autonomous-app", demand: "none", claimsOnStart: false, source: "builtin" });
     // Both apps keep their own log (their daemons run under pythonw, without a console).
     registerServiceLogProvider({ id: definition.id, label: definition.label, sources: () => [
-      { id: "app", title: `${definition.module}.log`, path: join(definition.dir, "data", "logs", `${definition.module}.log`), owner: "own-file" }
+      { id: "app", title: definition.log ? basename(definition.log) : `${definition.module}.log`,
+        path: join(definition.dir, definition.log ?? join("data", "logs", `${definition.module}.log`)), owner: "own-file" }
     ] });
     registerLocalRuntimeController(definition.id, {
       start: () => startAutonomousApp(definition.id),

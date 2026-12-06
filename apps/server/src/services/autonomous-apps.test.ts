@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { readAutonomousAppStatus, setAutonomousAppDeps, startAutonomousApp, stopAutonomousApp } from "./autonomous-apps";
+import { autonomousApps, isAutonomousAppId, readAutonomousAppStatus, setAutonomousAppDeps, startAutonomousApp, stopAutonomousApp } from "./autonomous-apps";
 
 function fakeWorld(initial: { open?: boolean; health?: Record<string, unknown> | null } = {}) {
   const world = { open: initial.open ?? false, health: initial.health ?? null as Record<string, unknown> | null, spawned: 0, shutdowns: 0, clock: 0 };
@@ -92,5 +92,51 @@ describe("autonomous apps (Tove/Factory) in the Мастерская", () => {
     } });
     expect(await stopAutonomousApp("buzha")).toMatchObject({ state: "stopped", running: false });
     expect(calls.find(call => call.init?.method === "POST")?.init?.headers).toMatchObject({ "X-Buzha-Token": "own-session" });
+  });
+});
+
+describe("Dance2Music as an autonomous app", () => {
+  function dance2musicWorld(readyAfterMs: number) {
+    const world = { open: false, clock: 0, spawnedWith: [] as Array<string | undefined>, shutdowns: 0 };
+    setAutonomousAppDeps({
+      installed: () => true,
+      portOpen: async () => world.open,
+      fetchJson: async (url, init) => {
+        if (url.endsWith("/api/system/shutdown") && init?.method === "POST") { world.shutdowns += 1; world.open = false; return { ok: true, body: { ok: true, state: "stopping" } }; }
+        // the port answers at once; torch finishes loading later ("starting" until then)
+        return { ok: true, body: { ok: true, service: "dance2music", apiVersion: 1, pid: 7,
+          state: world.clock >= readyAfterMs ? "ready" : "starting", mode: "snarkroute", current: null } };
+      },
+      spawnLauncher: (definition) => { world.spawnedWith.push(definition.python); world.open = true; },
+      now: () => world.clock,
+      wait: async (ms) => { world.clock += ms; }
+    });
+    return world;
+  }
+
+  it("is a registered autonomous app with its own interpreter and port from the registry", () => {
+    expect(isAutonomousAppId("dance2music")).toBe(true);
+    expect(autonomousApps.dance2music).toMatchObject({ service: "dance2music", module: "d2m", port: 8797 });
+    expect(autonomousApps.dance2music.python?.replace(/\\/g, "/")).toBe(".venv/Scripts/python.exe");
+  });
+
+  it("waits through a cold torch import longer than the default 45 s", async () => {
+    const world = dance2musicWorld(90_000);
+    expect(await startAutonomousApp("dance2music")).toMatchObject({ state: "ready", running: true, mode: "snarkroute" });
+    expect(world.spawnedWith).toEqual([autonomousApps.dance2music.python]);
+  });
+
+  it("shows queued GPU work waiting for a dispatcher lease as paused_gpu, not as an error", async () => {
+    fakeWorld({ open: true, health: { ok: true, service: "dance2music", apiVersion: 1, state: "paused_gpu",
+      current: { kind: "extract", title: "Признаки музыки (MERT): ждёт ресурсов" } } });
+    expect(await readAutonomousAppStatus("dance2music")).toMatchObject({ state: "paused_gpu", running: true,
+      current: { kind: "extract" } });
+  });
+
+  it("stops through its own shutdown endpoint", async () => {
+    const world = dance2musicWorld(0);
+    world.open = true;
+    expect(await stopAutonomousApp("dance2music")).toMatchObject({ state: "stopped", running: false });
+    expect(world.shutdowns).toBe(1);
   });
 });

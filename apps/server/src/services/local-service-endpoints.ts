@@ -11,7 +11,7 @@ export type LocalServiceName = typeof REQUIRED_LOCAL_SERVICES[number];
 export type RegisteredServiceName = LocalServiceName | "persona_bridge" | "project_publisher"
   | "launcher" | "launcher_control" | "h3_worker" | "h3_sglang_fl2va" | "h3_sglang_ref2va"
   | "local_upscale" | "flux3_native" | "qwen_edit" | "stable_diffusion" | "yue2" | "yue2_studio" | "freetoken" | "tove" | "factory" | "buzha" | "cozyclay" | "cozyclay_live"
-  | "snarkbridge_local";
+  | "snarkbridge_local" | "dance2music";
 export type ServiceWatch = "always" | "when_running" | "never";
 type Service = { port: number; protocol: "http" | "tcp"; healthPath?: string; watch?: ServiceWatch };
 export type ServiceEndpointRegistry = {

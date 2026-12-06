@@ -238,7 +238,16 @@
                                            "port":  5184,
                                            "protocol":  "tcp",
                                            "watch":  "when_running"
-                                       }
+                                       },
+                     "dance2music": {
+                         "port": 8797,
+                         "protocol": "http",
+                         "healthPath": "/api/health",
+                         "watch": "when_running",
+                         "identity": { "field": "service", "value": "dance2music" },
+                         "apiVersion": 1,
+                         "readyField": "ok"
+                     }
                  },
     "paths":  {
                   "snarkroute":  ".",
@@ -253,6 +262,7 @@
                   "factory":  "../../Приложения/Factory",
                   "buzha": "../../Приложения/Бужа",
                   "cozyclay":  "Y:\\Приложения\\CozyClay",
-                  "yue2_studio":  "Y:\\Приложения\\YuE2-Studio"
+                  "yue2_studio":  "Y:\\Приложения\\YuE2-Studio",
+                  "dance2music":  "Y:\\Приложения\\Dance2Music"
               }
 }
