@@ -48,7 +48,7 @@ const workshopTabs = [
   { id: "secretary", label: "Секретарь", appIds: [] },
   { id: "goals", label: "Задачи", appIds: [] },
   { id: "agents", label: "Агенты", appIds: ["tove", "factory", "buzha", "persona"] },
-  { id: "tools", label: "Инструменты", appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "stable_diffusion", "beamish", "cozyclay"] },
+  { id: "tools", label: "Инструменты", appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "stable_diffusion", "beamish", "cozyclay", "dance2music"] },
   { id: "system", label: "Система", appIds: ["snarkroute"] }
 ];
 
