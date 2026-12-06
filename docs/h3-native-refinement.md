@@ -17,3 +17,12 @@ No ComfyUI, node runtime, or workflow server is used by these new modules. They 
 5. Only after GPU tests and visual A/B comparisons expose switches in existing H3 Studio, API and MCP, then update workshop passport/capability catalog and deploy under normal acceptance. Never stop or replace an active worker without verifying its queue and resource admission.
 
 Tests: run the focused native test modules in the existing H3 WSL Python environment. Tests use synthetic tensors, do not load weights or reserve GPU, and are not evidence of actual H3 inference.
+
+
+## Opt-in native Sigma Refiner profile
+
+The extension in `app/backends/h3_native_sigma_extension.py` uses SGLang's own out-of-tree package registry. It substitutes only the native timestep stage; the native MiniMax H3 DiT, VAE, encoders and denoising loop remain in use. It does not modify installed SGLang files, start ComfyUI, or advertise a GPU-verified feature. The original process and the default launcher are unchanged.
+
+For an isolated SGLang H3 experiment, set `H3_NATIVE_SIGMA_EXTRA_STEPS=3` before running the existing `scripts/sglang_entrypoint.py` in the H3 WSL environment. Optional `H3_NATIVE_SIGMA_VIDEO_CUTOFF=0.7` specifies the video sigma cutoff. The entrypoint enables the extension with `SGLANG_EXTERNAL_MODEL_PACKAGE`, appends the worker root to the Python module search path, and selects the native SGLang backend. Supported step additions are 1–8. This is a worker-wide opt-in profile, not a per-request UI option. Requests using quality=high are rejected; use lossless. The experimental profile preserves original schedule knots and inserts AV-synchronized knots, with a separate dedup fingerprint. No ordinary runtime is silently switched.
+
+Do not start the experiment while the existing H3 or another GPU task owns the GPU lease. Compare identical seed and target with the normal native backend and record actual DiT evaluations, peak VRAM/RAM, video/audio streams, visual quality and elapsed time before deployment. Remaining items in the earlier section are not complete.

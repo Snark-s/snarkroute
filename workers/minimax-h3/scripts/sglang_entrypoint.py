@@ -61,9 +61,39 @@ def ensure_runtime_bin_on_path(executable: str, environment: dict[str, str]) -> 
         environment["PATH"] = os.pathsep.join(part for part in (runtime_bin, current_path) if part)
 
 
+def prepare_sigma_profile(arguments: list[str], environment: dict[str, str], app_dir: Path) -> list[str]:
+    """Explicit experimental SGLang profile; ordinary launch is unchanged."""
+    raw = environment.get("H3_NATIVE_SIGMA_EXTRA_STEPS")
+    if raw is None:
+        return arguments
+    import math
+    try:
+        count = int(raw)
+        cutoff = float(environment.get("H3_NATIVE_SIGMA_VIDEO_CUTOFF", "0.7"))
+    except ValueError as exc:
+        raise RuntimeError("Invalid native H3 sigma profile") from exc
+    if not 1 <= count <= 8 or not math.isfinite(cutoff) or not 0 < cutoff <= 1:
+        raise RuntimeError("Native sigma profile requires 1..8 extra steps and cutoff in (0,1]")
+    extension = "app.backends.h3_native_sigma_extension"
+    existing = environment.get("SGLANG_EXTERNAL_MODEL_PACKAGE")
+    if existing not in (None, "", extension):
+        raise RuntimeError("Native H3 sigma profile conflicts with another external pipeline")
+    backend = _backend_value(arguments)
+    if backend not in (None, "sglang"):
+        raise RuntimeError("Native H3 sigma profile requires SGLang")
+    if backend is None:
+        arguments = [*arguments, "--backend", "sglang"]
+    environment["SGLANG_EXTERNAL_MODEL_PACKAGE"] = extension
+    environment["PYTHONPATH"] = os.pathsep.join(
+        part for part in (str(app_dir), environment.get("PYTHONPATH", "")) if part
+    )
+    return arguments
+
+
 def main() -> int:
     profile = os.getenv("H3_SGLANG_PRECISION_PROFILE", "bf16_offload").strip().lower()
-    command = prepare_command(profile, sys.argv[1:])
+    arguments = prepare_sigma_profile(sys.argv[1:], os.environ, Path(__file__).resolve().parents[1])
+    command = prepare_command(profile, arguments)
     if profile == "kitchen_int8":
         self_test = Path(__file__).with_name("kitchen_selftest.py")
         print(
