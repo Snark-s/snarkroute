@@ -1,0 +1,19 @@
+# H3 native refinement prototype (2026-12-06)
+
+Status: isolated development branch, CPU tensor tests; not deployed, not a verified model generation capability.
+
+No ComfyUI, node runtime, or workflow server is used by these new modules. They are experimental independent implementations of algorithmic ideas described by https://github.com/yichengup/ComfyUI-YCNodes-MiniMax-H3 (MIT). No WanGP code or dependencies copied. Existing MATLOW backend remains unchanged and currently imports ComfyUI core; the production replacement must use a genuinely independent engine.
+
+## Modules
+- workers/minimax-h3/app/backends/h3_native_primitives.py: prompt segments, true-frame overlap weights, CFG interpolation, low-noise knots, tile layout and normalized blending.
+- h3_native_refinement.py: reference tensor-level second pass, frame-preserving spatial resize, global seeded noise, per-step tile blending, fixed audio conditioning, cancellation, optional reanchor callback, explicit CFG and video-to-text / video-to-video attention biases. Predictor callback must supply native clean-latent predictions, exact positions and resolved keyframe conditioning.
+- h3_native_sglang.py: explicit adapter to the installed SGLang 0.5.19 timestep-stage ABI. Preserves original video/audio sigma knots, inserts synchronized low-noise knots in shared base-time coordinates, uses the native publish method. Never installs a monkeypatch or enables a feature by itself. The installed SGLang version counts original sigma points, not denoise updates; derive count from the actual grid.
+
+## Remaining integration
+1. Native SGLang stage lifecycle: opt-in request contract, validate base H3 only, include refinement options in the dedup fingerprint, exclude fixed distilled heads/compiled schedule caches, publish the real step count. GPU smoke through the existing resource dispatcher.
+2. Bind native packed token positions and conditional embeddings to relay/distance masks. H3 uses packed self-attention, not ordinary cross-attention. Avoid materializing a full attention matrix; use bounded blocks.
+3. Native SGLang 0.5.19 has a single positive denoise branch (CFG 1). Do not claim dynamic CFG without a supported unconditional branch and a quality test.
+4. Bind native video/audio archive and keyframes to the second-pass predictor. The reference core preserves audio and frame count but must be checked against real model layouts and conditioning; bilinear latent resize is experimental, not a learned 2K upscaler. Explicitly validate latent compatibility between backends and target resolution.
+5. Only after GPU tests and visual A/B comparisons expose switches in existing H3 Studio, API and MCP, then update workshop passport/capability catalog and deploy under normal acceptance. Never stop or replace an active worker without verifying its queue and resource admission.
+
+Tests: run the focused native test modules in the existing H3 WSL Python environment. Tests use synthetic tensors, do not load weights or reserve GPU, and are not evidence of actual H3 inference.
