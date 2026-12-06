@@ -28,6 +28,8 @@ Before connecting anything new (provider, local worker, MCP tools, agent), read
 Tesseract: `tesseract_status`, `tesseract_project`, `tesseract_render` (editable native 3D, local PNG/MP4; shared GPU lease; offline no-denoise by default). Discover `tools:tesseract`; read [docs/tesseract-local.md](docs/tesseract-local.md) and project-scoped skill paths returned by status. No global skill activation.
 
 What you can drive right now through the `snarkroute` MCP server
+
+SnarkSculpt: `snarksculpt_status`, `snarksculpt_run`, `snarksculpt_inspect`, `snarksculpt_prepare_brush`, `snarksculpt_prepare_fit`; `tools:snarksculpt`. CPU geometric fallback, calibrated silhouette fitting, no vision LLM. See `docs/snarksculpt.md`.
 (http://127.0.0.1:4317/mcp): `image_generate`, `image_job`, `image_cancel`,
 `image_view` via the Model Gateway, with local providers: `flux3_native`
 (FLUX.3 Klein: new images, style) and `qwen_edit_local` (Qwen-Image-Edit-2511:

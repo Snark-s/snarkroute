@@ -6,6 +6,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { aeBridgeService, type AeBridgeService } from "../ae-bridge/service";
 import { sameSecret } from "../routes/after-effects";
 import { registerAeTools } from "./tools";
+import { registerSnarksculptTools, SNARKSCULPT_INSTRUCTIONS } from "./snarksculpt-tools";
 import { registerJabberwockTools, type JabberwockMcpContext } from "./jabberwock-tools";
 import { registerLocalRuntimeTools } from "./local-runtime-tools";
 import { IMAGE_TOOL_INSTRUCTIONS as BASE_IMAGE_TOOL_INSTRUCTIONS, STABLE_DIFFUSION_IMAGE_INSTRUCTIONS, registerImageTools } from "./image-tools";
@@ -62,8 +63,9 @@ async function handleExisting(request: FastifyRequest, reply: FastifyReply): Pro
 }
 
 export function createAeMcpServer(bridge: AeBridgeService = aeBridgeService, jabberwock?: JabberwockMcpContext): McpServer {
-  const server = new McpServer({ name: "snarkroute-after-effects", version: "0.1.0" }, { capabilities: { logging: {} }, instructions: instructions + buzhaInstructions + IMAGE_TOOL_INSTRUCTIONS + MODEL_EXPOSURE_INSTRUCTIONS + COZYCLAY_TOOL_INSTRUCTIONS + TESSERACT_TOOL_INSTRUCTIONS + TECH_RADAR_INSTRUCTIONS + SNARKBROWSER_INSTRUCTIONS + YUE2_STUDIO_INSTRUCTIONS + AGENT_OPS_INSTRUCTIONS + (jabberwock ? " Jabberwock routes use the jabberwock_* tools and persistent Supervisor API. Create one route; it runs without per-step client calls. Never transport route operations or results through a ChatGPT web composer." : "") });
+  const server = new McpServer({ name: "snarkroute-after-effects", version: "0.1.0" }, { capabilities: { logging: {} }, instructions: instructions + buzhaInstructions + IMAGE_TOOL_INSTRUCTIONS + MODEL_EXPOSURE_INSTRUCTIONS + COZYCLAY_TOOL_INSTRUCTIONS + TESSERACT_TOOL_INSTRUCTIONS + TECH_RADAR_INSTRUCTIONS + SNARKBROWSER_INSTRUCTIONS + YUE2_STUDIO_INSTRUCTIONS + AGENT_OPS_INSTRUCTIONS + SNARKSCULPT_INSTRUCTIONS + (jabberwock ? " Jabberwock routes use the jabberwock_* tools and persistent Supervisor API. Create one route; it runs without per-step client calls. Never transport route operations or results through a ChatGPT web composer." : "") });
   registerAeTools(server, bridge);
+  registerSnarksculptTools(server);
   registerLocalRuntimeTools(server);
   registerImageTools(server);
   registerSnarkBrowserTools(server);

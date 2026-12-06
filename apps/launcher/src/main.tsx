@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, ArrowUpRight, Brain, CheckCircle2, Circle, Clock
 import { ApiRequestError, codexRetryFromError, confirmedCodexNotice, type CodexHandoffRetry, type CodexHandoffSuccess } from "./codexHandoff";
 import { parsePersonaModelPreferences, type AutoStrategy } from "./personaModelPreferences";
 import "./styles.css";
+import { SnarkSculptPage } from "./SnarkSculptPage";
 import { RestartSnarkRoute } from "./RestartSnarkRoute";
 import { ComputerResources } from "./ComputerResources";
 import { ProjectPublisherCard, ProjectPublisherControl } from "./ProjectPublisherControl";
@@ -48,11 +49,12 @@ const workshopTabs = [
   { id: "secretary", label: "Секретарь", appIds: [] },
   { id: "goals", label: "Задачи", appIds: [] },
   { id: "agents", label: "Агенты", appIds: ["tove", "factory", "buzha", "persona"] },
-  { id: "tools", label: "Инструменты", appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "stable_diffusion", "beamish", "cozyclay"] },
+  { id: "tools", label: "Инструменты", appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "stable_diffusion", "beamish", "cozyclay", "snarksculpt"] },
   { id: "system", label: "Система", appIds: ["snarkroute"] }
 ];
 
 function App() {
+  if (location.pathname === "/snarksculpt" || location.pathname.startsWith("/snarksculpt/")) return <SnarkSculptPage apiBase={apiBase} />;
   if (location.pathname.startsWith("/logs")) return <TerminalPage apiBase={apiBase} />;
   if (location.pathname.startsWith("/agent-ops")) return <AgentOpsPage apiBase={apiBase} />;
   if (location.pathname.startsWith("/buzha")) return <BuzhaPage apiBase={apiBase} />;

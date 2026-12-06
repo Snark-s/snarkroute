@@ -4,6 +4,7 @@ import { createConnection } from "node:net";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { repoRoot } from "../server-paths";
+import { snarksculptStatus } from "../services/snarksculpt-workshop";
 import { errorMessage } from "../services/errors";
 import { readSystemUpdateStatus, updateFromGitHub } from "../services/system-update";
 import { openYue2Outputs, readYue2Status, startYue2, stopYue2 } from "../services/yue2-local";
@@ -67,6 +68,7 @@ export const systemAppCatalog: readonly SystemAppDefinition[] = [
   { id: "yue2", name: "YuE2 Studio", description: "Песни на локальном движке · своё окно", url: localServiceUrl("yue2_studio"), port: localServicePort("yue2_studio"), accent: "cyan", icon: "/yue2-icon.png", service: "yue2_studio" },
   { id: "stable_diffusion", name: "Stable Diffusion", description: "Генерация изображений · AUTOMATIC1111 WebUI", url: localServiceUrl("stable_diffusion"), port: localServicePort("stable_diffusion"), accent: "rose", icon: "/stable-diffusion-icon.png", service: "stable_diffusion" },
   { id: "beamish", name: "Бимиш", description: "Snark’s Imaginarium · живая графика на JavaScript", url: `http://127.0.0.1:${imaginariumPort}`, port: imaginariumPort, accent: "amber", icon: "/beamish-icon.png", service: "imaginarium" },
+  { id: "snarksculpt", name: "SnarkSculpt", description: "Blender: автономная коррекция геометрии по силуэтам", url: `http://127.0.0.1:${launcherPort}/snarksculpt`, port: launcherPort, accent: "violet", icon: "hexagon" },
   { id: "cozyclay", name: "CozyClay", description: "3D-постановка сцен и камеры для AI-видео", url: cozyClayUrl(), port: localServicePort("cozyclay"), accent: "amber", icon: "hexagon", service: "cozyclay" },
   { id: "secretary", name: "Секретарь", description: "Вопросы агентов, которым нужен твой ответ", url: SECRETARY_URL, port: 0, accent: "amber", icon: "/secretary-icon.png", service: "external" },
   { id: "tove", name: "Шорёк", description: "Tove · проактивный агент: цели, намерения, действия", url: `http://127.0.0.1:${autonomousApps.tove.port}`, port: autonomousApps.tove.port, accent: "amber", icon: "/tove-icon.png", service: "autonomous" },
@@ -386,6 +388,7 @@ export async function registerSystemRoutes(app: FastifyInstance) {
   app.get("/api/system/apps", async () => ({
     ok: true,
     apps: await Promise.all(systemAppCatalog.map(async ({ packageName: _packageName, port, service, ...entry }) => {
+      if (entry.id === "snarksculpt") { const state=snarksculptStatus(); return { ...entry, running: state.installed, status: state.installed?"ready":"unavailable", generating: state.busy }; }
       if (service === "external") {
         const inbox = entry.id === "secretary" ? await readSecretaryInbox() : undefined;
         return { ...entry, running: false, status: "external", generating: false, external: true,
@@ -419,6 +422,7 @@ export async function registerSystemRoutes(app: FastifyInstance) {
   app.post<{ Params: { appId: string } }>("/api/system/apps/:appId/open", async (request, reply) => {
     const target = request.params.appId === "launcher" ? launcherApp : systemAppCatalog.find((entry) => entry.id === request.params.appId);
     if (!target) return reply.code(404).send({ ok: false, error: "Unknown local application." });
+    if (target.id === "snarksculpt") return { ok: true, url: target.url, started: false, status: snarksculptStatus().installed?"ready":"unavailable" };
     if (target.service === "external") return { ok: true, url: target.url, started: false, status: "external" };
     if (target.service === "stable_diffusion") {
       if (!local(request)) return reply.code(403).send({ ok: false, error: "Local workshop client required" });

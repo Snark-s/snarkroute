@@ -23,6 +23,7 @@ import { registerProviderRoutes } from "./routes/providers";
 import { registerRouteDocumentRoutes } from "./routes/route-documents";
 import { registerSettingsRoutes } from "./routes/settings";
 import { registerSystemRoutes } from "./routes/system";
+import { registerSnarksculptRoutes } from "./routes/snarksculpt";
 import { registerPersonaAgentRoutes } from "./routes/persona-agent";
 import { registerJabberwockSupervisorRoutes } from "./routes/jabberwock-supervisor";
 import { JabberwockMemoryService } from "./jabberwock-memory/service";
@@ -70,6 +71,7 @@ export function buildServer() {
   void registerSettingsRoutes(app);
   void registerH3Routes(app);
   void registerSystemRoutes(app);
+  if (appMode() === "local") registerSnarksculptRoutes(app);
   if (appMode() === "local") registerTechRadarRoutes(app);
   if (appMode() === "local") registerSnarkBrowserRoutes(app);
   if (appMode() === "local") registerClaudeSubscriptionRoutes(app);
