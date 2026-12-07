@@ -20,13 +20,15 @@ describe("a task given to Buzha as a step of a goal is a stage of that goal", ()
     const service = new BuzhaAgentService({ tasks, registry, memory, workspace: () => join(dir, "work"), ...(assertGoal ? { assertGoal } : {}) });
     (service as unknown as { view: (task: unknown) => unknown }).view = task => task;
     (service as unknown as { memoryTask: () => unknown }).memoryTask = () => ({});
-    return { service, specs, asker: registry.mcpClient("asker") };
+    return { service, specs, asker: registry.mcpClient("asker"), buzha: registry.app("buzha", "Бужа") };
   }
-  it("goalId reaches the task contract after the requester's right to that goal is checked", async () => {
+  it("goalId reaches both a direct Buzha step and a step created from an incoming message", async () => {
     const checked: string[] = [], f = await fixture(goalId => { checked.push(goalId); });
     await f.service.submit(f.asker, { content: "Добавь одну работу в портфолио", requestKey: "k1", quality: "high", goalId: "g-1" });
-    expect(checked).toEqual(["g-1"]);
+    await f.service.submit(f.buzha, { content: "Обработай входящий ответ", requestKey: "inbound:gmail:42", goalId: "g-1", existingMessageId: 42 });
+    expect(checked).toEqual(["g-1", "g-1"]);
     expect(f.specs[0]).toMatchObject({ goalId: "g-1", budget: { maxTurns: 16 } });
+    expect(f.specs[1]).toMatchObject({ goalId: "g-1", budget: { maxTurns: 8 } });
   });
   it("a goal the requester may not drive is refused before anything is recorded; without goalId nothing changes", async () => {
     const f = await fixture(() => { throw new Error("Добавлять этапы к цели может её автор или исполнитель."); });
