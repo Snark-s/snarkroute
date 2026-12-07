@@ -20,6 +20,8 @@ import { taskDiscussionKey } from "../secretary/discussions";
 import { registerAutomationPolicyRoutes } from "./automation-policy";
 import { registerWhiteRabbitRoutes } from "./white-rabbit";
 import { DesktopMemoryProfile } from "../agent-ops/desktop-memory-profile";
+import { readPassportVersion } from "../agent-ops/passport";
+import { routePreviewFor, runWorkshopPreflight } from "../agent-ops/preflight";
 
 const ROOT = "/api/agent-ops";
 const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
@@ -281,6 +283,19 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     await ops.tasks.refreshExecutorProbes(false);
     return { ok: true, candidates: ops.tasks.previewRoute(spec, identity.policy)
       .map(candidate => ({ ...candidate, availability: ops.ledger.availability(candidate.executorId, candidate.tier) })) };
+  }));
+
+  // The same preflight the MCP tool workshop_preflight runs, over HTTP: the golden button and the chat clients use
+  // one code path. Read-only; answers PREFLIGHT_UNAVAILABLE instead of imitating a check when a source is down.
+  app.post(`${ROOT}/preflight`, handle(async (ops, identity, request) => {
+    const body = (request.body ?? {}) as { request?: unknown; mode?: unknown };
+    const preflight = await runWorkshopPreflight({
+      passportVersion: () => readPassportVersion(),
+      catalog: target => ops.catalog.list(target),
+      knowledge: async query => (await ops.knowledge.search(query, { limit: 8 })).hits,
+      route: routePreviewFor(ops.tasks)
+    }, identity, { request: typeof body.request === "string" ? body.request : "", mode: body.mode === "autonomous" ? "autonomous" : "route" });
+    return { ok: preflight.status === "ok", preflight };
   }));
 
   /** Would a lease be granted right now? Reserves nothing. */

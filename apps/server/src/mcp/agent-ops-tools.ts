@@ -3,6 +3,7 @@ import { z } from "zod";
 import { startAgentOps, type AgentOps } from "../agent-ops";
 import { AGENT_OPS_BRIEF, agentBrief } from "../agent-ops/agents";
 import { passportBriefLine, readPassportVersion } from "../agent-ops/passport";
+import { routePreviewFor, runWorkshopPreflight } from "../agent-ops/preflight";
 import { AgentOpsError, buildTaskPrompt, normalizeSpec } from "../agent-ops/tasks";
 import { foremanRegistry } from "../agent-ops/foreman";
 import { rankExecutors } from "../agent-ops/router";
