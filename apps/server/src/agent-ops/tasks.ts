@@ -1374,8 +1374,8 @@ export class AgentTaskService {
         // Prefer another suitable executor if one exists; one controlled strategy change is still allowed with a single executor.
         if (this.hasUsableAlternativeExecutor(task, task.executor)) { task.excludedExecutors[task.executor!] = "Повтор без прогресса; требуется другой исполнитель"; task.spec.executor = "auto"; }
       }
-      // D-03: the limit is on repeating a useless way. A tool that refuses identically and has never worked is a
-      // broken tool: neither a new approach nor a stronger model gets past it, so the ladder is not climbed.
+      // D-03: the limit is on repeating a useless way. A tool that now refuses identically is a broken tool or
+      // missing environment even when it worked earlier: neither a new approach nor a stronger model gets past it.
       const wall = ownerReason ? undefined : toolWall(task.attempts, task.spec.retry?.sameFailureLimit ?? 2);
       if (wall) {
         const lost = wall.workedEarlier ? " Раньше в этой задаче инструмент работал: среда пропала посреди работы (например, закрыт профиль браузера или выключено расширение)." : "";

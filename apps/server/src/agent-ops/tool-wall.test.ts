@@ -90,11 +90,12 @@ describe("the same tool refusal twice in a row stops the task (D-03)", () => {
     await mkdir(work);
     const mode = async () => effectiveComputerMode({ ...defaultComputerModeState(), manual: { mode: "free", by: "test", setAt: new Date().toISOString() } });
     const registry = new AgentRegistry([dir], { secret: Buffer.alloc(32, 7) }), agent = registry.mcpClient("tool-wall-test");
+    let run = 0;
     const adapter: ExecutorAdapter = { id: "codex_cli", label: "controlled executor",
       profile: { kinds: ["analysis"], quality: "normal", editsFiles: true, shell: false, pause: "stage_boundary", costTier: "subscription", order: 1, maxContextTokens: 8192 },
       probe: async () => ({ installed: true, authenticated: true, source: "test", checkedAt: new Date().toISOString() }),
       resourceRequest: () => ({ class: "light", ramMiB: 1, cpuSlots: 1 }),
-      run: vi.fn(async ctx => { await ctx.onToolCall?.({ ...call("sms_reply", false, REFUSAL), attempt: ctx.task.attempts.at(-1)!.n }); return { ok: true, message: "done", summary: "claims the answer was sent" }; }) };
+      run: vi.fn(async ctx => { run += 1; await ctx.onToolCall?.({ ...call("sms_reply", run === 1, run === 1 ? undefined : REFUSAL), attempt: ctx.task.attempts.at(-1)!.n }); return { ok: true, message: "done", summary: "claims the answer was sent" }; }) };
     const dispatcher = new ResourceDispatcher({ mode, ownerActivity: async () => ({ busy: false, confidence: "measured", reasons: [], signals: [] }), telemetry: async () => ({ memory: { totalMiB: 65536, usedMiB: 1000, freeMiB: 64536 }, cpuCount: 16, capturedAt: new Date().toISOString() }) });
     const ledger = new QuotaLedger();
     ledger.recordQuotaReport("codex_cli", { source: "controlled fixture", windows: [{ id: "five_hour", label: "session", usedPercent: 0 }, { id: "week", label: "week", usedPercent: 0 }] });
@@ -104,7 +105,7 @@ describe("the same tool refusal twice in a row stops the task (D-03)", () => {
       const task = (await service.submit(agent, { goal: "Answer the SMS", workspace: work, executor: "codex_cli", requirements: { kind: "analysis", quality: "normal" }, permissions: { fileWrite: true, shell: "none", network: false },
         checks: [{ type: "file_content", path: "answer.md" }], retry: { delayMs: 10, maxDelayMs: 20 }, budget: { activeMinutes: 5, subscriptionRuns: 12 } })).task;
       await vi.waitFor(() => expect(task.state, task.reason).toBe("failed"), { timeout: 6000 });
-      expect(adapter.run).toHaveBeenCalledTimes(2);
+      expect(adapter.run).toHaveBeenCalledTimes(3);
       expect(task.reason).toMatch(/Инструмент sms_reply 2 попытки подряд.*починка инструмента/s);
       expect(task.strategyRotations ?? 0).toBe(0);
       expect(task.ladder).toBeUndefined();
