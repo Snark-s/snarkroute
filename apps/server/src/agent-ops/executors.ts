@@ -39,6 +39,11 @@ export type ExecutorProfile = {
   explicitOnly?: boolean;
   /** Existing scoped tool shell may be selected automatically after a real accepted workspace probe. */
   automaticAfterVerification?: boolean;
+  /**
+   * Works only in a task's working folder (cloud tool loops, CLI coding agents). The router must not offer it to a task
+   * without a workspace: it would fail on its first line ("работает только в рабочей папке задачи").
+   */
+  requiresWorkspace?: boolean;
   /** Searches and reads the live web when the task's permissions allow network. */
   web?: boolean;
   /** Tokens the executor always adds to a task's own text (its instructions); counted against the context at routing. */
@@ -298,7 +303,7 @@ function failureFromOpenCode(code: OpenCodeFailureCode): FailureClass {
 export class OpenCodeExecutor implements ExecutorAdapter {
   readonly id = "opencode_cli";
   readonly label = "OpenCode CLI · бесплатная модель OpenCode Zen";
-  readonly profile: ExecutorProfile = { kinds: ["code_edit", "code_review", "analysis", "text"], editsFiles: true, shell: true, maxContextTokens: 128_000, quality: "normal", pause: "none", costTier: "free", order: 3, web: true, permissionBase: CLOUD_PERMISSION_BASE };
+  readonly profile: ExecutorProfile = { kinds: ["code_edit", "code_review", "analysis", "text"], editsFiles: true, shell: true, maxContextTokens: 128_000, quality: "normal", pause: "none", costTier: "free", order: 3, web: true, permissionBase: CLOUD_PERMISSION_BASE, requiresWorkspace: true };
   private cached?: { at: number; probe: ExecutorProbe };
 
   constructor(private readonly deps: { model?: () => string; command?: () => OpenCodeCommand | undefined; version?: (command: OpenCodeCommand) => Promise<string | undefined>; run?: typeof runOpenCode; env?: () => NodeJS.ProcessEnv } = {}) {}

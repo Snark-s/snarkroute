@@ -18,7 +18,7 @@ describe("cloud executors in routing", () => {
     rankExecutors({ spec: { goal: "Сделать отчёт", ...spec }, policy, adapters, probes, preference: options.preference ?? "subscription", rung: options.rung,
       availability: (id: string) => ({ usable: !(options.closed ?? []).includes(id) }) } as never);
   const byId = (candidates: ReturnType<typeof rank>) => Object.fromEntries(candidates.map(candidate => [candidate.executorId, candidate]));
-  const normal = { requirements: { kind: "analysis", quality: "normal" } };
+  const normal = { requirements: { kind: "analysis", quality: "normal" }, workspace: "C:/w" };
 
   it("prefers an open subscription and takes a free cloud executor before the local model when subscriptions are closed", () => {
     expect(rank(normal)[0].executorId).toBe("codex_cli");
@@ -28,6 +28,21 @@ describe("cloud executors in routing", () => {
     expect(tierOrder("subscription")).toEqual(["subscription", "free", "local", "paid"]);
     // In the owner's free schedule the local model still goes first.
     expect(rank(normal, { preference: "local" })[0].executorId).toBe("local_route");
+  });
+
+  // 22.11.2026: a text task without a working folder was offered to api_free/opencode_cli, which refuse at once
+  // ("работает только в рабочей папке задачи (workspace)"). The router must leave it to the local model instead.
+  it("never offers a workspace-only cloud executor to a task without a workspace", () => {
+    const text = { requirements: { kind: "text", quality: "normal" } };
+    const candidates = byId(rank(text, { closed: ["codex_cli", "claude_code"] }));
+    expect(candidates.opencode_cli.suitable).toBe(false);
+    expect(candidates.api_free.suitable).toBe(false);
+    expect(candidates.opencode_cli.reasons.join(" ")).toContain("рабочей папке");
+    expect(candidates.api_free.reasons.join(" ")).toContain("рабочей папке");
+    // The task still has somewhere to go: the local model answers text without files.
+    expect(rank(text, { closed: ["codex_cli", "claude_code"] })[0].executorId).toBe("local_route");
+    // With a workspace the same task is offered to the free cloud executor again.
+    expect(byId(rank({ ...text, workspace: "C:/w" }, { closed: ["codex_cli", "claude_code"] })).api_free.suitable).toBe(true);
   });
 
   it("keeps quality high tasks with the subscriptions", () => {
@@ -53,14 +68,14 @@ describe("cloud executors in routing", () => {
   });
 
   it("respects requirements.web: OpenCode has web tools, the API tool loop does not", () => {
-    const web = byId(rank({ requirements: { kind: "analysis", quality: "normal", web: true }, permissions: { network: true, shell: "none" } }, { closed: ["codex_cli", "claude_code"] }));
+    const web = byId(rank({ requirements: { kind: "analysis", quality: "normal", web: true }, workspace: "C:/w", permissions: { network: true, shell: "none" } }, { closed: ["codex_cli", "claude_code"] }));
     expect(web.opencode_cli.suitable).toBe(true);
     expect(web.api_free.suitable).toBe(false);
     expect(web.api_free.reasons.join(" ")).toContain("нет веб-поиска");
   });
 
   it("lets a paid API executor in only on ladder rungs 3–4 while no subscription can take the task", () => {
-    const high = { requirements: { kind: "analysis", quality: "high" } };
+    const high = { requirements: { kind: "analysis", quality: "high" }, workspace: "C:/w" };
     expect(byId(rank(high, { closed: ["codex_cli", "claude_code"] })).api_paid).toMatchObject({ suitable: false, reasons: ["платный API только на ступенях 3–4 лестницы (D-17)"] });
     expect(byId(rank(high, { rung: "top" })).api_paid).toMatchObject({ suitable: false, reasons: ["платный API не нужен: доступна подписка"] });
     const top = rank(high, { rung: "top", closed: ["codex_cli", "claude_code"] });
