@@ -3,12 +3,13 @@ import { z } from "zod";
 import { startAgentOps, type AgentOps } from "../agent-ops";
 import { AGENT_OPS_BRIEF, agentBrief } from "../agent-ops/agents";
 import { passportBriefLine, readPassportVersion } from "../agent-ops/passport";
+import { routePreviewFor, runWorkshopPreflight } from "../agent-ops/preflight";
 import { AgentOpsError, buildTaskPrompt, normalizeSpec } from "../agent-ops/tasks";
 import { foremanRegistry } from "../agent-ops/foreman";
 import type { AgentIdentity, TaskSpec, TaskState } from "../agent-ops/types";
 import { errorMessage } from "../services/errors";
 
-export const AGENT_OPS_INSTRUCTIONS = ` ${AGENT_OPS_BRIEF} ${passportBriefLine()} Call agent_whoami once to learn your agent id and permissions. Foreman 2.4 probes (file/grep/nogrep/doc/fresh) run in this same Acceptor; foreman enrollment monitors accepted tasks for regressions. Restore obligations after compaction or model switching with agent_task_context; agent_foreman_registry separates claims, technical checks, quality review and owner acceptance. Independent review (Elephant-Goldfish Model): add a goldfish_review check to any task contract (design: a document; conformance: code against an approved spec) — reviewers of different model families from the shared catalog read only the requirements, the document and server-read sources, never your history; it passes after two consecutive clean rounds, findings return as continuation, no owner gates. Use Goldfish review and agent_review_cycle_submit ONLY for large work (D-16: architecture, a new subsystem, several modules, hard to undo); small and medium tasks go through agent_delegate_submit with tests. The cycle is: (design → Goldfish review → implementation → tests + conformance review); results: agent_goldfish_reviews. Recurring work has one clock: agent_schedules (do not start your own timer). Money: one envelope per period (agent_money_status/reserve/settle) — reserve before any spend, above it needs_money; a reservation never bypasses payment protection. Knowledge: workshop_knowledge_search before designing or declaring something impossible; workshop_knowledge_note for lessons and facts with sources.`;
+export const AGENT_OPS_INSTRUCTIONS = ` ${AGENT_OPS_BRIEF} ${passportBriefLine()} Call agent_whoami once to learn your agent id and permissions. Foreman 2.4 probes (file/grep/nogrep/doc/fresh) run in this same Acceptor; foreman enrollment monitors accepted tasks for regressions. Restore obligations after compaction or model switching with agent_task_context; agent_foreman_registry separates claims, technical checks, quality review and owner acceptance. Independent review (Elephant-Goldfish Model): add a goldfish_review check to any task contract (design: a document; conformance: code against an approved spec) — reviewers of different model families from the shared catalog read only the requirements, the document and server-read sources, never your history; it passes after two consecutive clean rounds, findings return as continuation, no owner gates. Use Goldfish review and agent_review_cycle_submit ONLY for large work (D-16: architecture, a new subsystem, several modules, hard to undo); small and medium tasks go through agent_delegate_submit with tests. The cycle is: (design → Goldfish review → implementation → tests + conformance review); results: agent_goldfish_reviews. Recurring work has one clock: agent_schedules (do not start your own timer). Money: one envelope per period (agent_money_status/reserve/settle) — reserve before any spend, above it needs_money; a reservation never bypasses payment protection. Knowledge: workshop_knowledge_search before designing or declaring something impossible; workshop_knowledge_note for lessons and facts with sources. Preflight: before a request that touches the Workshop call workshop_preflight (HTTP: POST /api/agent-ops/preflight) — it reads the live catalog, the knowledge base, the passport, the owner's decisions and the router; mode=route only shows the route, mode=autonomous names the executor agent_delegate_submit would use, and status=PREFLIGHT_UNAVAILABLE means the check did not run: never imitate it and never start autonomous work.`;
 
 const check = z.discriminatedUnion("type", [
   z.object({ type: z.literal("foreman"), probe: z.string().min(1).max(2000).describe("Pinned Foreman 2.4 probe: file/grep/nogrep/doc/fresh. Paths relative to workspace. Use native command/http checks for commands and services.") }),
@@ -122,6 +123,19 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
     return { candidates: ops.tasks.previewRoute(spec, identity.policy)
       .map(candidate => ({ ...candidate, availability: ops.ledger.availability(candidate.executorId, candidate.tier) })) };
   })());
+
+  // The golden button's preflight (goal g-20261114-463a7eb6): ChatGPT and Claude ask this before a Workshop request.
+  // It only reads the existing catalog, knowledge base (passport + owner decisions) and router; it never submits.
+  server.registerTool("workshop_preflight", {
+    description: "Check the Workshop BEFORE a request that touches it: searches the live capability catalog, the shared knowledge base (Workshop passport and the owner's decisions) and the router, and returns what already exists plus the route. mode=route only shows the route; mode=autonomous names the executor a real agent_delegate_submit would use. It never submits and never starts work. When a source is unavailable it answers status=PREFLIGHT_UNAVAILABLE with no route — do not imitate the check and do not start autonomous execution.",
+    inputSchema: { request: z.string().min(3).max(4000).describe("What is being asked, in the owner's words."), mode: z.enum(["route", "autonomous"]).optional() },
+    annotations: readOnly
+  }, async input => run(async (ops, identity) => runWorkshopPreflight({
+    passportVersion: () => readPassportVersion(),
+    catalog: target => ops.catalog.list(target),
+    knowledge: async query => (await ops.knowledge.search(query, { limit: 8 })).hits,
+    route: routePreviewFor(ops.tasks)
+  }, identity, input))());
 
   // D1: goals. A goal is what is wanted; tasks submitted with goalId are its stages, ordered with after.
   server.registerTool("agent_goal_create", {
