@@ -30,22 +30,29 @@ import { changedPaths, createWorktree, gitTopLevel, killProcessTree, processAliv
  */
 export const BUZHA_EFFECT_KEY = /^(tool|smsreply|gmail:reply|gmail:outreach):[\w-]{1,64}$/;
 /**
- * A wall: the same tool refused with the same text in each of the last `limit` attempts and has not succeeded once
- * in the whole task. On 11.11.2026 sms_reply returned one refusal nine times while the task went through three
- * approaches and eleven subscription runs. A tool that worked earlier in the task is not a wall (a refused click
- * after successful ones is a matter of approach), and one refusal is not a pattern.
+ * A wall: the same tool refused with the same text in each of the last `limit` attempts and did not succeed during
+ * that refusal streak. On 11.11.2026 sms_reply returned one refusal nine times while the task went through three
+ * approaches and eleven subscription runs. An earlier success does not hide a resource that disappeared mid-task;
+ * a success during the current streak still means the tool is reachable, and one refusal is not a pattern.
  */
-export function toolWall(attempts: Attempt[], limit = 2): { tool: string; error: string; attempts: number } | undefined {
+export function toolWall(attempts: Attempt[], limit = 2): { tool: string; error: string; attempts: number; workedEarlier: boolean } | undefined {
   const refusals = (attempt: Attempt) => new Map((attempt.toolCalls ?? []).filter(call => !call.ok).map(call => {
     const raw = call.result && typeof call.result === "object" ? (call.result as { error?: unknown }).error : call.result;
     const error = String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
     return [`${call.tool}|${error.replace(/\d+/g, "#")}`, { tool: call.tool, error }] as const;
   }));
-  const recent = attempts.filter(attempt => attempt.toolCalls?.length).slice(-Math.max(2, limit));
+  const withCalls = attempts.filter(attempt => attempt.toolCalls?.length);
+  const recent = withCalls.slice(-Math.max(2, limit));
   if (recent.length < Math.max(2, limit)) return undefined;
-  const worked = new Set(attempts.flatMap(attempt => attempt.toolCalls ?? []).filter(call => call.ok).map(call => call.tool));
+  const earlier = withCalls.slice(0, withCalls.length - recent.length);
   const [first, ...rest] = recent.map(refusals);
-  for (const [key, value] of first!) if (value.error && !worked.has(value.tool) && rest.every(map => map.has(key))) return { ...value, attempts: recent.length };
+  for (const [key, value] of first!) {
+    const workedDuringStreak = recent.some(attempt => attempt.toolCalls?.some(call => call.ok && call.tool === value.tool));
+    if (value.error && !workedDuringStreak && rest.every(map => map.has(key))) {
+      const workedEarlier = earlier.some(attempt => attempt.toolCalls?.some(call => call.ok && call.tool === value.tool));
+      return { ...value, attempts: recent.length, workedEarlier };
+    }
+  }
   return undefined;
 }
 const OWNER_REASON_LABEL: Record<OwnerReason, string> = {
@@ -1371,10 +1378,11 @@ export class AgentTaskService {
       // broken tool: neither a new approach nor a stronger model gets past it, so the ladder is not climbed.
       const wall = ownerReason ? undefined : toolWall(task.attempts, task.spec.retry?.sameFailureLimit ?? 2);
       if (wall) {
+        const lost = wall.workedEarlier ? " Раньше в этой задаче инструмент работал: среда пропала посреди работы (например, закрыт профиль браузера или выключено расширение)." : "";
         review.nextStep = `Остановлено: инструмент ${wall.tool} не работает. Починить инструмент и поставить задачу заново.`;
         await this.saveReview(task, review); task.reviewPending = false;
-        await this.event(task, "tool_wall", `Инструмент ${wall.tool} ${wall.attempts} попытки подряд вернул один и тот же отказ и ни разу не сработал.`, wall);
-        await this.finish(task, "failed", `Инструмент ${wall.tool} ${wall.attempts} попытки подряд вернул один и тот же отказ и ни разу не сработал: «${wall.error}». Это поломка инструмента или среды: смена способа или исполнителя её не обходит, новые попытки не запускаются. Нужна починка инструмента, а не решение владельца.`);
+        await this.event(task, "tool_wall", `Инструмент ${wall.tool} ${wall.attempts} попытки подряд вернул один и тот же отказ и не сработал в этой серии.${lost}`, wall);
+        await this.finish(task, "failed", `Инструмент ${wall.tool} ${wall.attempts} попытки подряд вернул один и тот же отказ и не сработал в этой серии: «${wall.error}».${lost} Это поломка инструмента или среды: смена способа или исполнителя её не обходит, новые попытки не запускаются. Нужна починка инструмента, а не решение владельца.`);
         return;
       }
       if (!(await this.reconcileEffects(task)) || task.spec.permissions?.network && !task.effects?.length && !provenNoExternalEffects(task)) { review.decision = "blocked"; review.nextStep = "Сначала восстановить исход внешних действий; неизвестный результат запрещает повтор."; await this.saveReview(task, review); await this.setState(task, "unknown_outcome", review.nextStep); return; }
