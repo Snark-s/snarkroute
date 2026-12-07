@@ -11,6 +11,7 @@ import { opsContext } from "./context";
 import type { ExecutorAdapter, ExecutorOutcome, ExecutorProbe } from "./executors";
 import { lockKeysOverlap, normalizeLockKey, workspaceLockKey, type LockManager } from "./locks";
 import { BUZHA_BROWSER_LOCK } from "../buzha/channel-tools";
+import { EXHAUSTED_SUBSCRIPTION_WAIT_MS, exhaustedSubscriptionWaitOpensNextRung } from "../buzha/api-model-policy";
 import type { QuotaLedger } from "./quota-ledger";
 import type { Lease, ResourceDispatcher } from "./resources";
 import { rankExecutors, type RouteCandidate } from "./router";
@@ -930,6 +931,8 @@ export class AgentTaskService {
         await this.setState(task, "queued", `Новая ограниченная попытка через ${stranded[0]} с другим подходом.`, "routing_retry");
         return;
       }
+      // D-17 requirement 4: waiting only because every subscription is closed is a spent way, not an endless wait.
+      if (await this.exhaustedSubscriptionsOpenNextRung(task, suitable)) return;
       const loginExcluded = Object.values(task.excludedExecutors).some(reason => /вход|авториз/i.test(reason));
       if (permanent && (loginNeeded || loginExcluded)) {
         // Missing CLI authentication is executor availability, not an owner decision; retry routing later.
@@ -1502,6 +1505,34 @@ export class AgentTaskService {
     // 12.11.2026: four Codex attempts that each ran out of the step allowance (and got it extended) were counted
     // as a spent approach; the working executor was excluded and the task parked on Claude's reserve.
     return task.attempts.filter(attempt => !attempt.resourceWait && !attempt.budgetContinued && attempt.n > from).length;
+  }
+
+  /**
+   * D-17 requirement 4: a task that waits only because the quota ledger closed every suitable subscription must not
+   * wait forever while an API role of the shared catalog stands right behind them. The rule is real elapsed waiting
+   * time, not a launch counter (D-14) and not a spent attempt (D-03): once every suitable subscription has been
+   * unusable for EXHAUSTED_SUBSCRIPTION_WAIT_MS in a row, that way counts as closed and the next rung opens — where
+   * a paid model becomes admissible on council/top (a free one needs no rung at all). A subscription the ledger
+   * reopens takes the preference straight back and resets the clock.
+   */
+  private async exhaustedSubscriptionsOpenNextRung(task: AgentTask, suitable: RouteCandidate[]): Promise<boolean> {
+    const subscriptions = suitable.filter(candidate => candidate.tier === "subscription");
+    // Only tasks that actually have an API role behind the subscriptions gain anything from the next rung.
+    if (!subscriptions.length || !suitable.some(candidate => candidate.tier === "api")) return false;
+    if (subscriptions.some(candidate => this.deps.ledger.availability(candidate.executorId, "subscription").usable)) {
+      task.subscriptionWaitSince = undefined;
+      return false;
+    }
+    const since = task.subscriptionWaitSince ??= this.iso();
+    if (!exhaustedSubscriptionWaitOpensNextRung({ waitingSinceMs: Date.parse(since), now: this.now(), subscriptionUsable: false })) return false;
+    // Already on the last rung: nothing left to open, so keep waiting for the ledger instead of spending an approach.
+    if (ladderRung(task.strategyRotations) === LADDER.at(-1)) return false;
+    const why = `подписки закрыты по журналу квот дольше ${Math.round(EXHAUSTED_SUBSCRIPTION_WAIT_MS / 60_000)} мин: ${subscriptions.map(candidate => `${candidate.label} — ${this.deps.ledger.availability(candidate.executorId, "subscription").reason ?? "недоступна"}`).join("; ")}`;
+    if (!(await this.rotateStrategy(task, why))) return false;
+    task.subscriptionWaitSince = undefined;
+    task.nextAttemptAt = undefined;
+    await this.setState(task, "queued", `Ожидание закрытых подписок открыло ступень «${RUNG_LABEL[ladderRung(task.strategyRotations)]}»: ${why}. Попытки не израсходованы.`, "routing_retry");
+    return true;
   }
 
   /** Opens the next approach; false when every allowed approach is spent. */

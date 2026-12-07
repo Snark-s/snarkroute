@@ -230,6 +230,12 @@ export type AgentTask = {
   strategyStartAttempt?: number;
   /** D-17: the escalation rung of the current approach and what the council or the top model advised. */
   ladder?: { rung: import("./ladder").LadderRung; at: string; advice?: import("./ladder").CouncilAdvice };
+  /**
+   * D-17 requirement 4: when this task first found every suitable subscription closed by the quota ledger while an
+   * API role was waiting behind them. Real elapsed waiting time — never a launch counter (D-14) and never a spent
+   * attempt (D-03) — closes that way and opens the next rung. Cleared as soon as a subscription is usable again.
+   */
+  subscriptionWaitSince?: string;
   /** Set on the top rung: executors run their strongest model. */
   modelTier?: "top";
   /** Set only while the task is "blocked": why the owner, and nobody else, is needed. */

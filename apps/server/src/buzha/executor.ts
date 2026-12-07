@@ -34,9 +34,19 @@ export class BuzhaExecutor implements ExecutorAdapter {
     this.profile = { kinds: ["agent_tool"], editsFiles: true, shell: false, maxContextTokens: tier === "local" ? 8192 : 100000, quality: tier === "local" ? "normal" : "high", pause: "stage_boundary", costTier: tier === "local" ? "local" : tier === "api" ? "api" : "subscription", order: tier === "api" ? 10 : 0, permissionBase: tier === "local" ? "local_route" : tier === "codex" ? "codex_cli" : tier === "claude" ? "claude_code" : undefined, gatewayManaged: true };
   }
   async probe(): Promise<ExecutorProbe> {
-    const model = await this.deps.model(this.tier, "Бужа: проверка доступности исполнителя", this.tier === "api" ? { rung: "tool", subscriptionUsable: this.deps.subscriptionUsable?.() ?? false } : undefined).catch(() => undefined);
+    const subscriptionUsable = this.deps.subscriptionUsable?.() ?? false;
+    const model = await this.deps.model(this.tier, "Бужа: проверка доступности исполнителя", this.tier === "api" ? { rung: "tool", subscriptionUsable } : undefined).catch(() => undefined);
     return { installed: Boolean(model), authenticated: model ? true : false, model: model?.providerModelId, runtimeId: this.tier === "local" ? model?.runtimeId : undefined, maxContextTokens: this.tier === "api" ? model?.contextTokens : undefined, checkedAt: new Date().toISOString(), source: "SnarkRoute live model catalog + scoped structured tool loop",
-      detail: model ? `${model.displayName} · ${model.provider}; способность работать инструментами подтверждается только принятой задачей` : "Нет разрешённой доступной модели этой роли; платный API не используется." };
+      // D-17 requirement 6: task.routing shows this detail, so the API candidate always carries why it is (not) admissible.
+      detail: this.tier === "api" ? this.apiDetail(model, subscriptionUsable)
+        : model ? `${model.displayName} · ${model.provider}; способность работать инструментами подтверждается только принятой задачей`
+        : "Нет разрешённой доступной модели этой роли; платный API не используется." };
+  }
+  /** Why the shared-catalog candidate is admissible or not, in the words of the D-17 policy (api-model-policy.ts). */
+  private apiDetail(model: LocalTextModel | undefined, subscriptionUsable: boolean): string {
+    if (model) return `${model.displayName} · ${model.provider} (${model.costTier === "paid" ? `платная, оценка ${model.estimatedCallUsd?.toFixed(4) ?? "?"} $ за вызов в недельном лимите владельца` : "бесплатная у владельца"}); допущена по D-17 на ступени «инструмент»`;
+    if (subscriptionUsable) return "Подписка Бужи открыта по журналу квот и имеет приоритет над API общего каталога (D-17).";
+    return "На ступени «инструмент» допустима только бесплатная модель общего каталога, и ни одной открытой владельцем нет; платная модель ждёт ступеней консилиума и сильнейшей модели (D-17).";
   }
   resourceRequest(_task:Parameters<ExecutorAdapter["resourceRequest"]>[0],probe?:ExecutorProbe): ReturnType<ExecutorAdapter["resourceRequest"]> {
     // One admitted local workload retains its real reservation across tool
