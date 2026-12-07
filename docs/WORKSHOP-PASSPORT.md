@@ -36,7 +36,7 @@ ChatGPT, свои агенты). Прочитай его целиком пере
 | Ядро | Каталог, маршрутизатор, очередь, Приёмщик, ресурсы, режимы, квоты | `apps/server/src/agent-ops` |
 | Доступ | SnarkRoute (модели), SnarkBridge (компьютер, браузер), MCP-коннекторы | см. «Сервисы» |
 | Память о владельце | PersonaCore | `I:\PersonaCore` |
-| Знания Мастерской | Паспорт, решения, `docs/`, заметки агентов | `workshop_knowledge_search` · [workshop-knowledge.md](workshop-knowledge.md) |
+| Знания и preflight Мастерской | Паспорт, решения, `docs/`, заметки, каталог и router | `workshop_knowledge_search` · MCP `workshop_preflight` (`PREFLIGHT_UNAVAILABLE` без submit) · [workshop-knowledge.md](workshop-knowledge.md) |
 
 ## Агенты
 

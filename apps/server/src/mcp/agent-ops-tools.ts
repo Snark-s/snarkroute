@@ -123,6 +123,12 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
       .map(candidate => ({ ...candidate, availability: ops.ledger.availability(candidate.executorId, candidate.tier) })) };
   })());
 
+  server.registerTool("workshop_preflight", {
+    description: "Mandatory Workshop preflight for ChatGPT and Claude. Discovers existing SnarkRoute capabilities and knowledge, reads the Workshop passport and owner decisions, and asks the real router for a route. mode=preview never submits work; mode=execute submits the same contract only after every preflight source succeeded. On any unavailable preflight dependency it returns PREFLIGHT_UNAVAILABLE and does not submit.",
+    inputSchema: { mode: z.enum(["preview", "execute"]), ...taskSpecShape },
+    annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }
+  }, async input => run(async (ops, identity) => workshopPreflight(ops, identity, input as TaskSpec & { mode: "preview" | "execute" }))());
+
   // D1: goals. A goal is what is wanted; tasks submitted with goalId are its stages, ordered with after.
   server.registerTool("agent_goal_create", {
     description: "Register a goal (what should be achieved, not how) in the shared registry so it is visible in the Workshop. Then submit its stages with agent_delegate_submit + goalId, ordering them with after. Progress counts only stages the Acceptor accepted. An active goal with the same title is returned instead of a duplicate.",
@@ -372,6 +378,36 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
     return { schema_version: 2, executors: (await ops.catalog.list(identity, { kind: "executor" })).map(entry => ({ id: entry.id.slice("executor:".length), title: entry.title, discovered: entry.status.discovered,
       available: entry.status.available, verified: entry.status.verified, checkedAt: entry.status.checkedAt, detail: entry.status.detail, summary: entry.summary })), delegation: { status: "implemented", submit: "agent_delegate_submit" } };
   })());
+}
+
+export async function workshopPreflight(ops: AgentOps, identity: AgentIdentity, input: TaskSpec & { mode: "preview" | "execute" }): Promise<unknown> {
+  const { mode, ...rawSpec } = input;
+  const spec = normalizeSpec(rawSpec as TaskSpec);
+  try {
+    const [capabilities, knowledge, passport, decisions] = await Promise.all([
+      // CapabilityCatalog.query is an exact substring filter. A free-form task
+      // is not a catalog identifier, so passing the whole goal would normally
+      // hide every capability and make the "discovery" result misleading.
+      ops.catalog.list(identity),
+      ops.knowledge.search(spec.goal.slice(0, 500), { limit: 10 }),
+      ops.knowledge.read("docs/WORKSHOP-PASSPORT.md"),
+      ops.knowledge.read("docs/decisions/REGISTRY.md")
+    ]);
+    await ops.tasks.refreshExecutorProbes(false);
+    const candidates = rankExecutors({ spec, policy: identity.policy, adapters: ops.adapters, probes: ops.tasks.probeSnapshot() })
+      .map(candidate => ({ ...candidate, availability: ops.ledger.availability(candidate.executorId, candidate.tier) }));
+    const preflight = {
+      status: "PREFLIGHT_OK",
+      passportVersion: readPassportVersion(),
+      sources: ["agent_capabilities", "workshop_knowledge", "docs/WORKSHOP-PASSPORT.md", "docs/decisions/REGISTRY.md", "agent_router"],
+      capabilities: capabilities.slice(0, 10), knowledge, passport: Boolean(passport), decisions: Boolean(decisions), candidates
+    };
+    if (mode === "preview") return { ...preflight, mode, submitted: false };
+    const { task, deduplicated } = await ops.tasks.submit(identity, rawSpec as TaskSpec);
+    return { ...preflight, mode, submitted: true, taskId: task.id, deduplicated, state: task.state, reason: task.reason };
+  } catch (error) {
+    return { status: "PREFLIGHT_UNAVAILABLE", mode, submitted: false, error: errorMessage(error) };
+  }
 }
 
 function text(value: unknown) {
