@@ -12,6 +12,7 @@ import type { WorkRegistry } from "../agent-ops/registry";
 import type { FactoryMetric } from "../services/factory-metric";
 import { dayFactLines, dayFacts } from "./day-facts";
 import { acceptedByKind, goalWatchLines, stalledGoals } from "../agent-ops/goal-watch";
+import { executorEconomyLines, executorEconomyReport, executorPerformanceReport } from "../agent-ops/executor-performance";
 
 /**
  * D2: the Secretary as a persistent agent of the queue (app:secretary). It takes goals from the
@@ -162,7 +163,10 @@ export class SecretaryService {
     // 14.11.2026 assessment: the owner's one number (income vs the system itself) and goals nobody moves.
     const now = this.deps.now?.() ?? Date.now(), allTasks = this.deps.tasks.list({ limit: 10000 });
     const watch = goalWatchLines(stalledGoals(goals, now), acceptedByKind(allTasks, this.deps.goals.list(this.identity(), { limit: 500 }), now));
-    const text = [`Сводка на ${day}: целей в работе ${goals.length}.`, ...lines, ...facts, ...watch, factoryLine,
+    // T05/T06 (self-learning model selection, D-03 chain): measured, not reported, savings — only once a
+    // task kind has enough verified attempts on both a local and a subscription executor (executorEconomyReport).
+    const economy = executorEconomyLines(executorEconomyReport(executorPerformanceReport(allTasks)));
+    const text = [`Сводка на ${day}: целей в работе ${goals.length}.`, ...lines, ...facts, ...watch, ...economy, factoryLine,
       asks.length ? `Нужен ты у других агентов (${asks.length}):` : "", ...asks,
       elsewhere ? `Ещё у других агентов: застряло — ${elsewhere.stalled}, в работе — ${elsewhere.active}. Подробности: Мастерская → «Задачи» → «Работа других агентов».` : ""].filter(Boolean).join("\n");
     this.state.lastDigest = day;
