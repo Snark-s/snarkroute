@@ -29,4 +29,10 @@ describe("Tasks tab: progress is what was measured, not how many stages were acc
   it("without measures and stages it is still honestly «не начата»", () => {
     expect(goalStateText({ progress })).toBe("не начата");
   });
+  it("shows one accepted Buzha or incoming-message stage out of three", () => {
+    expect(goalStateText({ progress: {
+      total: 3, verified: 1, failed: 0, cancelled: 0, active: 2,
+      needsOwner: 0, percent: 33, status: "in_progress"
+    } })).toBe("в работе: принято 1 из 3");
+  });
 });
