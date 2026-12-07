@@ -1,0 +1,19 @@
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { BLENDER_WORKFLOW_IDS, blenderWorkflowsStatus, blenderWorkflowGuide } from "../services/blender-workflows";
+
+export const BLENDER_WORKFLOWS_INSTRUCTIONS = " Blender workflows: discover tools:blender-workflows, use blender_workflows_status and blender_workflow_guide for shared Blender-by-parts (multi-agent modelling) and Blender-to-web (GLB/Three.js export) instructions. Execute through existing workspace tools or agent_delegate_submit and obey resource admission; no automatic paid GPU rental or publishing.";
+
+export function registerBlenderWorkflowTools(server: McpServer) {
+  server.registerTool("blender_workflows_status", {
+    description: "Find both installed Blender workflow skills, their shared directories and web dependencies. Presence is not verified Blender execution.",
+    inputSchema: {}, annotations: { readOnlyHint: true }
+  }, async () => ({ content: [{ type: "text", text: JSON.stringify(blenderWorkflowsStatus()) }] }));
+  server.registerTool("blender_workflow_guide", {
+    description: "Read the installed Blender-by-parts or Blender-to-web workflow with Workshop policy and local script paths. Use existing authorized workspace tools or shared delegation to execute.",
+    inputSchema: { workflow: z.enum(BLENDER_WORKFLOW_IDS) }, annotations: { readOnlyHint: true }
+  }, async ({ workflow }) => {
+    try { return { content: [{ type: "text", text: JSON.stringify(blenderWorkflowGuide(workflow)) }] }; }
+    catch (error) { return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] }; }
+  });
+}

@@ -1,7 +1,8 @@
-import type { ModelOptionForNodeV1, ModelPricingInfoV1 } from "@snarkroute/model-catalog/dist/v1/index.js";
+﻿import type { ModelOptionForNodeV1, ModelPricingInfoV1 } from "@snarkroute/model-catalog/dist/v1/index.js";
 import { appMode } from "./env";
 import { currentOpsContext } from "../agent-ops/context";
 import { sharedQuotaLedgerReady } from "../agent-ops/ledger-instance";
+import { HF_ZEROGPU_PROVIDER, HF_ZERO_GPU_SPACES } from "../providers/hf-zerogpu";
 
 /** Server-local invocation policy; never changes the portable route schema. */
 export interface ModelRoutingPolicy {
@@ -41,6 +42,8 @@ export function modelCostTier(provider: string, modelId: string, metadata: Recor
   if (provider === "local_openai" || provider === "local_upscale" || provider === "local_video_upscale" || provider === "stable_diffusion"
     || provider === "minimax-h3" && metadata.local === true && !["h3_max", "h3_max_turbo"].includes(modelId)) return "local";
   if (SUBSCRIPTION_PROVIDERS.has(provider)) return "subscription";
+  // ZeroGPU models are strictly allowlisted, invoked anonymously, and have no billable API endpoint.
+  if (provider === HF_ZEROGPU_PROVIDER && Object.prototype.hasOwnProperty.call(HF_ZERO_GPU_SPACES, modelId)) return "free";
   if (pricing?.status !== "fresh" || pricing.source === "unknown" || !pricing.pricing
     || pricing.expiresAt && (!Number.isFinite(Date.parse(pricing.expiresAt)) || Date.parse(pricing.expiresAt) <= Date.now())) return "paid_or_unknown";
   const prices = pricing.pricing;
@@ -95,6 +98,10 @@ export async function assertModelInvocationPolicy(
   const policy = modelRoutingPolicy(params.routingPolicy);
   if (providerBalanceUnavailable(provider)) throw new ModelRoutingPolicyError("PROVIDER_BALANCE_UNAVAILABLE", `Provider ${provider} recently rejected a request for insufficient balance. Retry after checking that provider account.`, provider);
   const local = modelCostTier(provider, modelId, {}, undefined, []);
+  if (provider === HF_ZEROGPU_PROVIDER) {
+    if (local === "free") return;
+    throw new ModelRoutingPolicyError("MODEL_UNAVAILABLE", "Unapproved Hugging Face ZeroGPU model.", provider);
+  }
   if (currentOpsContext().origin === "agent" && (local === "local" || local === "subscription")) {
     const ledger = await sharedQuotaLedgerReady();
     const executor = local === "local" ? "local_route" : provider === "chatgpt_subscription" ? "codex_cli" : "claude_code";

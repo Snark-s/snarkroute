@@ -26,6 +26,52 @@ function readConfig(path: string): any {
   return config;
 }
 
+export type BrowserPermission = "read" | "fill" | "submit" | "upload";
+type BrowserRule = { clients?: string[]; origins?: string[]; actions?: string[]; path_prefixes?: string[] };
+
+export function readBrowserPolicy(path = bridgeConfigPath()) {
+  const config = readConfig(path);
+  const browser = config.browser;
+  if (!browser?.work_policies || Array.isArray(browser.work_policies) || typeof browser.work_policies !== "object") throw new Error("Таблица полномочий браузера недоступна.");
+  const categories = JSON.parse(readFileSync(join(dirname(path), "protected-categories.json"), "utf8")) as Record<string, unknown>;
+  if (categories.version !== 1 || typeof categories.protected !== "string" || !categories.protected || typeof categories.privateField !== "string" || !categories.privateField) {
+    throw new Error("Общие защищённые категории браузера недоступны.");
+  }
+  const rules = Object.values(browser.work_policies) as BrowserRule[];
+  const includes = (values: unknown, value: string) => Array.isArray(values) && values.includes(value);
+  function allowed(client: string, url: URL, action: BrowserPermission) {
+    if (!client || /^task:|^mcp:(?:unknown-client|initializing)$/.test(client) || !["https:", "http:"].includes(url.protocol) || url.username || url.password) return false;
+    const bridge = /^(?:mcp:)?snarkbridge-([a-zA-Z0-9_.-]+)$/.exec(client);
+    if (bridge) {
+      const scopes = config.clients[bridge[1]]?.scopes;
+      if (!includes(scopes, action === "read" ? "browser:read" : "browser:act") && !includes(scopes, "*")) return false;
+    }
+    const identities = bridge ? [client, "snarkbridge-" + bridge[1], bridge[1]] : [client];
+    // An encoded path delimiter can have different meanings in Chromium and at the destination.
+    if (/%(?:2f|5c|00|25)/i.test(url.pathname)) return false;
+    const pathname = decodeURIComponent(url.pathname);
+    return rules.some(rule => rule && identities.some(id => includes(rule.clients, id)) && includes(rule.origins, url.origin)
+      && includes(rule.actions, action) && Array.isArray(rule.path_prefixes)
+      && rule.path_prefixes.some(prefix => typeof prefix === "string" && prefix.startsWith("/") &&
+        (pathname === prefix.replace(/\/$/, "") || pathname.startsWith(prefix.replace(/\/$/, "") + "/"))));
+  }
+  return { allowed, protectedPattern: new RegExp(categories.protected, "i"), privateFieldPattern: new RegExp(categories.privateField, "i"),
+    permissions(host: string) {
+      return rules.flatMap(rule => rule?.origins?.flatMap(origin => {
+        try {
+          const url = new URL(origin);
+          if (url.hostname !== host || url.origin !== origin || !Array.isArray(rule.path_prefixes)) return [];
+          return rule.path_prefixes.flatMap(path => typeof path !== "string" || !path.startsWith("/") ? [] :
+            (rule.clients ?? []).map(client => ({
+              client, path, actions: (["read", "fill", "submit", "upload"] as const).filter(action =>
+                allowed(client.includes(":") || client.startsWith("snarkbridge-") ? client : "snarkbridge-" + client, new URL(path, url), action)),
+            })).filter(rule => rule.actions.length > 0));
+        } catch { return []; }
+      }) ?? []);
+    }
+  };
+}
+
 function writeAtomic(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
   const temp = `${path}.${randomBytes(6).toString("hex")}.tmp`;

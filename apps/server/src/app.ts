@@ -1,4 +1,4 @@
-import cors from "@fastify/cors";
+﻿import cors from "@fastify/cors";
 import Fastify from "fastify";
 import { ensureDevUsers } from "./auth/adapters";
 import { registerAdminRoutes } from "./routes/admin";
@@ -37,6 +37,7 @@ import { startModelPricingRefreshScheduler } from "./billing/model-pricing-refre
 import { startRadarScheduler } from "./services/radar";
 import { registerTechRadarRoutes } from "./routes/tech-radar";
 import { registerSnarkBrowserRoutes } from "./routes/snarkbrowser";
+import { registerEmberWorkshopRoutes } from "./routes/ember-workshop";
 import { registerClaudeSubscriptionRoutes } from "./routes/claude-subscription";
 import { registerChatGptSubscriptionRoutes } from "./routes/chatgpt-subscription";
 import { registerAgentOpsRoutes } from "./routes/agent-ops";
@@ -74,6 +75,7 @@ export function buildServer() {
   if (appMode() === "local") registerSnarksculptRoutes(app);
   if (appMode() === "local") registerTechRadarRoutes(app);
   if (appMode() === "local") registerSnarkBrowserRoutes(app);
+  if (appMode() === "local") void registerEmberWorkshopRoutes(app);
   if (appMode() === "local") registerClaudeSubscriptionRoutes(app);
   if (appMode() === "local") registerChatGptSubscriptionRoutes(app);
   // Unit tests that build the whole server do not start background probes and schedulers.

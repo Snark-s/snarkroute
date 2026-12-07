@@ -121,3 +121,8 @@ apps/server/data/park/
 apps/server/data/stable-diffusion-*.json
 apps/server/data/stable-diffusion-installers-review.txt
 research/mirage-tesseract-2026-11-09/
+
+# Local worktrees, agent context and build checks (not source)
+.worktrees/
+.snarkroute/
+apps/launcher/dist-forma-check/

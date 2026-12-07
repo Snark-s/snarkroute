@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setPriority } from "node:os";
 import { chromium, type Browser, type BrowserContext, type Page, type Request, type Response } from "playwright-core";
@@ -8,6 +8,10 @@ import sharp from "sharp";
 import { checkUrl, defaultPolicy, GuardProxy, guardedFetch, resolveDestination, type GuardPolicy, type Resolver } from "./net-guard";
 import { digestHtml } from "./html-text";
 import { extractExpression, type ExtractedForm, type PageExtract } from "./page-extract";
+import { BrowserBoundaryError, describeTarget, draftRequestAllowed, effectRequestMatches, readUpload, runStep, siteStorage, type BrowserEffect, type DraftScope, type Step } from "./actions";
+import { SessionStore, type Session } from "./sessions";
+import { BrowserJournal, acceptorBrowser, taskAccess, type BrowserCaller, type BrowserTask } from "./task-access";
+import { readBrowserPolicy, type BrowserPermission } from "../snarkbridge-policy";
 
 /**
  * SnarkBrowser: one shared headless Chromium for every agent, read-only by default.
@@ -33,6 +37,7 @@ export type SnarkBrowserConfig = {
   executablePath?: string;
   dataDir: string;
   blockMedia: boolean;
+  actionsEnabled?: boolean;
 };
 
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env, dataDir = join(process.cwd(), "data", "snarkbrowser")): SnarkBrowserConfig {
@@ -49,7 +54,8 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env, dataDir = jo
     recycleAfterJobs: num("SNARKBROWSER_RECYCLE_AFTER_JOBS", 200, 10, 100_000),
     executablePath: env.SNARKBROWSER_EXECUTABLE || undefined,
     dataDir: env.SNARKBROWSER_DATA_DIR || dataDir,
-    blockMedia: env.SNARKBROWSER_BLOCK_MEDIA !== "0"
+    blockMedia: env.SNARKBROWSER_BLOCK_MEDIA !== "0",
+    actionsEnabled: env.SNARKBROWSER_ACTIONS === "1"
   };
 }
 
@@ -70,11 +76,16 @@ export type ReadInput = {
   frames?: boolean;
   client?: string;
   tool?: string;
+  caller?: BrowserCaller;
+  taskId?: string;
+  session?: string;
+  steps?: Step[];
+  effectKey?: string;
 };
 
 export type ErrorCode = "disabled" | "bad_url" | "blocked_by_policy" | "dns_error" | "connection_error" | "tls_error" | "timeout" | "http_error"
   | "access_restricted" | "captcha" | "login_required" | "empty_content" | "not_html" | "browser_crashed" | "page_crashed" | "queue_full"
-  | "queue_timeout" | "resource_limit" | "script_error" | "internal_error";
+  | "queue_timeout" | "resource_limit" | "script_error" | "internal_error" | BrowserBoundaryError["code"];
 
 export type Diagnostics = {
   loadState: "loaded" | "dom_only" | "timeout" | "failed";
@@ -117,6 +128,8 @@ export type ReadResult = {
   frames?: Array<{ url: string; title?: string; text?: string; form?: ExtractedForm | null }>;
   screenshot?: { path: string; file: string; width: number; height: number; bytes: number; truncated: boolean; preview?: { mimeType: "image/jpeg"; data: string; width: number; height: number } };
   scriptResult?: unknown;
+  completed?: Array<{ action: Step["action"]; field?: string }>;
+  effect?: { key: string; state: string; responseStatus?: number };
   diagnostics: Diagnostics;
   untrusted: true;
   notice: string;
@@ -155,7 +168,8 @@ export type FetchReadResult = {
 };
 
 type LogEntry = { at: string; id: string; client: string; tool: string; host: string; path: string; ok: boolean; code?: string; status?: number; ms: number; queuedMs?: number };
-type Waiter = { resolve: () => void; reject: (error: Error) => void; timer: NodeJS.Timeout };
+type Waiter = { resolve: () => void; reject: (error: Error) => void; timer: NodeJS.Timeout; interactive: boolean };
+type LoginWindow = { session: Session; prior?: string; context: BrowserContext; page: Page; cleanup: () => Promise<void> };
 
 class JobError extends Error { constructor(readonly code: ErrorCode, message: string) { super(message); } }
 
@@ -179,9 +193,196 @@ export class SnarkBrowserService {
   private lastCpu?: { at: number; seconds: number };
   private stats = { launches: 0, crashes: 0, recycles: 0, jobs: 0, failures: 0, rejected: 0, lastError: undefined as string | undefined, lastCrashAt: undefined as string | undefined, lastJobAt: undefined as string | undefined };
   private resources: { sampledAt?: string; memoryMb?: number; processes?: number; cpuPercent?: number } = {};
+  private readonly sessions: SessionStore;
+  private readonly journal: BrowserJournal;
+  private halted = false;
+  private actionEpoch = 0;
+  private readonly accountsInUse = new Set<string>();
+  private readonly reconcilingAccounts = new Map<string, string>();
+  private login?: LoginWindow;
+  private openingLogin = false;
 
   constructor(readonly config: SnarkBrowserConfig = configFromEnv(), policy?: GuardPolicy, private readonly resolver?: Resolver) {
     this.policy = policy ?? defaultPolicy();
+    this.sessions = new SessionStore(config.dataDir);
+    this.journal = new BrowserJournal(config.dataDir);
+  }
+
+  private checkInteractive(epoch = this.actionEpoch): void {
+    if (!this.config.actionsEnabled) throw new BrowserBoundaryError("blocked_by_policy", "Интерактивные операции SnarkBrowser выключены.");
+    if (this.halted || epoch !== this.actionEpoch) throw new BrowserBoundaryError("actions_stopped", "Владелец остановил интерактивные операции.");
+  }
+
+  stopActions(stopped: boolean) {
+    this.halted = stopped;
+    if (stopped) {
+      this.actionEpoch++;
+      this.waiters = this.waiters.filter(waiter => {
+        if (!waiter.interactive) return true;
+        clearTimeout(waiter.timer);
+        waiter.reject(new BrowserBoundaryError("actions_stopped", "Владелец остановил очередь интерактивных операций."));
+        return false;
+      });
+    }
+  }
+
+  async availableSessions(caller: BrowserCaller | undefined, taskId: string | undefined) {
+    const task = await taskAccess(caller, taskId);
+    return (await this.sessions.list()).filter(session => {
+      try { task.authorize(session.loginUrl, "read"); return true; } catch { return false; }
+    }).map(({ id, host, account, status, signedInAt, usedAt }) => ({ id, host, account, status, signedInAt, usedAt }));
+  }
+
+  async ownerBrowserStatus() {
+    const sessions = await this.sessions.list();
+    let policy: ReturnType<typeof readBrowserPolicy> | undefined;
+    try { policy = readBrowserPolicy(); } catch { /* owner sees the missing policy state */ }
+    return {
+      actionsEnabled: Boolean(this.config.actionsEnabled), stopped: this.halted, policyReady: Boolean(policy),
+      login: this.login ? { id: this.login.session.id, host: this.login.session.host, account: this.login.session.account } : null,
+      sessions: sessions.map(({ revision, ...session }) => ({ ...session, permissions: policy?.permissions(session.host) ?? [] })),
+      journal: await this.journal.recent(),
+    };
+  }
+
+  setSiteLimit(host: string, max: number) { return this.journal.limit(host, max); }
+
+  async openLogin(input: { url?: string; account?: string; id?: string }) {
+    if (this.openingLogin || this.login) throw new BrowserBoundaryError("account_busy", "Окно входа уже открыто.");
+    this.openingLogin = true;
+    let context: BrowserContext | undefined;
+    let directory: string | undefined;
+    let proxy: GuardProxy | undefined;
+    let timer: NodeJS.Timeout | undefined, memoryTimer: NodeJS.Timeout | undefined;
+    let accountId: string | undefined;
+    let cleanupOperation: Promise<void> | undefined;
+    const cleanup = () => cleanupOperation ??= (async () => {
+      clearTimeout(timer);
+      clearInterval(memoryTimer);
+      const active = this.login;
+      if (active?.context === context) this.login = undefined;
+      await context?.close().catch(() => undefined);
+      await proxy?.stop().catch(() => undefined);
+      if (directory) await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => undefined);
+      if (accountId) this.accountsInUse.delete(accountId);
+    })();
+    try {
+      if (!this.config.enabled) throw new BrowserBoundaryError("external_barrier", "SnarkBrowser выключен.");
+      if (process.platform !== "win32" || /^services$/i.test(process.env.SESSIONNAME ?? "")) throw new BrowserBoundaryError("external_barrier", "Нужен интерактивный рабочий стол Windows.");
+      const previous = input.id ? await this.sessions.metadata(input.id) : undefined;
+      const chosen = checkUrl(previous?.loginUrl ?? input.url ?? "", this.policy);
+      if (!chosen.ok || chosen.url.protocol !== "https:" || chosen.url.port || chosen.url.search || chosen.url.hash) throw new BrowserBoundaryError("blocked_by_policy", "Укажите HTTPS-адрес входа без параметров и нестандартного порта.");
+      const destination = await resolveDestination(chosen.url.hostname, chosen.port, this.policy, this.resolver);
+      if (!destination.ok) throw new BrowserBoundaryError("blocked_by_policy", "Адрес входа не является публичным.");
+      const account = previous?.account ?? input.account?.trim();
+      if (!account) throw new BrowserBoundaryError("blocked_by_policy", "Укажите название аккаунта.");
+      const session: Session = { id: previous?.id ?? randomUUID(), host: chosen.url.hostname, account, loginUrl: chosen.url.href,
+        version: 1, revision: randomUUID(), status: "active", signedInAt: new Date().toISOString() };
+      if (this.accountsInUse.has(session.id) || this.reconcilingAccounts.has(session.id) ||
+        !previous && (await this.sessions.list()).some(item => item.host === session.host && item.account === session.account)) {
+        throw new BrowserBoundaryError("account_busy", "Аккаунт занят или уже сохранён. Используйте повторный вход.");
+      }
+      this.accountsInUse.add(session.id);
+      accountId = session.id;
+      const executablePath = this.config.executablePath ?? chromium.executablePath();
+      if (/headless.shell/i.test(executablePath) || !(await stat(executablePath).catch(() => undefined))?.isFile()) {
+        throw new BrowserBoundaryError("external_barrier", "Для входа нужен полный Chromium. Укажите его через SNARKBROWSER_EXECUTABLE.");
+      }
+      await this.sessions.prepare();
+      directory = await mkdtemp(join(this.sessions.directory, "login-"));
+      await mkdir(join(directory, "Default"), { recursive: true });
+      await writeFile(join(directory, "Default", "Preferences"), JSON.stringify({ credentials_enable_service: false,
+        profile: { password_manager_enabled: false }, autofill: { profile_enabled: false, credit_card_enabled: false } }));
+      proxy = new GuardProxy(this.policy, this.resolver);
+      const port = await proxy.start();
+      context = await chromium.launchPersistentContext(directory, {
+        executablePath, headless: false, chromiumSandbox: true, timeout: 20_000, acceptDownloads: false, serviceWorkers: "block",
+        proxy: { server: `http://127.0.0.1:${port}`, username: proxy.username, password: proxy.password, bypass: "<-loopback>" },
+        args: ["--disable-extensions", "--disable-quic", "--disable-background-networking", "--disable-sync", "--disable-component-update",
+          "--disable-gpu", "--renderer-process-limit=4", "--js-flags=--max-old-space-size=384", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+          "--disable-features=AutofillServerCommunication,PasswordManagerOnboarding,PasswordImport"],
+      });
+      await context.route("**/*", route => checkUrl(route.request().url(), this.policy).ok ? route.continue() : route.abort("blockedbyclient"));
+      await context.routeWebSocket(/.*/, socket => { void socket.close(); });
+      const page = context.pages()[0] ?? await context.newPage();
+      this.login = { session, prior: previous?.revision, context, page, cleanup };
+      context.once("close", () => { void cleanup(); });
+      const ownContext = context;
+      const profile = directory;
+      memoryTimer = setInterval(() => {
+        void profileProcesses(profile).then(async pids => {
+          for (const pid of pids) { try { setPriority(pid, 10); } catch { /* exited */ } }
+          const visible = await processMemoryMb(pids);
+          if (visible !== undefined && visible + (this.resources.memoryMb ?? 0) > this.config.maxMemoryMb) await cleanup();
+        }).catch(() => undefined);
+      }, 5000);
+      memoryTimer.unref();
+      timer = setTimeout(() => { void cleanup(); }, 15 * 60_000);
+      timer.unref();
+      await page.goto(chosen.url.href, { waitUntil: "domcontentloaded", timeout: 15_000 }).catch(() => undefined);
+      if (this.login?.context !== ownContext) throw new BrowserBoundaryError("external_barrier", "Окно входа закрылось до завершения запуска.");
+      return { id: session.id, host: session.host, account: session.account };
+    } catch (error) {
+      await cleanup();
+      if (error instanceof BrowserBoundaryError) throw error;
+      throw new BrowserBoundaryError("external_barrier", "Не удалось открыть защищённое окно Chromium на рабочем столе.");
+    } finally { this.openingLogin = false; }
+  }
+
+  async finishLogin(id: string, save: boolean) {
+    const login = this.login;
+    if (!login || login.session.id !== id) throw new BrowserBoundaryError("external_barrier", "Окно входа закрыто или истекло.");
+    if (save) {
+      const origin = `https://${login.session.host}`;
+      const pages = login.context.pages().filter(page => !page.isClosed() && page.url().startsWith(origin + "/"));
+      const page = pages.at(-1);
+      if (!page || await loginRequired(page)) throw new BrowserBoundaryError("external_barrier", "Завершите вход и вернитесь на выбранный сайт.");
+      const state = siteStorage(await login.context.storageState(), login.session.host);
+      if (!state.cookies.length && !state.origins.some(item => item.localStorage.length)) throw new BrowserBoundaryError("external_barrier", "Сайт ещё не сохранил состояние входа.");
+      await this.sessions.save({ ...login.session, signedInAt: new Date().toISOString() }, state, login.prior);
+    }
+    await login.cleanup();
+  }
+
+  async forgetSession(id: string) {
+    if (this.accountsInUse.has(id) || this.reconcilingAccounts.has(id)) throw new BrowserBoundaryError("account_busy", "Аккаунт сейчас используется.");
+    this.accountsInUse.add(id);
+    try { await this.sessions.forget(id); } finally { this.accountsInUse.delete(id); }
+  }
+
+  private async checkPage(page: Page, task: BrowserTask, session: Session | undefined, status: number | undefined, permission: BrowserPermission) {
+    if (status && [403, 407, 429, 451].includes(status)) throw new JobError("access_restricted", "Сайт ограничил доступ.");
+    if (session && (status === 401 || await loginRequired(page))) {
+      await this.sessions.expire(session);
+      throw new BrowserBoundaryError("session_expired", "Сайт запросил повторный вход.");
+    }
+    if (status === 401) throw new JobError("access_restricted", "Сайт ограничил доступ.");
+    if (session && new URL(page.url()).origin !== `https://${session.host}`) throw new BrowserBoundaryError("blocked_by_policy", "Сайт вышел за пределы сохранённого сеанса.");
+    const policy = task.authorize(page.url(), permission);
+    const signals = await page.evaluate(extractExpression({ text: false, maxChars: 500 })) as PageExtract;
+    if (signals.signals.captcha) throw new JobError("captcha", "Сайт показал CAPTCHA; требуется владелец.");
+    if (policy.protectedPattern.test(decodeURIComponent(new URL(page.url()).pathname)) ||
+      await page.locator("input[type=password]:visible,input[autocomplete=one-time-code]:visible,input[autocomplete^=cc-]:visible").count()) {
+      throw new BrowserBoundaryError("protected_category", "Вход, оплата и другие защищённые экраны требуют владельца.");
+    }
+    return policy;
+  }
+
+  private checkTarget(policy: ReturnType<typeof readBrowserPolicy>, page: string, step: Step, target: Awaited<ReturnType<typeof describeTarget>>["description"]) {
+    const { protectedPattern, privateFieldPattern } = policy;
+    const destinations = [target.href, target.formAction].filter(Boolean).map(value => new URL(value, page));
+    if (destinations.some(url => !["http:", "https:"].includes(url.protocol) || protectedPattern.test(decodeURIComponent(url.pathname))) ||
+      protectedPattern.test([target.name, target.id, target.label, target.autocomplete].join(" ")) ||
+      privateFieldPattern.test([target.name, target.id, target.autocomplete, target.type].join(" ")) ||
+      ["hidden", "password"].includes(target.type) || step.action === "click" && (target.unacceptedLegal || target.protectedFields.some(value => privateFieldPattern.test(value)))) {
+      throw new BrowserBoundaryError("protected_category", "Выбранный элемент требует владельца.");
+    }
+    if (["fill", "select", "check", "upload"].includes(step.action) && !target.label && !target.name && !target.id) {
+      throw new BrowserBoundaryError("protected_category", "Назначение поля не определено.");
+    }
+    if (step.action === "fill" && target.type === "file" || step.action === "upload" && target.type !== "file") {
+      throw new BrowserBoundaryError("protected_category", "Для вложений используется отдельный шаг загрузки.");
+    }
   }
 
   // ---------------------------------------------------------------------------------------------- lifecycle
@@ -252,6 +453,7 @@ export class SnarkBrowserService {
   async close(): Promise<void> {
     clearTimeout(this.idleTimer);
     for (const waiter of this.waiters.splice(0)) { clearTimeout(waiter.timer); waiter.reject(new JobError("internal_error", "SnarkBrowser остановлен")); }
+    await this.login?.cleanup();
     await this.stopBrowser();
   }
 
@@ -298,12 +500,12 @@ export class SnarkBrowserService {
 
   // ---------------------------------------------------------------------------------------------- queue
 
-  private async acquire(): Promise<number> {
+  private async acquire(interactive = false): Promise<number> {
     const started = Date.now();
     if (this.active < this.config.maxConcurrent && this.waiters.length === 0) { this.active++; clearTimeout(this.idleTimer); return 0; }
     if (this.waiters.length >= this.config.maxQueue) { this.stats.rejected++; throw new JobError("queue_full", `Очередь SnarkBrowser заполнена (${this.waiters.length} ждут, ${this.active} выполняются). Повторите позже.`); }
     await new Promise<void>((resolve, reject) => {
-      const waiter: Waiter = { resolve, reject, timer: setTimeout(() => {
+      const waiter: Waiter = { resolve, reject, interactive, timer: setTimeout(() => {
         this.waiters = this.waiters.filter(entry => entry !== waiter);
         this.stats.rejected++;
         reject(new JobError("queue_timeout", `Ожидание свободного места в SnarkBrowser превысило ${Math.round(this.config.queueWaitMs / 1000)} с`));
@@ -329,6 +531,7 @@ export class SnarkBrowserService {
     const base = (diagnostics: Partial<Diagnostics> = {}): Diagnostics => ({ loadState: "failed", redirects: [], clientNavigations: [], blockedRequests: [], failedRequests: [], requests: 0, warnings: [], timing: { queuedMs: 0, totalMs: Date.now() - started }, browser: { launchedNow: false }, ...diagnostics });
     const fail = (code: ErrorCode, message: string, diagnostics?: Partial<Diagnostics>): ReadResult => ({ ok: false, id, method: "browser", url: input.url, error: { code, message }, diagnostics: base(diagnostics), untrusted: true, notice: UNTRUSTED_NOTICE });
     let result: ReadResult;
+    let reconcile: (() => Promise<void>) | undefined;
     if (!this.config.enabled) result = fail("disabled", "SnarkBrowser выключен (SNARKBROWSER_ENABLED=0)");
     else {
       const checked = checkUrl(input.url, this.policy);
@@ -339,18 +542,20 @@ export class SnarkBrowserService {
         else {
           let queuedMs = 0;
           try {
-            queuedMs = await this.acquire();
+            if (input.steps) this.checkInteractive();
+            queuedMs = await this.acquire(Boolean(input.steps));
             try {
-              result = await this.runJob(id, checked.url.toString(), input, started, queuedMs);
-              if (!result.ok && result.error?.code === "browser_crashed") {
+              result = await this.runJob(id, checked.url.toString(), input, started, queuedMs, finish => { reconcile = finish; });
+              if (!input.steps && !input.session && !result.ok && result.error?.code === "browser_crashed") {
                 // One automatic retry on a fresh Chromium: reads have no external effects.
                 const retry = await this.runJob(id, checked.url.toString(), input, started, queuedMs);
                 retry.diagnostics.browser.recoveredAfterCrash = true;
                 result = retry;
               }
             } finally { this.release(); }
+            await reconcile?.();
           } catch (error) {
-            result = error instanceof JobError ? fail(error.code, error.message, { timing: { queuedMs, totalMs: Date.now() - started } }) : fail("internal_error", String(error instanceof Error ? error.message : error).slice(0, 500));
+            result = error instanceof JobError || error instanceof BrowserBoundaryError ? fail(error.code, error.message, { timing: { queuedMs, totalMs: Date.now() - started } }) : fail("internal_error", String(error instanceof Error ? error.message : error).slice(0, 500));
           }
         }
       }
@@ -362,7 +567,7 @@ export class SnarkBrowserService {
     return result;
   }
 
-  private async runJob(id: string, url: string, input: ReadInput, started: number, queuedMs: number): Promise<ReadResult> {
+  private async runJob(id: string, url: string, input: ReadInput, started: number, queuedMs: number, afterRelease?: (finish: () => Promise<void>) => void): Promise<ReadResult> {
     const include: ReadInclude = { text: true, links: true, ...input.include };
     const timeoutMs = Math.min(Math.max(input.timeoutMs ?? this.config.defaultTimeoutMs, 3000), this.config.maxTimeoutMs);
     const deadline = Date.now() + timeoutMs;
@@ -373,8 +578,44 @@ export class SnarkBrowserService {
     let hardTimer: NodeJS.Timeout | undefined;
     let phase: "load" | "interact" = "load";
     let pageCrashed = false;
+    const scoped = Boolean(input.steps || input.session);
+    const verifying = input.caller?.verification === acceptorBrowser;
+    const restricted = scoped || verifying;
+    const actionEpoch = this.actionEpoch;
+    const draft: DraftScope = { values: [], forms: [] };
+    let task: BrowserTask | undefined;
+    let session: Session | undefined;
+    let acquiredAccount: string | undefined;
+    let reserved: BrowserEffect | undefined;
+    let dispatchAllowed = false;
+    let sent = false;
+    let responseStatus: number | undefined;
+    let blockedDraft = false;
+    let blockedPolicy = false;
+    let redirectedToLogin = false;
+    let action: "submit" | "upload" = "submit";
+    const redact = (value: string) => restricted ? safeBrowserUrl(value) : value;
     const jobStart = Date.now();
     try {
+      if (scoped) {
+        if (input.script) throw new BrowserBoundaryError("blocked_by_policy", "Произвольный JavaScript недоступен для защищённого сеанса или сценария.");
+        task = await taskAccess(input.caller, input.taskId);
+        task.authorize(url, input.session ? "read" : "fill");
+        if (input.steps) { this.checkInteractive(actionEpoch); task.authorize(url, "fill"); }
+      }
+      let storageState;
+      if (input.session && task) {
+        const meta = await this.sessions.metadata(input.session);
+        if (new URL(url).origin !== `https://${meta.host}`) throw new BrowserBoundaryError("blocked_by_policy", "URL находится вне сайта сохранённого сеанса.");
+        const reconciling = this.reconcilingAccounts.get(meta.id);
+        if (this.accountsInUse.has(meta.id) || reconciling && (!verifying || reconciling !== task.id)) {
+          throw new BrowserBoundaryError("account_busy", "В аккаунте выполняется другая браузерная операция.");
+        }
+        task.lock(meta.id);
+        this.accountsInUse.add(meta.id);
+        acquiredAccount = meta.id;
+        ({ meta: session, state: storageState } = await this.sessions.load(meta.id));
+      }
       const { browser, launchedNow } = await this.ensureBrowser();
       diagnostics.browser = { launchedNow, version: browser.version() };
       this.jobsSinceLaunch++;
@@ -382,21 +623,51 @@ export class SnarkBrowserService {
       context = await browser.newContext({
         locale: "ru-RU", timezoneId: "Europe/Moscow", viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1,
         userAgent: `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${browser.version()} Safari/537.36 SnarkBrowser/1.0`,
-        acceptDownloads: false, serviceWorkers: "block", permissions: [], javaScriptEnabled: true, ignoreHTTPSErrors: false, bypassCSP: false
+        acceptDownloads: false, serviceWorkers: "block", permissions: [], javaScriptEnabled: true, ignoreHTTPSErrors: false, bypassCSP: false, storageState
       });
       const ctx = context;
       hardTimer = setTimeout(() => { void ctx.close().catch(() => undefined); }, timeoutMs + 15_000);
+      if (restricted) await context.routeWebSocket(/.*/, socket => { void socket.close(); });
       await context.route("**/*", async route => {
         const request = route.request();
         const requestUrl = request.url();
         const method = request.method();
         const type = request.resourceType();
-        const block = async (reason: string) => { if (diagnostics.blockedRequests.length < 40) diagnostics.blockedRequests.push({ url: requestUrl.slice(0, 200), reason }); await route.abort("blockedbyclient").catch(() => undefined); };
+        const block = async (reason: string) => { if (diagnostics.blockedRequests.length < 40) diagnostics.blockedRequests.push({ url: redact(requestUrl).slice(0, 200), reason }); await route.abort("blockedbyclient").catch(() => undefined); };
         if (/^(data|blob):/i.test(requestUrl)) return route.continue().catch(() => undefined);
         const checked = checkUrl(requestUrl, this.policy);
         if (!checked.ok) return block(checked.reason);
-        if (request.isNavigationRequest() && method !== "GET") return block("отправка формы (не-GET переход) запрещена в режиме чтения");
         if (type === "ping") return block("beacon/ping");
+        if (scoped && request.isNavigationRequest()) {
+          try {
+            if (session && checked.url.origin !== `https://${session.host}`) {
+              redirectedToLogin ||= isLoginPath(checked.url);
+              throw new Error();
+            }
+            task!.authorize(requestUrl, input.session ? "read" : "fill");
+          } catch { blockedPolicy = true; return block("навигация вне разрешённого сайта или пути"); }
+        }
+        if (dispatchAllowed && reserved && !sent && effectRequestMatches(reserved, requestUrl, method)) {
+          try {
+            task!.authorize(requestUrl, action);
+            if (!recipientMatches(reserved, request)) return block("получатель не совпадает с эффектом");
+            sent = true;
+            // Forward one request without automatic redirects/retries. An external redirect may
+            // require a second effect (e.g. 307), so only the independent check follows confirmation.
+            const response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: remaining() });
+            try {
+              responseStatus = response.status();
+              if (responseStatus >= 300 && responseStatus < 400) await route.fulfill({ status: 200, contentType: "text/plain", body: "Переход после отправки зафиксирован, результат проверяет Приёмщик." });
+              else await route.fulfill({ response });
+            } finally { await response.dispose(); }
+          } catch { return block("отправка прервана; исход требует сверки"); }
+          return;
+        }
+        if (restricted && !draftRequestAllowed(method, requestUrl, draft)) {
+          if (input.steps && phase === "interact") blockedDraft = true;
+          return block("запрос требует резерва внешнего эффекта");
+        }
+        if (request.isNavigationRequest() && method !== "GET") return block("отправка формы (не-GET переход) запрещена в режиме чтения");
         if (phase === "interact" && !["GET", "HEAD", "OPTIONS"].includes(method)) return block(`${method} после действия SnarkBrowser запрещён (только чтение)`);
         if (this.config.blockMedia && type === "media") return block("медиапоток не загружается (экономия ресурсов)");
         diagnostics.requests++;
@@ -404,17 +675,17 @@ export class SnarkBrowserService {
       });
       const page = await context.newPage();
       page.on("dialog", dialog => void dialog.dismiss().catch(() => undefined));
-      page.on("popup", popup => { diagnostics.warnings.push(`страница открыла всплывающее окно ${popup.url().slice(0, 120)} — закрыто`); void popup.close().catch(() => undefined); });
+      page.on("popup", popup => { diagnostics.warnings.push(`страница открыла всплывающее окно ${redact(popup.url()).slice(0, 120)} — закрыто`); void popup.close().catch(() => undefined); });
       page.on("crash", () => { pageCrashed = true; });
-      page.on("download", download => { diagnostics.warnings.push(`страница начала скачивание ${download.suggestedFilename()} — отменено`); void download.cancel().catch(() => undefined); });
-      page.on("framenavigated", frame => { if (frame === page.mainFrame() && diagnostics.clientNavigations.length < 20) diagnostics.clientNavigations.push(frame.url().slice(0, 300)); });
+      page.on("download", download => { diagnostics.warnings.push("Скачивание отменено."); void download.cancel().catch(() => undefined); });
+      page.on("framenavigated", frame => { if (frame === page.mainFrame() && diagnostics.clientNavigations.length < 20) diagnostics.clientNavigations.push(redact(frame.url()).slice(0, 300)); });
       page.on("requestfailed", request => {
         if (diagnostics.failedRequests.length >= 30) return;
         const failure = request.failure()?.errorText ?? "failed";
         if (failure.includes("ERR_BLOCKED_BY_CLIENT")) return; // already in blockedRequests
         let reason = failure;
         try { const denial = this.proxy?.denialFor(new URL(request.url()).hostname, jobStart); if (denial) reason = `${failure} · страж: ${denial.reason}`; } catch { /* ignore */ }
-        diagnostics.failedRequests.push({ url: request.url().slice(0, 200), type: request.resourceType(), error: reason.slice(0, 300) });
+        diagnostics.failedRequests.push({ url: redact(request.url()).slice(0, 200), type: request.resourceType(), error: (restricted ? "Запрос завершился ошибкой." : reason).slice(0, 300) });
       });
 
       // Navigation
@@ -424,6 +695,11 @@ export class SnarkBrowserService {
         response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: remaining() });
         diagnostics.loadState = "dom_only";
       } catch (error) {
+        if (session && redirectedToLogin) {
+          await this.sessions.expire(session);
+          throw new BrowserBoundaryError("session_expired", "Сайт перенаправил на повторный вход.");
+        }
+        if (blockedPolicy) throw new BrowserBoundaryError("blocked_by_policy", "Навигация вне разрешённого сайта или пути.");
         const message = error instanceof Error ? error.message : String(error);
         diagnostics.timing.navigationMs = Date.now() - navStart;
         if (/Timeout/i.test(message)) {
@@ -447,21 +723,82 @@ export class SnarkBrowserService {
         if (input.scroll || include.screenshot) await autoScroll(page, remaining(8000));
       }
       if (pageCrashed) throw new JobError("page_crashed", "Вкладка упала при загрузке (вероятно, страница превысила предел памяти)");
+      if (restricted && task) {
+        await this.checkPage(page, task, session, diagnostics.status, input.steps ? "fill" : "read");
+        if (input.steps) {
+          result.completed = [];
+          if (!input.steps.length || input.steps.length > 40 || input.steps.filter(step => "submits" in step && step.submits).length > 1) {
+            throw new BrowserBoundaryError("effect_required", "Один сценарий поддерживает до 40 шагов и один внешний эффект.");
+          }
+          phase = "interact";
+          for (const step of input.steps) {
+            this.checkInteractive(actionEpoch);
+            const policy = await this.checkPage(page, task, session, undefined, "fill");
+            const target = "selector" in step ? await describeTarget(page, step, remaining()) : undefined;
+            const field = target && target.description.name || undefined;
+            if (target) this.checkTarget(policy, page.url(), step, target.description);
+            if (step.action === "navigate") {
+              task.authorize(step.url, "fill");
+              if (session && new URL(step.url).origin !== `https://${session.host}`) throw new BrowserBoundaryError("blocked_by_policy", "Навигация вне сайта сеанса.");
+              if (!draftRequestAllowed("GET", step.url, draft)) throw new BrowserBoundaryError("submit_required", "Навигация передаёт данные черновика.");
+            }
+            let file;
+            if ("submits" in step && step.submits) {
+              const effect = task.effect(input.effectKey, session?.id);
+              action = step.action === "upload" ? "upload" : "submit";
+              if (new URL(effect.url).origin !== new URL(page.url()).origin || effect.selector !== step.selector || (action === "upload") !== Boolean(effect.file)) {
+                throw new BrowserBoundaryError("effect_required", "Цель шага не совпадает с объявленным эффектом.");
+              }
+              task.authorize(page.url(), action);
+              task.authorize(effect.url, action);
+              if (policy.protectedPattern.test(new URL(effect.url).pathname)) throw new BrowserBoundaryError("protected_category", "Защищённый адрес требует владельца.");
+              if (step.action === "upload") file = await readUpload(task.workdir, step.file, effect.file!);
+              this.checkInteractive(actionEpoch);
+              const receipt = await this.journal.reserve(task, input.effectKey!, new URL(effect.url).hostname, session?.id);
+              if (!receipt.execute) throw new BrowserBoundaryError(receipt.effect.state === "unknown" || receipt.effect.state === "started" ? "unknown_outcome" : "effect_required", "Резерв не разрешил отправку.");
+              reserved = effect;
+              result.effect = { key: input.effectKey!, state: "started" };
+              await this.journal.record({ client: task.agent, task: task.id, session: session?.id, host: new URL(effect.url).hostname, action, field, effect: input.effectKey, outcome: "reserved", file: effect.file });
+              task.authorize(page.url(), action);
+              if (step.action === "upload") file = await readUpload(task.workdir, step.file, effect.file!);
+              dispatchAllowed = true;
+            }
+            if (step.action === "fill") draft.values.push(step.value);
+            if (step.action === "select") draft.values.push(step.label);
+            if (target?.description.formAction) draft.forms.push(new URL(target.description.formAction, page.url()).href);
+            try {
+              const response = await runStep(page, step, target?.locator, remaining(), file);
+              if (response) diagnostics.status = response.status();
+            } catch (error) {
+              if (blockedPolicy) throw new BrowserBoundaryError("blocked_by_policy", "Следующий адрес вне полномочий.");
+              if (blockedDraft && !reserved) throw new BrowserBoundaryError("submit_required", "Запрос заблокирован. Для отправки нужен объявленный эффект.");
+              throw error;
+            }
+            await page.waitForLoadState("networkidle", { timeout: remaining(3500) }).catch(() => undefined);
+            dispatchAllowed = false;
+            if (blockedPolicy) throw new BrowserBoundaryError("blocked_by_policy", "Следующий адрес вне полномочий.");
+            if (blockedDraft && !reserved) throw new BrowserBoundaryError("submit_required", "Запрос заблокирован. Для отправки нужен объявленный эффект.");
+            result.completed.push({ action: step.action, field });
+            await this.journal.record({ client: task.agent, task: task.id, session: session?.id, host: new URL(page.url()).hostname, action: step.action, field, length: step.action === "fill" ? step.value.length : undefined });
+          }
+          await this.checkPage(page, task, session, diagnostics.status, "fill");
+        }
+      }
 
       // Extraction
       const extract = await within(page.evaluate(extractExpression({ text: include.text, links: include.links, outline: include.outline, form: include.form, maxChars: input.maxChars ?? 20_000, maxLinks: input.maxLinks ?? 200, selector: input.selector })), Math.max(3000, remaining(15_000)), "извлечение содержимого не уложилось в срок") as PageExtract & { error?: string };
       if (extract.error === "selector_not_found") diagnostics.warnings.push(`селектор ${input.selector} не найден — взята вся страница`);
       Object.assign(result, {
-        finalUrl: page.url(), title: extract.title, lang: extract.lang, meta: extract.meta, headings: extract.headings,
+        finalUrl: redact(page.url()), title: extract.title, lang: extract.lang, meta: restricted ? undefined : extract.meta, headings: extract.headings,
         text: extract.text, textChars: extract.textChars, textTruncated: extract.textTruncated, links: extract.links, linksTotal: extract.linksTotal, outline: extract.outline
       });
       diagnostics.signals = extract.signals;
       if (include.form) {
         result.form = extract.form ?? null;
-        if (result.form && input.expandDropdowns !== false) { phase = "interact"; await this.expandDropdowns(page, result.form, remaining(10_000)); }
+        if (!restricted && result.form && input.expandDropdowns !== false) { phase = "interact"; await this.expandDropdowns(page, result.form, remaining(10_000)); }
       }
       if (include.aria) result.aria = (await page.locator("body").ariaSnapshot({ timeout: remaining(8000) }).catch(() => "")).slice(0, input.maxChars ?? 20_000);
-      if (input.frames !== false) {
+      if (!restricted && input.frames !== false) {
         const frames = page.frames().filter(frame => frame !== page.mainFrame() && /^https?:/.test(frame.url())).slice(0, 5);
         const frameResults: NonNullable<ReadResult["frames"]> = [];
         for (const frame of frames) {
@@ -470,7 +807,7 @@ export class SnarkBrowserService {
         }
         if (frameResults.length) result.frames = frameResults;
       }
-      if (include.form && input.formPages !== false) {
+      if (!restricted && include.form && input.formPages !== false) {
         const form = result.form ?? result.frames?.find(frame => frame.form)?.form;
         if (form?.buttons.some(button => button.role === "next" && !button.disabled)) { phase = "interact"; await this.followFormPages(page, result, remaining()); }
       }
@@ -482,7 +819,12 @@ export class SnarkBrowserService {
           result.scriptResult = json.length > 50_000 ? { truncated: true, json: json.slice(0, 50_000) } : JSON.parse(json);
         } catch (error) { throw new JobError("script_error", `Скрипт: ${(error instanceof Error ? error.message : String(error)).slice(0, 500)}`); }
       }
-      if (include.screenshot) result.screenshot = await this.screenshot(page, id, remaining(25_000));
+      if (restricted) {
+        result.links = result.links?.map(link => ({ ...link, url: redact(link.url) }));
+        result.outline = result.outline?.replace(/https?:\/\/[^\s"<>]+/g, redact);
+      }
+      if (include.screenshot || reserved) result.screenshot = await this.screenshot(page, id, remaining(25_000), restricted);
+      if (session) await this.sessions.save({ ...session, usedAt: new Date().toISOString() }, await context.storageState(), session.revision);
 
       // Verdict
       result.ok = true;
@@ -498,7 +840,7 @@ export class SnarkBrowserService {
       } else if (result.ok && extract.signals.loginWall) {
         result.ok = false;
         result.error = { code: "login_required", message: "Страница требует входа (форма с паролем). SnarkBrowser не авторизуется." };
-      } else if (result.ok && (extract.textChars ?? 0) < 20 && !extract.signals.links && !extract.signals.images && !result.form && !result.frames?.length && !include.screenshot && !input.script) {
+      } else if (result.ok && !verifying && !input.steps && (extract.textChars ?? 0) < 20 && !extract.signals.links && !extract.signals.images && !result.form && !result.frames?.length && !include.screenshot && !input.script) {
         result.ok = false;
         result.error = diagnostics.loadState === "timeout"
           ? { code: "timeout", message: `страница не ответила за ${Math.round(timeoutMs / 1000)} с (бесконечная загрузка), текста нет` }
@@ -509,15 +851,38 @@ export class SnarkBrowserService {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       result.ok = false;
-      if (error instanceof JobError) result.error = { code: error.code, message: error.message };
+      if (error instanceof BrowserBoundaryError || error instanceof JobError) result.error = { code: error.code, message: error.message };
       else if (pageCrashed) result.error = { code: "page_crashed", message: "Вкладка упала (вероятно, страница превысила предел памяти)" };
       else if (CRASH.test(message) && (!this.browser || !this.browser.isConnected())) result.error = { code: "browser_crashed", message: "Chromium завершился во время работы; перезапускаю" };
       else if (CRASH.test(message) && Date.now() > deadline) result.error = { code: "timeout", message: `превышен предел ${Math.round(timeoutMs / 1000)} с` };
-      else result.error = { code: "internal_error", message: message.slice(0, 500) };
+      else result.error = { code: "internal_error", message: restricted ? "Браузер не завершил защищённый шаг." : message.slice(0, 500) };
       return result;
     } finally {
       clearTimeout(hardTimer);
       if (context) await Promise.race([context.close().catch(() => undefined), new Promise(resolve => setTimeout(resolve, 3000))]);
+      if (restricted) {
+        result.url = redact(result.url);
+        for (const redirect of diagnostics.redirects) redirect.url = redact(redirect.url);
+      }
+      if (reserved && task && afterRelease) {
+        const key = input.effectKey!;
+        const browserTask = task, effect = reserved;
+        const account = acquiredAccount;
+        if (account) this.reconcilingAccounts.set(account, browserTask.id);
+        afterRelease(async () => {
+          try {
+            const receipt = await browserTask.reconcile(key).catch(() => undefined);
+            const state = receipt?.effect.state ?? "unknown";
+            result.effect = { key, state, responseStatus };
+            if (state !== "confirmed") {
+              result.ok = false;
+              result.error = { code: "unknown_outcome", message: "Результат отправки не подтверждён. Повтор заблокирован до сверки." };
+            }
+            await this.journal.record({ client: browserTask.agent, task: browserTask.id, session: session?.id, host: new URL(effect.url).hostname, action, effect: key, outcome: state, status: responseStatus, screenshot: result.screenshot?.file }).catch(() => undefined);
+          } finally { if (account) this.reconcilingAccounts.delete(account); }
+        });
+      }
+      if (acquiredAccount) this.accountsInUse.delete(acquiredAccount);
       diagnostics.timing.totalMs = Date.now() - started;
     }
   }
@@ -591,27 +956,28 @@ export class SnarkBrowserService {
     if (pages.length > 1) result.formPages = pages;
   }
 
-  private async screenshot(page: Page, id: string, budgetMs: number): Promise<ReadResult["screenshot"]> {
+  private async screenshot(page: Page, id: string, budgetMs: number, restricted = false): Promise<ReadResult["screenshot"]> {
     const maxHeight = 16_000;
     const height = await page.evaluate("Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)") as number;
     const width = await page.evaluate("Math.max(document.documentElement.scrollWidth, window.innerWidth)") as number;
     const truncated = height > maxHeight;
     const day = new Date().toISOString().slice(0, 10);
-    const directory = join(this.config.dataDir, "screenshots", day);
+    const directory = join(this.config.dataDir, restricted ? "private-screenshots" : "screenshots", day);
     await mkdir(directory, { recursive: true });
     const file = `${id}.png`;
     const path = join(directory, file);
-    const buffer = await page.screenshot({ fullPage: !truncated, clip: truncated ? { x: 0, y: 0, width: Math.min(width, 1920), height: maxHeight } : undefined, type: "png", animations: "disabled", timeout: budgetMs, caret: "hide" });
+    const mask = restricted ? [page.locator("iframe, input[type=password], input[type=hidden], input[autocomplete=one-time-code], input[autocomplete^=cc-]")] : [];
+    const buffer = await page.screenshot({ fullPage: !truncated, clip: truncated ? { x: 0, y: 0, width: Math.min(width, 1920), height: maxHeight } : undefined, type: "png", animations: "disabled", timeout: budgetMs, caret: "hide", mask });
     await writeFile(path, buffer);
     const meta = await sharp(buffer).metadata();
     const previewBuffer = await sharp(buffer).resize({ width: 900, height: 6000, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer();
     const previewMeta = await sharp(previewBuffer).metadata();
-    void this.pruneScreenshots();
-    return { path, file: `${day}/${file}`, width: meta.width ?? 0, height: meta.height ?? 0, bytes: buffer.length, truncated, preview: { mimeType: "image/jpeg", data: previewBuffer.toString("base64"), width: previewMeta.width ?? 0, height: previewMeta.height ?? 0 } };
+    void this.pruneScreenshots(restricted);
+    return { path: restricted ? "" : path, file: `${day}/${file}`, width: meta.width ?? 0, height: meta.height ?? 0, bytes: buffer.length, truncated, preview: { mimeType: "image/jpeg", data: previewBuffer.toString("base64"), width: previewMeta.width ?? 0, height: previewMeta.height ?? 0 } };
   }
 
-  private async pruneScreenshots(): Promise<void> {
-    const root = join(this.config.dataDir, "screenshots");
+  private async pruneScreenshots(restricted = false): Promise<void> {
+    const root = join(this.config.dataDir, restricted ? "private-screenshots" : "screenshots");
     const days = (await readdir(root).catch(() => [] as string[])).filter(name => /^\d{4}-\d{2}-\d{2}$/.test(name)).sort();
     for (const old of days.slice(0, Math.max(0, days.length - 14))) await rm(join(root, old), { recursive: true, force: true }).catch(() => undefined);
   }
@@ -645,7 +1011,7 @@ export class SnarkBrowserService {
     const mode = input.mode ?? "auto";
     const attempts: WebReadResult["attempts"] = [];
     const done = (ok: boolean, method: WebReadResult["method"], result?: ReadResult | FetchReadResult, fallbackReason?: string[]): WebReadResult => ({ ok, method, url: input.url, fallbackReason, result, attempts, untrusted: true, notice: UNTRUSTED_NOTICE });
-    const wantsBrowserOnly = Boolean(input.include?.form || input.include?.screenshot || input.include?.aria || input.include?.outline || input.script || input.waitForSelector);
+    const wantsBrowserOnly = Boolean(input.session || input.steps || input.include?.form || input.include?.screenshot || input.include?.aria || input.include?.outline || input.script || input.waitForSelector);
     let fetched: FetchReadResult | undefined;
     if (mode !== "browser" && !wantsBrowserOnly) {
       fetched = await this.fetchRead(input.url, { maxChars: input.maxChars, maxLinks: input.maxLinks });
@@ -675,7 +1041,8 @@ export class SnarkBrowserService {
       limits: { defaultTimeoutMs: this.config.defaultTimeoutMs, maxTimeoutMs: this.config.maxTimeoutMs, idleMs: this.config.idleMs, recycleAfterJobs: this.config.recycleAfterJobs, allowedPorts: [...this.policy.allowedPorts] },
       network: this.proxy ? { proxyConnections: this.proxy.connections, bytesIn: this.proxy.bytesIn, bytesOut: this.proxy.bytesOut, denials: this.proxy.denials.length } : null,
       stats: { ...this.stats },
-      policy: { readOnly: true, formSubmission: false, downloads: false, uploads: false, login: false, captchaBypass: false, ownerProfiles: false, privateNetwork: false },
+      policy: { readOnly: !this.config.actionsEnabled || this.halted, formSubmission: Boolean(this.config.actionsEnabled && !this.halted), downloads: false,
+        uploads: Boolean(this.config.actionsEnabled && !this.halted), login: "owner_only", captchaBypass: false, ownerProfiles: false, privateNetwork: false },
       recent: detail ? this.recent.slice(-30).reverse() : this.recent.slice(-10).reverse().map(entry => ({ at: entry.at, tool: entry.tool, host: entry.host, ok: entry.ok, code: entry.code, ms: entry.ms }))
     };
   }
@@ -700,6 +1067,61 @@ export class SnarkBrowserService {
       await appendFile(file, JSON.stringify(line) + "\n", "utf8");
     } catch { /* logging must never break a read */ }
   }
+}
+
+async function loginRequired(page: Page): Promise<boolean> {
+  if (isLoginPath(new URL(page.url()))) return true;
+  return await page.locator("input[type=password]:visible,input[autocomplete=current-password]:visible").count() > 0;
+}
+
+function isLoginPath(url: URL): boolean {
+  return /(?:^|\/)(?:login|log-in|signin|sign-in|authorize)(?:\/|$)/i.test(url.pathname);
+}
+
+function safeBrowserUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    return ["http:", "https:"].includes(url.protocol) ? url.origin + url.pathname : "";
+  } catch { return ""; }
+}
+
+function recipientMatches(effect: BrowserEffect, request: Request): boolean {
+  const expected = effect.recipient;
+  const knownNames = expected ? ["recipient", "to", "email", "target"] : ["recipient", "to"];
+  const url = new URL(request.url());
+  const queryRecipients = knownNames.flatMap(name => url.searchParams.getAll(name));
+  let bodyRecipients: unknown[] = [];
+  try {
+    const data = request.postDataJSON() as Record<string, unknown> | null;
+    if (data) bodyRecipients = knownNames.filter(name => Object.hasOwn(data, name)).map(name => data[name]);
+  } catch { if (expected) return false; }
+  const recipients = [...queryRecipients, ...bodyRecipients];
+  return expected ? recipients.length > 0 && recipients.every(value => value === expected) : recipients.length === 0;
+}
+
+function profileProcesses(profile: string): Promise<number[]> {
+  const path = Buffer.from(profile, "utf8").toString("base64");
+  const script = `
+    $profilePath = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${path}'))
+    $processes = [System.Management.ManagementObjectSearcher]::new('SELECT ProcessId,ParentProcessId,CommandLine FROM Win32_Process').Get()
+    $ownedIds = [Collections.Generic.HashSet[int]]::new()
+    foreach ($process in $processes) {
+      if ($process.CommandLine -and $process.CommandLine.Contains($profilePath) -and $process.CommandLine.Contains('--user-data-dir')) {
+        $null = $ownedIds.Add([int]$process.ProcessId)
+      }
+    }
+    do {
+      $count = $ownedIds.Count
+      foreach ($process in $processes) {
+        if ($ownedIds.Contains([int]$process.ParentProcessId)) { $null = $ownedIds.Add([int]$process.ProcessId) }
+      }
+    } while ($count -ne $ownedIds.Count)
+    foreach ($owned in $ownedIds) { [Console]::WriteLine($owned) }
+  `;
+  return new Promise(resolve => {
+    execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { timeout: 4000, windowsHide: true },
+      (error, stdout) => resolve(error ? [] : String(stdout).trim().split(/\s+/).map(Number).filter(pid => Number.isSafeInteger(pid) && pid > 0)));
+  });
 }
 
 function within<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {

@@ -9,9 +9,9 @@ export const PARTNER_OUTREACH_TASK_TOOLS = [...READER_TOOLS, "memory_read", "wor
 
 export function partnerOutreachContract(): Partial<TaskSpec> {
   return {
-    expectedResult: "answer.md с журналом рассылки за сутки: найдено, проверено, отклонено и отправлено; для каждого письма компания, email, тема и Gmail ID; ответы партнёров, отказы доставки, конкретная причина недобора.",
+    expectedResult: "answer.md с журналом рассылки за сутки: найдено, проверено, отклонено и отправлено; для каждого письма компания, email, тема, queueId для очереди или Gmail ID для черновика/отправки, фактический статус; ответы партнёров, отказы доставки, конкретная причина недобора.",
     checks: [{ type: "file_content", path: "answer.md" }, { type: "tool_observations" }, { type: "tool_used", tool: "outreach_status" }, { type: "tool_scope", allowed: PARTNER_OUTREACH_TASK_TOOLS }],
-    criteria: [{ id: "outreach-report", description: "Рассылка проведена по правилам поручения: состояние почты прочитано через outreach_status; каждое заявленное письмо подтверждено результатом outreach_send с Gmail ID; кандидаты не из реестра охваченных; отчёт содержит числа, письма, ответы, отказы и конкретную причину недобора. Ноль писем допустим при честной причине (лимит, пауза, нет подтверждённых кандидатов).", review: "model", checkIndexes: [0, 1, 2, 3] }],
+    criteria: [{ id: "outreach-report", description: "Рассылка проведена по правилам поручения: состояние почты прочитано через outreach_status; каждое заявленное письмо подтверждено результатом outreach_send с queueId (очередь) или Gmail ID (черновик/отправка), очередь не выдаётся за отправку; кандидаты не из реестра охваченных; отчёт содержит числа, письма, ответы, отказы и конкретную причину недобора. Ноль писем допустим при честной причине (лимит, пауза, нет подтверждённых кандидатов).", review: "model", checkIndexes: [0, 1, 2, 3] }],
     // Owner, 28.11.2026: letters only from a strong model. No free fallback: with Codex and Claude closed the task
     // waits for them for up to 10 hours (the send tool refuses any other writer anyway).
     // 30.11.2026: was 720 minutes, above normalizeSpec's 600 cap — every daily run since 28.11 was refused with

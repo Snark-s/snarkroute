@@ -4,6 +4,7 @@ import { localServicePort } from "./services/local-service-endpoints";
 import { attachSentinel } from "./services/sentinel-runtime";
 import { agentOpsInstance } from "./agent-ops";
 import { partnerOutreachJob } from "./buzha/partner-outreach-schedule";
+import { outreachMode, sharedPartnerOutreach } from "./buzha/partner-outreach";
 import { outreachBridgeOf } from "./routes/buzha-agent";
 import { snarkBridgeWatchJob } from "./services/snarkbridge-watch";
 // Local mode has one port authority. API_PORT may only confirm, never override it.
@@ -41,6 +42,10 @@ export function startServer() {
     const bridge = outreachBridgeOf(ops);
     const job = partnerOutreachJob({ submit: (identity, input, internal) => ops.buzha.submitTrusted(identity, input, internal), identity: () => ops.registry.app("buzha", "Бужа"), claimed: day => bridge.claimed(day) });
     ops.scheduler.register(job);
+    // Persistent queue uses the existing Workshop clock; no second scheduler or sleeping model.
+    ops.scheduler.register({ id: "partner.outreach.dispatch", title: "Рассылка: отправка очереди с интервалом 30 минут", owner: "app:buzha", cadence: { everyMs: 60_000 }, class: "light",
+      firstDelayMs: 30_000, enabled: () => outreachMode() === "scheduled" && process.env.PARTNER_OUTREACH_ENABLED !== "0",
+      run: async () => { try { return await sharedPartnerOutreach().dispatchDue(); } finally { await bridge.refreshDispatchReport(); } }, note: "Одна попытка за такт, минимум 30 минут между отправками, общий журнал и повторная сверка Gmail." });
     ops.scheduler.register({ id: "partner.outreach.watch", title: "Рассылка: сказать владельцу, если день ждёт исполнителя больше 2 ч", owner: "app:buzha", cadence: { everyMs: 15 * 60_000 }, class: "light",
       firstDelayMs: 60_000, enabled: job.enabled, run: () => bridge.watch(), note: "Письмо Секретаря владельцу, не чаще раза в сутки; молчит, если день взял ChatGPT." });
   }).catch(error => app.log.error(error));

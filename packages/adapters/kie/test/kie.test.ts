@@ -23,6 +23,18 @@ describe("KIE adapter", () => {
     expect(buildKieTaskInput("wan/2-6-image-to-video", { prompt: "move" }, { duration: 10, sound: true, aspectRatio: "16:9" }, { images: ["frame.png"], videos: [], audios: [] })).toEqual({ prompt: "move", duration: "10", image_urls: ["frame.png"] });
   });
 
+  it("registers MAGI-2 and maps all three documented media modes", () => {
+    const models = listDocumentedKieModels().filter((m) => m.id.startsWith("magi-2/"));
+    expect(models.map((m) => m.id)).toEqual(["magi-2/text-to-video", "magi-2/image-to-video", "magi-2/reference-to-video"]);
+    const empty = { images: [], videos: [], audios: [] };
+    expect(buildKieTaskInput(models[0]!.id, { prompt: "move" }, { duration: "30", aspect_ratio: "21:9", generate_audio: false }, empty)).toEqual({ prompt: "move", duration: 30, resolution: "1080p", aspect_ratio: "21:9", generate_audio: false });
+    expect(buildKieTaskInput(models[1]!.id, { prompt: "move" }, { aspect_ratio: "1:1" }, { ...empty, images: ["first.png", "last.png"] })).toEqual({ prompt: "move", duration: 5, resolution: "1080p", first_frame_url: "first.png", last_frame_url: "last.png" });
+    expect(buildKieTaskInput(models[2]!.id, { prompt: "move" }, {}, { images: ["ref.png"], videos: ["ref.mp4"], audios: ["ref.mp3"] })).toMatchObject({ reference_image_urls: ["ref.png"], reference_video_urls: ["ref.mp4"], reference_audio_urls: ["ref.mp3"] });
+    expect(() => buildKieTaskInput(models[0]!.id, { prompt: "move" }, { duration: 31 }, empty)).toThrow(KieError);
+    expect(() => buildKieTaskInput(models[2]!.id, { prompt: "move" }, {}, empty)).toThrow(KieError);
+    expect(() => buildKieTaskInput(models[1]!.id, { prompt: "move" }, {}, empty)).toThrow(KieError);
+  });
+
   it("removes canvas image references from Kling first/last-frame prompts", () => {
     expect(buildKieTaskInput(
       "kling-3.0/video",

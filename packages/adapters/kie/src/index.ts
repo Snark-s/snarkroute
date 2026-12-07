@@ -55,6 +55,9 @@ const documentedModels: DocumentedKieModel[] = [
   kieModel("bytedance/seedance-2", "seedance-2.0", "Seedance 2.0", ["video.generate"], ["text", "image", "video", "audio"], ["video"], [select("image_mode", ["first_last", "reference"], "first_last"), select("resolution", ["480p", "720p", "1080p"], "720p"), select("aspect_ratio", ["16:9", "9:16", "1:1"], "16:9"), select("duration", ["5", "10", "15"], "5"), bool("return_last_frame", false), bool("generate_audio", false), bool("web_search", false)], { firstLastFrame: true, referenceImages: true, referenceVideo: true, referenceAudio: true, audio: true, mutuallyExclusiveImageModes: true, maxImageInputs: 2 }),
   kieModel("wan/2-6-text-to-video", "wan-2.6", "Wan 2.6 Text to Video", ["video.generate"], ["text"], ["video"], [select("resolution", ["720p", "1080p"], "1080p"), select("duration", ["5", "10", "15"], "5"), bool("multi_shots", false), bool("nsfw_checker", false)]),
   kieModel("wan/2-6-image-to-video", "wan-2.6", "Wan 2.6 Image to Video", ["video.generate"], ["text", "image"], ["video"], [select("resolution", ["720p", "1080p"], "1080p"), select("duration", ["5", "10", "15"], "5"), bool("multi_shots", false), bool("nsfw_checker", false)], { requiredImageInputs: 1, maxImageInputs: 1 }),
+  kieModel("magi-2/text-to-video", "magi-2", "MAGI-2 Text to Video", ["video.generate"], ["text"], ["video"], [number("duration", 4, 30, 5), select("resolution", ["1080p"], "1080p"), select("aspect_ratio", ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"], "16:9"), bool("generate_audio", true)]),
+  kieModel("magi-2/image-to-video", "magi-2", "MAGI-2 Image to Video", ["video.generate"], ["text", "image"], ["video"], [number("duration", 4, 30, 5), select("resolution", ["1080p"], "1080p"), bool("generate_audio", true)], { requiredImageInputs: 1, maxImageInputs: 2, firstLastFrame: true }),
+  kieModel("magi-2/reference-to-video", "magi-2", "MAGI-2 Reference to Video", ["video.generate"], ["text", "image", "video", "audio"], ["video"], [number("duration", 4, 30, 5), select("resolution", ["1080p"], "1080p"), select("aspect_ratio", ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"], "16:9"), bool("generate_audio", true)], { referenceImages: true, referenceVideo: true, referenceAudio: true, maxImageInputs: 10, maxVideoInputs: 5, maxAudioInputs: 5 }),
   kieModel("nano-banana-pro", "nano-banana-pro", "Nano Banana Pro", ["image.generate", "image.edit", "image.reference"], ["text", "image"], ["image"], [select("aspect_ratio", ["1:1", "16:9", "9:16", "4:3", "3:4"], "1:1"), select("resolution", ["1K", "2K", "4K"], "1K"), select("output_format", ["png", "jpg"], "png")], { maxImageInputs: 8 }),
   kieModel("bytedance/seedream-v4-edit", "seedream-4.0-edit", "Seedream 4.0 Edit", ["image.edit", "image.reference"], ["text", "image"], ["image"], [select("image_size", ["square_hd"], "square_hd"), select("image_resolution", ["1K", "2K", "4K"], "1K"), number("max_images", 1, 4, 1), number("seed", 0, 2147483647, 0), bool("nsfw_checker", true)], { requiredImageInputs: 1 }),
   kieModel("qwen2/image-edit", "qwen2-image-edit", "Qwen2 Image Edit", ["image.edit"], ["text", "image"], ["image"], [select("image_size", ["1:1", "16:9", "9:16"], "1:1"), select("output_format", ["png", "jpg"], "png"), number("seed", 0, 2147483647, 0)], { requiredImageInputs: 1, maxImageInputs: 1 }),
@@ -204,6 +207,25 @@ export function buildKieTaskInput(model: string, input: Record<string, unknown>,
     result.reference_audio_urls = uploaded.audios;
     delete result.image_mode;
   }
+  else if (model.startsWith("magi-2/")) {
+    if (!prompt || prompt.length > 15000) throw new KieError("invalid_request", "MAGI-2 requires a prompt of up to 15000 characters.", false);
+    const duration = Number(result.duration ?? 5);
+    if (!Number.isInteger(duration) || duration < 4 || duration > 30) throw new KieError("invalid_request", "MAGI-2 duration must be an integer from 4 to 30.", false);
+    result.duration = duration;
+    result.resolution = "1080p";
+    if (model === "magi-2/image-to-video") {
+      if (uploaded.images.length < 1 || uploaded.images.length > 2 || uploaded.videos.length || uploaded.audios.length) throw new KieError("invalid_request", "MAGI-2 image-to-video requires one or two frames.", false);
+      result.first_frame_url = uploaded.images[0];
+      result.last_frame_url = uploaded.images[1];
+    } else if (model === "magi-2/reference-to-video") {
+      if (!(uploaded.images.length + uploaded.videos.length + uploaded.audios.length) || uploaded.images.length > 10 || uploaded.videos.length > 5 || uploaded.audios.length > 5) throw new KieError("invalid_request", "MAGI-2 requires 1–10 images, 1–5 videos or 1–5 audio references, within the respective limits.", false);
+      result.reference_image_urls = uploaded.images;
+      result.reference_video_urls = uploaded.videos;
+      result.reference_audio_urls = uploaded.audios;
+    } else if (uploaded.images.length || uploaded.videos.length || uploaded.audios.length) {
+      throw new KieError("invalid_request", "MAGI-2 text-to-video accepts only text.", false);
+    }
+  }
   else if (model === "wan/2-6-image-to-video") result.image_urls = uploaded.images;
   else if (model === "nano-banana-pro") result.image_input = uploaded.images;
   else if (model === "bytedance/seedream-v4-edit") result.image_urls = uploaded.images;
@@ -297,7 +319,7 @@ function kieHttpError(status: number, code?: number, message?: string): KieError
 }
 
 function kieModel(id: string, canonicalModelId: string, title: string, capabilities: ModelCapability[], inputTypes: string[], outputTypes: string[], parameters: Array<Record<string, unknown>>, constraints?: Record<string, unknown>): DocumentedKieModel {
-  return { id, providerId: "kie", providerNativeModelId: id, canonicalModelId, title, capabilities, inputTypes, outputTypes, parameters, constraints, ioContract: { inputs: inputTypes.map((kind) => ({ kind: kind as "text" | "image" | "video" | "audio", minItems: kind === "image" ? Number(constraints?.requiredImageInputs ?? 0) : 0, maxItems: kind === "image" ? Number(constraints?.maxImageInputs ?? 1) : 1 })), outputs: outputTypes.map((kind) => ({ kind: kind as "text" | "image" | "video" | "audio", required: true, minItems: 1, maxItems: 1 })) }, metadata: { documented: true, canonicalModelId, providerConstraints: constraints, parameters } };
+  return { id, providerId: "kie", providerNativeModelId: id, canonicalModelId, title, capabilities, inputTypes, outputTypes, parameters, constraints, ioContract: { inputs: inputTypes.map((kind) => ({ kind: kind as "text" | "image" | "video" | "audio", minItems: kind === "image" ? Number(constraints?.requiredImageInputs ?? 0) : 0, maxItems: kind === "image" ? Number(constraints?.maxImageInputs ?? 1) : kind === "video" ? Number(constraints?.maxVideoInputs ?? 1) : kind === "audio" ? Number(constraints?.maxAudioInputs ?? 1) : 1 })), outputs: outputTypes.map((kind) => ({ kind: kind as "text" | "image" | "video" | "audio", required: true, minItems: 1, maxItems: 1 })) }, metadata: { documented: true, canonicalModelId, providerConstraints: constraints, parameters } };
 }
 function select(id: string, options: string[], value: string) { return { id, type: "select", default: value, options: options.map((option) => ({ value: option })) }; }
 function number(id: string, min: number, max: number, value: number) { return { id, type: "number", min, max, default: value, step: 1 }; }

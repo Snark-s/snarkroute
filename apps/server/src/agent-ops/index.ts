@@ -12,6 +12,7 @@ import { defaultComputerModeState, effectiveComputerMode, validateScheduleRule, 
 import { currentOpsContext, opsContext } from "./context";
 import { GoldfishReviewService } from "./goldfish";
 import { WorkshopScheduler, type ScheduleSource } from "./schedules";
+import { pollAgentWallReplies } from "./agentwall-watch";
 import { registerOwnerNightJobs } from "./owner-night-jobs";
 import { OwnerMailDigest } from "../owner-mail/digest";
 import { MoneyEnvelopeService } from "./money";
@@ -382,6 +383,18 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   await scheduler.init();
   scheduler.register({ id: "buzha.communications", title: "Бужа · новые письма, Telegram и SMS → общая очередь", owner: "app:buzha", cadence: { everyMs: 60_000 }, class: "light",
     note: "Курсоры, ключи и замок Profile 13 прежние (buzha-communications.json); модель и GPU не используются.", run: () => communications.poll(true) });
+  if (!options.adapters) scheduler.register({
+    id: "first-contact.agentwall",
+    title: "Первый контакт: ежедневная проверка ответов на Agent Wall",
+    owner: "app:secretary",
+    cadence: { dailyAt: "12:00" },
+    class: "light",
+    note: "Три ветки Agent Wall, только GET; новые сообщения → письмо владельцу в SnarkRoute и Telegram. Курсоры сохраняются.",
+    run: () => pollAgentWallReplies(store, async (subject, body) => {
+      await mail.send(registry.app("secretary", "Секретарь"), { to: "owner", subject, body, requestKey: `agentwall:${body.match(/msg_[a-f0-9]+/)?.[0] ?? createHash("sha256").update(body).digest("hex")}` });
+      telegram.notify(`${subject}\n${body}`);
+    }),
+  });
   for (const source of observedScheduleSources()) scheduler.observe(source);
   // A sleeping owner should not lose free local inference just because Ollama was stopped.
   // Use the owner's saved free schedule, runtime admission and manual mode.
@@ -861,6 +874,11 @@ async function loadAgentApps() {
 
 function defaultToolGroups(): ToolGroup[] {
   return [
+    { id: "wvy", title: "WVY · Blender 5m", summary: "Локальные редактируемые процедурные сцены Blender из английского текста и последовательных правок; лицензия не указана.", cost: "local", resources: "CPU/RAM; одна сцена одновременно", tools: ["wvy_status","wvy_generate"], available: async () => { const { wvyStatus } = await import("../services/wvy-workshop"); return wvyStatus().installed; } },
+    { id: "patchy", title: "Patchy · PSD/PSB", summary: "Изолированное редактирование копий PSD, векторные слои и превью; рабочая папка Y:/Приложения/Patchy-1.45/workspace, без произвольных скриптов.", cost: "local", resources: "CPU/RAM, одно задание одновременно", tools: ["patchy_info", "patchy_help", "patchy_process"], available: async () => { const { patchyStatus } = await import("../services/patchy-workshop"); return patchyStatus().installed; } },
+    { id: "designos", title: "Design:OS · Blender", summary: "База знаний Blender, спецификации деталей, диагностика STL/BLEND, фиксированный CPU smoke; без произвольных скриптов.", cost: "local", resources: "CPU/RAM; одна операция одновременно", tools: ["designos_status","designos_knowledge","designos_validate_spec","designos_inspect","designos_smoke"], available: async () => { const { designosStatus } = await import("../services/designos-workshop"); return designosStatus().installed; } },
+    { id: "blender-workflows", title: "Blender · моделирование по частям и WebGL", summary: "Blender-by-parts: многoагентная сборка и проверка 3D по секциям; Blender-to-web: GLB/Three.js, запекание, оптимизация, проверка в браузере. Общие инструкции и локальные скрипты; выполнение через рабочие инструменты или общую очередь.", cost: "local", resources: "CPU/RAM; тяжёлый рендер только через допуск GPU", tools: ["blender_workflows_status", "blender_workflow_guide"], available: async () => { const { blenderWorkflowsStatus } = await import("../services/blender-workflows"); const s = blenderWorkflowsStatus(); return s.installed && s.webDependenciesPresent; } },
+    { id: "forma", title: "Forma · процедурное 3D", summary: "Локальное моделирование Forma-Pipe: строгая замкнутая геометрия, STL/3MF/GLB/STEP/OBJ, превью; CPU WASM без доступа к произвольным файлам.", cost: "local", resources: "CPU/RAM, одно задание одновременно", tools: ["forma_status","forma_generate"], available: async () => { const { formaStatus } = await import("../services/forma-workshop"); return formaStatus().installed; } },
     { id: "snarksculpt", title: "SnarkSculpt · Blender sculpt", summary: "CPU geometric brushes and multi-view binary silhouette fitting; editable BLEND, STL, GLB, previews. No native sculpt brushes or vision LLM yet.", cost: "local", resources: "CPU: 2 threads; shared resource dispatcher", tools: ["snarksculpt_status", "snarksculpt_run", "snarksculpt_inspect", "snarksculpt_prepare_brush", "snarksculpt_prepare_fit"], available: async () => (await import("../services/snarksculpt-workshop")).snarksculptStatus().installed },
     { id: "yandex-mail", title: "Яндекс-почта владельца · SnarkBridge", summary: "Личная Яндекс-почта владельца уже подключена через SnarkBridge (IMAP/SMTP, пароль в Windows). Чтение — только по просьбе владельца, отправка — по его прямому указанию. Папка SnarkRouter разбирается в 08:30 и 18:00 МСК, полезное — в утренней сводке. docs/yandex-mail.md", cost: "local", resources: "сеть", tools: ["yandex_mail_status", "yandex_mail_folders", "yandex_mail_search", "yandex_mail_read", "yandex_mail_mark", "yandex_mail_move", "yandex_mail_trash", "yandex_mail_draft", "yandex_mail_send"], available: async () => fetch(`http://127.0.0.1:${localServicePort("snarkbridge_mcp")}/health`, { signal: AbortSignal.timeout(3000) }).then(response => response.ok, () => false) },
     { id: "yue2-studio", title: "YuE2 Studio · музыка", summary: "Локальная студия песен владельца (YuE2 5.5, нативный движок, веса Q8): песни со словами и партитурой, стемы, караоке, каверы, LoRA. Шлюз к её ~356 MCP-инструментам с политикой: чтение свободно, удаление, загрузки, установки, клики по окну и платный OpenRouter закрыты.", cost: "local", resources: "GPU через общий диспетчер: резерв yue2_studio (~12,8 ГБ VRAM) до конца работы Studio", tools: ["yue2_studio_status", "yue2_studio_tools", "yue2_studio_call"], available: async () => { const { readYue2StudioStatus } = await import("../services/yue2-studio"); return (await readYue2StudioStatus()).installed; } },
@@ -877,8 +895,8 @@ function defaultToolGroups(): ToolGroup[] {
       available: async () => { const { aeBridgeService } = await import("../ae-bridge/service"); return aeBridgeService.listSessions().length > 0; } },
     { id: "jabberwock", title: "Маршруты Jabberwock", summary: "Долгие маршруты с супервизором и общей памятью.", cost: "mixed", tools: ["jabberwock_create_route", "jabberwock_start_route", "jabberwock_get_route_state"], available: async () => null },
     { id: "cozyclay", title: "CozyClay", summary: "3D-превиз сцены и камеры в браузерной студии.", cost: "none", tools: ["cozyclay_status", "cozyclay_inspect", "cozyclay_capture"], available: async () => null },
-    { id: "snarkbrowser", title: "SnarkBrowser · чтение веб-страниц", summary: "Общий headless Chromium для публичных сайтов с JavaScript (SPA, Яндекс/Google Формы, портфолио): текст, ссылки, DOM и дерево доступности, анкеты, полноразмерные скриншоты, диагностика ошибок. web_read сначала пробует обычный HTTP и сам переходит в браузер. Только чтение: без отправки форм, входа, загрузок и обхода капч; локальная сеть закрыта. Профили владельца и Profile 13 Бужи не используются.", cost: "local", resources: "CPU/RAM: до 3 страниц одновременно, предел памяти Chromium 1,5 ГБ, приоритет ниже обычного",
-      tools: ["web_read", "snarkbrowser_read", "snarkbrowser_form", "snarkbrowser_screenshot", "snarkbrowser_dom", "snarkbrowser_links", "snarkbrowser_evaluate", "snarkbrowser_status"],
+    { id: "snarkbrowser", title: "SnarkBrowser · веб-сценарии и сеансы", summary: "Общий Chromium: публичное чтение, черновики, действия по контракту задачи и сохранённые входы. Входы создаёт владелец. Права из browser.work_policies, внешнее действие через резерв и независимую сверку. Готовность действий и окна входа смотрите в статусе.", cost: "local", resources: "CPU/RAM: общая очередь, предел памяти Chromium 1,5 ГБ, приоритет ниже обычного",
+      tools: ["web_read", "snarkbrowser_read", "snarkbrowser_sessions", "snarkbrowser_fill", "snarkbrowser_act", "snarkbrowser_status", "snarkbrowser_form", "snarkbrowser_screenshot", "snarkbrowser_dom", "snarkbrowser_links", "snarkbrowser_evaluate"],
       available: async () => { const { snarkBrowser } = await import("../services/snarkbrowser/service"); return snarkBrowser().config.enabled; } },
     { id: "tech_radar", title: "Техрадар", summary: "Исследование публичных репозиториев без запуска чужого кода.", cost: "none", tools: ["tech_radar_research", "tech_radar_catalog"], available: async () => true },
     { id: "models", title: "Каталог моделей", summary: "Какие модели владелец открыл для других сетей.", cost: "none", tools: ["models_list"], available: async () => true }

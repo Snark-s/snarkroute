@@ -1,0 +1,17 @@
+﻿import assert from "node:assert/strict";
+import { basename } from "node:path";
+import { existsSync } from "node:fs";
+import { patchyInfo, patchyProcess } from "../src/services/patchy-workshop";
+const info = await patchyInfo();
+assert.ok(!info.isError);
+const made = await patchyProcess({width:160,height:100,background:"#26384b",shapes:[{name:"Test ellipse",type:"ellipse",x:20,y:15,width:80,height:60,fill:"#f4aa55"}]});
+assert.ok(!made.isError);
+const first = JSON.parse((made.content as any[])[0].text);
+assert.ok(existsSync(first.result.psd));
+assert.ok(existsSync(first.result.preview));
+assert.ok((made.content as any[]).some(c=>c.type==="image"));
+const reopened = await patchyProcess({source:basename(first.result.psd),width:160,height:100,shapes:[],inspectOnly:true});
+assert.ok(!reopened.isError);
+const state = JSON.parse((reopened.content as any[])[0].text).state;
+assert.ok(state.documents[0].layers.some((l:any)=>l.name==="Test ellipse"&&l.vectorEditable));
+console.log(JSON.stringify({ok:true,psd:first.result.psd,preview:first.result.preview,layers:state.documents[0].layers.map((l:any)=>l.name)}));

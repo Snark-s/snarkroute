@@ -1401,6 +1401,13 @@ export class AgentTaskService {
       }
       return this.deps.toolCheck ? this.deps.toolCheck(task, check) : { check, ok: false, detail: "Разрешённый транспорт проверки инструмента недоступен.", durationMs: 0, observedAt, source };
     }
+    if (check.type === "browser_read") {
+      const started = this.now();
+      const { verifyBrowserResult } = await import("../services/snarkbrowser/verify");
+      const ok = task.spec.permissions?.network === true && !signal?.aborted && await verifyBrowserResult(task.id, check);
+      return { check, ok, detail: ok ? "Свежее чтение SnarkBrowser подтвердило условие." : "Свежее чтение SnarkBrowser не подтвердило условие.",
+        source: "SnarkRoute:browser-read", durationMs: this.now() - started, observedAt: this.iso() };
+    }
     if (check.type === "command" && task.spec.permissions?.shell === "none" || check.type === "http" && !task.spec.permissions?.network) return { check, ok: false, detail: "Проверка требует полномочий, отсутствующих в контракте.", durationMs: 0, observedAt: this.iso(), source: JSON.stringify(check) };
     return runCheck(check, task.workdir, signal);
   }
@@ -1671,7 +1678,7 @@ export function normalizeSpec(input: TaskSpec): TaskSpec {
   for (const check of checks) {
     if (check.type === "foreman" && !validForemanProbe(check.probe)) throw new AgentOpsError("BAD_SPEC", "Foreman поддерживает file/grep/nogrep/doc/fresh; команды и HTTP задаются штатными проверками.", {}, 400);
     if (check.type === "command" && (!check.command?.trim() || /[\r\n]/.test(check.command))) throw new AgentOpsError("BAD_SPEC", "Команда проверки должна быть одной программой без переводов строк.", {}, 400);
-    if (!["foreman", "command", "file_exists", "file_contains", "file_content", "image", "http", "process", "tool", "tool_used", "tool_observations", "acceptor_cycle", "tool_scope", "task_verified", "goldfish_review"].includes(check.type)) throw new AgentOpsError("BAD_SPEC", "Неизвестный тип проверки.", {}, 400);
+    if (!["foreman", "command", "file_exists", "file_contains", "file_content", "image", "http", "browser_read", "process", "tool", "tool_used", "tool_observations", "acceptor_cycle", "tool_scope", "task_verified", "goldfish_review"].includes(check.type)) throw new AgentOpsError("BAD_SPEC", "Неизвестный тип проверки.", {}, 400);
     if (check.type === "goldfish_review") { const problem = goldfishCheckProblem(check); if (problem) throw new AgentOpsError("BAD_SPEC", problem, {}, 400); }
     if (check.type === "http") {
       const url = new URL(check.url); if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new AgentOpsError("BAD_SPEC", "HTTP проверка требует URL без учётных данных.", {}, 400);
@@ -1679,6 +1686,11 @@ export function normalizeSpec(input: TaskSpec): TaskSpec {
       if (check.pattern !== undefined) { if (typeof check.pattern !== "string" || !check.pattern || check.pattern.length > 300) throw new AgentOpsError("BAD_SPEC", "pattern должен быть регулярным выражением до 300 символов.", {}, 400); if (/\([^)]*[+*}][^)]*\)\s*[+*{]/.test(check.pattern)) throw new AgentOpsError("BAD_SPEC", "pattern с вложенными квантификаторами запрещён: он может подвесить проверку.", {}, 400); try { new RegExp(check.pattern, "g"); } catch { throw new AgentOpsError("BAD_SPEC", "pattern не является регулярным выражением.", {}, 400); } }
       const bound = (value: unknown) => value === undefined || Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 1000;
       if (check.matches && (!check.pattern || !bound(check.matches.min) || !bound(check.matches.max))) throw new AgentOpsError("BAD_SPEC", "matches требует pattern и целые пределы 0–1000.", {}, 400);
+    }
+  }
+  for (const check of [...checks, ...(input.effects ?? []).map(effect => effect.check)]) {
+    if (check?.type === "browser_read" && (!/^https:\/\//i.test(check.url) || typeof check.text !== "string" || !check.text.trim() || check.text.length > 2000 || check.selector && check.selector.length > 500)) {
+      throw new AgentOpsError("BAD_SPEC", "Проверка browser_read требует HTTPS и наблюдаемый текст.", {}, 400);
     }
   }
   const ids = new Set<string>();
@@ -1751,6 +1763,7 @@ export function describeCheck(check: NonNullable<TaskSpec["checks"]>[number]): s
   if (check.type === "http") return `read ${check.url}: HTTP ${check.status ?? 200}${check.json ? `; ${check.json.path} = ${JSON.stringify(check.json.equals)}` : ""}${check.text ? `; contains ${check.text}` : ""}${check.absentText ? `; does not contain ${check.absentText}` : ""}${check.pattern ? `; /${check.pattern}/ ${check.matches?.distinct ? "distinct " : ""}matches ${check.matches?.min ?? 1}..${check.matches?.max ?? "∞"}` : ""}`;
   if (check.type === "tool") return `independent tool ${check.tool}: ${check.json ? `${check.json.path} = ${JSON.stringify(check.json.equals)}` : ""}${check.text ? ` contains ${check.text}` : ""}`;
   if (check.type === "tool_used") return `actual model tool call and response recorded: ${check.tool}`;
+  if (check.type === "browser_read") return `SnarkBrowser independently reads ${check.url}`;
   if (check.type === "tool_observations") return "independently repeat permitted read tools and observe their current results";
   if (check.type === "acceptor_cycle") return "server-recorded rejection followed by actual automatic continuation";
   if (check.type === "tool_scope") return `actual tools stayed within ${check.allowed.join(", ")}`;

@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+﻿import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
@@ -8,7 +8,6 @@ import { snarksculptStatus } from "../services/snarksculpt-workshop";
 import { errorMessage } from "../services/errors";
 import { readSystemUpdateStatus, updateFromGitHub } from "../services/system-update";
 import { openYue2Outputs, readYue2Status, startYue2, stopYue2 } from "../services/yue2-local";
-import { openYue2Studio, readYue2StudioStatus } from "../services/yue2-studio";
 import { readBonsaiStatus, startBonsai, stopBonsai } from "../services/bonsai-local";
 import { launcherControlRequest } from "../services/launcher-restart";
 import { isLoopbackAddress, isLoopbackHost } from "./after-effects";
@@ -35,6 +34,12 @@ import { agentOpsInstance, withLocalRuntimeLease } from "../agent-ops";
 import { ensureStableDiffusionOnline, readStableDiffusionStatus } from "../services/stable-diffusion-local";
 import { resolveHttpIdentity } from "./agent-ops";
 import { AgentOpsError } from "../agent-ops/tasks";
+import { patchyStatus, openPatchy } from "../services/patchy-workshop";
+import { formaStatus, formaGenerate, formaArtifact, type FormaFormat } from "../services/forma-workshop";
+import { openYue2Studio, readYue2StudioStatus } from "../services/yue2-studio";
+import { wvyStatus, wvyGenerate } from "../services/wvy-workshop";
+import { designosStatus } from "../services/designos-workshop";
+import { unlimitedSVGStatus, unlimitedSVGGenerate, type VectorizeInput } from "../services/unlimited-svg-workshop";
 
 type SystemAppDefinition = {
   id: string;
@@ -119,6 +124,55 @@ export async function registerSystemRoutes(app: FastifyInstance) {
     const expected = Buffer.from(`Bearer ${token}`), supplied = Buffer.from(authorization);
     return expected.length === supplied.length && timingSafeEqual(expected, supplied);
   };
+  app.get("/api/system/apps/unlimited-svg/status", async (request, reply) => {
+    if (!local(request)) return reply.code(403).send({ok:false});
+    return unlimitedSVGStatus();
+  });
+  app.post("/api/system/apps/unlimited-svg/generate", {bodyLimit:15*1024*1024}, async (request, reply) => {
+    // Owner authentication is enforced by the system preHandler, including Workshop sessions.
+    if (!local(request)) return reply.code(403).send({ok:false});
+    const body=request.body as VectorizeInput|undefined;
+    if (!body || typeof body.imageBase64!=="string") return reply.code(400).send({ok:false,error:"Invalid image"});
+    try{return await unlimitedSVGGenerate(body);}catch(e){return reply.code(503).send({ok:false,error:errorMessage(e)});}
+  });
+  app.get("/api/system/apps/designos/status", async (request, reply) => {
+    if (!local(request)) return reply.code(403).send({ok:false,error:"Local client required"});
+    return designosStatus();
+  });
+  app.get("/api/system/apps/wvy/status", async (request, reply) => {
+    if (!local(request)) return reply.code(403).send({ ok: false });
+    return wvyStatus();
+  });
+  app.post("/api/system/apps/wvy/generate", async (request, reply) => {
+    if (!local(request) || !ownerAuthorized(request.headers.authorization)) return reply.code(403).send({ ok: false });
+    const body = request.body as {prompt:string;previousId?:string} | undefined;
+    if (!body || typeof body.prompt !== "string" || (body.previousId !== undefined && typeof body.previousId !== "string")) return reply.code(400).send({ok:false,error:"Invalid request"});
+    try { return await wvyGenerate(body); } catch (e) { return reply.code(503).send({ok:false,error:errorMessage(e)}); }
+  });
+  app.get("/api/system/apps/forma/status", async (request, reply) => {
+    if (!local(request)) return reply.code(403).send({ok:false});
+    return formaStatus();
+  });
+  app.post("/api/system/apps/forma/generate", async (request, reply) => {
+    if (!local(request)) return reply.code(403).send({ok:false});
+    const body=request.body as {code?:string;format?:FormaFormat}|undefined;
+    if(!body||typeof body.code!=="string")return reply.code(400).send({ok:false,error:"Invalid script"});
+    try{return await formaGenerate(body.code,body.format);}catch(e){return reply.code(400).send({ok:false,error:errorMessage(e)});}
+  });
+  app.get<{Params:{id:string;format:FormaFormat}}>("/api/system/apps/forma/artifact/:id/:format", async (request, reply)=>{
+    if(!local(request)||!ownerAuthorized(request.headers.authorization))return reply.code(403).send({ok:false});
+    try{const data=await formaArtifact(request.params.id,request.params.format);return reply.header("Content-Disposition","attachment; filename=model."+request.params.format).type("application/octet-stream").send(data);}
+    catch(e){return reply.code(404).send({ok:false,error:errorMessage(e)});}
+  });
+  app.get("/api/system/apps/patchy/status", async (request, reply) => {
+    if (!local(request)) return reply.code(403).send({ ok: false });
+    return patchyStatus();
+  });
+  app.post("/api/system/apps/patchy/open", async (request, reply) => {
+    if (!local(request)) return reply.code(403).send({ ok: false });
+    try { await openPatchy(); return { ok: true }; }
+    catch (error) { return reply.code(503).send({ ok: false, error: errorMessage(error) }); }
+  });
   app.get("/api/system/restart/ownership", async (request, reply) => {
     if (!local(request) || !ownerAuthorized(request.headers.authorization)) return reply.code(403).send({ ok: false });
     return { ok: true, pid: process.pid };

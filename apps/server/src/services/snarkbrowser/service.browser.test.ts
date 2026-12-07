@@ -4,9 +4,44 @@ import { BlockList } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Resolver } from "./net-guard";
 import { configFromEnv, SnarkBrowserService } from "./service";
+import { acceptorBrowser } from "./task-access";
+
+const effects = vi.hoisted(() => ({ target: "", reserved: new Map<string, string>(), observed: new Set<string>() }));
+vi.mock("./task-access", async importOriginal => {
+  const original = await importOriginal<typeof import("./task-access")>();
+  return {
+    ...original,
+    taskAccess: async (caller: { taskId?: string } | undefined, id: string) => {
+      const { BrowserBoundaryError } = await import("./actions");
+      if (caller?.taskId !== id || !id) throw new BrowserBoundaryError("task_required", "Task fixture required");
+      return {
+        agent: "mcp:fixture", id,
+        authorize: (url: string) => {
+          if (new URL(url).hostname !== "fixture.example") throw new BrowserBoundaryError("blocked_by_policy", "Outside fixture");
+          return { protectedPattern: /password|payment/i, privateFieldPattern: /secret|otp/i };
+        },
+        effect: (key: string) => {
+          if (!["save", "uncertain"].includes(key)) throw new BrowserBoundaryError("effect_required", "Fixture has no declared effect");
+          return { url: effects.target + "/" + key, method: "POST", selector: "#apply" };
+        },
+        reserve: async (key: string) => {
+          const previous = effects.reserved.get(key);
+          if (previous) return { execute: false, effect: { state: previous } };
+          effects.reserved.set(key, "started");
+          return { execute: true, effect: { state: "started" } };
+        },
+        reconcile: async (key: string) => {
+          const state = effects.observed.has(key) ? "confirmed" : "unknown";
+          effects.reserved.set(key, state);
+          return { execute: false, effect: { state } };
+        },
+      };
+    },
+  };
+});
 
 // Real headless Chromium against loopback fixtures served as "fixture.example" (a fake resolver maps it to 127.0.0.1,
 // and the test policy treats exactly 127.0.0.1 as public). "inner.example" maps to 10.0.0.7 and must stay unreachable.
@@ -17,6 +52,7 @@ const hasChromium = (() => {
 })();
 
 const PAGES: Record<string, string> = {
+  "/status-only": "<html><body><p id=\"status\">Сохранено</p></body></html>",
   "/static": `<html lang="ru"><head><title>Статика</title><meta name="description" content="Простая страница"></head><body><nav><a href="/a">Меню</a></nav><main><h1>Заголовок</h1><p>Первый абзац статической страницы.</p><ul><li>пункт один</li><li>пункт два</li></ul><a href="/static#x">Сюда</a> <a href="https://example.org/page">Наружу</a></main></body></html>`,
   "/spa": `<html><head><title>SPA</title></head><body><div id="root"></div><noscript>Включите JavaScript</noscript><script>
     setTimeout(async () => { const data = await (await fetch('/api/data')).json(); document.getElementById('root').innerHTML = '<h1>' + data.title + '</h1><p>' + data.body + '</p>'; }, 700);
@@ -33,6 +69,10 @@ const PAGES: Record<string, string> = {
     <div id="page2" hidden><div><label for="about">О работе</label><textarea id="about" name="about" aria-required="true"></textarea></div><button type="submit">Отправить</button></div>
   </form></main></body></html>`,
   "/form-post-next": `<html><head><title>Анкета 2</title></head><body><form><label for="n">Имя</label><input id="n" name="n"><button type="button" onclick="fetch('/validate',{method:'POST',body:'x'})">Далее</button></form></body></html>`,
+  "/form-get": `<html><title>GET</title><body><form action="/receive"><label>Имя <input id="n" name="n"></label><button id="next">Далее</button></form></body></html>`,
+  "/draft": `<html><title>Черновик</title><body><main><label>Тема <input id="name" name="theme"></label><label>Цвет <select id="color"><option>Бирюза</option></select></label><label><input type="checkbox" id="on"> Включить</label><button id="expand" onclick="document.getElementById('result').hidden=false">Показать</button><p id="result" hidden>Настройки показаны</p></main></body></html>`,
+  "/edit": `<html><title>Настройки</title><body><form method="post" action="/save"><label>Тема <input id="theme" name="theme"></label><button id="apply">Сохранить</button></form></body></html>`,
+  "/edit-uncertain": `<html><title>Настройки</title><body><form method="post" action="/uncertain"><button id="apply">Сохранить</button></form></body></html>`,
   "/auto-submit": `<html><body><p>Страница сама отправляет форму.</p><form id="f" action="/submit" method="post"><input name="a" value="1"></form><script>setTimeout(() => document.getElementById('f').submit(), 100)</script></body></html>`,
   "/private-probe": `<html><body><p id="r">ждём</p><script>fetch('http://inner.example:__PORT__/secret').then(() => r.textContent = 'REACHED').catch(() => r.textContent = 'blocked')</script></body></html>`,
   "/captcha": `<html><head><title>Проверка</title></head><body><h1>Подтвердите, что запросы отправляли вы, а не робот</h1><p>Я не робот</p></body></html>`
@@ -46,10 +86,21 @@ describe.skipIf(!hasChromium)("SnarkBrowser in a real headless Chromium", () => 
   let dataDir = "";
   const posts: string[] = [];
 
+  beforeEach(() => {
+    posts.length = 0;
+    effects.reserved.clear();
+    effects.observed.clear();
+  });
+
   beforeAll(async () => {
     server = createServer((request, response) => {
       const path = (request.url ?? "/").split("?")[0];
-      if (request.method !== "GET") { posts.push(`${request.method} ${path}`); response.writeHead(200).end("ok"); return; }
+      if (request.method !== "GET") {
+        posts.push(`${request.method} ${path}`);
+        if (path === "/save") effects.observed.add("save");
+        response.writeHead(200, { "content-type": "text/html" }).end("<html><body>Настройки сохранены</body></html>");
+        return;
+      }
       if (path === "/api/data") { response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ title: "Динамический заголовок", body: "Текст, отрисованный скриптом после загрузки." })); return; }
       if (path === "/hang") return; // never answers
       if (path === "/drip") { response.writeHead(200, { "content-type": "text/html; charset=utf-8" }); response.write("<html><body><p>Начало бесконечной страницы уже видно читателю.</p>"); return; } // never ends
@@ -61,6 +112,7 @@ describe.skipIf(!hasChromium)("SnarkBrowser in a real headless Chromium", () => 
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", () => resolve()));
     port = (server.address() as { port: number }).port;
     base = `http://fixture.example:${port}`;
+    effects.target = base;
     const extra = new BlockList();
     extra.addAddress("127.0.0.1");
     const resolver: Resolver = async host => {
@@ -69,7 +121,7 @@ describe.skipIf(!hasChromium)("SnarkBrowser in a real headless Chromium", () => 
       throw Object.assign(new Error("not found"), { code: "ENOTFOUND" });
     };
     dataDir = mkdtempSync(join(tmpdir(), "snarkbrowser-test-"));
-    service = new SnarkBrowserService({ ...configFromEnv({}), dataDir, maxConcurrent: 2, maxQueue: 1, queueWaitMs: 20_000, defaultTimeoutMs: 15_000 }, { allowedPorts: new Set([port]), extraAllowed: extra }, resolver);
+    service = new SnarkBrowserService({ ...configFromEnv({}), dataDir, actionsEnabled: true, maxConcurrent: 2, maxQueue: 1, queueWaitMs: 20_000, defaultTimeoutMs: 15_000 }, { allowedPorts: new Set([port]), extraAllowed: extra }, resolver);
   }, 30_000);
 
   afterAll(async () => {
@@ -88,6 +140,60 @@ describe.skipIf(!hasChromium)("SnarkBrowser in a real headless Chromium", () => 
     expect(result.headings).toEqual([{ level: 1, text: "Заголовок" }]);
     expect(result.links?.map(link => link.url)).toEqual(expect.arrayContaining([`${base}/static`, "https://example.org/page"]));
     expect(result.untrusted).toBe(true);
+  }, 60_000);
+
+  it("applies a navigable dynamic draft; an owner stop and a missing task both refuse actions", async () => {
+    const input = { url: `${base}/draft`, taskId: "draft", caller: { agentId: "task:draft", taskId: "draft" },
+      steps: [{ action: "fill", selector: "#name", value: "Настройка" }, { action: "select", selector: "#color", label: "Бирюза" },
+        { action: "check", selector: "#on", checked: true }, { action: "click", selector: "#expand" }, { action: "wait", selector: "#result" }] } satisfies Parameters<SnarkBrowserService["read"]>[0];
+    const result = await service.read(input);
+    expect(result.ok).toBe(true);
+    expect(result.completed?.map(step => step.action)).toEqual(["fill", "select", "check", "click", "wait"]);
+    expect(result.text).toContain("Настройки показаны");
+    expect((await service.read({ ...input, caller: undefined })).error?.code).toBe("task_required");
+    service.stopActions(true);
+    try {
+      expect((await service.read(input)).error?.code).toBe("actions_stopped");
+      expect((await service.read({ url: `${base}/static` })).ok).toBe(true);
+    } finally { service.stopActions(false); }
+  }, 60_000);
+
+  it("blocks POST and GET form transitions in a draft and refuses an undeclared submit", async () => {
+    const task = { taskId: "draft", caller: { agentId: "task:draft", taskId: "draft" } };
+    const get = await service.read({ ...task, url: `${base}/form-get`, steps: [{ action: "fill", selector: "#n", value: "Имя" }, { action: "click", selector: "#next" }] });
+    expect(get.error?.code).toBe("submit_required");
+    expect(get.diagnostics.blockedRequests.some(request => request.url.endsWith("/receive"))).toBe(true);
+    const post = await service.read({ ...task, url: `${base}/form-post-next`, steps: [{ action: "click", selector: "button" }] });
+    expect(post.error?.code).toBe("submit_required");
+    expect(posts).not.toContain("POST /validate");
+    const undeclared = await service.read({ ...task, url: `${base}/form-get`, steps: [{ action: "click", selector: "#next", submits: true }] });
+    expect(undeclared.error?.code).toBe("effect_required");
+  }, 60_000);
+
+  it("dispatches exactly one reserved request and never repeats confirmed or unknown effects", async () => {
+    const task = { taskId: "writer", caller: { agentId: "task:writer", taskId: "writer" } };
+    const save = { ...task, effectKey: "save", url: `${base}/edit`, steps: [
+      { action: "fill", selector: "#theme", value: "Бирюза" },
+      { action: "click", selector: "#apply", submits: true },
+    ] } satisfies Parameters<SnarkBrowserService["read"]>[0];
+    const saved = await service.read(save);
+    expect(saved.effect).toMatchObject({ state: "confirmed", responseStatus: 200 });
+    expect(saved.ok).toBe(true);
+    expect((await service.read(save)).error?.code).toBe("effect_required");
+    expect(posts.filter(request => request === "POST /save")).toHaveLength(1);
+    const broken = { ...task, effectKey: "uncertain", url: `${base}/edit-uncertain`, steps: [
+      { action: "click", selector: "#apply", submits: true },
+    ] } satisfies Parameters<SnarkBrowserService["read"]>[0];
+    expect((await service.read(broken)).error?.code).toBe("unknown_outcome");
+    expect((await service.read(broken)).error?.code).toBe("unknown_outcome");
+    expect(posts.filter(request => request === "POST /uncertain")).toHaveLength(1);
+  }, 60_000);
+
+  it("returns a short literal confirmation to the independent verifier", async () => {
+    const result = await service.read({ url: `${base}/status-only`, selector: "#status",
+      caller: { agentId: "service:acceptor", verification: acceptorBrowser } });
+    expect(result.ok).toBe(true);
+    expect(result.text).toBe("Сохранено");
   }, 60_000);
 
   it("waits for JavaScript-rendered content and falls back from plain fetch to the browser", async () => {

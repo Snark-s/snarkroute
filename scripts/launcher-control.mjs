@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+﻿import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -69,6 +69,32 @@ export function serverLaunchSpec(root, apiPort, token) {
       SNARKROUTE_LAUNCHER_TOKEN: token,
     },
   };
+}
+
+// Windows can keep stdio/IPC handles open after an owned process exits.
+export function trackOwnedChildExit(child, onExit) {
+  return new Promise(resolve => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      onExit();
+      resolve();
+    };
+    child.once('exit', finish);
+    child.once('error', () => { if (!child.pid) finish(); });
+    if (child.exitCode != null || child.signalCode != null) finish();
+  });
+}
+
+export async function exitWithin(exited, ms) {
+  let timer;
+  try {
+    return await Promise.race([
+      exited.then(() => true),
+      new Promise(resolve => { timer = setTimeout(() => resolve(false), ms); }),
+    ]);
+  } finally { clearTimeout(timer); }
 }
 
 export function createLauncherRestartControl({
@@ -168,10 +194,9 @@ export function createLauncherRestartControl({
           operation.state = 'healthy';
         })
         .catch(async (error) => {
-          await cleanup().catch(() => {});
-
           operation.state = 'error';
           operation.error = String(error);
+          await cleanup().catch(cleanupError => { operation.error += '; cleanup: ' + String(cleanupError); });
 
           throw error;
         })
@@ -230,15 +255,11 @@ export function createLauncherRestartControl({
           operation.state = 'healthy';
         })
         .catch(async (error) => {
-          if (started) {
-            await cleanup().catch(() => {});
-          }
-
           operation.state = 'error';
-          operation.error =
-            error instanceof Error
-              ? error.message
-              : String(error);
+          operation.error = error instanceof Error ? error.message : String(error);
+          if (started) {
+            await cleanup().catch(cleanupError => { operation.error += '; cleanup: ' + String(cleanupError); });
+          }
         })
         .finally(() => {
           operation.finishedAt = new Date().toISOString();
@@ -459,16 +480,12 @@ export async function startLauncherControl({
 
       const current = child;
 
-      exited = new Promise((resolve) =>
-        current.once('close', () => {
-          if (child === current) {
-            child = undefined;
-            authorized = false;
-          }
-
-          resolve();
-        })
-      );
+      exited = trackOwnedChildExit(current, () => {
+        if (child === current) {
+          child = undefined;
+          authorized = false;
+        }
+      });
 
       await new Promise((resolve, reject) => {
         current.once('spawn', resolve);
@@ -536,30 +553,15 @@ export async function startLauncherControl({
     },
 
     cleanup: async () => {
-      if (!child) return;
-
-      if (child.connected) {
-        child.disconnect();
-      }
-
-      let timer;
-
-      try {
-        await Promise.race([
-          exited,
-
-          new Promise((resolve) => {
-            timer = setTimeout(() => {
-              child?.kill();
-              resolve();
-            }, 30_000);
-          }),
-        ]);
-
-        await exited;
-      } finally {
-        clearTimeout(timer);
-      }
+      const current = child;
+      const currentExit = exited;
+      if (!current || !currentExit) return;
+      if (current.connected) current.disconnect();
+      if (await exitWithin(currentExit, 30_000)) return;
+      // Only the exact owned ChildProcess, never a server found by port.
+      if (child === current) current.kill();
+      if (await exitWithin(currentExit, 10_000)) return;
+      throw new Error('Owned server did not exit after cleanup; restart stopped safely');
     },
   });
 

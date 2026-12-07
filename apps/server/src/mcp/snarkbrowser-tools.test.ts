@@ -6,7 +6,7 @@ import type { SnarkBrowserService } from "../services/snarkbrowser/service";
 import { registerSnarkBrowserTools } from "./snarkbrowser-tools";
 
 describe("SnarkBrowser MCP tools", () => {
-  it("expose the read-only browser tools, pass the right include set and return the screenshot as an image", async () => {
+  it("exposes reads and D-26 tools with accurate annotations and returns the screenshot as an image", async () => {
     const calls: Array<Record<string, unknown>> = [];
     const fake = {
       read: async (input: Record<string, unknown>) => { calls.push(input); return { ok: true, method: "browser", url: input.url, untrusted: true, diagnostics: {}, screenshot: (input.include as { screenshot?: boolean })?.screenshot ? { path: "C:/x.png", width: 10, height: 10, preview: { mimeType: "image/jpeg", data: "QUJD", width: 10, height: 10 } } : undefined }; },
@@ -21,8 +21,8 @@ describe("SnarkBrowser MCP tools", () => {
     await client.connect(a);
     try {
       const tools = (await client.listTools()).tools;
-      expect(tools.map(tool => tool.name)).toEqual(["web_read", "snarkbrowser_read", "snarkbrowser_form", "snarkbrowser_screenshot", "snarkbrowser_dom", "snarkbrowser_links", "snarkbrowser_evaluate", "snarkbrowser_status"]);
-      expect(tools.every(tool => tool.annotations?.readOnlyHint === true)).toBe(true);
+      expect(tools.map(tool => tool.name)).toEqual(["web_read", "snarkbrowser_read", "snarkbrowser_form", "snarkbrowser_screenshot", "snarkbrowser_dom", "snarkbrowser_links", "snarkbrowser_fill", "snarkbrowser_act", "snarkbrowser_sessions", "snarkbrowser_evaluate", "snarkbrowser_status"]);
+      expect(tools.filter(tool => tool.annotations?.readOnlyHint === false).map(tool => tool.name)).toEqual(["snarkbrowser_fill", "snarkbrowser_act"]);
       await client.callTool({ name: "web_read", arguments: { url: "https://example.com/" } });
       await client.callTool({ name: "snarkbrowser_form", arguments: { url: "https://forms.yandex.ru/u/x/" } });
       const shot = await client.callTool({ name: "snarkbrowser_screenshot", arguments: { url: "https://example.com/" } });
@@ -33,6 +33,8 @@ describe("SnarkBrowser MCP tools", () => {
       expect(content[0].text).not.toContain("QUJD"); // the preview travels once, as an image
       const invalid = await client.callTool({ name: "snarkbrowser_read", arguments: { url: "not a url" } });
       expect(invalid.isError).toBe(true);
+      await client.callTool({ name: "snarkbrowser_fill", arguments: { url: "https://example.com/", taskId: "fixture", fields: [{ selector: "#name", value: "Test" }], screenshot: false } });
+      expect(calls.at(-1)).toMatchObject({ taskId: "fixture", steps: [{ action: "fill", selector: "#name", value: "Test" }], include: { screenshot: false } });
     } finally {
       await client.close();
       await server.close();

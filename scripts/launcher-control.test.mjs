@@ -1,6 +1,24 @@
-import {test} from 'node:test';
+﻿import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createLauncherRestartControl,allowedControlOrigin,serverLaunchSpec} from './launcher-control.mjs';
+import {createLauncherRestartControl,allowedControlOrigin,serverLaunchSpec,trackOwnedChildExit,exitWithin} from './launcher-control.mjs';
+import { EventEmitter } from 'node:events';
+
+test('owned child exit clears ownership without waiting for inherited IPC/stdio close',async()=>{
+  const child=new EventEmitter(); child.pid=123; let cleared=0;
+  const exited=trackOwnedChildExit(child,()=>cleared++);
+  child.emit('exit',0,null);
+  assert.equal(await exitWithin(exited,50),true);
+  assert.equal(cleared,1);
+});
+test('spawn failure releases stale child ownership',async()=>{
+  const child=new EventEmitter();let cleared=0;
+  const exited=trackOwnedChildExit(child,()=>cleared++);
+  child.emit('error',new Error('spawn failed'));
+  assert.equal(await exitWithin(exited,50),true);assert.equal(cleared,1);
+});
+test('owned child exit wait is bounded even if the process never emits exit',async()=>{
+  assert.equal(await exitWithin(new Promise(()=>{}),10),false);
+});
 function fixture(options={}){
   let clock=0,owned=true,open=true;const calls=[];
   const control=createLauncherRestartControl({apiPort:4317,timeoutMs:20,pollMs:5,

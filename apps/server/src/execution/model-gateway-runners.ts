@@ -1,7 +1,8 @@
-import { createExperientialTextNodeRunner } from "../providers/experiential";
+﻿import { createExperientialTextNodeRunner } from "../providers/experiential";
 import { createNvidiaNemotronTextNodeRunner } from "../providers/nvidia-nim";
 import { createLocalOpenAiTextNodeRunner } from "../providers/local-openai";
 import { createNativeFlux3NodeRunner, FLUX3_NATIVE_MODEL_ID } from "../providers/flux3-native";
+import { createHfZeroGpuRunner } from "../providers/hf-zerogpu";
 import { createQwenEditNodeRunner, QWEN_EDIT_MODEL_ID, QWEN_EDIT_PROVIDER } from "../providers/qwen-edit-local";
 import { createStableDiffusionNodeRunner, STABLE_DIFFUSION_PROVIDER } from "@snarkroute/stable-diffusion";
 import { ensureStableDiffusionOnline, stableDiffusionConfig } from "../services/stable-diffusion-local";
@@ -174,9 +175,11 @@ export function createRemoteImageNodeRunner(modelResolver: ReturnType<typeof cre
   const localFlux3Runner = createNativeFlux3NodeRunner();
   const localQwenEditRunner = createQwenEditNodeRunner();
   const stableDiffusionRunner = createStableDiffusionNodeRunner({ baseUrl: stableDiffusionConfig().baseUrl });
+  const hfZeroGpuImageRunner = guardProviderRunner("hf_zerogpu", createHfZeroGpuRunner("image"));
   return async (input) => {
     const executionProvider = stringValue(input.params.executionProvider ?? input.params.provider);
     const providerModelId = stringValue(input.params.providerModelId) ?? stringValue(input.params.model) ?? "image.nano-banana";
+    if (executionProvider === "hf_zerogpu") return hfZeroGpuImageRunner({ ...input, params: { ...input.params, providerModelId } });
     if (executionProvider === "flux3_native" || providerModelId === FLUX3_NATIVE_MODEL_ID) return localFlux3Runner(input);
     if (executionProvider === QWEN_EDIT_PROVIDER || providerModelId === QWEN_EDIT_MODEL_ID) return localQwenEditRunner(input);
     if (executionProvider === STABLE_DIFFUSION_PROVIDER) {
@@ -305,6 +308,10 @@ export async function quoteModelExecutingNode(options: {
       return { selected: withResolvedPricing(quote, options.nodeType, params, pricingState.providerCatalog), alternatives: [], warnings: quote.warnings ?? [] };
     }
 
+    if (executionProvider === "nvidia") {
+      const quote = unknownSelected(providerModelId, "nvidia", providerModelId, "text.generate", params, "NVIDIA NIM trial access is configured, but remaining trial quota and billable pricing are not verified.");
+      return { selected: withResolvedPricing(quote, options.nodeType, params, pricingState.providerCatalog), alternatives: [], warnings: quote.warnings ?? [] };
+    }
     if (executionProvider === "segmind") {
       const quote = unknownSelected(providerModelId, "segmind", providerModelId, "text.generate", params, "Segmind pricing is not quoted by this integration; average cost in credits is not a guaranteed price.");
       return { selected: withResolvedPricing(quote, options.nodeType, params, pricingState.providerCatalog), alternatives: [], warnings: quote.warnings ?? [] };

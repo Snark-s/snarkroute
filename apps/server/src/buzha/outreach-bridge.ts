@@ -152,6 +152,22 @@ export function createOutreachBridge(deps: {
   async function history(by: string, query: unknown) { await requireClaim(by); return outreach().history(String(query ?? "")); }
   async function status(by: string) { await requireClaim(by); return outreach().status(); }
 
-  return { claim, send, report, history, status, claimed, watch, instructions };
+  /** Persist actual dispatch results beside the morning report even after the day was closed.
+   * The send ledger is the source of truth; no additional model or Gmail read is needed. */
+  async function refreshDispatchReport() {
+    return serial(async () => {
+      const day = today(), state = await read(), record = state.days[day];
+      if (!record?.reportPath) return;
+      const journal = await outreach().journal();
+      const rows = journal.attemptsToday.map(a => `- ${a.to} · ${a.state} · ${a.sentAt ?? a.at}${a.gmailId ? " · Gmail ID " + a.gmailId : ""}${a.reason ? " · " + a.reason : ""}${a.labelled === false ? " · метка не подтверждена" : ""}`).join("\n");
+      const marker = "\n\n## Фактическое состояние очереди (SnarkRoute)\n";
+      const original = await readFile(record.reportPath, "utf8");
+      const content = original.split(marker)[0] + marker + (rows || "- писем нет") + "\n";
+      if (content === original) return;
+      const temp = record.reportPath + ".dispatch.tmp";
+      await writeFile(temp, content); await rename(temp, record.reportPath);
+    });
+  }
+  return { claim, send, report, history, status, claimed, watch, instructions, refreshDispatchReport };
 }
 export type OutreachBridge = ReturnType<typeof createOutreachBridge>;

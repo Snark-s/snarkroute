@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+﻿import { useCallback, useEffect, useState } from "react";
 import { AutomationPolicyPanel, type AutomationPolicy } from "./AutomationPolicyPanel";
+import { DesktopMemoryPanel } from "./DesktopMemoryPanel";
 import { ArrowLeft, ArrowUpRight, Ban, CalendarClock, Cpu, FileText, ListChecks, LoaderCircle, Lock, Plus, ScrollText, Trash2 } from "lucide-react";
 import { continueWithAdditionalAttempt, subscriptionStepsExhausted } from "./task-attempt-control";
 
@@ -121,7 +122,7 @@ async function call<T>(apiBase: string, path: string, init?: RequestInit, retry 
   // Without a session the Workshop still reads the public status; actions answer 401 and ask for login.
   if (!signedIn && (init?.method ?? "GET") !== "GET") throw new OwnerLoginRequired();
   if (init?.body) headers["content-type"] = "application/json";
-  const response = await fetch(`${apiBase}/api/agent-ops${path}`, { ...init, headers, signal: AbortSignal.timeout(20_000) });
+  const response = await fetch(`${apiBase}/api/agent-ops${path}`, { ...init, headers, signal: AbortSignal.timeout(path === "/mode" || path === "/desktop-memory/restore" ? 90_000 : 20_000) });
   const body = await response.json().catch(() => ({})) as T & { ok?: boolean; error?: string; code?: string };
   if (response.status === 401 && signedIn && retry) { storeSession(undefined); ownerSession = undefined; throw new OwnerLoginRequired(); }
   if (!response.ok || body.ok === false) throw new Error(body.error || `HTTP ${response.status}`);
@@ -285,6 +286,7 @@ export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: 
         {(Object.keys(MODE_LABELS) as Mode[]).map(mode => <option key={mode} value={mode}>{MODE_LABELS[mode]}</option>)}
       </select>
     </label>
+    {owner ? <a className="opsMetric" href="/agent-ops#desktop-memory" title="Настройка профилей RAM и VRAM">Память</a> : null}
     {showResources && gpu ? <span className="opsMetric" title={`GPU загрузка ${gpu.utilizationPercent}%`}><Cpu /> VRAM {gb(gpu.usedMiB)}/{gb(gpu.totalMiB)}</span> : null}
     {showResources && status.resources ? <span className="opsMetric">RAM {gb(status.resources.memory.usedMiB)}/{gb(status.resources.memory.totalMiB)}</span> : null}
     <span className="opsMetric" title="Выполняются / ждут / нужен ответ"><ListChecks /> {status.queue.counts.running ?? 0} · {waiting}{attention ? <b className="opsAttention"> · {attention}!</b> : null}</span>
@@ -400,6 +402,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
       {status.manual ? <> · <button type="button" className="secretaryButton" onClick={() => void setManual(status.manual!.mode, 60)}>на 1 час</button><button type="button" className="secretaryButton" onClick={() => void setManual(status.manual!.mode, 240)}>на 4 часа</button></> : null}</p>
     {notice ? <div className="errorBanner" role="status">{notice}</div> : null}
 
+    <DesktopMemoryPanel owner={status.identity?.kind === "owner"} request={(path, init) => call(apiBase, path, init)} onChanged={changed} />
     <AutomationPolicyPanel apiBase={apiBase} owner={status.identity?.kind === "owner"} initialPolicy={status.automationPolicy} />
     <section className="opsColumns">
       <div className="opsColumn">
