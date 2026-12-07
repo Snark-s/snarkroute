@@ -13,7 +13,7 @@ import { lockKeysOverlap, normalizeLockKey, workspaceLockKey, type LockManager }
 import { BUZHA_BROWSER_LOCK } from "../buzha/channel-tools";
 import type { QuotaLedger } from "./quota-ledger";
 import type { Lease, ResourceDispatcher } from "./resources";
-import { rankExecutors, type RouteCandidate } from "./router";
+import { inferTaskKind, rankExecutors, type RouteCandidate } from "./router";
 import { DEFAULT_MAX_STRATEGIES, LADDER, RUNG_LABEL, ladderRung } from "./ladder";
 import type { AgentOpsStore } from "./store";
 import {
@@ -864,8 +864,13 @@ export class AgentTaskService {
 
     const preference = subscriptionFallback ? "subscription" : this.deps.preferredTier?.() ?? "local";
     const candidates = this.rank(task, preference, subscriptionFallback);
-    task.routing = { checkedAt: this.iso(), preference, candidates, ...(subscriptionFallback ? { resourceReason: task.routing?.resourceReason } : {}) };
+    const previousRouting = task.routing;
+    task.routing = { checkedAt: this.iso(), preference, candidates, ...(subscriptionFallback ? { resourceReason: previousRouting?.resourceReason } : {}), ...(previousRouting?.shadow ? { shadow: previousRouting.shadow } : {}) };
     const suitable = candidates.filter(candidate => candidate.suitable);
+    if (!task.routing.shadow && suitable[0]) {
+      task.routing.shadow = { predictedAt: this.iso(), taskKind: inferTaskKind(task.spec), executorId: suitable[0].executorId, model: suitable[0].model };
+      await this.event(task, "model_shadow_prediction", `Теневая рекомендация: ${suitable[0].label}${suitable[0].model ? ` · ${suitable[0].model}` : ""}; на маршрутизацию не влияет.`);
+    }
     const subscriptionReady = candidates.some(c => c.tier === "subscription" && c.suitable && c.available);
     if ((!task.spec.executor || task.spec.executor === "auto") && task.workdir && this.deps.ledger.limits.localFallbackEnabled !== false && !candidates.some(c => c.tier === "local" && c.suitable && c.available) && (preference === "local" || !subscriptionReady)) {
       const qualification = await this.deps.prepareLocal?.(task);
@@ -942,6 +947,12 @@ export class AgentTaskService {
 
     const adapter = this.adapter(chosen.executorId)!;
     task.routing.selected = adapter.id;
+    if (task.routing.shadow) {
+      task.routing.shadow.actualExecutorId = adapter.id;
+      task.routing.shadow.actualModel = chosen.model;
+      task.routing.shadow.matched = task.routing.shadow.executorId === adapter.id
+        && (!task.routing.shadow.model || task.routing.shadow.model === chosen.model);
+    }
     if (!(await this.reconcileEffects(task))) { await this.setState(task, "unknown_outcome", "Исход внешнего действия неизвестен; сначала восстановить состояние. Повторное исполнение запрещено."); return; }
     if (task.spec.isolation === "worktree" && task.workdir && !task.worktree) {
       const repo = (await gitTopLevel(task.workdir))!;

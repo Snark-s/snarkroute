@@ -21,7 +21,7 @@ describe("a preferred local executor waiting for the GPU yields to an allowed su
     const registry = new AgentRegistry([dir], { secret: Buffer.alloc(32, 7) }), agent = registry.mcpClient("fallback-test");
     const adapter = (id: string, tier: "local" | "subscription"): ExecutorAdapter => ({ id, label: id,
       profile: { kinds: ["analysis"], quality: "normal", editsFiles: true, shell: false, pause: "stage_boundary", costTier: tier, order: tier === "local" ? 0 : 1, maxContextTokens: 8192 },
-      probe: async () => ({ installed: true, authenticated: tier === "local" ? null : true, source: "test", checkedAt: new Date().toISOString() }),
+      probe: async () => ({ installed: true, authenticated: tier === "local" ? null : true, source: "test", checkedAt: new Date().toISOString(), model: `${id}-model` }),
       // The local model needs more VRAM than is free; the subscription needs none.
       resourceRequest: () => tier === "local" ? { class: "heavy", vramMiB: 16000, ramMiB: 128, cpuSlots: 1 } : { class: "light", ramMiB: 1, cpuSlots: 1 },
       run: vi.fn(async ctx => { await writeFile(join(ctx.workdir!, "result.txt"), id); return { ok: true, message: "done" }; }) });
@@ -43,6 +43,14 @@ describe("a preferred local executor waiting for the GPU yields to an allowed su
       await vi.waitFor(() => expect(task.state, task.reason).toBe("verified"), { timeout: 4000 });
       expect(task.executor).toBe("codex_cli");
       expect(f.local.run).not.toHaveBeenCalled();
+      expect(task.routing?.shadow).toMatchObject({
+        taskKind: "analysis",
+        executorId: "local_route",
+        model: "local_route-model",
+        actualExecutorId: "codex_cli",
+        actualModel: "codex_cli-model",
+        matched: false
+      });
     } finally { await f.done(); }
   });
   it("a hard pin (no other executor allowed) still waits for its resources", async () => {
@@ -51,6 +59,22 @@ describe("a preferred local executor waiting for the GPU yields to an allowed su
       const task = (await f.service.submit(f.agent, f.spec)).task;
       await vi.waitFor(() => expect(task.state, task.reason).toBe("waiting_resources"), { timeout: 4000 });
       expect(f.subscription.run).not.toHaveBeenCalled();
+    } finally { await f.done(); }
+  });
+  it("records a match when the recommendation is the executor that actually runs", async () => {
+    const f = await fixture();
+    try {
+      const task = (await f.service.submit(f.agent, { ...f.spec, executor: "codex_cli" })).task;
+      await vi.waitFor(() => expect(task.state, task.reason).toBe("verified"), { timeout: 4000 });
+      expect(f.local.run).not.toHaveBeenCalled();
+      expect(f.subscription.run).toHaveBeenCalledOnce();
+      expect(task.routing?.shadow).toMatchObject({
+        executorId: "codex_cli",
+        model: "codex_cli-model",
+        actualExecutorId: "codex_cli",
+        actualModel: "codex_cli-model",
+        matched: true
+      });
     } finally { await f.done(); }
   });
 });

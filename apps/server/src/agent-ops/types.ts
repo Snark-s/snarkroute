@@ -205,7 +205,15 @@ export type AgentTask = {
   finishedAt?: string;
   executor?: string;
   executorState?: Record<string, Record<string, unknown>>;
-  routing?: { checkedAt: string; preference: "local" | "subscription"; candidates: import("./router").RouteCandidate[]; selected?: string; resourceReason?: string };
+  routing?: { checkedAt: string; preference: "local" | "subscription"; candidates: import("./router").RouteCandidate[]; selected?: string; resourceReason?: string; shadow?: {
+    predictedAt: string;
+    taskKind: NonNullable<NonNullable<TaskSpec["requirements"]>["kind"]>;
+    executorId: string;
+    model?: string;
+    actualExecutorId?: string;
+    actualModel?: string;
+    matched?: boolean;
+  } };
   excludedExecutors: Record<string, string>;
   attempts: Attempt[];
   workdir?: string;
