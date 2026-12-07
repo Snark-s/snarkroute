@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import Fastify from "fastify";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { agentOpsInstance } from "../agent-ops";
 import { createAeMcpServer, registerMcpRoutes } from "./server";
 
@@ -77,6 +77,37 @@ describe("After Effects MCP", () => {
     expect(ops.tasks.list({ limit: 10000 }).length).toBe(before + 1);
 
     await ops.tasks.cancel(submitBody.taskId, ops.registry.mcpClient("golden-button-http-test"), "Очистка после HTTP-теста проводки.");
+    await transport.terminateSession(); await client.close(); await app.close();
+  });
+
+  it("fails closed as PREFLIGHT_UNAVAILABLE over the real Streamable HTTP wire too, never a simulated PREFLIGHT_OK, when the live catalog read breaks mid-session", { timeout: 20000 }, async () => {
+    // Every prior PREFLIGHT_UNAVAILABLE assertion in this repo (agent-ops-tools.test.ts) only
+    // exercises the in-process InMemoryTransport pair. This repeats that same failure injection
+    // but over the one other transport ChatGPT's SnarkBridge tunnel and Claude Desktop's
+    // mcp-remote bridge actually speak, closing the gap the acceptor flagged: real-HTTP coverage
+    // existed only for the PREFLIGHT_OK path, not the fail-closed one.
+    process.env.SNARKROUTE_MCP_TOKEN = "http-preflight-unavailable-secret";
+    const app = Fastify(); await registerMcpRoutes(app); await app.listen({ host: "127.0.0.1", port: 0 });
+    const address = app.server.address(); if (!address || typeof address === "string") throw new Error("No test port");
+    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${address.port}/mcp`), { requestInit: { headers: { Authorization: "Bearer http-preflight-unavailable-secret" } } });
+    const client = new Client({ name: "golden-button-http-unavailable-test", version: "1" }); await client.connect(transport);
+
+    // Warm up over real HTTP first so the agent-ops singleton exists, then force its live
+    // catalog read to fail - the same failure mode as SnarkBridge/SnarkRoute being unreachable.
+    await client.callTool({ name: "workshop_preflight", arguments: { query: "warm up" } });
+    const ops = await agentOpsInstance();
+    if (!ops) throw new Error("agent-ops singleton did not initialize");
+    vi.spyOn(ops.catalog, "list").mockRejectedValue(new Error("forced-test-failure: SnarkBridge unreachable (real-HTTP session)"));
+
+    const result = await client.callTool({ name: "workshop_preflight", arguments: { query: `golden-button real-HTTP unavailable test ${randomUUID()}` } });
+    const body = JSON.parse((result.content as Array<{ type: string; text: string }>)[0].text);
+    expect(body.status).toBe("PREFLIGHT_UNAVAILABLE");
+    expect(body.error).toContain("forced-test-failure");
+    expect(body.next).toContain("do not invent");
+    expect(body).not.toHaveProperty("capabilities");
+    expect(body).not.toHaveProperty("route");
+
+    vi.restoreAllMocks();
     await transport.terminateSession(); await client.close(); await app.close();
   });
 });
