@@ -1,4 +1,4 @@
-# Паспорт Мастерской
+# Паспорт Мастерской · MCP `workshop_preflight`: живые каталог + база знаний + dry-run маршрута; не создаёт задачу, а недоступность даёт `PREFLIGHT_UNAVAILABLE`
 
 Design:OS Blender 0.2.0 · Мастерская → Инструменты → `/designos`, `tools:designos`; база знаний, спецификации, диагностика STL/BLEND, CPU smoke. [Описание и границы проверки](designos-blender.md). Регистрация в исходниках; live-статус проверять после загрузки сервера. · Forma · Мастерская → Инструменты → `/forma`, `tools:forma`, `forma_status`, `forma_generate`; CPU WASM, строгая замкнутая геометрия, STL/3MF/GLB/STEP/OBJ и PNG, изолированный workspace в `Y:/Приложения/Forma`; [описание и smoke](forma.md). · Unlimited-SVG · Мастерская → Инструменты → `/unlimited-svg`. Локальная GPU-векторизация PNG/JPEG/WebP в редактируемый SVG, WSL, MIT, диспетчер ресурсов; [описание и статус проверки](unlimited-svg.md).
 
