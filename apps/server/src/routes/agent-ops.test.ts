@@ -144,4 +144,40 @@ describe("agent-ops HTTP authorization", () => {
     expect(ops.registry.identityFromToken(renewed.json().token)?.id).toBe("app:tove");
     expect((await call("POST", "/token/refresh")).statusCode).toBe(403);
   });
+
+  // D-03/13: a goal question reaches the owner only through «Вопросы агентов» (Secretary tab),
+  // never as an answerable field on the Tasks tab — and the agent's own answer round-trips on the goal.
+  it("puts a goal's owner question in «Вопросы агентов», hides it from agents, and returns the owner's answer to the goal", async () => {
+    const created = await call("POST", "/goals", { "x-snarkroute-agent-token": tove }, { title: "Этап: проверка вопроса по цели через Секретаря" });
+    expect(created.statusCode).toBe(201);
+    const goalId = created.json().goal.id as string;
+    const asked = await call("POST", `/goals/${goalId}/ask`, { "x-snarkroute-agent-token": tove }, { reason: "owner_decision", text: "Вариант А или Б?" });
+    expect(asked.statusCode).toBe(200);
+
+    // An agent token never sees «Вопросы агентов» — only the owner session does (R-08).
+    expect((await call("GET", "/owner-questions", { "x-snarkroute-agent-token": tove })).statusCode).toBe(403);
+
+    process.env.SNARKROUTE_LAUNCHER_TOKEN = "launcher-secret-for-test";
+    const issued = await call("POST", "/owner-login/code", { authorization: "Bearer launcher-secret-for-test" }, {});
+    const granted = await call("POST", "/owner-session", {}, { code: issued.json().code as string });
+    const session = granted.json().session as string;
+
+    const before = await call("GET", "/owner-questions", { "x-snarkroute-owner-session": session });
+    expect(before.statusCode).toBe(200);
+    expect(before.json().goalQuestions).toMatchObject([{ goalId, text: "Вариант А или Б?", reason: "owner_decision" }]);
+
+    const answered = await call("POST", `/goals/${goalId}/answer`, { "x-snarkroute-owner-session": session }, { answer: "Вариант Б" });
+    expect(answered.statusCode).toBe(200);
+
+    const after = await call("GET", "/owner-questions", { "x-snarkroute-owner-session": session });
+    expect(after.json().goalQuestions).toEqual([]);
+
+    // The answer reaches the driving agent on the goal itself, not through a Tasks-tab field.
+    const reread = await call("GET", `/goals/${goalId}`, { "x-snarkroute-agent-token": tove });
+    expect(reread.json().goal.ownerQuestion).toBeUndefined();
+    expect(reread.json().goal.ownerAnswers).toMatchObject([{ answer: "Вариант Б" }]);
+
+    await ops.goals.close(goalId, ops.registry.owner(), "cancelled");
+    await call("POST", "/owner-session/revoke-all", { "x-snarkroute-owner-session": session }, {});
+  });
 });

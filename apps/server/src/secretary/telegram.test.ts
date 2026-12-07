@@ -54,12 +54,18 @@ describe("D2: the Secretary's Telegram bot", () => {
     try {
       const { sent, fetchImpl } = fakeTelegram();
       let now = 0;
-      const channel = new TelegramChannel({ token: TOKEN, chatId: "42", minIntervalMinutes: 15 }, { fetch: fetchImpl, now: () => now });
+      let saved: TelegramSettings | undefined;
+      const channel = new TelegramChannel(
+        { token: TOKEN, chatId: "42", minIntervalMinutes: 15 },
+        { fetch: fetchImpl, now: () => now, save: async settings => { saved = settings && { ...settings }; } }
+      );
       channel.notify("первое"); channel.notify("второе");
       await vi.advanceTimersByTimeAsync(1);
       expect(sent).toHaveLength(1);
       expect(sent[0].text).toContain("первое");
       expect(sent[0].text).toContain("второе");
+      expect(channel.status().lastDelivery).toEqual({ at: "1970-01-01T00:00:00.000Z", notifications: 2 });
+      expect(saved?.lastDeliveryCount).toBe(2);
       now = 60_000; channel.notify("третье");
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       expect(sent).toHaveLength(1);
