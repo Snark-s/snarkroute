@@ -236,9 +236,16 @@ export class AgentTaskService {
     if (TERMINAL_STATES.has(task.state)) throw new AgentOpsError("TASK_FINISHED", "Поручение уже завершено.");
     if (task.resourceOrigin === "owner") return task;
     task.resourceOrigin = "owner";
-    if (WAITING_STATES.has(task.state)) task.nextAttemptAt = undefined;
-    await this.persist(task, "owner_priority", "Владелец назначил приоритет прямого поручения.");
-    if (["waiting_resources", "waiting_window", "waiting_executor"].includes(task.state) && !task.ownerWaitNotifiedAt) {
+    // Re-evaluate resource/window blockers rather than notifying the owner about
+    // the background restriction just removed. Executor/provider cooldowns stay.
+    if (task.state === "waiting_resources" || task.state === "waiting_window" || task.state === "queued") {
+      task.nextAttemptAt = undefined;
+      task.ownerWaitNotifiedAt = undefined;
+      await this.setState(task, "queued", "Прямое поручение принято: перепроверяю возможность запуска.", "owner_priority");
+    } else {
+      await this.persist(task, "owner_priority", "Владелец назначил приоритет прямого поручения.");
+    }
+    if (task.state === "waiting_executor" && !task.ownerWaitNotifiedAt) {
       task.ownerWaitNotifiedAt = this.iso();
       await this.deps.store.saveTask(task);
       try { this.deps.onOwnerWait?.(task); } catch { /* status remains authoritative */ }
@@ -888,7 +895,7 @@ export class AgentTaskService {
     if (request.class !== "heavy") return false;
     const keys = [...(task.workdir ? [workspaceLockKey(task.workdir)] : []), ...(task.agentId === "app:buzha" && task.spec.actor === "buzha" ? [BUZHA_BROWSER_LOCK] : [])].map(normalizeLockKey);
     if (this.deps.locks.list().some(lock => lock.ownerTaskId !== task.id && keys.some(key => lockKeysOverlap(key, lock.key)))) return false;
-    const admission = await this.deps.dispatcher.preview({ ...request, holder: task.id, agentId: task.agentId, purpose: "Проверка готовности старшей задачи", origin: this.resourceOriginForTask(task.id) }).catch(() => ({ granted: false }));
+    const admission = await this.deps.dispatcher.preview({ ...request, holder: task.id, agentId: task.agentId, purpose: "Проверка готовности старшей задачи", origin: this.resourceOriginForTask(task.id), requiresExplicitRuntimeConfirmation: true }).catch(() => ({ granted: false }));
     return admission.granted;
   }
 
@@ -1104,7 +1111,7 @@ export class AgentTaskService {
     task.lockKeys = lockKeys;
     const request = adapter.resourceRequest(task, this.probes.get(adapter.id));
     if (request.class === "heavy" && !this.deps.registry.policyForAgent(task.agentId).canUseHeavyGpu) { this.deps.locks.releaseOwner(task.id); await this.block(task, "owner_decision", "Политика поручителя не разрешает тяжёлую работу GPU; изменить её может только владелец.", "permissions"); return; }
-    const decision = await this.deps.dispatcher.acquire({ ...request, holder: task.id, agentId: task.agentId, purpose: `${task.id} · ${adapter.label}`, origin: this.resourceOriginForTask(task.id),
+    const decision = await this.deps.dispatcher.acquire({ ...request, holder: task.id, agentId: task.agentId, purpose: `${task.id} · ${adapter.label}`, origin: this.resourceOriginForTask(task.id), requiresExplicitRuntimeConfirmation: true,
       ttlMs: 5 * 60_000 });
     if (!decision.granted) {
       // Never hold the working copy while waiting for GPU/RAM or the work window.

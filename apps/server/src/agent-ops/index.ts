@@ -491,7 +491,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   async function acquireAgentLease(identity: AgentIdentity, request: Omit<ResourceRequest, "holder" | "agentId" | "origin">): Promise<Decision> {
     if (identity.kind === "anonymous") return { granted: false, waitFor: "resources", reason: "Резервы выдаются только агенту с токеном или владельцу." };
     if (request.class === "heavy" && !identity.policy.canUseHeavyGpu) return { granted: false, waitFor: "resources", reason: "Политика агента не разрешает тяжёлую работу с GPU." };
-    return dispatcher.acquire({ ...request, holder: `agent-lease:${identity.id}:${randomUUID().slice(0, 8)}`, agentId: identity.id, origin: identity.kind === "owner" ? "owner" : taskService.resourceOriginForTask(identity.taskId), ttlMs: Math.min(request.ttlMs ?? 15 * 60_000, 2 * 60 * 60_000) });
+    return dispatcher.acquire({ ...request, holder: `agent-lease:${identity.id}:${randomUUID().slice(0, 8)}`, agentId: identity.id, origin: identity.kind === "owner" ? "owner" : taskService.resourceOriginForTask(identity.taskId), requiresExplicitRuntimeConfirmation: identity.kind !== "owner", ttlMs: Math.min(request.ttlMs ?? 15 * 60_000, 2 * 60 * 60_000) });
   }
 
   function releaseAgentLease(identity: AgentIdentity, leaseId: string): boolean {
@@ -513,7 +513,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     }
     const demand = registryModule.getRegisteredLocalRuntime(runtimeId)?.demand ?? "unknown";
     const holder = `inline:${randomUUID()}`;
-    const decision = await dispatcher.acquire({ holder, agentId: context.agentId, origin: context.taskId ? taskService.resourceOriginForTask(context.taskId) : context.resourceOrigin ?? context.origin, purpose: `${runtimeId}${modelId ? ` · ${modelId}` : ""} (${context.agentId})`,
+    const decision = await dispatcher.acquire({ holder, agentId: context.agentId, origin: context.taskId ? taskService.resourceOriginForTask(context.taskId) : context.resourceOrigin ?? context.origin, requiresExplicitRuntimeConfirmation: context.origin !== "owner", purpose: `${runtimeId}${modelId ? ` · ${modelId}` : ""} (${context.agentId})`,
       class: demand === "none" || demand === "light" ? "light" : "heavy", runtimeId, modelId, ramMiB: registryModule.getRegisteredLocalRuntime(runtimeId)?.recommendedRamMiB, ttlMs: 30 * 60_000 });
     if (!decision.granted) throw new ResourceLeaseDeniedError(decision.reason, decision.waitFor, runtimeId);
     inlineHolders.add(holder);

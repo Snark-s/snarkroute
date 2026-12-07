@@ -29,7 +29,7 @@ The router picks a suitable permitted executor (local model first when it fits, 
 Claude Code subscriptions; never paid APIs); the dispatcher decides when it may run (computer mode,
 GPU/RAM leases, locks, quota). Never claim availability, quota or success SnarkRoute has not reported:
 an installed CLI is "discovered", not "verified", and quota without provider data is "unknown".
-Heavy local GPU work needs a lease (`agent_resource_acquire`) and respects the owner's computer mode.
+Heavy local GPU work needs a lease (`agent_resource_acquire`). Computer-mode background restrictions apply to autonomous work; authenticated direct owner orders have resource priority (D-27), not extra security/cost permissions. On an explicit launch request, attempt the authorized operation or the real admission immediately; never stop after a preview and imply a launch. Report a refused admission, waiting task or unavailable tool in the same response with exact reason, task ID if available, whether anything actually started, and the safe next action. An MCP agent without verified direct-order provenance must not impersonate the owner or silently wait; the authenticated Workshop can mark an existing task as a direct order. Background work yields only at its next safe stage boundary.
 Details: `docs/agent-capabilities-and-delegation.md`.
 
 ## Default mode: context-budget

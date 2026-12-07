@@ -18,6 +18,8 @@ export type ResourceRequest = {
   purpose: string;
   class: ResourceClass;
   origin: "owner" | "agent";
+  /** Priority inherited by an executor does not authorize runtime conflicts. */
+  requiresExplicitRuntimeConfirmation?: boolean;
   vramMiB?: number;
   ramMiB?: number;
   cpuSlots?: number;
@@ -210,7 +212,7 @@ export class ResourceDispatcher {
       if (request.runtimeId && heavyActive.some(lease => lease.runtimeId === request.runtimeId)) {
         return { granted: false, waitFor: "resources", reason: `Рантайм ${request.runtimeId} уже занят другой задачей.` };
       }
-      if (admission && (!admission.allowed || admission.requiresConfirmation && request.origin === "agent")) {
+      if (admission && (!admission.allowed || admission.requiresConfirmation && (request.origin === "agent" || request.requiresExplicitRuntimeConfirmation))) {
         return { granted: false, waitFor: "resources", reason: admission.summary };
       }
     } else if (request.origin === "agent" && active.filter(lease => lease.class === "light" && lease.origin === "agent").length >= limits.maxLight) {

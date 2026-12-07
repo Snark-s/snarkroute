@@ -302,7 +302,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   app.post(`${ROOT}/admission`, handle(async (ops, identity, request) => {
     identified(identity);
     const body = (request.body ?? {}) as { class?: "heavy" | "light"; vramMiB?: number; ramMiB?: number; runtimeId?: string };
-    const decision = await ops.dispatcher.preview({ holder: "preview", agentId: identity.id, purpose: "preview", origin: identity.kind === "owner" ? "owner" : ops.tasks.resourceOriginForTask(identity.taskId),
+    const decision = await ops.dispatcher.preview({ holder: "preview", agentId: identity.id, purpose: "preview", origin: identity.kind === "owner" ? "owner" : ops.tasks.resourceOriginForTask(identity.taskId), requiresExplicitRuntimeConfirmation: identity.kind !== "owner",
       class: body.class === "heavy" ? "heavy" : "light", vramMiB: body.vramMiB, ramMiB: body.ramMiB, runtimeId: body.runtimeId });
     if (body.class === "heavy" && !identity.policy.canUseHeavyGpu) return { ok: true, granted: false, waitFor: "resources", reason: "Политика агента не разрешает тяжёлую работу с GPU." };
     return { ok: true, ...decision };

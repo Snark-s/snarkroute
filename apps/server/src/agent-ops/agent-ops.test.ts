@@ -88,6 +88,49 @@ describe("resource dispatcher", () => {
     expect((await new ResourceDispatcher({ telemetry: async () => telemetry(), mode: modeOf("free"), ownerActivity: unknown }).acquire({ holder: "u", agentId: "a", purpose: "x", class: "heavy", origin: "agent", vramMiB: GiB })).granted).toBe(true);
   });
 
+  it("yields to a direct owner order only between stages and preserves physical resource checks", async () => {
+    let now = 1_000_000;
+    const dispatcher = new ResourceDispatcher({ telemetry: async () => telemetry(), mode: modeOf("free"), now: () => now, ownerActivity: async () => ({ busy: false, confidence: "measured" as const, reasons: [], signals: [] }) });
+    const background = { holder: "background-job", agentId: "a", purpose: "background render", class: "heavy" as const, origin: "agent" as const, vramMiB: 4 * GiB };
+    const owner = { ...background, holder: "owner-order", agentId: "owner", purpose: "H3", origin: "owner" as const };
+    const first = await dispatcher.acquire(background);
+    if (!first.granted) throw new Error(first.reason);
+    const denied = await dispatcher.acquire(owner);
+    expect(denied).toMatchObject({ granted: false, waitFor: "resources" });
+    expect(!denied.granted && denied.reason).toContain("background-job");
+    dispatcher.requestOwnerTurn(owner.holder, owner.purpose);
+    expect(await dispatcher.continueLease(first.lease.id)).toMatchObject({ allowed: false });
+    expect(dispatcher.get(first.lease.id)?.state).toBe("active");
+    dispatcher.release(first.lease.id);
+    expect(await dispatcher.acquire({ ...background, holder: "new-background" })).toMatchObject({ granted: false, waitFor: "resources" });
+    const admitted = await dispatcher.acquire(owner);
+    if (!admitted.granted) throw new Error(admitted.reason);
+    dispatcher.release(admitted.lease.id);
+    expect(await dispatcher.acquire({ ...owner, vramMiB: 32 * GiB })).toMatchObject({ granted: false, waitFor: "resources" });
+    const next = await dispatcher.acquire(background);
+    expect(next.granted).toBe(true);
+    if (next.granted) dispatcher.release(next.lease.id);
+  });
+
+  it("expires a stale yield request without terminating another lease", async () => {
+    let now = 1_000_000;
+    const dispatcher = new ResourceDispatcher({ telemetry: async () => telemetry(), mode: modeOf("free"), now: () => now, ownerActivity: async () => ({ busy: false, confidence: "measured" as const, reasons: [], signals: [] }) });
+    const first = await dispatcher.acquire({ holder: "background", agentId: "a", purpose: "render", class: "heavy", origin: "agent", vramMiB: GiB });
+    if (!first.granted) throw new Error(first.reason);
+    dispatcher.requestOwnerTurn("owner", "direct");
+    expect((await dispatcher.continueLease(first.lease.id)).allowed).toBe(false);
+    now += 46_000;
+    expect((await dispatcher.continueLease(first.lease.id)).allowed).toBe(true);
+    expect(dispatcher.get(first.lease.id)).toBeDefined();
+  });
+
+  it("does not turn inherited owner resource priority into runtime-confirmation authority", async () => {
+    const dispatcher = new ResourceDispatcher({ telemetry: async () => telemetry(), mode: modeOf("owner_busy"), ownerActivity: async () => ({ busy: false, confidence: "measured" as const, reasons: [], signals: [] }), runtimeAdmission: async () => ({ allowed: true, requiresConfirmation: true, summary: "Runtime conflict needs confirmation", blockers: [], warnings: ["conflict"] }) });
+    const request = { holder: "direct", agentId: "task:child", purpose: "direct order", class: "heavy" as const, origin: "owner" as const, runtimeId: "test", vramMiB: GiB };
+    expect(await dispatcher.acquire({ ...request, requiresExplicitRuntimeConfirmation: true })).toMatchObject({ granted: false, reason: "Runtime conflict needs confirmation" });
+    expect(dispatcher.list()).toHaveLength(0);
+  });
+
   it("previews a decision without reserving", async () => {
     const dispatcher = new ResourceDispatcher({ telemetry: async () => telemetry(), mode: modeOf("free"), ownerActivity: async () => ({ busy: false, confidence: "measured" as const, reasons: [], signals: [] }) });
     expect((await dispatcher.preview({ holder: "p", agentId: "a", purpose: "x", class: "heavy", origin: "agent", vramMiB: GiB })).granted).toBe(true);
@@ -221,7 +264,7 @@ describe("delegated task queue", () => {
     for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
 
-  async function setup(options: { mode?: "owner_busy" | "background" | "free"; directory?: string; alive?: boolean; ledger?: QuotaLedger; adapters?: FakeExecutor[]; locks?: LockManager; clock?: { now: number } } = {}) {
+  async function setup(options: { mode?: "owner_busy" | "background" | "free"; directory?: string; alive?: boolean; ledger?: QuotaLedger; adapters?: FakeExecutor[]; locks?: LockManager; clock?: { now: number }; onOwnerWait?: (task: import("./types").AgentTask) => void } = {}) {
     const directory = options.directory ?? await mkdtemp(join(tmpdir(), "agent-ops-"));
     if (!options.directory) directories.push(directory);
     const workspace = join(directory, "sandbox", "project");
@@ -242,7 +285,7 @@ describe("delegated task queue", () => {
     // Legacy routing fixtures intentionally test scheduling independently of the new subscription cap.
     ledger.limits.subscriptionUsageCapPercent = {};
     const locks = options.locks ?? new LockManager();
-    const service = new AgentTaskService({ store, registry, ledger, locks, dispatcher, adapters, mode, apiUrl: "http://127.0.0.1:1", worktreeRoot: join(directory, "worktrees"), tickMs: 60_000,
+    const service = new AgentTaskService({ store, registry, ledger, locks, dispatcher, adapters, mode, apiUrl: "http://127.0.0.1:1", worktreeRoot: join(directory, "worktrees"), tickMs: 60_000, onOwnerWait: options.onOwnerWait,
       ...(options.clock ? { now: () => options.clock!.now } : {}),
       workspace: options.alive === undefined ? undefined : { alive: async () => options.alive! } });
     tasksRef = service;
@@ -347,6 +390,46 @@ describe("delegated task queue", () => {
     await until(service, a.task.id, ["awaiting_verification"]);
     await until(service, b.task.id, ["awaiting_verification"]);
     expect(adapters[0].maxActive).toBe(1);
+  });
+
+  it("authenticates direct-order priority rather than trusting the submitted spec", async () => {
+    const { service, agent, registry, adapters } = await setup({ mode: "owner_busy" });
+    const input = { goal: "background order", executor: "local_route", allowedExecutors: ["local_route"], resourceOrigin: "owner" } as TaskSpec;
+    const background = (await service.submit(agent, input)).task;
+    await until(service, background.id, ["waiting_window"]);
+    expect(background.resourceOrigin).toBe("agent");
+    await expect(service.prioritizeOwnerOrder(background.id, agent)).rejects.toMatchObject({ code: "OWNER_ONLY" });
+    const direct = (await service.submit(registry.owner(), { goal: "owner order", executor: "local_route", allowedExecutors: ["local_route"] })).task;
+    expect(direct.resourceOrigin).toBe("owner");
+    await until(service, direct.id, ["running","awaiting_verification","verified"]);
+    expect(adapters[0].runs).toBe(1);
+    expect(background.state).toBe("waiting_window");
+  });
+
+  it("lets the owner promote a queued agent order and does not require a mode switch", async () => {
+    const { service, agent, registry, adapters } = await setup({ mode: "owner_busy" });
+    const task = (await service.submit(agent, { goal: "promote this order", executor: "local_route", allowedExecutors: ["local_route"] })).task;
+    await until(service, task.id, ["waiting_window"]);
+    expect(adapters[0].runs).toBe(0);
+    await service.prioritizeOwnerOrder(task.id, registry.owner());
+    expect(service.resourceOriginForTask(task.id)).toBe("owner");
+    await until(service, task.id, ["running","awaiting_verification","verified"]);
+    expect(adapters[0].runs).toBe(1);
+  });
+
+  it("notifies an owner order's wait once with the real blocker", async () => {
+    const notes: string[] = [];
+    const { service, registry, dispatcher } = await setup({ mode: "free", onOwnerWait: task => notes.push(task.reason) });
+    const blocker = await dispatcher.acquire({ holder: "other-render", agentId: "a", purpose: "GPU render", class: "heavy", origin: "agent", vramMiB: GiB });
+    if (!blocker.granted) throw new Error(blocker.reason);
+    const task = (await service.submit(registry.owner(), { goal: "owner needs GPU", executor: "local_route", allowedExecutors: ["local_route"] })).task;
+    await until(service, task.id, ["waiting_resources"]);
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain("other-render");
+    service.kick(); await service.settle();
+    expect(notes).toHaveLength(1);
+    dispatcher.release(blocker.lease.id);
+    await until(service, task.id, ["running","awaiting_verification","verified"]);
   });
 
   it("stops handing out heavy stages when the owner needs the computer", async () => {
