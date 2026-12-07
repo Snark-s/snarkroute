@@ -205,7 +205,10 @@ export type AgentTask = {
   finishedAt?: string;
   executor?: string;
   executorState?: Record<string, Record<string, unknown>>;
-  routing?: { checkedAt: string; preference: "local" | "subscription"; candidates: import("./router").RouteCandidate[]; selected?: string; resourceReason?: string };
+  routing?: { checkedAt: string; preference: "local" | "subscription"; candidates: import("./router").RouteCandidate[]; selected?: string; resourceReason?: string;
+    /** Observation only: persisted before dispatch and never used to control it. */
+    shadow?: { recommendedExecutor: string; recommendedModel?: string; taskKind: TaskKind; predictedAt: string; actualExecutor?: string; actualModel?: string; reviewId?: string; accepted?: boolean;
+      observation?: { attempts: number; durationMs?: number; errors: string[]; usage?: Record<string, number>; providerCost?: number } } };
   excludedExecutors: Record<string, string>;
   attempts: Attempt[];
   workdir?: string;

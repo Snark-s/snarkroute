@@ -310,7 +310,7 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
       designLenses: z.array(z.enum(["requirements", "design_critic", "zoom_out", "comprehension", "implementation_readiness"])).min(1).max(6).optional(),
       executor: z.string().max(80).optional(), priority: z.number().int().min(0).max(100).optional(), minFamilies: z.number().int().min(1).max(4).optional(), goalId: z.string().max(40).optional(), idempotencyKey: z.string().max(200).optional() },
     annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }
-  }, async input => run(async (ops, identity) => { const { submitReviewCycle } = await import("../agent-ops/goldfish"); return submitReviewCycle({ tasks: ops.tasks, goals: ops.goals }, identity, input); })());
+  }, async input => run(async (ops, identity) => { const { submitReviewCycle } = await import("../agent-ops/goldfish"); return submitReviewCycle({ tasks: ops.tasks, goals: ops.goals }, identity, input as Parameters<typeof submitReviewCycle>[2]); })());
 
   server.registerTool("agent_acceptor_inspect", {
     description: "Submit an existing result for independent acceptance without first running an executor. The contract, permissions, evidence and budgets are persisted; a failed result may enqueue authorized continuation. Claims in inputs are never proof. Use for results produced outside the delegation queue.",
@@ -330,7 +330,7 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
   server.registerTool("agent_task_amend", {
     description: "The submitting principal may clarify requirements between stages with an audit note. The executor and reviewer cannot weaken their contract, and scope/permissions cannot expand.",
     inputSchema: { taskId: z.string().min(1).max(80), note: z.string().min(1).max(2000), goal: z.string().min(1).max(40000).optional(), expectedResult: z.string().max(4000).optional(), criteria: z.array(criterion).min(1).max(30).optional(), checks: z.array(check).max(30).optional() }, annotations: { readOnlyHint: false, openWorldHint: false }
-  }, async input => run(async (ops, identity) => { const { taskId, note, ...patch } = input; const task = await ops.tasks.amend(taskId, identity, patch, note); return { id: task.id, contract: task.contract }; })());
+  }, async input => run(async (ops, identity) => { const { taskId, note, ...patch } = input; const task = await ops.tasks.amend(taskId, identity, patch as Partial<TaskSpec>, note); return { id: task.id, contract: task.contract }; })());
 
   server.registerTool("agent_resource_acquire", {
     description: "Atomically reserve GPU/VRAM, RAM, CPU or heavy disk for your own heavy work outside delegation (a script, a render, a model load). Respects the computer mode and the owner's reserve; returns a lease id or why to wait. Release it with agent_resource_release as soon as you finish; heartbeat long work.",
