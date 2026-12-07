@@ -465,6 +465,36 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
   })());
 }
 
+export async function workshopPreflight(ops: AgentOps, identity: AgentIdentity, input: TaskSpec & { mode: "preview" | "execute" }): Promise<unknown> {
+  const { mode, ...rawSpec } = input;
+  const spec = normalizeSpec(rawSpec as TaskSpec);
+  try {
+    const [capabilities, knowledge, passport, decisions] = await Promise.all([
+      // CapabilityCatalog.query is an exact substring filter. A free-form task
+      // is not a catalog identifier, so passing the whole goal would normally
+      // hide every capability and make the "discovery" result misleading.
+      ops.catalog.list(identity),
+      ops.knowledge.search(spec.goal.slice(0, 500), { limit: 10 }),
+      ops.knowledge.read("docs/WORKSHOP-PASSPORT.md"),
+      ops.knowledge.read("docs/decisions/REGISTRY.md")
+    ]);
+    await ops.tasks.refreshExecutorProbes(false);
+    const candidates = rankExecutors({ spec, policy: identity.policy, adapters: ops.adapters, probes: ops.tasks.probeSnapshot() })
+      .map(candidate => ({ ...candidate, availability: ops.ledger.availability(candidate.executorId, candidate.tier) }));
+    const preflight = {
+      status: "PREFLIGHT_OK",
+      passportVersion: readPassportVersion(),
+      sources: ["agent_capabilities", "workshop_knowledge", "docs/WORKSHOP-PASSPORT.md", "docs/decisions/REGISTRY.md", "agent_router"],
+      capabilities: capabilities.slice(0, 10), knowledge, passport: Boolean(passport), decisions: Boolean(decisions), candidates
+    };
+    if (mode === "preview") return { ...preflight, mode, submitted: false };
+    const { task, deduplicated } = await ops.tasks.submit(identity, rawSpec as TaskSpec);
+    return { ...preflight, mode, submitted: true, taskId: task.id, deduplicated, state: task.state, reason: task.reason };
+  } catch (error) {
+    return { status: "PREFLIGHT_UNAVAILABLE", mode, submitted: false, error: errorMessage(error) };
+  }
+}
+
 function text(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
