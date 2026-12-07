@@ -49,7 +49,7 @@ export function makeRepairTarget(stepIndex: number, target: Omit<RepairTarget, "
 /** Policy order breaks ties. Process work waits until all inspected source prerequisites pass. */
 export function selectRepairTarget(targets: RepairTarget[]): RepairTarget | undefined {
   const source = targets.filter(target => target.kind !== "process_receipt");
-  const rank = (target: RepairTarget) => ({ source_syntax: 0, symbol_count: 1, missing_call: 2, call_predicate: target.expectedCondition?.type === "call_count" && target.expectedCondition.within ? 3 : 2, missing_literal: 4, process_receipt: 5 })[target.kind];
+  const rank = (target: RepairTarget) => ({ source_syntax: 0, symbol_count: 1, missing_call: 2, call_predicate: target.expectedCondition?.type === "call_count" && "within" in target.expectedCondition && target.expectedCondition.within ? 3 : 2, missing_literal: 4, process_receipt: 5 })[target.kind];
   return (source.length ? source : targets).map((target, index) => ({ target, index }))
     .filter(({ target }) => target.repairability === "auto" && target.expectedCondition && target.actualEvidence)
     .sort((a, b) => rank(a.target) - rank(b.target) || a.index - b.index)[0]?.target;
