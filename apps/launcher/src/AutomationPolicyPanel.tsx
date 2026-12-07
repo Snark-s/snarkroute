@@ -87,6 +87,7 @@ export function AutomationPolicyPanel({ apiBase, owner, initialPolicy, compact =
       })}</div>
       <label className="automationSwitch"><input type="checkbox" checked={edits.localFallbackEnabled ?? policy.localFallbackEnabled} onChange={event => change({ localFallbackEnabled: event.target.checked }, true)} /> Переходить на подходящие локальные модели и агенты</label>
       <label className="automationSwitch"><input type="checkbox" checked={edits.preferLocalInFreeSchedule ?? policy.preferLocalInFreeSchedule} onChange={event => change({ preferLocalInFreeSchedule: event.target.checked }, true)} /> Предпочитать локальные модели в свободных окнах расписания</label>
+      <label className="automationSwitch"><input type="checkbox" checked={edits.cloudExecutorsEnabled ?? policy.cloudExecutorsEnabled} onChange={event => change({ cloudExecutorsEnabled: event.target.checked }, true)} /> Разрешать облачным исполнителям (OpenCode, API-модели каталога) брать работу, когда подписки закрыты</label>
     </fieldset>
     <p className="secretaryContext">Время локальной работы задаётся ниже в расписании режимом «Компьютер свободен». Режим владельца и занятые ресурсы имеют приоритет.</p>
     {!owner ? <p className="secretaryContext">Для изменения настроек нужен вход владельца.</p> : null}

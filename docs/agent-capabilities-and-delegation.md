@@ -76,9 +76,10 @@
 
 Разрешение: облачные исполнители доступны агентам, которым разрешён `codex_cli` или `claude_code`
 (`permissionBase`, функция `executorPermitted`); явный список `allowedExecutors` задачи сравнивается по точным id.
-Задачи `quality: "high"` остаются за подписками. Владелец выключает облачных исполнителей флагом журнала квот
-`limits.cloudExecutorsEnabled: false`. Тесты: `agent-ops/cloud-routing.test.ts`, `opencode-executor.test.ts`,
-`api-executor.test.ts`.
+Задачи `quality: "high"` остаются за подписками. Владелец выключает облачных исполнителей переключателем
+`cloudExecutorsEnabled` в панели «Лимиты подписочных агентов» (тот же флаг журнала квот
+`limits.cloudExecutorsEnabled: false`; `PUT /api/agent-ops/automation-policy`). Тесты: `agent-ops/cloud-routing.test.ts`, `opencode-executor.test.ts`,
+`api-executor.test.ts`, `agent-ops/automation-policy.test.ts`, `routes/automation-policy.test.ts`.
 
 Диспетчер решает, **можно ли сейчас**: квота и вход (журнал квот), общий предел одновременных
 подписочных запусков (по умолчанию 2 на все подписки, включая чаты), предел на исполнителя (1),

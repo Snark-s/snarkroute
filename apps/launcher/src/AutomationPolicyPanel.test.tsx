@@ -11,6 +11,7 @@ describe("subscription automation controls", () => {
     expect((html.match(/type="range"/g) ?? []).length).toBe(4); expect((html.match(/min="0" max="100"/g) ?? []).length).toBe(4);
     expect(html).toContain('value="43"'); expect(html).toContain('value="82"'); expect(html).toContain('aria-label="Codex CLI: Пятчасовой лимит"'); expect(html).toContain('aria-label="Claude Code: Недельный лимит"');
     expect(html).toContain(`id="${compact ? "card-automation" : "automation"}-codex-five_hour"`);
+    if (!compact) expect(html).toContain("Разрешать облачным исполнителям (OpenCode, API-модели каталога) брать работу, когда подписки закрыты");
   });
   it.each([false, true])("disables mutations for an anonymous visitor (compact: %s)", compact => {
     const html = renderToStaticMarkup(<AutomationPolicyPanel apiBase="" owner={false} compact={compact} initialPolicy={new QuotaLedger().automationPolicy()} />);
