@@ -18,5 +18,6 @@ console.log(`Файлы сервера: ${server.slice(0, 20).join(", ")}${serve
 // Unit tests next to the code (src/) only: the integration tests in test/ probe live local services and fail on a
 // clean main whenever a runtime is down, which would refuse a good step for the state of the computer.
 const run = spawnSync("pnpm", ["--filter", "@snarkroute/server", "exec", "vitest", "run", "src/", "--changed", base, "--passWithNoTests"],
-  { stdio: "inherit", shell: process.platform === "win32" });
+  { stdio: "inherit", shell: process.platform === "win32",
+    env: { ...process.env, JABBERWOCK_MEMORY_PATH: ":memory:" } });
 process.exit(run.status ?? 1);

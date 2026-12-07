@@ -108,6 +108,33 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
     registered: entry.status.registered, discovered: entry.status.discovered, available: entry.status.available, verified: entry.status.verified?.at ?? null,
     checkedAt: entry.status.checkedAt, source: entry.status.source, detail: entry.status.detail, permitted: entry.permitted, cost: entry.cost, resources: entry.resources, invoke: entry.invoke })) }))());
 
+  server.registerTool("workshop_preflight", {
+    description: "Fail-closed Workshop preflight for ChatGPT and Claude. Reads the live capability catalog and Workshop knowledge (including the passport and owner decisions), then asks the existing router for a dry-run route. It never submits or executes a task; use agent_delegate_submit only after reviewing this result. On any unavailable dependency it returns PREFLIGHT_UNAVAILABLE.",
+    inputSchema: { task: z.string().min(2).max(2000) }, annotations: readOnly
+  }, async input => {
+    try {
+      const ops = await startAgentOps();
+      const identity = identityOf(ops);
+      const [capabilities, knowledge] = await Promise.all([
+        ops.catalog.list(identity, { query: input.task }),
+        ops.knowledge.search(input.task, { limit: 12, kinds: ["document", "note"] })
+      ]);
+      await ops.tasks.refreshExecutorProbes(false);
+      const spec = normalizeSpec({ goal: input.task, requirements: { kind: "agent_tool" } } as TaskSpec);
+      const route = ops.tasks.previewRoute(spec, identity.policy)
+        .map(candidate => ({ ...candidate, availability: ops.ledger.availability(candidate.executorId, candidate.tier) }));
+      return text({ status: "PREFLIGHT_OK", task: input.task,
+        sources: ["live capability catalog", "Workshop knowledge: passport + owner decisions + docs", "existing executor router"],
+        capabilities: capabilities.slice(0, 15), knowledge, route,
+        warning: "Discovery is not execution. No task, delegation or spending permission was created." });
+    } catch (error) {
+      return { isError: true, content: [{ type: "text" as const, text: JSON.stringify({
+        status: "PREFLIGHT_UNAVAILABLE", error: errorMessage(error),
+        next: "Check the SnarkBridge/SnarkRoute connection; do not invent a route or start autonomous execution."
+      }) }] };
+    }
+  });
+
   server.registerTool("agent_capability_detail", {
     description: "Full details of one catalog entry: executor profile, login and quota ledger with sources, limits; models of a group; tools of a group; measured resource profiles of a service.",
     inputSchema: { id: z.string().min(1).max(200) }, annotations: readOnly
