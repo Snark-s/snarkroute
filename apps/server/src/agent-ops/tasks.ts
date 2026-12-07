@@ -112,6 +112,7 @@ export type TaskServiceDeps = {
   onGrantUse?: (grantId: string, action: string, target: string) => void;
   /** Called when a task stops on a question only the owner can answer. */
   onOwnerQuestion?: (task: AgentTask) => void;
+  onOwnerWait?: (task: AgentTask) => void;
   /** Best-effort, after independent acceptance (e.g. F: a lesson from the Acceptor's returns). */
   onAccepted?: (task: AgentTask) => void | Promise<void>;
   /** Short knowledge hints appended to a large-context executor's prompt; never instructions, never owner decisions. */
@@ -214,6 +215,28 @@ export class AgentTaskService {
   async drain(): Promise<void> { await this.settle(); while (this.verifying.size) await new Promise(resolve => setTimeout(resolve, 10)); await this.deps.store.flush(); }
 
   get(id: string): AgentTask | undefined { return this.tasks.get(id); }
+
+  /** The id must originate in a verified task identity, not the supplied task spec. */
+  resourceOriginForTask(id?: string): "owner" | "agent" {
+    return id && this.tasks.get(id)?.resourceOrigin === "owner" ? "owner" : "agent";
+  }
+
+  async prioritizeOwnerOrder(id: string, identity: AgentIdentity): Promise<AgentTask> {
+    if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Приоритет прямого поручения назначает только владелец.", {}, 403);
+    const task = this.require(id);
+    if (TERMINAL_STATES.has(task.state)) throw new AgentOpsError("TASK_FINISHED", "Поручение уже завершено.");
+    if (task.resourceOrigin === "owner") return task;
+    task.resourceOrigin = "owner";
+    if (WAITING_STATES.has(task.state)) task.nextAttemptAt = undefined;
+    await this.persist(task, "owner_priority", "Владелец назначил приоритет прямого поручения.");
+    if (["waiting_resources", "waiting_window", "waiting_executor"].includes(task.state) && !task.ownerWaitNotifiedAt) {
+      task.ownerWaitNotifiedAt = this.iso();
+      await this.deps.store.saveTask(task);
+      try { this.deps.onOwnerWait?.(task); } catch { /* status remains authoritative */ }
+    }
+    this.kick();
+    return task;
+  }
 
   list(filter: { agentId?: string; states?: TaskState[]; limit?: number } = {}): AgentTask[] {
     return [...this.tasks.values()]
@@ -318,6 +341,7 @@ export class AgentTaskService {
     const task: AgentTask = {
       id, spec, title: spec.title?.trim() || spec.goal.split(/\r?\n/)[0].slice(0, 90), state: "queued", reason: "Поставлена в очередь",
       agentId: identity.id,
+      resourceOrigin: identity.kind === "owner" || Boolean(identity.taskId && parent?.resourceOrigin === "owner") ? "owner" : "agent",
       chain: { rootTaskId: parent?.chain.rootTaskId ?? id, parentTaskId: parent?.id, depth, agents: chainAgents, fingerprints: [...(parent?.chain.fingerprints ?? []), fingerprint] },
       fingerprint, priority: Math.max(0, Math.min(policy.maxPriority, spec.priority ?? 50)), createdAt: at, updatedAt: at,
       excludedExecutors: {}, attempts: [], workdir, lockKeys: [], waiting: {since:at,minutes:0,resourceMinutes:0,pausedMinutes:0},
@@ -826,12 +850,12 @@ export class AgentTaskService {
 
     await this.reapOrphans();
     const waiting = [...this.tasks.values()].filter(task => WAITING_STATES.has(task.state) && !this.running.has(task.id) && !task.pauseRequestedAt && !this.verifying.has(task.id) && (!task.nextAttemptAt || Date.parse(task.nextAttemptAt) <= this.now()))
-      .sort((a, b) => this.effectivePriority(b) - this.effectivePriority(a) || a.createdAt.localeCompare(b.createdAt));
+      .sort((a, b) => Number(b.resourceOrigin === "owner") - Number(a.resourceOrigin === "owner") || this.effectivePriority(b) - this.effectivePriority(a) || a.createdAt.localeCompare(b.createdAt));
     // A heavy task that has waited long blocks lower-priority heavy work from overtaking it again.
-    const oldestHeavy = waiting.find(task => this.waitedMinutes(task) >= STARVATION_MINUTES && this.isHeavy(task));
+    const oldestHeavy = waiting.find(task => this.waitedMinutes(task) >= STARVATION_MINUTES && this.isHeavy(task) && (task.resourceOrigin === "owner" || !waiting.some(item => item.resourceOrigin === "owner" && this.isHeavy(item))));
     const starving = oldestHeavy && await this.canStartHeavyTurn(oldestHeavy) ? oldestHeavy : undefined;
     for (const task of waiting) {
-      if (starving && task !== starving && this.isHeavy(task) && this.effectivePriority(task) <= this.effectivePriority(starving)) {
+      if (starving && task !== starving && this.isHeavy(task) && (starving.resourceOrigin === "owner" && task.resourceOrigin !== "owner" || (starving.resourceOrigin ?? "agent") === (task.resourceOrigin ?? "agent") && this.effectivePriority(task) <= this.effectivePriority(starving))) {
         await this.wait(task, "waiting_resources", `Пропускает вперёд давно ждущую тяжёлую задачу ${starving.id}.`);
         continue;
       }
@@ -855,7 +879,7 @@ export class AgentTaskService {
     if (request.class !== "heavy") return false;
     const keys = [...(task.workdir ? [workspaceLockKey(task.workdir)] : []), ...(task.agentId === "app:buzha" && task.spec.actor === "buzha" ? [BUZHA_BROWSER_LOCK] : [])].map(normalizeLockKey);
     if (this.deps.locks.list().some(lock => lock.ownerTaskId !== task.id && keys.some(key => lockKeysOverlap(key, lock.key)))) return false;
-    const admission = await this.deps.dispatcher.preview({ ...request, holder: task.id, agentId: task.agentId, purpose: "Проверка готовности старшей задачи", origin: "agent" }).catch(() => ({ granted: false }));
+    const admission = await this.deps.dispatcher.preview({ ...request, holder: task.id, agentId: task.agentId, purpose: "Проверка готовности старшей задачи", origin: this.resourceOriginForTask(task.id) }).catch(() => ({ granted: false }));
     return admission.granted;
   }
 
@@ -1042,7 +1066,7 @@ export class AgentTaskService {
     task.lockKeys = lockKeys;
     const request = adapter.resourceRequest(task, this.probes.get(adapter.id));
     if (request.class === "heavy" && !this.deps.registry.policyForAgent(task.agentId).canUseHeavyGpu) { this.deps.locks.releaseOwner(task.id); await this.block(task, "owner_decision", "Политика поручителя не разрешает тяжёлую работу GPU; изменить её может только владелец.", "permissions"); return; }
-    const decision = await this.deps.dispatcher.acquire({ ...request, holder: task.id, agentId: task.agentId, purpose: `${task.id} · ${adapter.label}`, origin: "agent",
+    const decision = await this.deps.dispatcher.acquire({ ...request, holder: task.id, agentId: task.agentId, purpose: `${task.id} · ${adapter.label}`, origin: this.resourceOriginForTask(task.id),
       ttlMs: 5 * 60_000 });
     if (!decision.granted) {
       // Never hold the working copy while waiting for GPU/RAM or the work window.
@@ -1056,6 +1080,7 @@ export class AgentTaskService {
         await this.event(task, "routing_resource_fallback", `Локальный исполнитель ждёт ресурсов: ${decision.reason}. Проверяю доступную подписку.`);
         await this.tryStart(task, true); return;
       }
+      if (task.resourceOrigin === "owner" && request.class === "heavy" && decision.waitFor === "resources" && /Тяжёлый слот занят|Рантайм .* уже занят/.test(decision.reason)) this.deps.dispatcher.requestOwnerTurn(task.id, task.title);
       await this.wait(task, decision.waitFor === "window" ? "waiting_window" : "waiting_resources", decision.reason);
       return;
     }
@@ -1086,7 +1111,7 @@ export class AgentTaskService {
     const brief = agentBrief(childIdentity, { taskId: task.id, chainDepth: task.chain.depth, apiUrl: this.deps.apiUrl,
       budget: `${budget.tasksLeft} sub-tasks, ${Number.isFinite(budget.subscriptionRunsLeft) ? `${budget.subscriptionRunsLeft} subscription runs (owner cap)` : "subscription runs by the quota ledger only"}, ${Math.round(budget.activeMinutesLeft)} active min` });
     const log = (line: string) => { void this.deps.store.appendLog(task.id, `${new Date(this.now()).toISOString()} ${line}\n`); };
-    const context = { origin: "agent" as const, agentId: childIdentity.id, taskId: task.id, heldRuntimes: lease.runtimeId ? [lease.runtimeId] : [] };
+    const context = { origin: "agent" as const, resourceOrigin: this.resourceOriginForTask(task.id), agentId: childIdentity.id, taskId: task.id, heldRuntimes: lease.runtimeId ? [lease.runtimeId] : [] };
     let timeout: NodeJS.Timeout | undefined;
     const interrupted = new Promise<ExecutorOutcome>(resolve => {
       timeout = setTimeout(() => { controller.abort(); resolve({ ok: false, failureClass: "timeout", message: "Истёк лимит времени этапа исполнителя." }); }, wallMinutes * 60000);
@@ -1558,7 +1583,14 @@ export class AgentTaskService {
     if (state !== "blocked") task.ownerReason = undefined;
     task.state = state;
     task.reason = reason;
+    if (state !== "waiting_resources") this.deps.dispatcher.clearOwnerTurn(task.id);
+    const notify = task.resourceOrigin === "owner" && ["waiting_resources", "waiting_window", "waiting_executor"].includes(state) && !task.ownerWaitNotifiedAt;
+    if (notify) task.ownerWaitNotifiedAt = this.iso();
+    if (!WAITING_STATES.has(state)) task.ownerWaitNotifiedAt = undefined;
     await this.persist(task, eventType, reason, { state, ...(data ?? {}) });
+    if (notify) {
+      try { this.deps.onOwnerWait?.(task); } catch { /* task status remains authoritative */ }
+    }
   }
 
   /**

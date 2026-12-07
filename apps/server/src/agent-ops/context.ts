@@ -6,7 +6,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
  * Workshop or BoojumRoute. `heldRuntimes` lets work inside a task reuse the
  * lease the scheduler already granted instead of competing with itself.
  */
-export type OpsContext = { origin: "owner" | "agent"; agentId: string; taskId?: string; heldRuntimes?: string[] };
+export type OpsContext = { origin: "owner" | "agent"; agentId: string; taskId?: string; heldRuntimes?: string[]; resourceOrigin?: "owner" | "agent" };
 
 export const opsContext = new AsyncLocalStorage<OpsContext>();
 

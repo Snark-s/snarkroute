@@ -10,7 +10,7 @@ type Criterion = { id: string; description: string; required?: boolean; review: 
 type Review = { at: string; attempt: number; decision: string; reason: string; nextStep: string; criteria: Array<{ criterionId: string; status: string; reason: string; evidenceIds: string[] }>; reviewer?: { executor: string; model?: string; level: string } };
 type ChainBudget = { subscriptionRunsUsed: number; subscriptionRunsLeft: number; wallMinutesUsed: number; wallMinutesLeft: number };
 type TaskBudget = { wallMinutesUsed: number; wallMinutesLeft: number; wallMinutesLimit: number; subscriptionRunsUsed: number; subscriptionRunsLimit: number; attemptsUsed: number; attemptsLimit: number; providerCost: number };
-type TaskSummary = { id: string; title: string; state: string; reason: string; executor?: string; agentId: string; priority: number; depth: number; createdAt: string; updatedAt: string; workdir?: string; attempts: number; nextStep?: string; nextAttemptAt?: string; lastDecision?: Review; criteria?: Criterion[]; chainBudget?: ChainBudget; taskBudget?: TaskBudget; actualModel?: string; actualProvider?: string; launchMethod?: string; routing?: { checkedAt: string; preference: string; resourceReason?: string; candidates: Array<{ executorId: string; label: string; suitable: boolean; available?: boolean; reasons: string[]; availabilityReason?: string; model?: string; runtimeId?: string }> } };
+type TaskSummary = { id: string; title: string; state: string; reason: string; executor?: string; agentId: string; priority: number; resourceOrigin?: "owner" | "agent"; depth: number; createdAt: string; updatedAt: string; workdir?: string; attempts: number; nextStep?: string; nextAttemptAt?: string; lastDecision?: Review; criteria?: Criterion[]; chainBudget?: ChainBudget; taskBudget?: TaskBudget; actualModel?: string; actualProvider?: string; launchMethod?: string; routing?: { checkedAt: string; preference: string; resourceReason?: string; candidates: Array<{ executorId: string; label: string; suitable: boolean; available?: boolean; reasons: string[]; availabilityReason?: string; model?: string; runtimeId?: string }> } };
 type Lease = { id: string; purpose: string; class: "heavy" | "light"; vramMiB: number; agentId: string; state: string; estimateSource: string };
 type LockRecord = { key: string; ownerTaskId: string; ownerAgentId: string; state: "held" | "suspect" };
 type Coverage = {
@@ -277,6 +277,7 @@ export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: 
   const waiting = (status.queue.counts.queued ?? 0) + (status.queue.counts.waiting_window ?? 0) + (status.queue.counts.waiting_resources ?? 0) + (status.queue.counts.waiting_executor ?? 0);
   const attention = (status.queue.counts.blocked ?? 0) + (status.queue.counts.unknown_outcome ?? 0) + (status.queue.counts.awaiting_verification ?? 0);
   const gpu = status.resources?.gpu;
+  const ownerWaits = status.tasks.filter(t => t.resourceOrigin === "owner" && ["waiting_resources","waiting_window","waiting_executor"].includes(t.state));
   return <div className={`opsBar mode-${status.mode.mode}`} title={localError || error || `${status.mode.reason} · ${status.mode.localTime} МСК`}>
     {!owner ? <button type="button" className="opsLogin" onClick={() => void requestOwnerLogin().catch(reason => setLocalError(reason instanceof Error ? reason.message : String(reason)))}>Войти как владелец</button> : null}
     <label className="opsModeSelect">
@@ -290,6 +291,7 @@ export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: 
     {showResources && gpu ? <span className="opsMetric" title={`GPU загрузка ${gpu.utilizationPercent}%`}><Cpu /> VRAM {gb(gpu.usedMiB)}/{gb(gpu.totalMiB)}</span> : null}
     {showResources && status.resources ? <span className="opsMetric">RAM {gb(status.resources.memory.usedMiB)}/{gb(status.resources.memory.totalMiB)}</span> : null}
     <span className="opsMetric" title="Выполняются / ждут / нужен ответ"><ListChecks /> {status.queue.counts.running ?? 0} · {waiting}{attention ? <b className="opsAttention"> · {attention}!</b> : null}</span>
+    {ownerWaits.length ? <a href="/agent-ops" className="opsMetric warn" title={ownerWaits.map(t => t.title + ": " + t.reason).join("\n")}>Прямое поручение ждёт: {ownerWaits.length}</a> : null}
     {status.locks.length ? <span className="opsMetric" title={status.locks.map(lock => `${lock.key} → ${lock.ownerTaskId}`).join("\n")}><Lock /> {status.locks.length}</span> : null}
     {status.executors.filter(executor => ["codex_cli", "claude_code"].includes(executor.id)).map(executor => {
       const state = executorUsable(executor);
@@ -335,12 +337,12 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
   const saveSchedule = (rules: ScheduleRule[]) => act("schedule", () => call(apiBase, "/schedule", { method: "PUT", body: JSON.stringify({ rules }) }), "Расписание сохранено.");
 
   if (!status) return <div className="opsWorkspace"><p className="secretarySummary">{error ? `Диспетчер задач недоступен: ${error}` : <><LoaderCircle className="spin" /> Загружаю диспетчер задач…</>}</p></div>;
-  const active = status.tasks.filter(task => !TERMINAL.has(task.state));
+  const active = status.tasks.filter(task => !TERMINAL.has(task.state)).sort((a,b) => Number(b.resourceOrigin === "owner") - Number(a.resourceOrigin === "owner"));
   const finished = status.tasks.filter(task => TERMINAL.has(task.state));
 
   const taskRow = (task: TaskSummary) => <article key={task.id} className={`opsTask state-${task.state}`}>
     <div className="opsTaskHead">
-      <strong>{task.title}</strong>
+      <strong>{task.title}{task.resourceOrigin === "owner" ? " · Прямое поручение" : ""}</strong>
       <span className="opsState">{STATE_LABELS[task.state] ?? task.state}</span>
     </div>
     <p className="opsReason">{task.reason}</p>
@@ -354,6 +356,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
       <ul>{task.routing.candidates.map(candidate => <li key={candidate.executorId}>{candidate.label}{candidate.model ? ` · ${candidate.model}` : ""}{candidate.runtimeId ? ` · ${candidate.runtimeId}` : ""}: {candidate.suitable ? candidate.available ? "доступен" : "ожидает" : "не подходит"} — {[...candidate.reasons, candidate.availabilityReason].filter(Boolean).join("; ")}</li>)}</ul>
     </details> : null}
     <div className="opsActions">
+      {status.identity?.kind === "owner" && !TERMINAL.has(task.state) && task.resourceOrigin !== "owner" ? <button type="button" className="secretaryButton" disabled={Boolean(action)} onClick={() => void act("owner-priority:" + task.id, () => call(apiBase, "/tasks/" + task.id + "/owner-priority", { method: "POST", body: "{}" }))}>Приоритет владельца</button> : null}
       <button type="button" className="secretaryButton" onClick={() => setOpen(open === task.id ? undefined : task.id)}><FileText /> {open === task.id ? "Скрыть" : "Результат и журнал"}</button>
       {!TERMINAL.has(task.state) ? <button type="button" className="secretaryButton" disabled={action === `cancel:${task.id}`} onClick={() => void act(`cancel:${task.id}`, () => call(apiBase, `/tasks/${task.id}/cancel`, { method: "POST", body: "{}" }))}><Ban /> Отменить</button> : null}
       {!TERMINAL.has(task.state) ? <button type="button" className="secretaryButton" disabled={Boolean(action)} onClick={() => void act(`pause:${task.id}`, () => call(apiBase, `/tasks/${task.id}/${task.state === "paused" ? "resume" : "pause"}`, { method: "POST", body: "{}" }))}>{task.state === "paused" ? "Возобновить" : "Приостановить"}</button> : null}

@@ -197,6 +197,9 @@ export type TaskResult = {
 };
 
 export type AgentTask = {
+  /** Server-assigned resource priority, not part of the caller-supplied TaskSpec. */
+  resourceOrigin?: "owner" | "agent";
+  ownerWaitNotifiedAt?: string;
   foreman?: { status: "current" | "stale" | "regressed" | "unknown"; checkedAt: string; nextCheckAt: string; fingerprint?: string; regressions: number; acceptedReviewId?: string; ownerAcceptance?: { at: string; by: string; quote: string; reviewId: string }; comments?: Array<{ ts: string; by: string; text: string }>; actionKeys?: string[] };
   id: string;
   spec: TaskSpec;

@@ -81,6 +81,7 @@ const LIGHT_RAM_FLOOR_MiB = 2048;
 export class ResourceDispatcher {
   private leases = new Map<string, Lease>();
   private profiles = new Map<string, ResourceProfile>();
+  private ownerTurns = new Map<string, { purpose: string; blockers: Set<string>; until: number }>();
   private lastHeavyRuntime?: { runtimeId: string; releasedAt: number };
 
   constructor(private readonly deps: DispatcherDeps) {}
@@ -96,12 +97,29 @@ export class ResourceDispatcher {
   list(): Lease[] { return [...this.leases.values()]; }
   listProfiles(): ResourceProfile[] { return [...this.profiles.values()]; }
   get(id: string): Lease | undefined { return this.leases.get(id); }
+  /** A queued direct order may ask background work to yield at its next safe boundary.
+   * Never stop processes or release another holder's lease. Expiration prevents stale gates.
+   */
+  requestOwnerTurn(holder: string, purpose: string): void {
+    const blockers = this.list().filter(lease => lease.class === "heavy" && lease.origin === "agent").map(lease => lease.id);
+    if (blockers.length) this.ownerTurns.set(holder, { purpose, blockers: new Set(blockers), until: this.now() + 45_000 });
+  }
+  clearOwnerTurn(holder: string): void { this.ownerTurns.delete(holder); }
+  private currentOwnerTurn(leaseId?: string): string | undefined {
+    for (const [holder, turn] of this.ownerTurns) {
+      if (turn.until <= this.now()) { this.ownerTurns.delete(holder); continue; }
+      if (leaseId === undefined || turn.blockers.has(leaseId)) return turn.purpose;
+    }
+    return undefined;
+  }
   /** Recheck the owner's mode before another generation of the SAME admitted
    * workload. Retain its reservation; resident weights are not a new allocation. */
   async continueLease(id: string): Promise<{allowed:boolean;reason?:string}> {
     const lease=this.leases.get(id); if (!lease || lease.state!=="active") return {allowed:false,reason:"Резерв уже не активен; требуется новая аренда."};
     const [mode,activity,telemetry]=await Promise.all([this.deps.mode(),this.activityFor(lease),this.deps.telemetry()]);
     if (lease.origin==="agent" && lease.class==="heavy") {
+      const ownerTurn = this.currentOwnerTurn(lease.id);
+      if (ownerTurn) return {allowed:false,reason:"Безопасная граница этапа: уступаю прямому поручению владельца «" + ownerTurn + "». Текущая работа не прерывается."};
       if (!mode.limits.heavy) return {allowed:false,reason:`Режим «${mode.label}»: следующая генерация ждёт.`};
       // Same rule as acquire: measured load decides, an idle open app does not.
       if (activity && (activity.confidence==="measured" ? activity.busy : mode.mode!=="free")) return {allowed:false,reason:`Компьютер занят: ${activity.reasons.join(" ")}`};
@@ -168,6 +186,7 @@ export class ResourceDispatcher {
       baselineVramMiB: telemetry.gpu?.usedMiB, baselineRamUsedMiB: telemetry.memory.usedMiB, peakVramDeltaMiB: 0, peakRamDeltaMiB: 0
     };
     this.leases.set(lease.id, lease);
+    if (request.origin === "owner") this.clearOwnerTurn(request.holder);
     void this.save();
     return { granted: true, lease };
   }
@@ -178,13 +197,15 @@ export class ResourceDispatcher {
     const active = this.list();
     const heavyActive = active.filter(lease => lease.class === "heavy");
     if (request.class === "heavy") {
+      const ownerTurn = request.origin === "agent" ? this.currentOwnerTurn() : undefined;
+      if (ownerTurn) return { granted: false, waitFor: "resources", reason: "Приоритет прямого поручения владельца: " + ownerTurn };
       if (!limits.heavy && request.origin === "agent") return { granted: false, waitFor: "window", reason: `Режим «${mode.label}»: тяжёлые фоновые задачи ждут (${mode.reason}).` };
       // Load decides, not an open window: an idle Blender does not block, a render or a busy GPU does — also at night.
       if (activity && (activity.confidence === "measured" ? activity.busy : mode.mode !== "free")) {
         return { granted: false, waitFor: "window", reason: `${mode.mode === "free" ? "Окно «Компьютер свободен», но компьютер занят" : "Компьютер занят"}: ${activity.reasons.join(" ")}` };
       }
       if (heavyActive.length >= Math.max(limits.maxHeavy, request.origin === "owner" ? 1 : 0)) {
-        return { granted: false, waitFor: "resources", reason: `Тяжёлый слот занят: ${heavyActive.map(lease => lease.purpose).join(", ")}.` };
+        return { granted: false, waitFor: "resources", reason: `Тяжёлый слот занят: ${heavyActive.map(lease => lease.purpose + " (" + lease.agentId + "; " + lease.holder + ")").join(", ")}.` };
       }
       if (request.runtimeId && heavyActive.some(lease => lease.runtimeId === request.runtimeId)) {
         return { granted: false, waitFor: "resources", reason: `Рантайм ${request.runtimeId} уже занят другой задачей.` };
