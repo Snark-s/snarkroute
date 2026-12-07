@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DecisionBenchmarkRecord } from "@snarkroute/core";
 import { buildServer } from "../app";
 import { createDecisionRuntimeFromEnv } from "../services/decision-runtime";
 
@@ -67,26 +66,6 @@ describe("decision.v1 server runtime", () => {
     }
   });
 
-  it("reports measured recommendations from accumulated shadow records without a provider call", async () => {
-    const fetch = vi.fn();
-    const runtime = createDecisionRuntimeFromEnv({ env: {}, fetch: fetch as typeof globalThis.fetch });
-    try {
-      for (let index = 0; index < 4; index += 1) runtime.store.append(benchmarkRecord("nemotron", "gateway", true, 900));
-      for (let index = 0; index < 4; index += 1) runtime.store.append(benchmarkRecord("claude-opus", "anthropic", index < 3, 400));
-
-      expect(runtime.benchmarkSnapshot().recommendations).toEqual([
-        expect.objectContaining({
-          operation: "select_one",
-          reason: "measured_quality",
-          recommended: expect.objectContaining({ backend: "nemotron", independentlyVerified: 4, independentVerificationRate: 1 })
-        })
-      ]);
-      expect(fetch).not.toHaveBeenCalled();
-    } finally {
-      await runtime.close();
-    }
-  });
-
   it("makes no provider calls when optional providers and shadow mode are disabled", async () => {
     const fetch = vi.fn();
     const runtime = createDecisionRuntimeFromEnv({ env: {}, fetch: fetch as typeof globalThis.fetch });
@@ -112,19 +91,4 @@ describe("decision.v1 server runtime", () => {
 
 function json(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
-}
-
-function benchmarkRecord(shadowBackend: string, shadowProvider: string, verified: boolean, shadowLatencyMs: number): DecisionBenchmarkRecord {
-  return {
-    id: crypto.randomUUID(), timestamp: new Date(0).toISOString(), requestFingerprint: "decision:test", operation: "select_one",
-    productionBackend: "semantic-rules", shadowBackend, productionProvider: "local", shadowProvider,
-    productionModel: "semantic-rules", shadowModel: shadowBackend,
-    productionResult: { status: "ok", resultIds: ["a"], scores: [1] },
-    shadowResult: { status: "ok", resultIds: ["a"], scores: [1] },
-    productionLatencyMs: 1, shadowLatencyMs,
-    agreement: { comparable: true, agreed: true, score: 1, method: "top_one" },
-    confidenceProvenance: { production: "derived", shadow: "provider" },
-    confidence: { production: { source: "derived", kind: "derived" }, shadow: { source: "provider", kind: "native" } },
-    evaluationOutcome: { status: verified ? "verified" : "rejected" }
-  };
 }

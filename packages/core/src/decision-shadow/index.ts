@@ -236,9 +236,6 @@ export interface DecisionBenchmarkAggregate {
   agreements: number;
   disagreements: number;
   agreementRate: number | null;
-  independentlyEvaluated: number;
-  independentlyVerified: number;
-  independentVerificationRate: number | null;
   averageLatencyMs: number;
   p50LatencyMs: number;
   p95LatencyMs: number;
@@ -254,8 +251,6 @@ export function aggregateDecisionBenchmarks(records: DecisionBenchmarkRecord[]):
     const comparable = group.filter((record) => record.agreement.comparable);
     const latencies = group.map((record) => record.shadowLatencyMs).sort((a, b) => a - b);
     const agreements = comparable.filter((record) => record.agreement.agreed).length;
-    const evaluations = group.map((record) => independentEvaluation(record.evaluationOutcome)).filter((value): value is boolean => value !== undefined);
-    const verified = evaluations.filter(Boolean).length;
     return {
       shadowBackend: group[0].shadowBackend,
       shadowProvider: group[0].shadowProvider,
@@ -275,98 +270,11 @@ export function aggregateDecisionBenchmarks(records: DecisionBenchmarkRecord[]):
       agreements,
       disagreements: comparable.length - agreements,
       agreementRate: comparable.length ? agreements / comparable.length : null,
-      independentlyEvaluated: evaluations.length,
-      independentlyVerified: verified,
-      independentVerificationRate: evaluations.length ? verified / evaluations.length : null,
       averageLatencyMs: latencies.length ? latencies.reduce((sum, value) => sum + value, 0) / latencies.length : 0,
       p50LatencyMs: percentile(latencies, 0.5),
       p95LatencyMs: percentile(latencies, 0.95)
     };
   }).sort((a, b) => a.shadowBackend.localeCompare(b.shadowBackend) || String(a.operation).localeCompare(String(b.operation)));
-}
-
-/** One shadow backend measured for an operation, with only numbers that the records actually contain. */
-export interface DecisionBackendMeasurement {
-  backend: string;
-  provider: string;
-  model: string;
-  requests: number;
-  independentlyEvaluated: number;
-  independentlyVerified: number;
-  independentVerificationRate: number;
-  successRate: number;
-  averageLatencyMs: number;
-}
-
-/**
- * A recommendation for one operation, derived from measurements already stored in the shadow benchmark.
- * It is a report, not routing: nothing here changes a production response, and no second registry is kept.
- */
-export interface DecisionBackendRecommendation {
-  operation: DecisionOperation;
-  reason: "measured_quality" | "insufficient_evidence";
-  recommended: DecisionBackendMeasurement | null;
-  alternatives: DecisionBackendMeasurement[];
-}
-
-export interface DecisionBackendRecommendationOptions {
-  /** Independent verdicts needed before a backend may be recommended. */
-  minEvaluated?: number;
-}
-
-/**
- * Ranks the existing shadow records by measurement, per operation (the task type): independently verified share
- * first, then shadow success share, then average latency, then evidence size. A backend without enough independent
- * verdicts cannot win merely because it is declared cheaper or faster, so the caller sees "insufficient_evidence".
- */
-export function recommendDecisionBackends(
-  records: DecisionBenchmarkRecord[],
-  options: DecisionBackendRecommendationOptions = {}
-): DecisionBackendRecommendation[] {
-  const minEvaluated = positiveInteger(options.minEvaluated, 3);
-  const byOperation = new Map<DecisionOperation, DecisionBackendMeasurement[]>();
-  for (const aggregate of aggregateDecisionBenchmarks(records)) {
-    const measurements = byOperation.get(aggregate.operation) ?? [];
-    measurements.push({
-      backend: aggregate.shadowBackend,
-      provider: aggregate.shadowProvider,
-      model: aggregate.shadowModel,
-      requests: aggregate.requests,
-      independentlyEvaluated: aggregate.independentlyEvaluated,
-      independentlyVerified: aggregate.independentlyVerified,
-      independentVerificationRate: aggregate.independentVerificationRate ?? 0,
-      successRate: aggregate.successRate,
-      averageLatencyMs: aggregate.averageLatencyMs
-    });
-    byOperation.set(aggregate.operation, measurements);
-  }
-  return [...byOperation.entries()].map(([operation, measurements]) => {
-    const eligible = measurements
-      .filter((measurement) => measurement.independentlyEvaluated >= minEvaluated)
-      .sort((left, right) =>
-        right.independentVerificationRate - left.independentVerificationRate ||
-        right.successRate - left.successRate ||
-        left.averageLatencyMs - right.averageLatencyMs ||
-        right.independentlyEvaluated - left.independentlyEvaluated ||
-        left.backend.localeCompare(right.backend));
-    return {
-      operation,
-      reason: eligible.length ? "measured_quality" as const : "insufficient_evidence" as const,
-      recommended: eligible[0] ?? null,
-      alternatives: eligible.slice(1)
-    };
-  }).sort((left, right) => String(left.operation).localeCompare(String(right.operation)));
-}
-
-/** Normalizes the small, provider-neutral verdict surface emitted by acceptors/evaluators. */
-function independentEvaluation(outcome: unknown): boolean | undefined {
-  if (!isRecord(outcome)) return undefined;
-  if (typeof outcome.verified === "boolean") return outcome.verified;
-  if (typeof outcome.passed === "boolean") return outcome.passed;
-  const status = typeof outcome.status === "string" ? outcome.status.trim().toLowerCase() : "";
-  if (["verified", "accepted", "passed"].includes(status)) return true;
-  if (["rejected", "failed"].includes(status)) return false;
-  return undefined;
 }
 
 export function compareDecisionResults(operation: DecisionOperation, production: DecisionResponse, shadow: DecisionResponse): DecisionAgreement {
