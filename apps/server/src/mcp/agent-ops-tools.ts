@@ -123,6 +123,40 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
       .map(candidate => ({ ...candidate, availability: ops.ledger.availability(candidate.executorId, candidate.tier) })) };
   })());
 
+  server.registerTool("workshop_preflight", {
+    description: "Mandatory Workshop preflight for ChatGPT and Claude. Reads the live capability catalog, Workshop knowledge (including passport and owner decisions), and router. preview only shows the proposed route; execute submits the same contract through the existing durable task system. On any preflight failure it returns PREFLIGHT_UNAVAILABLE and never submits.",
+    inputSchema: { mode: z.enum(["preview", "execute"]).default("preview"), ...taskSpecShape },
+    annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }
+  }, async input => {
+    try {
+      const ops = await startAgentOps();
+      const identity = identityOf(ops);
+      const { mode, ...rawSpec } = input;
+      const spec = normalizeSpec(rawSpec as TaskSpec);
+      await ops.tasks.refreshExecutorProbes(false);
+      const [capabilities, knowledge] = await Promise.all([
+        ops.catalog.list(identity, { query: spec.goal.slice(0, 200) }),
+        ops.knowledge.search(spec.goal.slice(0, 500), { limit: 10 })
+      ]);
+      const route = ops.tasks.previewRoute(spec, identity.policy)
+        .map(candidate => ({ ...candidate, availability: ops.ledger.availability(candidate.executorId, candidate.tier) }));
+      const preflight = {
+        status: "PREFLIGHT_OK",
+        mode,
+        passportVersion: readPassportVersion(),
+        sources: ["live capability catalog", "Workshop knowledge", "docs/WORKSHOP-PASSPORT.md", "docs/decisions/REGISTRY.md", "existing task router"],
+        capabilities: capabilities.map(entry => ({ id: entry.id, title: entry.title, available: entry.status.available, verified: entry.status.verified?.at ?? null })),
+        knowledge,
+        route
+      };
+      if (mode === "preview") return text({ ...preflight, submitted: false });
+      const { task, deduplicated } = await ops.tasks.submit(identity, spec);
+      return text({ ...preflight, submitted: true, taskId: task.id, deduplicated, state: task.state, reason: task.reason });
+    } catch {
+      return text({ status: "PREFLIGHT_UNAVAILABLE", submitted: false });
+    }
+  });
+
   // D1: goals. A goal is what is wanted; tasks submitted with goalId are its stages, ordered with after.
   server.registerTool("agent_goal_create", {
     description: "Register a goal (what should be achieved, not how) in the shared registry so it is visible in the Workshop. Then submit its stages with agent_delegate_submit + goalId, ordering them with after. Progress counts only stages the Acceptor accepted. An active goal with the same title is returned instead of a duplicate.",
