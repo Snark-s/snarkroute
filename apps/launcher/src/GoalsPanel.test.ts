@@ -20,7 +20,7 @@ describe("Tasks tab: a goal is one line with a deadline and a confirmation crite
   });
 });
 
-describe("Tasks tab: progress is what was measured, not how many stages were accepted", () => {
+describe("Tasks tab: goal progress", () => {
   const progress = { total: 0, verified: 0, failed: 0, cancelled: 0, active: 0, needsOwner: 0, percent: 0, status: "no_stages" };
   it("a goal with measured conditions shows them instead of «не начата»", () => {
     const measures = [{ id: "avatar", label: "аватар", done: true, checkedAt: "", source: "fl.ru" }, { id: "title", label: "заголовок", done: true, checkedAt: "", source: "fl.ru" }, { id: "works", label: "3 работы", done: false, value: "0 из 3", checkedAt: "", source: "fl.ru" }];
