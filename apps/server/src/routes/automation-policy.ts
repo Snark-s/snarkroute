@@ -7,7 +7,7 @@ import { AgentOpsError } from "../agent-ops/tasks";
 type Handler = (fn: (ops: AgentOps, identity: AgentIdentity, request: FastifyRequest, reply: FastifyReply) => Promise<unknown>) => (request: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
 const percent = z.number().finite().min(0).max(100);
 const subscription = z.object({ enabled: z.boolean().optional(), fiveHourPercent: percent.optional(), weeklyPercent: percent.optional() }).strict();
-const schema = z.object({ subscriptions: z.object({ codex: subscription.optional(), claude: subscription.optional() }).strict().optional(), localFallbackEnabled: z.boolean().optional(), preferLocalInFreeSchedule: z.boolean().optional() }).strict().refine(value => value.localFallbackEnabled !== undefined || value.preferLocalInFreeSchedule !== undefined || Object.values(value.subscriptions ?? {}).some(v => Object.keys(v ?? {}).length));
+const schema = z.object({ subscriptions: z.object({ codex: subscription.optional(), claude: subscription.optional() }).strict().optional(), localFallbackEnabled: z.boolean().optional(), preferLocalInFreeSchedule: z.boolean().optional(), cloudExecutorsEnabled: z.boolean().optional() }).strict().refine(value => value.localFallbackEnabled !== undefined || value.preferLocalInFreeSchedule !== undefined || value.cloudExecutorsEnabled !== undefined || Object.values(value.subscriptions ?? {}).some(v => Object.keys(v ?? {}).length));
 
 export function registerAutomationPolicyRoutes(app: FastifyInstance, handle: Handler): void {
   app.get("/api/agent-ops/automation-policy", handle(async (ops, _identity, _request, reply) => {

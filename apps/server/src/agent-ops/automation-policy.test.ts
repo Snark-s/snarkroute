@@ -78,6 +78,26 @@ describe("shared automation policy", () => {
     expect(f.ledger.automationPolicy().subscriptions.codex).toMatchObject({ fiveHourPercent: 43, weeklyPercent: 82 });
   });
 
+  it("exposes the owner switch for cloud executors and applies it to the queue at once", async () => {
+    const f = fixture();
+    expect(f.ledger.automationPolicy().cloudExecutorsEnabled).toBe(true);
+    expect(f.ledger.availability("opencode_cli", "free").usable).toBe(true);
+    expect(f.ledger.availability("api_free", "free").usable).toBe(true);
+    await f.ledger.setAutomationPolicy({ cloudExecutorsEnabled: false });
+    const policy = f.ledger.automationPolicy();
+    expect(policy.cloudExecutorsEnabled).toBe(false);
+    expect(policy.subscriptions.codex.fiveHourPercent).toBe(70);
+    for (const executor of ["opencode_cli", "api_free", "api_paid"]) expect(f.ledger.availability(executor, executor === "api_paid" ? "paid" : "free"))
+      .toMatchObject({ usable: false, reason: "Облачные исполнители (OpenCode, API-модели) выключены владельцем." });
+    // The subscription is not the owner's cloud switch: its own limits stay in force.
+    expect(f.ledger.automationPolicy().cloudExecutorsEnabled).toBe(false);
+    const restored = new QuotaLedger(); restored.restore(f.persist.mock.calls.at(-1)![0] as never);
+    expect(restored.automationPolicy().cloudExecutorsEnabled).toBe(false);
+    await f.ledger.setAutomationPolicy({ cloudExecutorsEnabled: true });
+    expect(f.ledger.availability("opencode_cli", "free").usable).toBe(true);
+    await expect(f.ledger.setAutomationPolicy({ cloudExecutorsEnabled: "yes" as never })).rejects.toThrow();
+  });
+
   it("checks active model rounds against policy without counting their own queue slot twice", async () => {
     const f = fixture(); f.report(20, 20); const end = f.ledger.begin("codex_cli");
     expect(f.ledger.availability("codex_cli", "subscription").usable).toBe(false);

@@ -31,7 +31,7 @@ describe("automation policy API and running scheduler", () => {
   it("validates settings and only lets the owner modify the shared policy", async () => {
     expect((await put({ localFallbackEnabled: false }, {})).statusCode).toBe(403);
     expect((await put({ localFallbackEnabled: false }, agent)).statusCode).toBe(403);
-    for (const payload of [{}, { extra: true }, { subscriptions: { codex: { weeklyPercent: -1 } } }, { subscriptions: { claude: { fiveHourPercent: 101 } } }, { localFallbackEnabled: "yes" }]) expect((await put(payload)).statusCode).toBe(400);
+    for (const payload of [{}, { extra: true }, { subscriptions: { codex: { weeklyPercent: -1 } } }, { subscriptions: { claude: { fiveHourPercent: 101 } } }, { localFallbackEnabled: "yes" }, { cloudExecutorsEnabled: "yes" }]) expect((await put(payload)).statusCode).toBe(400);
     expect((await app.inject({ method: "GET", url: "/api/agent-ops/automation-policy" })).json().policy.subscriptions.codex.windows.five_hour.usedPercent).toBe(73);
   });
 
@@ -48,5 +48,15 @@ describe("automation policy API and running scheduler", () => {
     expect(restored.automationPolicy().subscriptions.codex).toMatchObject({ fiveHourPercent: 80, weeklyPercent: 55, enabled: true });
     expect(restored.automationPolicy().subscriptions.claude.enabled).toBe(false);
     expect(restored.automationPolicy().localFallbackEnabled).toBe(true);
+  });
+
+  it("exposes the cloud executor switch to the owner, persists it and stops the queue from taking them", async () => {
+    const response = await put({ cloudExecutorsEnabled: false });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().policy.cloudExecutorsEnabled).toBe(false);
+    expect((await app.inject({ method: "GET", url: "/api/agent-ops/automation-policy" })).json().policy.cloudExecutorsEnabled).toBe(false);
+    expect(ops.ledger.availability("opencode_cli", "free")).toMatchObject({ usable: false, reason: "Облачные исполнители (OpenCode, API-модели) выключены владельцем." });
+    expect((await put({ cloudExecutorsEnabled: true })).json().policy.cloudExecutorsEnabled).toBe(true);
+    expect(ops.ledger.availability("opencode_cli", "free").usable).toBe(true);
   });
 });

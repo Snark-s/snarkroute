@@ -67,6 +67,8 @@ export type AutomationPolicyUpdate = {
   subscriptions?: Partial<Record<"codex" | "claude", { enabled?: boolean; fiveHourPercent?: number; weeklyPercent?: number }>>;
   localFallbackEnabled?: boolean;
   preferLocalInFreeSchedule?: boolean;
+  /** Owner switch for free/paid cloud executors (OpenCode, API models of the catalog); absent means on. */
+  cloudExecutorsEnabled?: boolean;
 };
 
 /** Executors of one subscription: Claude Code and Buzha-on-Claude share the Claude plan, and so on. */
@@ -325,13 +327,14 @@ export class QuotaLedger {
       };
       return { enabled: !this.limits.ownerPaused?.[name], fiveHourPercent: caps.five_hour, weeklyPercent: caps.week, windows: { five_hour: window("five_hour"), week: window("week") }, availability: this.availability(executor, "subscription") };
     };
-    return { revision: this.limits.automationPolicyRevision ?? 0, subscriptions: { codex: family("codex"), claude: family("claude") }, localFallbackEnabled: this.limits.localFallbackEnabled !== false, preferLocalInFreeSchedule: this.limits.preferLocalInFreeSchedule !== false };
+    return { revision: this.limits.automationPolicyRevision ?? 0, subscriptions: { codex: family("codex"), claude: family("claude") }, localFallbackEnabled: this.limits.localFallbackEnabled !== false,
+      preferLocalInFreeSchedule: this.limits.preferLocalInFreeSchedule !== false, cloudExecutorsEnabled: this.limits.cloudExecutorsEnabled !== false };
   }
 
   /** One canonical policy, partial edits serialized with persistence before acknowledgement. */
   setAutomationPolicy(update: AutomationPolicyUpdate, note?: string): Promise<void> {
     const operation = this.policyWrites.catch(() => undefined).then(async () => {
-      for (const flag of [update.localFallbackEnabled, update.preferLocalInFreeSchedule]) if (flag !== undefined && typeof flag !== "boolean") throw new Error("Переключатель должен быть true или false.");
+      for (const flag of [update.localFallbackEnabled, update.preferLocalInFreeSchedule, update.cloudExecutorsEnabled]) if (flag !== undefined && typeof flag !== "boolean") throw new Error("Переключатель должен быть true или false.");
       const previous = this.limits, next = structuredClone(previous);
       next.subscriptionUsageCapPercent = { ...previous.subscriptionUsageCapPercent };
       next.ownerPaused = { ...previous.ownerPaused };
@@ -346,6 +349,7 @@ export class QuotaLedger {
       }
       if (update.localFallbackEnabled !== undefined) next.localFallbackEnabled = update.localFallbackEnabled;
       if (update.preferLocalInFreeSchedule !== undefined) next.preferLocalInFreeSchedule = update.preferLocalInFreeSchedule;
+      if (update.cloudExecutorsEnabled !== undefined) next.cloudExecutorsEnabled = update.cloudExecutorsEnabled;
       next.automationPolicyRevision = (previous.automationPolicyRevision ?? 0) + 1;
       await this.persistState(next);
       this.limits = next;
