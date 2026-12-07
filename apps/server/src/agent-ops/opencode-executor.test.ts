@@ -109,4 +109,12 @@ describe("OpenCodeExecutor", () => {
     expect(Date.parse(capped.resetsAt!) - Date.now()).toBeGreaterThan(55 * 60_000);
     expect(capped.message).toContain("время сброса OpenCode не сообщает");
   });
+
+  it("keeps failures contained when the task grants no shell", async () => {
+    const unavailable = await new OpenCodeExecutor({ model: () => "anthropic/claude-sonnet" }).run(context({ shell: "none" }));
+    expect(unavailable).toMatchObject({ ok: false, failureClass: "model_unavailable", externalEffects: "none" });
+
+    const failed = await new OpenCodeExecutor({ run: async () => { throw new Error("transport failed"); } }).run(context({ shell: "none" }));
+    expect(failed).toMatchObject({ ok: false, failureClass: "process", externalEffects: "none" });
+  });
 });
