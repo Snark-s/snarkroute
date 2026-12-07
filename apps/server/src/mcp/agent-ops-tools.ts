@@ -5,6 +5,7 @@ import { AGENT_OPS_BRIEF, agentBrief } from "../agent-ops/agents";
 import { passportBriefLine, readPassportVersion } from "../agent-ops/passport";
 import { AgentOpsError, buildTaskPrompt, normalizeSpec } from "../agent-ops/tasks";
 import { foremanRegistry } from "../agent-ops/foreman";
+import { rankExecutors } from "../agent-ops/router";
 import type { AgentIdentity, TaskSpec, TaskState } from "../agent-ops/types";
 import { errorMessage } from "../services/errors";
 import { browserCheckSchema, browserEffectSchema } from "../services/snarkbrowser/actions";
@@ -149,6 +150,61 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
     return { candidates: ops.tasks.previewRoute(spec, identity.policy)
       .map(candidate => ({ ...candidate, availability: ops.ledger.availability(candidate.executorId, candidate.tier) })) };
   })());
+
+  server.registerTool("workshop_preflight", {
+    description: "Mandatory Workshop preflight for ChatGPT and Claude. Checks the live SnarkRoute capability catalog and Workshop knowledge (including the passport and owner decisions), then either only previews the real executor route or submits the task to the existing agent-ops queue. On any preflight failure returns PREFLIGHT_UNAVAILABLE and never submits.",
+    inputSchema: {
+      ...taskSpecShape,
+      mode: z.enum(["preview", "autonomous"]).describe("preview only shows the proposed route; autonomous submits through agent_delegate_submit after successful preflight.")
+    },
+    annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }
+  }, async input => {
+    try {
+      const ops = await startAgentOps();
+      const identity = identityOf(ops);
+      const { mode, ...taskInput } = input;
+      const spec = normalizeSpec(taskInput as TaskSpec);
+
+      // These are deliberately live reads. A prompt or client must not be able to
+      // replace the Workshop's catalog, passport, decisions or router with claims.
+      const [capabilities, bridgeCapabilities, knowledge, passportKnowledge, ownerDecisions] = await Promise.all([
+        ops.catalog.list(identity, { query: spec.goal, availableOnly: false }),
+        ops.catalog.list(identity, { query: "SnarkBridge", availableOnly: false }),
+        ops.knowledge.search(spec.goal, { limit: 10, kinds: ["document", "note"] }),
+        ops.knowledge.search("WORKSHOP-PASSPORT", { limit: 5, kinds: ["document"] }),
+        ops.knowledge.search("decisions REGISTRY owner decisions", { limit: 5, kinds: ["document"] })
+      ]);
+      const bridge = bridgeCapabilities.find(entry => entry.status.available);
+      if (!bridge) throw new Error("SnarkBridge is not available in the live capability catalog.");
+      if (passportKnowledge.hits.length === 0 || ownerDecisions.hits.length === 0) {
+        throw new Error("Workshop passport or owner decisions are unavailable in the live knowledge base.");
+      }
+      await ops.tasks.refreshExecutorProbes(false);
+      const candidates = rankExecutors({ spec, policy: identity.policy, adapters: ops.adapters, probes: ops.tasks.probeSnapshot() })
+        .map(candidate => ({ ...candidate, availability: ops.ledger.availability(candidate.executorId, candidate.tier) }));
+      const preflight = {
+        status: "PREFLIGHT_OK" as const,
+        passportVersion: readPassportVersion(),
+        bridge: { id: bridge.id, title: bridge.title, available: true, verified: bridge.status.verified?.at ?? null, invoke: bridge.invoke },
+        capabilities: capabilities.map(entry => ({ id: entry.id, title: entry.title, available: entry.status.available, verified: entry.status.verified?.at ?? null, invoke: entry.invoke })),
+        knowledge: { task: knowledge, passport: passportKnowledge, ownerDecisions },
+        candidates
+      };
+
+      if (mode === "preview") return text({ ...preflight, mode, submitted: false });
+      const { task, deduplicated } = await ops.tasks.submit(identity, spec);
+      return text({ ...preflight, mode, submitted: true, taskId: task.id, state: task.state, deduplicated });
+    } catch (error) {
+      return {
+        isError: true,
+        content: [{ type: "text" as const, text: JSON.stringify({
+          code: "PREFLIGHT_UNAVAILABLE",
+          error: errorMessage(error),
+          submitted: false
+        }) }]
+      };
+    }
+  });
 
   // D1: goals. A goal is what is wanted; tasks submitted with goalId are its stages, ordered with after.
   server.registerTool("agent_goal_create", {
@@ -345,7 +401,7 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
       designLenses: z.array(z.enum(["requirements", "design_critic", "zoom_out", "comprehension", "implementation_readiness"])).min(1).max(6).optional(),
       executor: z.string().max(80).optional(), priority: z.number().int().min(0).max(100).optional(), minFamilies: z.number().int().min(1).max(4).optional(), goalId: z.string().max(40).optional(), idempotencyKey: z.string().max(200).optional() },
     annotations: { readOnlyHint: false, openWorldHint: false, idempotentHint: true }
-  }, async input => run(async (ops, identity) => { const { submitReviewCycle } = await import("../agent-ops/goldfish"); return submitReviewCycle({ tasks: ops.tasks, goals: ops.goals }, identity, input); })());
+  }, async input => run(async (ops, identity) => { const { submitReviewCycle } = await import("../agent-ops/goldfish"); return submitReviewCycle({ tasks: ops.tasks, goals: ops.goals }, identity, input as Parameters<typeof submitReviewCycle>[2]); })());
 
   server.registerTool("agent_acceptor_inspect", {
     description: "Submit an existing result for independent acceptance without first running an executor. The contract, permissions, evidence and budgets are persisted; a failed result may enqueue authorized continuation. Claims in inputs are never proof. Use for results produced outside the delegation queue.",
@@ -365,7 +421,7 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
   server.registerTool("agent_task_amend", {
     description: "The submitting principal may clarify requirements between stages with an audit note. The executor and reviewer cannot weaken their contract, and scope/permissions cannot expand.",
     inputSchema: { taskId: z.string().min(1).max(80), note: z.string().min(1).max(2000), goal: z.string().min(1).max(40000).optional(), expectedResult: z.string().max(4000).optional(), criteria: z.array(criterion).min(1).max(30).optional(), checks: z.array(check).max(30).optional() }, annotations: { readOnlyHint: false, openWorldHint: false }
-  }, async input => run(async (ops, identity) => { const { taskId, note, ...patch } = input; const task = await ops.tasks.amend(taskId, identity, patch, note); return { id: task.id, contract: task.contract }; })());
+  }, async input => run(async (ops, identity) => { const { taskId, note, ...patch } = input; const task = await ops.tasks.amend(taskId, identity, patch as Partial<TaskSpec>, note); return { id: task.id, contract: task.contract }; })());
 
   server.registerTool("agent_resource_acquire", {
     description: "Atomically reserve GPU/VRAM, RAM, CPU or heavy disk for your own heavy work outside delegation (a script, a render, a model load). Respects the computer mode and the owner's reserve; returns a lease id or why to wait. Release it with agent_resource_release as soon as you finish; heartbeat long work.",

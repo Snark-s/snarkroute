@@ -17,7 +17,7 @@ export function registerAeTools(server: McpServer, bridge: AeBridgeService = aeB
     inputSchema: { sessionId: session, code: z.string().min(1), mode: z.enum(["execute", "preview"]).default("execute"), timeoutMs: z.number().int().min(1_000).max(120_000).default(30_000), undoGroup: z.union([z.string(), z.literal(false)]).default("MCP: arbitrary JSX") }
   }, async ({ sessionId, code, mode, timeoutMs, undoGroup }) => {
     if (mode === "preview") return output({ ok: true, mode, preparedJsx: code, undoGroup, timeoutMs, note: "Preview only; JSX was not sent to After Effects." });
-    return execute(bridge, sessionId, { code, mode, timeoutMs, undoGroup });
+    return execute(bridge, sessionId, { code, mode, timeoutMs, undoGroup: undoGroup as string | false });
   });
 
   server.registerTool("ae_create_text", { description: "Create an editable text layer in the active composition.", inputSchema: { sessionId: session, text: z.string(), name: z.string().optional() } }, async ({ sessionId, text, name }) => run(bridge, sessionId, `var c=activeComp(); var l=c.layers.addText(${q(text)}); ${name ? `l.name=${q(name)};` : ""} return {layerName:l.name,layerIndex:l.index,compName:c.name};`));
