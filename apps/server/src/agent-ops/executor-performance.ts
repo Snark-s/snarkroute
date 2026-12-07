@@ -113,6 +113,85 @@ export function executorPerformanceReport(tasks: AgentTask[], minSample = 3): Ex
     .sort((a, b) => a.kind.localeCompare(b.kind) || b.attempts - a.attempts);
 }
 
+export type ModelPerformanceRow = {
+  modelId: string;
+  kind: TaskKind;
+  executorIds: string[];
+  attempts: number;
+  verifiedRate?: number;
+  failedRate?: number;
+  avgDurationMinutes?: number;
+  /** Point 1 of the goal ("токены и фактические расходы"): summed from attempt.modelCalls, the same provenance
+   * the Model Gateway already records for paid/metered calls. Undefined while no attempt in the bucket recorded
+   * any — most local/subscription executors have no metered marginal cost, so this stays honestly absent rather
+   * than showing a fabricated zero. */
+  totalCostUsd?: number;
+  totalTokens?: number;
+  sampleTooSmall: boolean;
+};
+
+/**
+ * Point 6 of the goal names models, not executors: "does Nemotron do as well as Opus". executorPerformanceReport
+ * groups by attempt.executor (codex_cli/claude_code/local_route), which hides that one executor (e.g. local_route)
+ * can run several different local models — the comparison the goal asks for would be averaged away. Same source
+ * (existing task journal), grouped by attempt.model instead, falling back to the executor id when a particular
+ * attempt did not record a model.
+ */
+export function modelPerformanceReport(tasks: AgentTask[], minSample = 3): ModelPerformanceRow[] {
+  type ModelAcc = { modelId: string; kind: TaskKind; executorIds: Set<string>; attempts: number; verifiedAttempts: number; failedAttempts: number; totalDurationMs: number; measuredDurations: number; totalCostUsd: number; costSamples: number; totalTokens: number; tokenSamples: number };
+  const byKey = new Map<string, ModelAcc>();
+  for (const task of tasks) {
+    if (task.state !== "verified" && task.state !== "failed" && task.state !== "cancelled") continue;
+    const kind = inferTaskKind(task.spec);
+    const lastIndex = task.attempts.length - 1;
+    task.attempts.forEach((attempt, index) => {
+      if (attempt.executor === "external") return;
+      const modelId = attempt.model?.trim() || attempt.executor;
+      const key = `${modelId}::${kind}`;
+      const acc = byKey.get(key) ?? { modelId, kind, executorIds: new Set<string>(), attempts: 0, verifiedAttempts: 0, failedAttempts: 0, totalDurationMs: 0, measuredDurations: 0, totalCostUsd: 0, costSamples: 0, totalTokens: 0, tokenSamples: 0 };
+      acc.executorIds.add(attempt.executor);
+      acc.attempts += 1;
+      const duration = attemptDurationMs(attempt);
+      if (duration !== undefined) { acc.totalDurationMs += duration; acc.measuredDurations += 1; }
+      for (const call of attempt.modelCalls ?? []) {
+        if (typeof call.costUsd === "number" && Number.isFinite(call.costUsd)) { acc.totalCostUsd += call.costUsd; acc.costSamples += 1; }
+        if (typeof call.tokens === "number" && Number.isFinite(call.tokens)) { acc.totalTokens += call.tokens; acc.tokenSamples += 1; }
+      }
+      const isLast = index === lastIndex;
+      if (isLast && task.state === "verified") acc.verifiedAttempts += 1;
+      else if (attempt.outcome === "failed" || (isLast && task.state === "failed")) acc.failedAttempts += 1;
+      byKey.set(key, acc);
+    });
+  }
+  return [...byKey.values()]
+    .map((acc): ModelPerformanceRow => ({
+      modelId: acc.modelId,
+      kind: acc.kind,
+      executorIds: [...acc.executorIds].sort(),
+      attempts: acc.attempts,
+      totalCostUsd: acc.costSamples ? acc.totalCostUsd : undefined,
+      totalTokens: acc.tokenSamples ? acc.totalTokens : undefined,
+      verifiedRate: acc.attempts ? acc.verifiedAttempts / acc.attempts : undefined,
+      failedRate: acc.attempts ? acc.failedAttempts / acc.attempts : undefined,
+      avgDurationMinutes: acc.measuredDurations ? acc.totalDurationMs / acc.measuredDurations / 60000 : undefined,
+      sampleTooSmall: acc.attempts < minSample
+    }))
+    .sort((a, b) => a.kind.localeCompare(b.kind) || b.attempts - a.attempts);
+}
+
+/**
+ * Point 6 of the goal ("предусмотреть отчётность"): turns modelPerformanceReport() into digest lines, so the
+ * owner sees it in the existing morning digest (secretary/service.ts) instead of a new reporting channel.
+ * Rows below the sample threshold are never shown as if they were a verdict — an empty result says so plainly,
+ * which is the honest state until real attempts accumulate attempt.model (see T05/T06 answer.md).
+ */
+export function modelPerformanceLines(rows: ModelPerformanceRow[]): string[] {
+  const ready = [...rows].filter(row => !row.sampleTooSmall).sort((a, b) => a.kind.localeCompare(b.kind) || (b.verifiedRate ?? 0) - (a.verifiedRate ?? 0));
+  if (!ready.length) return ["Модели по измеренному качеству: пока недостаточно проверенных попыток (нужно ≥3 на пару модель/тип задачи)."];
+  const lines = ready.slice(0, 8).map(row => `  • ${row.kind}: ${row.modelId} — принято ${Math.round((row.verifiedRate ?? 0) * 100)}% из ${row.attempts} попыток${row.avgDurationMinutes !== undefined ? `, ~${Math.round(row.avgDurationMinutes)} мин` : ""}${row.totalCostUsd !== undefined ? `, $${row.totalCostUsd.toFixed(2)}` : ""}${row.totalTokens !== undefined ? `, ${row.totalTokens} токенов` : ""}`);
+  return ["Модели по измеренному качеству (самообучение выбора моделей):", ...lines];
+}
+
 export type ShadowRoutingRecommendation = {
   kind: TaskKind;
   actualExecutorId?: string;

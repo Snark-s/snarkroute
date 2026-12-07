@@ -13,7 +13,8 @@ import { lockKeysOverlap, normalizeLockKey, workspaceLockKey, type LockManager }
 import { BUZHA_BROWSER_LOCK } from "../buzha/channel-tools";
 import type { QuotaLedger } from "./quota-ledger";
 import type { Lease, ResourceDispatcher } from "./resources";
-import { NOT_PERMITTED_REASON, rankExecutors, WRONG_KIND_REASON, type RouteCandidate } from "./router";
+import { inferTaskKind, NOT_PERMITTED_REASON, rankExecutors, WRONG_KIND_REASON, type RouteCandidate } from "./router";
+import { shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
 import { DEFAULT_MAX_STRATEGIES, LADDER, RUNG_LABEL, ladderRung } from "./ladder";
 import { attemptLimit, simplePolicy, SMART_OWNER_ONLY_REASON, strategyLimit } from "./simple-policy";
 import type { AgentOpsStore } from "./store";
@@ -910,6 +911,29 @@ export class AgentTaskService {
     return ranked.map(candidate => candidate.tier === "subscription" ? { ...candidate, suitable: false, reasons: [...candidate.reasons, SMART_OWNER_ONLY_REASON] } : candidate);
   }
 
+  /**
+   * T06 of the self-learning model selection goal, wired as an observer: logs
+   * what the measured-performance selector would have picked for this attempt
+   * next to what the dispatcher actually ran, never the other way round. The
+   * router's own suitable-candidate list (already computed for this attempt,
+   * kept on task.routing) stays the sole source of "who may run this"; this
+   * only ranks within it. A failure here is a reporting gap, never a task
+   * failure, so it never reaches the caller.
+   */
+  private async recordShadowRecommendation(task: AgentTask, actualExecutorId: string): Promise<void> {
+    try {
+      const candidates = task.routing?.candidates;
+      if (!candidates) return;
+      const kind = inferTaskKind(task.spec);
+      const recommendation = shadowRoutingRecommendation(candidates, summarizeExecutorPerformance([...this.tasks.values()]), kind, { actualExecutorId });
+      if (!recommendation.recommendedExecutorId) return;
+      await this.event(task, "shadow_routing_recommendation", recommendation.agreesWithActual
+        ? `Теневой выбор модели совпал с фактическим: ${actualExecutorId} (${recommendation.reason}).`
+        : `Теневой выбор модели разошёлся: рекомендован ${recommendation.recommendedExecutorId}, фактически выбран ${actualExecutorId} (${recommendation.reason}).`,
+        { kind: recommendation.kind, recommendedExecutorId: recommendation.recommendedExecutorId, actualExecutorId, agreesWithActual: recommendation.agreesWithActual, reason: recommendation.reason });
+    } catch { /* shadow mode never blocks the dispatcher */ }
+  }
+
   private async tryStart(task: AgentTask, subscriptionFallback = false): Promise<void> {
     if (task.cancelRequestedAt) { await this.finish(task, "cancelled", "Отменена до запуска."); return; }
     if (task.pauseRequestedAt) { await this.setState(task, "paused", "Приостановлена до запуска."); return; }
@@ -1117,6 +1141,7 @@ export class AgentTaskService {
     heartbeat.unref?.();
     this.running.set(task.id, { controller, heartbeat, adapter });
     await this.setState(task, "running", `Выполняет ${adapter.label}.`, "started", { executor: adapter.id, leaseId: lease.id, attempt: attempt.n });
+    await this.recordShadowRecommendation(task, adapter.id);
 
     const budget = this.chainBudget(task.chain.rootTaskId);
     const wallMinutes = Math.max(1 / 60, this.timeLeftMs(task).ms / 60_000);

@@ -19,6 +19,7 @@ import { taskDiscussionKey } from "../secretary/discussions";
 import { registerAutomationPolicyRoutes } from "./automation-policy";
 import { registerWhiteRabbitRoutes } from "./white-rabbit";
 import { DesktopMemoryProfile } from "../agent-ops/desktop-memory-profile";
+import { executorPerformanceReport, modelPerformanceReport, summarizeExecutorPerformance } from "../agent-ops/executor-performance";
 
 const ROOT = "/api/agent-ops";
 const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
@@ -474,6 +475,17 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   }));
   app.get(`${ROOT}/acceptor`, handle(async (ops, identity) => ({ ok: true, calibration: await ops.store.readState("acceptor-calibration", {}),
     tasks: ops.tasks.list({ limit: 300 }).filter(task => ops.tasks.canRead(task, identity)).slice(0, 100).map(task => ({ id: task.id, state: task.state, contract: task.contract, lastDecision: task.reviews?.at(-1), nextStep: task.nextStep })) })));
+
+  // T05/T06 point 6: measured quality/speed per (executor, task kind) straight from the existing task
+  // journal (attempts + the Acceptor's own verdict) — no parallel registry, just a read over tasks the
+  // caller may already see. minSample mirrors shadowRoutingRecommendation's cold-start threshold.
+  app.get(`${ROOT}/executor-performance`, handle(async (ops, identity, request) => {
+    const tasks = ops.tasks.list({ limit: 5000 }).filter(task => ops.tasks.canRead(task, identity));
+    const minSample = Number((request.query as { minSample?: string }).minSample) || 3;
+    // byModel: one executor (e.g. local_route) can run several different local models, so the executor-level
+    // report alone cannot answer the goal's own question ("does Nemotron do as well as Opus/Astra Pro").
+    return { ok: true, stats: summarizeExecutorPerformance(tasks), report: executorPerformanceReport(tasks, minSample), byModel: modelPerformanceReport(tasks, minSample) };
+  }));
   app.post(`${ROOT}/acceptor/inspect`, handle(async (ops, identity, request, reply) => {
     const result = await ops.tasks.submit(identity, request.body as TaskSpec, { inspectExisting: true });
     return reply.code(result.deduplicated ? 200 : 202).send({ ok: true, ...result });
