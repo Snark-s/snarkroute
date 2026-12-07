@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { rankExecutors, routingPreference } from "./router";
+import { modelSelectionShadow, rankExecutors, routingPreference } from "./router";
 import type { ExecutorAdapter, ExecutorProbe } from "./executors";
 import type { AgentPolicy, TaskSpec } from "./types";
 
@@ -32,5 +32,18 @@ describe("unified local/subscription routing", () => {
     expect(routingPreference(schedule, true, new Date("2026-11-09T20:00:00Z"))).toBe("local");
     expect(routingPreference(schedule, true, new Date("2026-11-09T10:00:00Z"))).toBe("subscription");
     expect(routingPreference(schedule, false, new Date("2026-11-09T20:00:00Z"))).toBe("subscription");
+  });
+  it("builds a non-intervening model-selection observation for the existing task journal", () => {
+    const candidates = rank("subscription", ["codex_cli"]);
+    // The queue may skip a recommendation for an attempt-specific exclusion;
+    // shadow recording compares the choices but never replaces the actual one.
+    const actual = candidates.find(candidate => candidate.executorId === "jabberwock")!;
+    expect(modelSelectionShadow(spec, candidates, actual)).toMatchObject({
+      taskKind: "code_edit",
+      recommended: { executorId: "claude_code", tier: "subscription" },
+      actual: { executorId: "jabberwock", model: "local-model", tier: "local" },
+      matched: false,
+      candidates: expect.arrayContaining([{ executorId: "jabberwock", model: "local-model", tier: "local", suitable: true, available: true }])
+    });
   });
 });

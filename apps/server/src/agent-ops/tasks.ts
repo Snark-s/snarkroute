@@ -13,7 +13,7 @@ import { lockKeysOverlap, normalizeLockKey, workspaceLockKey, type LockManager }
 import { BUZHA_BROWSER_LOCK } from "../buzha/channel-tools";
 import type { QuotaLedger } from "./quota-ledger";
 import type { Lease, ResourceDispatcher } from "./resources";
-import { rankExecutors, type RouteCandidate } from "./router";
+import { modelSelectionShadow, rankExecutors, type RouteCandidate } from "./router";
 import { DEFAULT_MAX_STRATEGIES, LADDER, RUNG_LABEL, ladderRung } from "./ladder";
 import type { AgentOpsStore } from "./store";
 import {
@@ -960,6 +960,8 @@ export class AgentTaskService {
 
     const adapter = this.adapter(chosen.executorId)!;
     task.routing.selected = adapter.id;
+    const shadow = modelSelectionShadow(task.spec, candidates, chosen);
+    await this.event(task, "model_selection_shadow", `Теневой селектор рекомендовал ${shadow.recommended.model ?? shadow.recommended.executorId}; фактически выбран ${shadow.actual.model ?? shadow.actual.executorId}.`, { ...shadow });
     if (!(await this.reconcileEffects(task))) { await this.setState(task, "unknown_outcome", "Исход внешнего действия неизвестен; сначала восстановить состояние. Повторное исполнение запрещено."); return; }
     if (task.spec.isolation === "worktree" && task.workdir && !task.worktree) {
       const repo = (await gitTopLevel(task.workdir))!;
