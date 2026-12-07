@@ -222,6 +222,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       return { ok: result.ok, text: result.text, error: result.error, costUsd: result.costUsd };
     } });
   // D-24: the owner's power of attorney from the chat; approved only on the Secretary's Telegram or in the Workshop.
+  let ownerWaitSink: ((task: import("./types").AgentTask) => void) | undefined;
   let grantRequestSink: ((grant: OwnerGrantView) => void) | undefined;
   const ownerGrants = new OwnerGrantService({ store, onRequest: grant => grantRequestSink?.(grant) });
   await ownerGrants.init();
@@ -233,6 +234,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     preferredTier: () => routingPreference(modeState.schedule, ledger.limits.preferLocalInFreeSchedule !== false),
     prepareLocal: options.adapters ? undefined : async () => workspaceProofs.prepare(await pickLocalTextModel("Scoped local agent: read files, patch code, run package tests"), tasks!, registry, directory),
     onOwnerQuestion: task => ownerQuestionSink?.(task),
+    onOwnerWait: task => ownerWaitSink?.(task),
     // F: a task the Acceptor turned back and then accepted leaves a lesson in the shared knowledge, authored by the Acceptor.
     knowledgeHints: async task => knowledgeHintText((await knowledge.search(`${task.title} ${task.spec.goal.slice(0, 400)}`, { limit: 3 })).hits),
     onAccepted: async task => {
@@ -316,6 +318,12 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   secretaryRef = secretary;
   // Every question the queue puts to the owner comes to him through the Secretary: a letter in the Workshop
   // (answered in the Secretary tab, «Вопросы агентов») and a Telegram note when the bot is paired.
+  ownerWaitSink = task => {
+    const title = task.title.slice(0, 160);
+    const message = "Прямое поручение ожидает: " + title + "\n" + task.reason + "\nЗадача " + task.id + ". Решение владельца не требуется; причина видна в диспетчере.";
+    void mail.send(registry.app("secretary", "Секретарь"), { to: "owner", subject: "Ожидание: " + title.slice(0, 120), body: message, taskId: task.id }).catch(() => undefined);
+    telegram.urgent(message);
+  };
   ownerQuestionSink = task => {
     const title = task.spec.goal.split(/\r?\n/)[0].slice(0, 160);
     const body = `${task.reason ?? "Нужно решение владельца."}\n\nЗадача ${task.id} (${task.agentId}): ${title}\n\nОтветить: Мастерская → Секретарь → «Вопросы агентов».`;
@@ -470,7 +478,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   async function acquireAgentLease(identity: AgentIdentity, request: Omit<ResourceRequest, "holder" | "agentId" | "origin">): Promise<Decision> {
     if (identity.kind === "anonymous") return { granted: false, waitFor: "resources", reason: "Резервы выдаются только агенту с токеном или владельцу." };
     if (request.class === "heavy" && !identity.policy.canUseHeavyGpu) return { granted: false, waitFor: "resources", reason: "Политика агента не разрешает тяжёлую работу с GPU." };
-    return dispatcher.acquire({ ...request, holder: `agent-lease:${identity.id}:${randomUUID().slice(0, 8)}`, agentId: identity.id, origin: identity.kind === "owner" ? "owner" : "agent", ttlMs: Math.min(request.ttlMs ?? 15 * 60_000, 2 * 60 * 60_000) });
+    return dispatcher.acquire({ ...request, holder: `agent-lease:${identity.id}:${randomUUID().slice(0, 8)}`, agentId: identity.id, origin: identity.kind === "owner" ? "owner" : taskService.resourceOriginForTask(identity.taskId), ttlMs: Math.min(request.ttlMs ?? 15 * 60_000, 2 * 60 * 60_000) });
   }
 
   function releaseAgentLease(identity: AgentIdentity, leaseId: string): boolean {
@@ -492,7 +500,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     }
     const demand = registryModule.getRegisteredLocalRuntime(runtimeId)?.demand ?? "unknown";
     const holder = `inline:${randomUUID()}`;
-    const decision = await dispatcher.acquire({ holder, agentId: context.agentId, origin: context.origin, purpose: `${runtimeId}${modelId ? ` · ${modelId}` : ""} (${context.agentId})`,
+    const decision = await dispatcher.acquire({ holder, agentId: context.agentId, origin: context.taskId ? taskService.resourceOriginForTask(context.taskId) : context.resourceOrigin ?? context.origin, purpose: `${runtimeId}${modelId ? ` · ${modelId}` : ""} (${context.agentId})`,
       class: demand === "none" || demand === "light" ? "light" : "heavy", runtimeId, modelId, ramMiB: registryModule.getRegisteredLocalRuntime(runtimeId)?.recommendedRamMiB, ttlMs: 30 * 60_000 });
     if (!decision.granted) throw new ResourceLeaseDeniedError(decision.reason, decision.waitFor, runtimeId);
     inlineHolders.add(holder);

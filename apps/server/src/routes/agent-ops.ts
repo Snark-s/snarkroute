@@ -119,7 +119,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     void ops.then(instance => {
       const identity = instance.registry.identityFromToken(token);
       if (!identity) { void reply.code(401).send({ ok: false, code: "BAD_AGENT_TOKEN", error: "Токен агента недействителен или истёк." }); return; }
-      opsContext.run({ origin: "agent", agentId: identity.id, ...(identity.taskId ? { taskId: identity.taskId } : {}) }, done);
+      opsContext.run({ origin: "agent", agentId: identity.id, ...(identity.taskId ? { taskId: identity.taskId, resourceOrigin: instance.tasks.resourceOriginForTask(identity.taskId) } : {}) }, done);
     }, () => done());
   });
 
@@ -220,7 +220,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
       leases: identity.kind === "owner" ? status.leases : status.leases.map(lease => ({ ...lease, purpose: lease.agentId === identity.id ? lease.purpose : "занято другим агентом" })),
       locks: identity.kind === "owner" ? status.locks : status.locks.map(lock => ({ ...lock, ownerTaskId: tasks.some(task => task.id === lock.ownerTaskId) ? lock.ownerTaskId : "другая задача" })),
       tasks: tasks.map(task => ({ id: task.id, title: task.title, state: task.state, reason: task.reason, executor: task.executor, agentId: task.agentId,
-        priority: task.priority, depth: task.chain.depth, createdAt: task.createdAt, updatedAt: task.updatedAt, workdir: task.workdir, attempts: task.attempts.length,
+        priority: task.priority, resourceOrigin: ops.tasks.resourceOriginForTask(task.id), depth: task.chain.depth, createdAt: task.createdAt, updatedAt: task.updatedAt, workdir: task.workdir, attempts: task.attempts.length,
         nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, lastDecision: task.reviews?.at(-1), criteria: task.contract?.criteria,
         routing: task.routing, actualModel: task.attempts.at(-1)?.model, actualProvider: task.attempts.at(-1)?.provider,
         launchMethod: task.executor === "jabberwock" ? "Jabberwock · scoped workspace tools · Model Gateway" : task.executor,
@@ -283,7 +283,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   app.post(`${ROOT}/admission`, handle(async (ops, identity, request) => {
     identified(identity);
     const body = (request.body ?? {}) as { class?: "heavy" | "light"; vramMiB?: number; ramMiB?: number; runtimeId?: string };
-    const decision = await ops.dispatcher.preview({ holder: "preview", agentId: identity.id, purpose: "preview", origin: identity.kind === "owner" ? "owner" : "agent",
+    const decision = await ops.dispatcher.preview({ holder: "preview", agentId: identity.id, purpose: "preview", origin: identity.kind === "owner" ? "owner" : ops.tasks.resourceOriginForTask(identity.taskId),
       class: body.class === "heavy" ? "heavy" : "light", vramMiB: body.vramMiB, ramMiB: body.ramMiB, runtimeId: body.runtimeId });
     if (body.class === "heavy" && !identity.policy.canUseHeavyGpu) return { ok: true, granted: false, waitFor: "resources", reason: "Политика агента не разрешает тяжёлую работу с GPU." };
     return { ok: true, ...decision };
@@ -447,6 +447,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     return { ok: true, log: await ops.tasks.log(task.id) };
   }));
 
+  app.post<{ Params: { id: string } }>(`${ROOT}/tasks/:id/owner-priority`, handle(async (ops, identity, request) => ({ ok: true, task: await ops.tasks.prioritizeOwnerOrder(request.params.id, identity) })));
   app.post<{ Params: { id: string } }>(`${ROOT}/tasks/:id/cancel`, handle(async (ops, identity, request) => ({ ok: true, task: await ops.tasks.cancel((request.params as { id: string }).id, identity) })));
   app.post<{ Params: { id: string } }>(`${ROOT}/tasks/:id/budget`, handle(async (ops, identity, request) => { const body=request.body as { budget: { wallMinutes?: number; activeMinutes?: number; subscriptionRuns?: number; maxAttempts?:number }; reason: string }; return {ok:true,task:await ops.tasks.reviseBudget((request.params as {id:string}).id,identity,body.budget,body.reason)}; }));
 
