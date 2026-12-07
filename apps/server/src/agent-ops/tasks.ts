@@ -23,6 +23,7 @@ import {
   type AgentIdentity, type AgentTask, type Attempt, type ComputerMode, type EffectRecord, type FailureClass, type OwnerReason, type TaskEvent, type TaskSpec, type TaskState
 } from "./types";
 import { changedPaths, createWorktree, gitTopLevel, killProcessTree, processAlive, processImage, runCheck, snapshotWorkspace } from "./workspace";
+import { beginModelSelectionShadow, observeModelSelectionReview } from "./model-selection-shadow";
 
 /**
  * Keys of Buzha's write-ahead effects: browser actions (tool:), her SMS reply and her Gmail reply. Until 11.11.2026
@@ -944,7 +945,9 @@ export class AgentTaskService {
 
     const preference = subscriptionFallback ? "subscription" : this.deps.preferredTier?.() ?? "local";
     const candidates = this.rank(task, preference, subscriptionFallback);
-    task.routing = { checkedAt: this.iso(), preference, candidates, ...(subscriptionFallback ? { resourceReason: task.routing?.resourceReason } : {}) };
+    const checkedAt = this.iso();
+    const shadow = task.routing?.shadow ?? beginModelSelectionShadow(task, candidates, checkedAt);
+    task.routing = { checkedAt, preference, candidates, ...(shadow ? { shadow } : {}), ...(subscriptionFallback ? { resourceReason: task.routing?.resourceReason } : {}) };
     const suitable = candidates.filter(candidate => candidate.suitable);
     const subscriptionReady = candidates.some(c => c.tier === "subscription" && c.suitable && c.available);
     // A ready free cloud executor replaces a closed subscription; the local shell is not qualified for it (api-executors §2.3).
@@ -1042,6 +1045,10 @@ export class AgentTaskService {
 
     const adapter = this.adapter(chosen.executorId)!;
     task.routing.selected = adapter.id;
+    if (task.routing.shadow) {
+      task.routing.shadow.actualExecutor = adapter.id;
+      if (chosen.model) task.routing.shadow.actualModel = chosen.model;
+    }
     if (!(await this.reconcileEffects(task))) { await this.setState(task, "unknown_outcome", "Исход внешнего действия неизвестен; сначала восстановить состояние. Повторное исполнение запрещено."); return; }
     if (task.spec.isolation === "worktree" && task.workdir && !task.worktree) {
       const repo = (await gitTopLevel(task.workdir))!;
@@ -1450,6 +1457,7 @@ export class AgentTaskService {
     const reviews = (task.reviews ??= []);
     if (review.decision === "wait_resource" && reviews.at(-1)?.decision === "wait_resource") reviews[reviews.length - 1] = review;
     else reviews.push(review);
+    observeModelSelectionReview(task, review);
     task.nextStep = review.nextStep;
     await this.persist(task, "acceptor_decision", `Приёмщик: ${review.decision} — ${review.reason}`, { review });
   }
