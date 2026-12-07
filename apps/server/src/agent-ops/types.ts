@@ -77,7 +77,7 @@ export type GoldfishLens = "requirements" | "design_critic" | "zoom_out" | "comp
 export type GoldfishCheck = { type: "goldfish_review"; mode?: "design" | "conformance"; target: string; context?: string[]; lenses?: GoldfishLens[]; approvedTask?: string; resolution?: string; allowedChanges?: string[]; minFamilies?: number; maxRounds?: number; maxRuns?: number };
 // Re-observe the read tools used by an actor, rather than trusting its saved report.
 export type AgentToolCall = { id: string; attempt: number; at: string; tool: string; arguments: Record<string, unknown>; ok: boolean; result: unknown; provider?: string; model?: string; effectKey?: string };
-export type ModelCall = { id?: string; at: string; provider: string; model: string; tier: "local" | "subscription"; ok: boolean; runId?: string; sessionId?: string };
+export type ModelCall = { id?: string; at: string; provider: string; model: string; tier: "local" | "subscription"; ok: boolean; runId?: string; sessionId?: string; tokens?: number; costUsd?: number };
 
 export type TaskCriterion = { id: string; description: string; required?: boolean; checkIndexes?: number[]; review: "machine" | "model" | "unverifiable"; unverifiableReason?: string; maxAgeMs?: number };
 export type TaskContract = { version: 1; revision: number; originalGoal: string; expectedResult: string; criteria: TaskCriterion[]; amendments: Array<{ at: string; by: string; note: string; previous: TaskSpec }> };

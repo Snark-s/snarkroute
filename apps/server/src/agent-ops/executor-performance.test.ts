@@ -136,6 +136,23 @@ describe("modelPerformanceReport", () => {
     expect(row.executorIds).toEqual(["claude_code", "codex_cli"]);
     expect(row.attempts).toBe(2);
   });
+
+  it("point 1 of the goal (\"токены и фактические расходы\"): sums cost/tokens from attempt.modelCalls, the same provenance the Model Gateway already records, without a parallel ledger", () => {
+    const call = (costUsd: number, tokens: number) => ({ at: "2026-11-17T00:00:00.000Z", provider: "chatgpt_subscription", model: "opus", tier: "subscription" as const, ok: true, costUsd, tokens });
+    const tasks = [
+      task("verified", [attempt("claude_code", { model: "opus", endedAt: "2026-11-17T00:05:00.000Z", modelCalls: [call(0.12, 1000)] })]),
+      task("verified", [attempt("claude_code", { model: "opus", endedAt: "2026-11-17T00:05:00.000Z", modelCalls: [call(0.08, 500)] })])
+    ];
+    const [row] = modelPerformanceReport(tasks);
+    expect(row.totalCostUsd).toBeCloseTo(0.2);
+    expect(row.totalTokens).toBe(1500);
+  });
+
+  it("leaves cost/tokens undefined rather than a fabricated zero when no attempt recorded a metered call", () => {
+    const [row] = modelPerformanceReport([task("verified", [attempt("local_route", { model: "nemotron-70b", endedAt: "2026-11-17T00:05:00.000Z" })])]);
+    expect(row.totalCostUsd).toBeUndefined();
+    expect(row.totalTokens).toBeUndefined();
+  });
 });
 
 describe("modelPerformanceLines (point 6: the existing morning digest, not a new channel)", () => {
@@ -157,6 +174,18 @@ describe("modelPerformanceLines (point 6: the existing morning digest, not a new
     expect(lines[0]).toBe("Модели по измеренному качеству (самообучение выбора моделей):");
     expect(lines[1]).toContain("nemotron-70b — принято 100% из 3 попыток");
     expect(lines[2]).toContain("astra-pro — принято 0% из 3 попыток");
+  });
+
+  it("adds the measured $ cost to the line once an attempt recorded one, instead of a separate report", () => {
+    const call = { at: "2026-11-17T00:00:00.000Z", provider: "chatgpt_subscription", model: "opus", tier: "subscription" as const, ok: true, costUsd: 1.5, tokens: 10_000 };
+    const tasks = [
+      task("verified", [attempt("claude_code", { model: "opus", endedAt: "2026-11-17T00:05:00.000Z", modelCalls: [call] })]),
+      task("verified", [attempt("claude_code", { model: "opus", endedAt: "2026-11-17T00:05:00.000Z", modelCalls: [call] })]),
+      task("verified", [attempt("claude_code", { model: "opus", endedAt: "2026-11-17T00:05:00.000Z", modelCalls: [call] })])
+    ];
+    const lines = modelPerformanceLines(modelPerformanceReport(tasks));
+    expect(lines[1]).toContain("$4.50");
+    expect(lines[1]).toContain("30000 токенов");
   });
 });
 
