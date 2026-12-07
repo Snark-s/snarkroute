@@ -78,7 +78,8 @@ export const systemAppCatalog: readonly SystemAppDefinition[] = [
   { id: "secretary", name: "Секретарь", description: "Вопросы агентов, которым нужен твой ответ", url: SECRETARY_URL, port: 0, accent: "amber", icon: "/secretary-icon.png", service: "external" },
   { id: "tove", name: "Шорёк", description: "Tove · проактивный агент: цели, намерения, действия", url: `http://127.0.0.1:${autonomousApps.tove.port}`, port: autonomousApps.tove.port, accent: "amber", icon: "/tove-icon.png", service: "autonomous" },
   { id: "factory", name: "Фабрика", description: "Factory · производство и продажа цифровых товаров", url: `http://127.0.0.1:${autonomousApps.factory.port}`, port: autonomousApps.factory.port, accent: "cyan", icon: "/factory-icon.png", service: "autonomous" },
-  { id: "buzha", name: "Бужа", description: "Бюро разовых заказов: учёт, ручные задания и чат", url: `http://127.0.0.1:${autonomousApps.buzha.port}`, port: autonomousApps.buzha.port, accent: "lime", icon: "/buzha-icon.png", service: "autonomous" }
+  { id: "buzha", name: "Бужа", description: "Бюро разовых заказов: учёт, ручные задания и чат", url: `http://127.0.0.1:${autonomousApps.buzha.port}`, port: autonomousApps.buzha.port, accent: "lime", icon: "/buzha-icon.png", service: "autonomous" },
+  { id: "dance2music", name: "Dance2Music", description: "Музыка из танца · обучение и эстетический отбор", url: `http://127.0.0.1:${autonomousApps.dance2music.port}`, port: autonomousApps.dance2music.port, accent: "violet", icon: "music", service: "autonomous" }
 ];
 const launcherApp: SystemAppDefinition = { id: "launcher", name: "Мастерская", description: "Общий лаунчер", url: `http://127.0.0.1:${launcherPort}`, port: launcherPort, packageName: "@snarkroute/launcher", accent: "violet", icon: "sparkles" };
 
