@@ -1,9 +1,10 @@
-import type { NodeRunner, ProviderUsageEvent } from "@snarkroute/executor";
+﻿import type { NodeRunner, ProviderUsageEvent } from "@snarkroute/executor";
 import { localServiceUrl, assertLocalInferenceEndpoint } from "../services/local-service-endpoints";
 import { normalizeProviderModelToV1Input, type ProviderModelInfoV1 } from "@snarkroute/model-catalog/dist/v1/index.js";
 import { ModelRoutingPolicyError } from "../services/model-routing-policy";
 import { providerHttpError } from "@snarkroute/executor";
 import { redactSecrets } from "../services/errors";
+import { QWEN4_MODEL_ID, QWEN4_RUNTIME_ID, qwen4Enabled, qwen4Config, qwen4Installed, markQwen4Job } from "../services/qwen4-local";
 
 export const LOCAL_OPENAI_PROVIDER_ID = "local_openai";
 export const BONSAI_CANONICAL_MODEL_ID = "bonsai-2-27b";
@@ -100,6 +101,13 @@ export function localOpenAiConfigs(env: NodeJS.ProcessEnv = process.env): LocalO
   if (primary.baseUrl !== ollamaUrl && !additional.some(config => config.baseUrl === ollamaUrl) && additional.length < 4) {
     additional.push({ ...primary, baseUrl: ollamaUrl, fallbackModelId: "qwen3:8b", modelIds: undefined, optionalDiscovery: true });
   }
+  // Qwen4 is explicitly opt-in until resource and inference validation has passed.
+  if (qwen4Enabled(env) && qwen4Installed() && additional.length < 4) {
+    const qwen4Url = qwen4Config().endpoint;
+    if (primary.baseUrl !== qwen4Url && !additional.some(c => c.baseUrl === qwen4Url)) {
+      additional.push({ ...primary, baseUrl: qwen4Url, apiKey: undefined, fallbackModelId: QWEN4_MODEL_ID, modelIds: [QWEN4_MODEL_ID] });
+    }
+  }
   return [primary, ...additional];
 }
 
@@ -193,16 +201,19 @@ export function createLocalOpenAiTextNodeRunner(options: {
       if (!verifiedIds.includes(model)) throw new ModelRoutingPolicyError("LOCAL_MODEL_UNAVAILABLE", `Local inference service does not expose the requested model "${model}".`, LOCAL_OPENAI_PROVIDER_ID);
       const { withLocalRuntimeLease } = await import("../agent-ops");
       // The resource lease (admission included) covers exactly the inference call.
-      const { response, text: responseText } = await withLocalRuntimeLease(config.baseUrl === localServiceUrl("ollama_inference", "/v1") ? "ollama" : "bonsai", model, () => {
+      const { response, text: responseText } = await withLocalRuntimeLease(model === QWEN4_MODEL_ID ? QWEN4_RUNTIME_ID : config.baseUrl === localServiceUrl("ollama_inference", "/v1") ? "ollama" : "bonsai", model, async () => {
+        if (model === QWEN4_MODEL_ID) markQwen4Job(1);
+        try {
         throwIfAborted(context.signal);
         logLocalInference("started", { requestId, stepId: node.id, promptChars, ...gate.snapshot() });
-        return fetchTextWithTimeout(`${config.baseUrl}/chat/completions`, {
+        return await fetchTextWithTimeout(`${config.baseUrl}/chat/completions`, {
           method: "POST",
           headers: requestHeaders(config),
           body: JSON.stringify(body),
           redirect: "error",
           signal: context.signal
         }, config.timeoutMs, fetchImpl);
+        } finally { if (model === QWEN4_MODEL_ID) markQwen4Job(-1); }
       });
       if (!response.ok) throw providerHttpError(response.status, LOCAL_OPENAI_PROVIDER_ID, `Local OpenAI-compatible chat failed with HTTP ${response.status}: ${responseText.slice(0, 1_000)}`);
       let payload: Record<string, unknown>;
@@ -318,7 +329,8 @@ function localModel(id: string, config: LocalOpenAiConfig, available: boolean, r
       local: true,
       apiCost: 0,
       ...(bonsai ? { supportsTools: true, supportsReasoning: true } : {}),
-      autoEligible: available,
+      autoEligible: available && id !== QWEN4_MODEL_ID,
+      ...(id === QWEN4_MODEL_ID ? { contextLength: 4096, runtimeId: QWEN4_RUNTIME_ID, preferredQuantization: "UD-IQ3_XXS", supportsTools: false, supportsReasoning: false } : {}),
       benchmarkRequired: true,
       baseUrl: config.baseUrl,
       discovered: available,

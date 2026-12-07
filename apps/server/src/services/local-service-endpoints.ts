@@ -11,7 +11,7 @@ export type LocalServiceName = typeof REQUIRED_LOCAL_SERVICES[number];
 export type RegisteredServiceName = LocalServiceName | "persona_bridge" | "project_publisher"
   | "launcher" | "launcher_control" | "h3_worker" | "h3_sglang_fl2va" | "h3_sglang_ref2va"
   | "local_upscale" | "flux3_native" | "qwen_edit" | "stable_diffusion" | "yue2" | "yue2_studio" | "freetoken" | "tove" | "factory" | "buzha" | "cozyclay" | "cozyclay_live"
-  | "snarkbridge_local" | "dance2music";
+  | "snarkbridge_local" | "dance2music" | "qwen4_inference";
 export type ServiceWatch = "always" | "when_running" | "never";
 type Service = { port: number; protocol: "http" | "tcp"; healthPath?: string; watch?: ServiceWatch };
 export type ServiceEndpointRegistry = {
@@ -73,9 +73,9 @@ export function localServiceHome(name: string): string | undefined {
 export function assertLocalInferenceEndpoint(url: string): void {
   const endpoint = new URL(url);
   const registry = serviceEndpointRegistry();
-  const allowed = ["bonsai_inference", "ollama_inference"].map(name => {
-    const entry = registry.services[name as LocalServiceName];
-    return `http://127.0.0.1:${entry.port}/v1`;
+  const allowed = (["bonsai_inference", "ollama_inference", "qwen4_inference"] as const).flatMap(name => {
+    const entry = registry.services[name];
+    return entry ? [`http://127.0.0.1:${entry.port}/v1`] : [];
   });
   const canonical = `${endpoint.protocol}//${endpoint.hostname}:${endpoint.port}${endpoint.pathname.replace(/\/+$/, "")}`;
   if (!allowed.includes(canonical) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
