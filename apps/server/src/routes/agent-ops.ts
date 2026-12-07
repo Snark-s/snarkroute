@@ -5,6 +5,7 @@ import { agentBrief } from "../agent-ops/agents";
 import { opsContext } from "../agent-ops/context";
 import { isModelWorkRequest } from "../agent-ops/caller-process";
 import { AgentOpsError, normalizeSpec } from "../agent-ops/tasks";
+import { executorEconomyLines, executorEconomyReport, executorPerformanceReport, modelPerformanceReport, shadowRoutingAccuracyReport, summarizeExecutorPerformance } from "../agent-ops/executor-performance";
 import { readProviderBalances } from "../services/provider-balances";
 import type { GoalState } from "../agent-ops/goals";
 import type { AgentIdentity, FailureClass, TaskSpec, TaskState } from "../agent-ops/types";
@@ -19,7 +20,6 @@ import { taskDiscussionKey } from "../secretary/discussions";
 import { registerAutomationPolicyRoutes } from "./automation-policy";
 import { registerWhiteRabbitRoutes } from "./white-rabbit";
 import { DesktopMemoryProfile } from "../agent-ops/desktop-memory-profile";
-import { executorPerformanceReport, modelPerformanceReport, summarizeExecutorPerformance } from "../agent-ops/executor-performance";
 
 const ROOT = "/api/agent-ops";
 const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
@@ -341,6 +341,20 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     return { ok: true, item: await ops.work.push(identity, params.system, params.id, (request.body ?? {}) as Record<string, unknown>) };
   }));
 
+  // T05/T06: measured quality per (executor, task kind) and local-vs-subscription economy, built only
+  // from the existing task journal and its own `shadow_routing` events (tasks.ts) — no parallel registry.
+  app.get(`${ROOT}/executor-performance`, handle(async (ops, identity, request) => {
+    if (identity.kind !== "owner" && identity.policy.level < 3) throw new AgentOpsError("OWNER_ONLY", "Статистику исполнителей видят владелец и доверенные агенты.", {}, 403);
+    const tasks = ops.tasks.list({ limit: 5000 });
+    const minSample = Number((request.query as { minSample?: string }).minSample) || 3;
+    const rows = executorPerformanceReport(tasks, minSample);
+    const economy = executorEconomyReport(rows);
+    const terminal = tasks.filter(task => task.state === "verified" || task.state === "failed");
+    const eventsByTaskId = new Map(await Promise.all(terminal.map(async task => [task.id, await ops.tasks.events(task.id)] as const)));
+    // byModel: one executor (e.g. local_route) can run several local models; the executor rows alone cannot compare them.
+    return { ok: true, rows, economy, economyLines: executorEconomyLines(economy), shadowAccuracy: shadowRoutingAccuracyReport(tasks, eventsByTaskId), stats: summarizeExecutorPerformance(tasks), report: rows, byModel: modelPerformanceReport(tasks, minSample) };
+  }));
+
   // D3: mail between agents; GET /mail/wait is a long poll that returns as soon as a letter arrives.
   app.post(`${ROOT}/mail`, handle(async (ops, identity, request, reply) => reply.code(201).send({ ok: true, letter: await ops.mail.send(identity, (request.body ?? {}) as Record<string, unknown>) })));
   app.get(`${ROOT}/mail`, handle(async (ops, identity, request) => {
@@ -476,16 +490,6 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   app.get(`${ROOT}/acceptor`, handle(async (ops, identity) => ({ ok: true, calibration: await ops.store.readState("acceptor-calibration", {}),
     tasks: ops.tasks.list({ limit: 300 }).filter(task => ops.tasks.canRead(task, identity)).slice(0, 100).map(task => ({ id: task.id, state: task.state, contract: task.contract, lastDecision: task.reviews?.at(-1), nextStep: task.nextStep })) })));
 
-  // T05/T06 point 6: measured quality/speed per (executor, task kind) straight from the existing task
-  // journal (attempts + the Acceptor's own verdict) — no parallel registry, just a read over tasks the
-  // caller may already see. minSample mirrors shadowRoutingRecommendation's cold-start threshold.
-  app.get(`${ROOT}/executor-performance`, handle(async (ops, identity, request) => {
-    const tasks = ops.tasks.list({ limit: 5000 }).filter(task => ops.tasks.canRead(task, identity));
-    const minSample = Number((request.query as { minSample?: string }).minSample) || 3;
-    // byModel: one executor (e.g. local_route) can run several different local models, so the executor-level
-    // report alone cannot answer the goal's own question ("does Nemotron do as well as Opus/Astra Pro").
-    return { ok: true, stats: summarizeExecutorPerformance(tasks), report: executorPerformanceReport(tasks, minSample), byModel: modelPerformanceReport(tasks, minSample) };
-  }));
   app.post(`${ROOT}/acceptor/inspect`, handle(async (ops, identity, request, reply) => {
     const result = await ops.tasks.submit(identity, request.body as TaskSpec, { inspectExisting: true });
     return reply.code(result.deduplicated ? 200 : 202).send({ ok: true, ...result });

@@ -14,7 +14,7 @@ import { BUZHA_BROWSER_LOCK } from "../buzha/channel-tools";
 import type { QuotaLedger } from "./quota-ledger";
 import type { Lease, ResourceDispatcher } from "./resources";
 import { inferTaskKind, NOT_PERMITTED_REASON, rankExecutors, WRONG_KIND_REASON, type RouteCandidate } from "./router";
-import { shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
+import { escalationAdvice, shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
 import { DEFAULT_MAX_STRATEGIES, LADDER, RUNG_LABEL, ladderRung } from "./ladder";
 import { attemptLimit, simplePolicy, SMART_OWNER_ONLY_REASON, strategyLimit } from "./simple-policy";
 import type { AgentOpsStore } from "./store";
@@ -1672,6 +1672,8 @@ export class AgentTaskService {
   private async rotateStrategy(task: AgentTask, why: string): Promise<boolean> {
     const rotations = task.strategyRotations ?? 0;
     if (rotations + 1 >= strategyLimit(task.spec, DEFAULT_MAX_STRATEGIES)) return false;
+    // T05/T06 point 5: measured-quality evidence for the escalation the ladder is about to run (reporting only).
+    const escalation = task.executor ? escalationAdvice(summarizeExecutorPerformance([...this.tasks.values()]), inferTaskKind(task.spec), task.executor, this.rank(task)) : undefined;
     task.strategyRotations = rotations + 1;
     task.strategy = `approach-${rotations + 2}`;
     task.strategyStartAttempt = task.attempts.at(-1)?.n ?? 0;
@@ -1688,9 +1690,10 @@ export class AgentTaskService {
       task.excludedExecutors[task.executor] = "Способ исчерпан; следующий способ — у другого исполнителя";
       task.spec.executor = "auto";
     }
-    await this.event(task, "ladder_rung", `Ступень ${LADDER.indexOf(rung) + 1} из ${LADDER.length}: ${RUNG_LABEL[rung]}.`, { rung, advisers: task.ladder.advice?.members.map(member => ({ model: member.model, tier: member.tier, ok: member.ok, ...(member.reason ? { reason: member.reason } : {}), ...(member.usd !== undefined ? { usd: member.usd } : {}) })) });
+    await this.event(task, "ladder_rung", `Ступень ${LADDER.indexOf(rung) + 1} из ${LADDER.length}: ${RUNG_LABEL[rung]}.`, { rung, advisers: task.ladder.advice?.members.map(member => ({ model: member.model, tier: member.tier, ok: member.ok, ...(member.reason ? { reason: member.reason } : {}), ...(member.usd !== undefined ? { usd: member.usd } : {}) })), ...(escalation ? { measuredEscalation: escalation } : {}) });
     const advised = task.ladder.advice?.text ? `\n${task.ladder.advice.text}` : "";
-    const nextStep = `Новый способ (${task.strategy}, ступень «${RUNG_LABEL[rung]}»): ${why}. Не повторять прежние действия: по журналу попыток выяснить причину неудачи и выбрать другой путь, инструмент или исполнителя.${advised}`;
+    const measured = escalation?.strongerExecutorId ? `\nИзмеренное обоснование: ${escalation.reason}; следующий способ предпочтительно у ${escalation.strongerExecutorId}.` : "";
+    const nextStep = `Новый способ (${task.strategy}, ступень «${RUNG_LABEL[rung]}»): ${why}. Не повторять прежние действия: по журналу попыток выяснить причину неудачи и выбрать другой путь, инструмент или исполнителя.${advised}${measured}`;
     await this.saveReview(task, makeReview(task, task.reviews?.at(-1)?.criteria ?? [], "change_approach", why, nextStep, this.iso()));
     return true;
   }
