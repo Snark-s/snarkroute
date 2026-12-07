@@ -24,6 +24,30 @@ export type RoutingInput = { spec: TaskSpec; policy: AgentPolicy; adapters: Exec
   /** D-25: executors below "high" whose attempt of this task was not accepted (they caused `escalate`). */
   refusedWeak?: string[] };
 
+export type ModelSelectionShadow = {
+  taskKind: ReturnType<typeof inferTaskKind>;
+  recommended: { executorId: string; model?: string; tier: ExecutorTier };
+  actual: { executorId: string; model?: string; tier: ExecutorTier };
+  matched: boolean;
+  candidates: Array<{ executorId: string; model?: string; tier: ExecutorTier; suitable: boolean; available?: boolean }>;
+};
+
+/**
+ * Produces an observation for the existing task event journal. It deliberately
+ * has no influence on routing: the recommendation can later be joined to the
+ * same task's Acceptor decision without a second task/model registry.
+ */
+export function modelSelectionShadow(spec: TaskSpec, candidates: RouteCandidate[], actual: RouteCandidate): ModelSelectionShadow {
+  const recommended = candidates.find(candidate => candidate.suitable) ?? actual;
+  return {
+    taskKind: inferTaskKind(spec),
+    recommended: { executorId: recommended.executorId, ...(recommended.model ? { model: recommended.model } : {}), tier: recommended.tier },
+    actual: { executorId: actual.executorId, ...(actual.model ? { model: actual.model } : {}), tier: actual.tier },
+    matched: recommended.executorId === actual.executorId && recommended.model === actual.model,
+    candidates: candidates.map(candidate => ({ executorId: candidate.executorId, ...(candidate.model ? { model: candidate.model } : {}), tier: candidate.tier, suitable: candidate.suitable, available: candidate.available }))
+  };
+}
+
 /**
  * Order of cost tiers among equally suitable and available executors. D-23 (owner, 24.11.2026: «Легкие задачи должны
  * делатся простыми моделями. Умные — только если без них совсем никак»): the simplest that can do it first, at any
