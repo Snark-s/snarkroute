@@ -1405,8 +1405,13 @@ export class AgentTaskService {
     } finally {
       clearTimeout(deadline);
       this.verifying.delete(task.id); this.deps.locks.releaseOwner(task.id); task.lockKeys = [];
-      if (task.pauseRequestedAt && !task.cancelRequestedAt) await this.setState(task, "paused", "Приостановлена между этапами проверки.");
-      else if (controller.signal.aborted && !task.cancelRequestedAt && !this.closed) await this.blockBudget(task, "Истёк общий бюджет времени Приёмщика; результат не принят.");
+      // finish(verified) already recorded the acceptance; a pause or an aborted deadline that lands while this loop is
+      // unwinding must not demote it (22.11.2026: the stage check saw paused and then failed instead of verified).
+      // pause() of a verified Foreman task only stops monitoring and keeps the acceptance.
+      if (task.state !== "verified") {
+        if (task.pauseRequestedAt && !task.cancelRequestedAt) await this.setState(task, "paused", "Приостановлена между этапами проверки.");
+        else if (controller.signal.aborted && !task.cancelRequestedAt && !this.closed) await this.blockBudget(task, "Истёк общий бюджет времени Приёмщика; результат не принят.");
+      }
     }
   }
 

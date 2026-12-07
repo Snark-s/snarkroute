@@ -104,6 +104,9 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
       else if (!adapter.profile.web) { suitable = false; reasons.push("нет веб-поиска, а задаче он нужен"); }
     }
     if (input.spec.checks?.some(check => check.type !== "command") && !adapter.profile.editsFiles && input.spec.workspace) { suitable = false; reasons.push("проверки требуют файлов в рабочей папке"); }
+    // 22.11.2026: a cloud tool loop or CLI coding agent refuses on its first line without a working folder
+    // ("работает только в рабочей папке задачи"); the router must not hand it a text task that has none.
+    if (adapter.profile.requiresWorkspace && !input.spec.workspace) { suitable = false; reasons.push("работает только в рабочей папке задачи (workspace), а у задачи её нет"); }
     const maxContext = Math.min(adapter.profile.maxContextTokens, probe?.maxContextTokens ?? adapter.profile.maxContextTokens);
     const needed = context + (adapter.profile.promptOverheadTokens ?? 0);
     if (needed > maxContext) { suitable = false; reasons.push(`контекст ~${needed} токенов больше ${maxContext}`); }
