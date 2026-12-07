@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+﻿import { execFile } from "node:child_process";
 import { createConnection } from "node:net";
 import { freemem, totalmem } from "node:os";
 import { promisify } from "node:util";
@@ -15,6 +15,7 @@ import { readSnarkBridgeStatus, snarkBridgeConfig, snarkBridgeLogSources, startS
 import { registerServiceLogProvider } from "./service-logs";
 import { writeEnvValue } from "./env";
 import { localOpenAiConfigs } from "../providers/local-openai";
+import { QWEN4_MODEL_ID, QWEN4_RUNTIME_ID, qwen4Enabled, qwen4Config, readQwen4Status, startQwen4, stopQwen4 } from "./qwen4-local";
 import { localServiceUrl } from "./local-service-endpoints";
 import { registerAutonomousApps } from "./autonomous-apps";
 import {
@@ -411,6 +412,13 @@ function ensureRuntimeRegistrations(): void {
     registerLocalRuntimeEndpoint({ id: "snarkbridge", label: "SnarkBridge", endpoint: `http://127.0.0.1:${bridge.mcpPort}`, demand: "none", claimsOnStart: false, source: "builtin" });
     registerLocalRuntimeController("snarkbridge", { start: startSnarkBridge, stop: stopSnarkBridge });
   } catch {}
+
+  if (qwen4Enabled()) {
+    const qwen4 = qwen4Config();
+    registerLocalRuntimeEndpoint({ id: QWEN4_RUNTIME_ID, label: "Qwen4 35B (experimental)", endpoint: qwen4.endpoint, provider: "local_openai", demand: "heavy", claimsOnStart: true, source: "builtin", modelIds: [QWEN4_MODEL_ID] });
+    registerLocalRuntimeController(QWEN4_RUNTIME_ID, { start: startQwen4, stop: stopQwen4, status: readQwen4Status });
+    registerServiceLogProvider({ id: QWEN4_RUNTIME_ID, label: "Qwen4", sources: () => [{ id: "runtime", title: "llama-server", path: qwen4.logPath, owner: "managed" as const }] });
+  }
 
   for (const config of safeLocalOpenAiConfigs()) {
     registerLocalRuntimeEndpoint({
