@@ -391,7 +391,8 @@
         ".env.*",
         "*oauth*.json",
         "*token*.txt",
-        "soak"
+        "soak",
+        "tove.lock"
       ]
     },
     {
@@ -410,7 +411,8 @@
         "*oauth*.json",
         "*token*.txt",
         "browser-profile",
-        "browser-profile-*"
+        "browser-profile-*",
+        "factory.lock"
       ]
     },
     {

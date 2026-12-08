@@ -253,6 +253,26 @@ class SnarkDeployTests(unittest.TestCase):
             with zipfile.ZipFile(next(out.glob("snark-recovery-*.zip"))) as archive:
                 self.assertEqual(archive.read("files/demo/epoch.txt"), b"from 1970")
 
+    def test_copy_skips_a_file_a_running_app_keeps_locked(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "data").mkdir()
+            (root / "data" / "app.sqlite3").write_text("db", encoding="utf-8")
+            (root / "data" / "app.lock").write_text("lock", encoding="utf-8")
+            real_write = zipfile.ZipFile.write
+
+            def refuse_lock(self, filename, arcname=None, *args, **kwargs):
+                if str(filename).endswith("app.lock"):
+                    raise PermissionError(13, "Permission denied", str(filename))
+                return real_write(self, filename, arcname, *args, **kwargs)
+
+            with zipfile.ZipFile(root / "out.zip", "w") as zf, patch.object(zipfile.ZipFile, "write", refuse_lock):
+                stats = SNARKDEPLOY.copy_tree_into_zip(zf, root / "data", "files/demo", [])
+            self.assertEqual(stats["files"], 1)
+            self.assertEqual(len(stats["skipped"]), 1)
+            with zipfile.ZipFile(root / "out.zip") as archive:
+                self.assertEqual(archive.namelist(), ["files/demo/app.sqlite3"])
+
     def test_gpu_probe_timeout_is_recorded_without_running_gpu(self):
         hanging_probe = subprocess.TimeoutExpired(["nvidia-smi"], 0.01)
         with patch.object(SNARKDEPLOY, "command_exists", side_effect=[True, False, False, False]), \

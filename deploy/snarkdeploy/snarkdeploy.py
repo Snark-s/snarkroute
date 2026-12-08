@@ -182,18 +182,34 @@ def iter_files(root, excludes=None):
             yield path, rel
 
 
+def write_member(zf, source, member, skipped):
+    """Add one file; a file a running app keeps locked (e.g. tove.lock) is skipped and recorded.
+
+    zipfile opens the source before it starts the entry, so a refused open leaves no partial member.
+    """
+    try:
+        zf.write(source, member)
+        return True
+    except PermissionError as error:
+        skipped.append({"file": str(source), "error": str(error)[:200]})
+        print(f"[snapshot] skipped locked file: {source}", flush=True)
+        return False
+
+
 def copy_tree_into_zip(zf, src, prefix, excludes):
     src = Path(src)
     files = 0
     total_bytes = 0
+    skipped = []
     for path, rel in iter_files(src, excludes):
-        zf.write(path, f"{prefix}/{rel}")
+        if not write_member(zf, path, f"{prefix}/{rel}", skipped):
+            continue
         files += 1
         try:
             total_bytes += path.stat().st_size
         except OSError:
             pass
-    return {"files": files, "bytes": total_bytes}
+    return {"files": files, "bytes": total_bytes, **({"skipped": skipped} if skipped else {})}
 
 
 def ignored_data_files(root, paths, excludes):
@@ -861,10 +877,12 @@ def snapshot(args):
                 # A Git bundle cannot carry ignored runtime data (e.g. persona memory); keep listed paths.
                 ignored = ignored_data_files(path, component.get("snapshot_ignored_paths", []), component_excludes)
                 record["ignored_data_files"] = len(ignored)
+                skipped = []
                 for rel in dict.fromkeys(info["untracked"] + ignored):
                     source = path / rel
                     if source.is_file() and not should_exclude(rel, component_excludes):
-                        zf.write(source, f"git/{component['id']}/untracked/{Path(rel).as_posix()}")
+                        if not write_member(zf, source, f"git/{component['id']}/untracked/{Path(rel).as_posix()}", skipped):
+                            continue
                         copied += 1
                         try:
                             copied_bytes += source.stat().st_size
@@ -872,6 +890,8 @@ def snapshot(args):
                             pass
                 record["untracked_files"] = copied
                 record["untracked_bytes"] = copied_bytes
+                if skipped:
+                    record["skipped_files"] = skipped
             else:
                 record["mode"] = "copy"
                 record["copy_stats"] = copy_tree_into_zip(zf, path, f"files/{component['id']}", component_excludes)
