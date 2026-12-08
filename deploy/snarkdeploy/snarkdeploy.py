@@ -207,7 +207,16 @@ def ignored_data_files(root, paths, excludes):
         if base.is_file():
             candidates = [base]
         elif base.is_dir():
-            candidates = [path for path, _ in iter_files(base)]
+            candidates = []
+            for current, dirs, files in os.walk(base, topdown=True, followlinks=False):
+                current_path = Path(current)
+                # Prune excluded folders (e.g. task worktrees) instead of walking them whole.
+                dirs[:] = [
+                    name for name in dirs
+                    if not should_exclude((current_path / name).relative_to(root).as_posix(), excludes)
+                    and not is_linklike(current_path / name)
+                ]
+                candidates.extend(current_path / name for name in files)
         else:
             continue
         for path in candidates:

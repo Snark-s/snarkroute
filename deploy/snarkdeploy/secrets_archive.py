@@ -115,6 +115,23 @@ def discover_windows_secrets() -> list[Path]:
         files.extend(p for p in (publisher / ".env", publisher / "client_secret.json", publisher / "youtube-token.json")
                      if p.is_file())
 
+    # Agent state keys: the signing key for agent identities, the Secretary's Telegram bot and
+    # the SMS gateway key. The ordinary recovery ZIP excludes them.
+    agent_ops = snark / "apps" / "server" / "data" / "agent-ops"
+    files.extend(p for p in (agent_ops / "secret.key", agent_ops / "telegram-bot.json",
+                             agent_ops / "sms-gateway.key", agent_ops / "sms-gateway.json") if p.is_file())
+
+    # Agents' own tokens (Tove, Factory, Buzha, White Rabbit): data/secrets and top-level .env files.
+    apps = Path(r"Y:\Приложения")
+    for name in ("Tove", "Factory", "Бужа", "Белый Кролик"):
+        root = apps / name
+        if not root.exists():
+            continue
+        secrets_dir = root / "data" / "secrets"
+        if secrets_dir.exists():
+            files.extend(p for p in secrets_dir.rglob("*") if p.is_file() and not p.name.endswith(".example.json"))
+        files.extend(p for p in root.glob(".env*") if p.is_file() and not p.name.lower().endswith(".example"))
+
     unique: list[Path] = []
     seen = set()
     for path in files:
@@ -130,6 +147,7 @@ def archive_name_for(path: Path) -> str:
         (Path(r"Y:\Процесс\SnarkRoute"), "windows/snarkroute"),
         (Path(r"I:\PersonaCore"), "windows/personacore"),
         (Path(r"Y:\Приложения\Project Publisher"), "windows/project-publisher"),
+        (Path(r"Y:\Приложения"), "windows/apps"),
         (Path.home(), "windows/userhome"),
     ]
     for root, prefix in mappings:
@@ -335,6 +353,12 @@ def resolve_restore_path(source_text: str) -> Path:
         return persona_home / source.relative_to(old_persona)
     except ValueError:
         pass
+    apps_root = user_env("SNARK_APPS_ROOT")
+    if apps_root:
+        try:
+            return Path(apps_root) / source.relative_to(Path(r"Y:\Приложения"))
+        except ValueError:
+            pass
     if ".ssh" in source.parts:
         index = source.parts.index(".ssh")
         return Path.home().joinpath(*source.parts[index:])

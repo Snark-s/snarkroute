@@ -55,6 +55,66 @@
     },
     "SNARK_PROJECT_PUBLISHER": {
       "default": "{{SNARK_APPS_ROOT}}\\Project Publisher"
+    },
+    "SNARK_TOVE": {
+      "default": "{{SNARK_APPS_ROOT}}\\Tove"
+    },
+    "SNARK_FACTORY": {
+      "default": "{{SNARK_APPS_ROOT}}\\Factory"
+    },
+    "SNARK_BUZHA": {
+      "default": "{{SNARK_APPS_ROOT}}\\Бужа"
+    },
+    "SNARK_WHITE_RABBIT": {
+      "default": "{{SNARK_APPS_ROOT}}\\Белый Кролик"
+    },
+    "SNARK_EDITORIAL": {
+      "default": "{{SNARK_APPS_ROOT}}\\Редакция"
+    },
+    "SNARK_TEXT_PUBLISHING": {
+      "default": "{{SNARK_APPS_ROOT}}\\Публикация текстов"
+    },
+    "SNARK_SOCIALMAIL": {
+      "default": "{{SNARK_APPS_ROOT}}\\socialmail"
+    },
+    "SNARK_COZYCLAY": {
+      "default": "{{SNARK_APPS_ROOT}}\\CozyClay"
+    },
+    "SNARK_DANCE2MUSIC": {
+      "default": "{{SNARK_APPS_ROOT}}\\Dance2Music"
+    },
+    "SNARK_FORMA": {
+      "default": "{{SNARK_APPS_ROOT}}\\Forma"
+    },
+    "SNARK_PATCHY": {
+      "default": "{{SNARK_APPS_ROOT}}\\Patchy-1.45"
+    },
+    "SNARK_SNARKSCULPT": {
+      "default": "{{SNARK_APPS_ROOT}}\\SnarkSculpt"
+    },
+    "SNARK_UNLIMITED_SVG": {
+      "default": "{{SNARK_APPS_ROOT}}\\Unlimited-SVG"
+    },
+    "SNARK_YUE2_STUDIO": {
+      "default": "{{SNARK_APPS_ROOT}}\\YuE2-Studio"
+    },
+    "SNARK_BLENDER_TO_WEB": {
+      "default": "{{SNARK_APPS_ROOT}}\\Blender-to-Web"
+    },
+    "SNARK_DESIGNOS": {
+      "default": "{{SNARK_APPS_ROOT}}\\DesignOS-3D-Blender"
+    },
+    "SNARK_WVY": {
+      "default": "{{SNARK_APPS_ROOT}}\\WVY-Blender-5m"
+    },
+    "SNARK_QWEN4": {
+      "default": "{{SNARK_APPS_ROOT}}\\Qwen4-35B-A3B"
+    },
+    "SNARK_REALESRGAN": {
+      "default": "{{SNARK_APPS_ROOT}}\\RealESRGAN-ncnn"
+    },
+    "SNARK_EMBER": {
+      "default": "{{SNARK_APPS_ROOT}}\\Ember"
     }
   },
   "prerequisites": [
@@ -129,6 +189,31 @@
         "apps/server/data/h3-studio/queue.json",
         "apps/server/data/h3-studio/results/**",
         "apps/server/nohup.out"
+      ],
+      "snapshot_ignored_paths": [
+        "apps/server/data/agent-ops",
+        "apps/server/data/ledger",
+        "apps/server/data/billing",
+        "apps/server/data/park",
+        "apps/server/data/claude-subscription",
+        "apps/server/data/chatgpt-subscription",
+        "data/radars",
+        "data/sentinel",
+        "data/ledger",
+        "data/autonomous-apps-intent.json",
+        "data/installed-nodes",
+        "data/model_icons",
+        "data/model-pricing",
+        "data/architecture"
+      ],
+      "snapshot_excludes": [
+        "worktrees",
+        "acceptor-test-tmp",
+        "*.key",
+        "telegram-bot.json",
+        "sms-gateway.json",
+        "owner-grants.json",
+        "*.bak"
       ]
     },
     {
@@ -290,6 +375,315 @@
       "install_commands": [
         "powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\RESTORE_SNARKBRIDGE.ps1"
       ]
+    },
+    {
+      "id": "tove",
+      "label": "Шорёк (Tove)",
+      "path": "{{SNARK_TOVE}}",
+      "strategy": "git-or-copy",
+      "snapshot": true,
+      "snapshot_ignored_paths": [
+        "data"
+      ],
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt",
+        "soak"
+      ]
+    },
+    {
+      "id": "factory",
+      "label": "Фабрика",
+      "path": "{{SNARK_FACTORY}}",
+      "strategy": "git-or-copy",
+      "snapshot": true,
+      "snapshot_ignored_paths": [
+        "data"
+      ],
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt",
+        "browser-profile",
+        "browser-profile-*"
+      ]
+    },
+    {
+      "id": "buzha",
+      "label": "Бужа",
+      "path": "{{SNARK_BUZHA}}",
+      "strategy": "copy",
+      "snapshot": true,
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt"
+      ]
+    },
+    {
+      "id": "white-rabbit",
+      "label": "Белый Кролик",
+      "path": "{{SNARK_WHITE_RABBIT}}",
+      "strategy": "copy",
+      "snapshot": true,
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt"
+      ]
+    },
+    {
+      "id": "editorial",
+      "label": "Редакция",
+      "path": "{{SNARK_EDITORIAL}}",
+      "strategy": "git-or-copy",
+      "snapshot": true,
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt"
+      ]
+    },
+    {
+      "id": "text-publishing",
+      "label": "Публикация текстов",
+      "path": "{{SNARK_TEXT_PUBLISHING}}",
+      "strategy": "copy",
+      "snapshot": true,
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt",
+        "tmp"
+      ]
+    },
+    {
+      "id": "socialmail",
+      "label": "socialmail",
+      "path": "{{SNARK_SOCIALMAIL}}",
+      "strategy": "git-or-copy",
+      "snapshot": true,
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt"
+      ]
+    },
+    {
+      "id": "cozyclay",
+      "label": "CozyClay",
+      "path": "{{SNARK_COZYCLAY}}",
+      "strategy": "copy",
+      "snapshot": true,
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt",
+        "mcp-runtime-cache"
+      ]
+    },
+    {
+      "id": "dance2music",
+      "label": "Dance2Music",
+      "path": "{{SNARK_DANCE2MUSIC}}",
+      "strategy": "copy",
+      "snapshot": true,
+      "install_commands": [
+        "uv sync"
+      ],
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt",
+        ".uv-cache",
+        "data/raw",
+        "data/features"
+      ]
+    },
+    {
+      "id": "forma",
+      "label": "Forma",
+      "path": "{{SNARK_FORMA}}",
+      "strategy": "copy",
+      "snapshot": true,
+      "install_commands": [
+        "npm ci"
+      ],
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt"
+      ]
+    },
+    {
+      "id": "patchy",
+      "label": "Patchy 1.45",
+      "path": "{{SNARK_PATCHY}}",
+      "strategy": "copy",
+      "snapshot": true,
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt"
+      ]
+    },
+    {
+      "id": "snarksculpt",
+      "label": "SnarkSculpt",
+      "path": "{{SNARK_SNARKSCULPT}}",
+      "strategy": "copy",
+      "snapshot": true,
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt"
+      ]
+    },
+    {
+      "id": "unlimited-svg",
+      "label": "Unlimited-SVG",
+      "path": "{{SNARK_UNLIMITED_SVG}}",
+      "strategy": "copy",
+      "snapshot": true,
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt",
+        "model"
+      ]
+    },
+    {
+      "id": "yue2-studio",
+      "label": "YuE2 Studio",
+      "path": "{{SNARK_YUE2_STUDIO}}",
+      "strategy": "copy",
+      "snapshot": true,
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt",
+        "temp",
+        "webview-data"
+      ]
+    },
+    {
+      "id": "blender-to-web",
+      "label": "Blender-to-Web workflows",
+      "path": "{{SNARK_BLENDER_TO_WEB}}",
+      "strategy": "git-or-copy",
+      "snapshot": true,
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt"
+      ]
+    },
+    {
+      "id": "designos",
+      "label": "Design:OS Blender",
+      "path": "{{SNARK_DESIGNOS}}",
+      "strategy": "git-or-copy",
+      "snapshot": true,
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt"
+      ]
+    },
+    {
+      "id": "wvy-blender",
+      "label": "WVY Blender 5m",
+      "path": "{{SNARK_WVY}}",
+      "strategy": "git-or-copy",
+      "snapshot": true,
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt"
+      ]
+    },
+    {
+      "id": "qwen4",
+      "label": "Qwen4 35B-A3B local runtime (without weights)",
+      "path": "{{SNARK_QWEN4}}",
+      "strategy": "copy",
+      "snapshot": true,
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt",
+        "*.gguf",
+        "*.zip",
+        "runtime-*",
+        "UD-*"
+      ]
+    },
+    {
+      "id": "realesrgan-ncnn",
+      "label": "RealESRGAN ncnn",
+      "path": "{{SNARK_REALESRGAN}}",
+      "strategy": "copy",
+      "snapshot": true,
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt"
+      ]
+    },
+    {
+      "id": "ember",
+      "label": "Ember test-network client",
+      "path": "{{SNARK_EMBER}}",
+      "strategy": "copy",
+      "snapshot": true,
+      "snapshot_excludes": [
+        "secrets",
+        "*.key",
+        ".env.*",
+        "*oauth*.json",
+        "*token*.txt",
+        "models",
+        "releases"
+      ]
     }
   ],
   "services": [
@@ -411,6 +805,31 @@
       "include": [
         "*"
       ]
+    },
+    {
+      "id": "qwen4-weights",
+      "path": "{{SNARK_QWEN4}}",
+      "hash": false,
+      "include": [
+        "*.gguf",
+        "*.zip"
+      ]
+    },
+    {
+      "id": "unlimited-svg-model",
+      "path": "{{SNARK_UNLIMITED_SVG}}\\model",
+      "hash": false,
+      "include": [
+        "*"
+      ]
+    },
+    {
+      "id": "dance2music-raw",
+      "path": "{{SNARK_DANCE2MUSIC}}\\data\\raw",
+      "hash": false,
+      "include": [
+        "*"
+      ]
     }
   ],
   "wsl_inventories": [
@@ -475,6 +894,31 @@
       "id": "project-publisher-youtube-token",
       "path": "{{SNARK_PROJECT_PUBLISHER}}\\youtube-token.json",
       "restore": "encrypted-secrets-archive-or-reauthorize"
+    },
+    {
+      "id": "tove-secrets",
+      "path": "{{SNARK_TOVE}}\\data\\secrets",
+      "restore": "encrypted-secrets-archive"
+    },
+    {
+      "id": "buzha-secrets",
+      "path": "{{SNARK_BUZHA}}\\data\\secrets",
+      "restore": "encrypted-secrets-archive"
+    },
+    {
+      "id": "agent-ops-signing-key",
+      "path": "{{SNARKROUTE_ROOT}}\\apps\\server\\data\\agent-ops\\secret.key",
+      "restore": "encrypted-secrets-archive"
+    },
+    {
+      "id": "secretary-telegram-bot",
+      "path": "{{SNARKROUTE_ROOT}}\\apps\\server\\data\\agent-ops\\telegram-bot.json",
+      "restore": "encrypted-secrets-archive"
+    },
+    {
+      "id": "sms-gateway-key",
+      "path": "{{SNARKROUTE_ROOT}}\\apps\\server\\data\\agent-ops\\sms-gateway.key",
+      "restore": "encrypted-secrets-archive"
     }
   ]
 }

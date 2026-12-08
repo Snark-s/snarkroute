@@ -54,6 +54,32 @@ class SnarkDeployTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'escapes component root'):
                 SNARKDEPLOY.ignored_data_files(root / 'data', ['../config'], [])
 
+    def test_ignored_data_skips_excluded_folders_and_keys(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for rel in ('apps/server/data/agent-ops/tasks/t1/task.json',
+                        'apps/server/data/agent-ops/worktrees/t1/src/app.ts',
+                        'apps/server/data/agent-ops/secret.key',
+                        'apps/server/data/agent-ops/telegram-bot.json',
+                        'apps/server/data/agent-ops/goals.json'):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text('fixture', encoding='utf-8')
+            manifest = SNARKDEPLOY.load_manifest()
+            snark = next(c for c in manifest['components'] if c['id'] == 'snarkroute')
+            excludes = manifest['snapshot_excludes'] + snark['snapshot_excludes']
+            found = SNARKDEPLOY.ignored_data_files(root, ['apps/server/data/agent-ops'], excludes)
+            self.assertEqual(sorted(found), ['apps/server/data/agent-ops/goals.json',
+                                             'apps/server/data/agent-ops/tasks/t1/task.json'])
+
+    def test_manifest_covers_current_workshop_agents(self):
+        manifest = SNARKDEPLOY.load_manifest()
+        ids = {c['id'] for c in manifest['components']}
+        for required in ('snarkroute', 'snarkbridge', 'personacore', 'tove', 'factory', 'buzha', 'white-rabbit'):
+            self.assertIn(required, ids)
+        for component in manifest['components']:
+            if component['id'] in ('tove', 'factory', 'buzha'):
+                self.assertIn('secrets', component['snapshot_excludes'])
+
     def test_restore_refuses_symlink_destination_escape(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

@@ -38,6 +38,7 @@ import { patchyStatus, openPatchy } from "../services/patchy-workshop";
 import { formaStatus, formaGenerate, formaArtifact, type FormaFormat } from "../services/forma-workshop";
 import { openYue2Studio, readYue2StudioStatus } from "../services/yue2-studio";
 import { wvyStatus, wvyGenerate } from "../services/wvy-workshop";
+import { readSnarkDeployStatus, SnarkDeployBusyError, startSnarkDeployBackup } from "../services/snarkdeploy-backup";
 import { designosStatus } from "../services/designos-workshop";
 import { unlimitedSVGStatus, unlimitedSVGGenerate, type VectorizeInput } from "../services/unlimited-svg-workshop";
 
@@ -143,6 +144,17 @@ export async function registerSystemRoutes(app: FastifyInstance) {
   app.get("/api/system/apps/wvy/status", async (request, reply) => {
     if (!local(request)) return reply.code(403).send({ ok: false });
     return wvyStatus();
+  });
+  // SnarkDeploy: Workshop backup button (deploy/snarkdeploy/run_backup.py), polled by the tile.
+  // POST is owner-only through the F-07 guard above (/api/system/apps/ prefix).
+  app.get("/api/system/apps/snarkdeploy/status", { logLevel: "warn" }, async (request, reply) => {
+    if (!local(request)) return reply.code(403).send({ ok: false });
+    return readSnarkDeployStatus();
+  });
+  app.post("/api/system/apps/snarkdeploy/backup", async (request, reply) => {
+    if (!local(request)) return reply.code(403).send({ ok: false });
+    try { return await startSnarkDeployBackup(); }
+    catch (error) { return reply.code(error instanceof SnarkDeployBusyError ? 409 : 503).send({ ok: false, error: errorMessage(error) }); }
   });
   app.post("/api/system/apps/wvy/generate", async (request, reply) => {
     if (!local(request) || !ownerAuthorized(request.headers.authorization)) return reply.code(403).send({ ok: false });

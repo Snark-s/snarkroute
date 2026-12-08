@@ -1,4 +1,4 @@
-# SnarkDeploy v0.2
+# SnarkDeploy v0.3
 
 Reproducible disaster-recovery layer for the local Snark workstation.
 
@@ -20,6 +20,34 @@ Reproducible disaster-recovery layer for the local Snark workstation.
 Large model weights remain outside the ZIP. Their paths, sizes and hashes (where practical) are stored in heavy-inventory.json; H3's pinned upstream checksums remain in workers/minimax-h3/model-manifest.yaml.
 
 Secrets are deliberately excluded from the ordinary recovery ZIP. `SNARK_BACKUP.cmd` also creates a separate AES-256 encrypted `snark-secrets-*.zip`; its password is stored on a different physical disk.
+
+## Workshop button (since 2026-12-08)
+
+Мастерская → Инструменты → «Резервная копия» runs the whole backup without opening any file:
+`POST /api/system/apps/snarkdeploy/backup` (owner only) starts `run_backup.py` windowless and
+detached, so a SnarkRoute restart does not interrupt it. Steps: refresh the portable tools on the
+recovery disk from this folder, `doctor`, `snapshot`, `verify`, encrypted secrets, Beget (`--keep 2`).
+Progress is in `apps/server/data/snarkdeploy/backup-status.json` and the service log
+`snarkdeploy-backup`; the tile polls `GET /api/system/apps/snarkdeploy/status` and shows the
+running step, the newest archive and whether Beget got it. `SNARK_BACKUP.cmd` keeps working as before.
+
+## What v0.3 adds to the bundle
+
+- Workshop agents: Tove (Шорёк, with its SQLite), Factory (with income lines; browser profiles
+  are left out, sign in again), Buzha, White Rabbit, Editorial, text publishing, socialmail.
+- SnarkRoute agent state that Git ignores: `apps/server/data/agent-ops` (task queue, goals,
+  Secretary, schedules, knowledge notes, quota and money ledgers; task worktrees excluded),
+  `ledger`, `billing`, `park`, subscription conversations, `data/radars`, `data/sentinel`,
+  `data/autonomous-apps-intent.json` and the model catalog extras.
+- Tools: CozyClay, Dance2Music (raw downloads and features only inventoried), Forma, Patchy,
+  SnarkSculpt, Unlimited-SVG (model inventoried), YuE2 Studio, Blender-to-Web, Design:OS,
+  WVY Blender, Qwen4 runtime configuration (weights inventoried), RealESRGAN ncnn, Ember client.
+- Encrypted secrets archive also carries the agent-ops signing key, the Secretary's Telegram bot,
+  the SMS gateway key and the agents' own `data/secrets` (Tove, Buzha, Factory, White Rabbit).
+
+Still outside the bundle: Stable Diffusion install (`I:\AI\stable-diffusion`, weights in
+`I:\AI\models` are inventoried), YuE2 and H3 inside WSL, the Workshop autostart task (run
+`scripts\install-workshop-autostart.ps1` after restore), browser sign-ins.
 
 ## One-click backup and restore
 

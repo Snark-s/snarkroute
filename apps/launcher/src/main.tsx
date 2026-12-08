@@ -17,6 +17,7 @@ import { SnarkBrowserCard } from "./SnarkBrowserCard";
 import { PatchyCard } from "./PatchyCard";
 import { FormaCard, FormaPage } from "./FormaCard";
 import { WvyCard, WvyPage } from "./WvyCard";
+import { BackupCard } from "./BackupCard";
 import { DesignosCard, DesignosPage } from "./DesignosCard";
 import { UnlimitedSVGCard, UnlimitedSVGPage } from "./UnlimitedSVGCard";
 import { EmberWorkshopTile, EmberWorkshopPage } from "./EmberWorkshopCard";
@@ -165,6 +166,7 @@ function Launcher() {
       {tab.id === "tools" ? <WvyCard apiBase={apiBase} /> : null}
       {tab.id === "tools" ? <DesignosCard /> : null}
       {tab.id === "tools" ? <UnlimitedSVGCard apiBase={apiBase} /> : null}
+      {tab.id === "tools" ? <BackupCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <AgentOpsCard apiBase={apiBase} /> : null}
       {tab.id === "agents" ? <WhiteRabbitCard /> : null}
       {tab.id === "agents" && livingCanvas ? <TechRadarCard running={livingCanvas.running} busy={busy === "tech-radar"} index={0} onOpen={() => void openApp(livingCanvas, "/tech-radar")} /> : null}
