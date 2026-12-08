@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -230,6 +231,27 @@ class SnarkDeployTests(unittest.TestCase):
                 system = json.loads(archive.read("system.json"))
             self.assertTrue(system["skipped"])
             self.assertEqual(system["skip_reason"], "component filter")
+
+    def test_snapshot_keeps_files_dated_before_1980(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "app"
+            source.mkdir()
+            old = source / "epoch.txt"
+            old.write_text("from 1970", encoding="utf-8")
+            os.utime(old, (0, 0))
+            manifest = {
+                "variables": {}, "prerequisites": [],
+                "components": [{"id": "demo", "path": str(source), "strategy": "copy", "snapshot": True}],
+                "heavy_inventories": [], "wsl_inventories": [], "inventories": [], "secret_requirements": [],
+            }
+            out = root / "out"
+            out.mkdir()
+            args = SimpleNamespace(output=str(out), components=["demo"], probe_timeout=0.01)
+            with patch.object(SNARKDEPLOY, "load_manifest", return_value=manifest):
+                self.assertEqual(SNARKDEPLOY.snapshot(args), 0)
+            with zipfile.ZipFile(next(out.glob("snark-recovery-*.zip"))) as archive:
+                self.assertEqual(archive.read("files/demo/epoch.txt"), b"from 1970")
 
     def test_gpu_probe_timeout_is_recorded_without_running_gpu(self):
         hanging_probe = subprocess.TimeoutExpired(["nvidia-smi"], 0.01)

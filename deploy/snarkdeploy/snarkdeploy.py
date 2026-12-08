@@ -816,7 +816,10 @@ def snapshot(args):
         "inventories": [],
         "secret_requirements": secrets,
     }
-    with zipfile.ZipFile(partial, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as zf:
+    # strict_timestamps=False: files dated before 1980 (seen in app trees) are stored as 1980-01-01
+    # instead of aborting the whole snapshot.
+    with zipfile.ZipFile(partial, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True,
+                         strict_timestamps=False) as zf:
         for component in components:
             if not component.get("snapshot", False):
                 continue
