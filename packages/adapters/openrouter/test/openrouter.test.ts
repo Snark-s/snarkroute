@@ -113,6 +113,28 @@ describe("OpenRouter adapter", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
+  it("retries a paid POST only when the connection was never established", async () => {
+    const connectTimeout = Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error("Connect Timeout Error"), { code: "UND_ERR_CONNECT_TIMEOUT" })
+    });
+    const fetchImpl = vi.fn()
+      .mockRejectedValueOnce(connectTimeout)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "vid_1" }), { status: 200 })) as unknown as typeof fetch;
+
+    await expect(createOpenRouterClient({ apiKey: "sk-test", fetchImpl, retryDelayMs: 0 }).createVideo({ model: "m" })).resolves.toEqual({ id: "vid_1" });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not retry a paid POST after an error that may follow a sent request", async () => {
+    const reset = Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" })
+    });
+    const fetchImpl = vi.fn().mockRejectedValue(reset) as unknown as typeof fetch;
+
+    await expect(createOpenRouterClient({ apiKey: "sk-test", fetchImpl, retryDelayMs: 0 }).createVideo({ model: "m" })).rejects.toThrow("OpenRouter is unreachable");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it("uses OPENROUTER_BASE_URL when no explicit base URL is provided", async () => {
     const previous = process.env.OPENROUTER_BASE_URL;
     process.env.OPENROUTER_BASE_URL = "https://openrouter.local/api/v1/";

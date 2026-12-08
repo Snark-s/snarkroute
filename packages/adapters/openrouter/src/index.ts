@@ -192,9 +192,12 @@ export function createOpenRouterClient(options: OpenRouterClientOptions = {}) {
     if (title) headers.set("X-OpenRouter-Title", title);
     let response: Response;
     const method = init.method?.toUpperCase() ?? "GET";
-    const maxAttempts = method === "GET" ? 2 : 1;
+    // GET is idempotent: retry any network failure once. A paid POST is retried only
+    // when the connection was never established, so the request never reached OpenRouter.
+    const idempotent = method === "GET";
+    const maxAttempts = idempotent ? 2 : 3;
     try {
-      response = await fetchWithNetworkRetry(fetcher, `${baseUrl}${path}`, { ...init, headers }, maxAttempts, retryDelayMs);
+      response = await fetchWithNetworkRetry(fetcher, `${baseUrl}${path}`, { ...init, headers }, maxAttempts, retryDelayMs, idempotent ? undefined : isConnectPhaseError);
     } catch (error) {
       throw new Error(openRouterNetworkError(error, baseUrl));
     }
@@ -1285,18 +1288,39 @@ function openRouterNetworkError(error: unknown, baseUrl: string): string {
   return `OpenRouter is unreachable. The API key is configured, but SnarkRoute cannot reach ${baseUrl}. Check internet access, proxy/VPN/firewall settings, DNS, or OPENROUTER_BASE_URL. Details: ${detail || "network request failed"}`;
 }
 
-async function fetchWithNetworkRetry(fetcher: typeof fetch, url: string, init: RequestInit, maxAttempts: number, retryDelayMs: number): Promise<Response> {
+async function fetchWithNetworkRetry(
+  fetcher: typeof fetch,
+  url: string,
+  init: RequestInit,
+  maxAttempts: number,
+  retryDelayMs: number,
+  canRetry: (error: unknown) => boolean = () => true
+): Promise<Response> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
       return await fetcher(url, init);
     } catch (error) {
       lastError = error;
-      if (attempt === maxAttempts) break;
-      await delay(retryDelayMs);
+      if (attempt === maxAttempts || init.signal?.aborted || !canRetry(error)) break;
+      await delay(retryDelayMs * attempt);
     }
   }
   throw lastError;
+}
+
+// Errors raised before a TCP/TLS connection exists: no request bytes were sent,
+// so repeating a paid POST cannot create a second charge.
+const CONNECT_PHASE_CODES = new Set(["UND_ERR_CONNECT_TIMEOUT", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH"]);
+
+export function isConnectPhaseError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth += 1) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string" && CONNECT_PHASE_CODES.has(code)) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
 }
 
 function delay(ms: number): Promise<void> {
