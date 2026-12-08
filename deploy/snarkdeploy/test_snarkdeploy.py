@@ -80,6 +80,7 @@ class SnarkDeployTests(unittest.TestCase):
         for component in manifest['components']:
             if component['id'] in ('tove', 'factory', 'buzha'):
                 self.assertIn('secrets', component['snapshot_excludes'])
+                self.assertIn('client_secret*.json', component['snapshot_excludes'])
 
     def test_restore_refuses_symlink_destination_escape(self):
         with tempfile.TemporaryDirectory() as temp:

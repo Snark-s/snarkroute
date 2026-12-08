@@ -392,7 +392,8 @@
         "*oauth*.json",
         "*token*.txt",
         "soak",
-        "tove.lock"
+        "tove.lock",
+        "client_secret*.json"
       ]
     },
     {
@@ -412,7 +413,8 @@
         "*token*.txt",
         "browser-profile",
         "browser-profile-*",
-        "factory.lock"
+        "factory.lock",
+        "client_secret*.json"
       ]
     },
     {
@@ -426,7 +428,9 @@
         "*.key",
         ".env.*",
         "*oauth*.json",
-        "*token*.txt"
+        "*token*.txt",
+        "client_secret*.json",
+        "review-copy"
       ]
     },
     {
@@ -440,7 +444,8 @@
         "*.key",
         ".env.*",
         "*oauth*.json",
-        "*token*.txt"
+        "*token*.txt",
+        "client_secret*.json"
       ]
     },
     {
@@ -454,7 +459,8 @@
         "*.key",
         ".env.*",
         "*oauth*.json",
-        "*token*.txt"
+        "*token*.txt",
+        "client_secret*.json"
       ]
     },
     {
@@ -469,7 +475,8 @@
         ".env.*",
         "*oauth*.json",
         "*token*.txt",
-        "tmp"
+        "tmp",
+        "client_secret*.json"
       ]
     },
     {
@@ -483,7 +490,8 @@
         "*.key",
         ".env.*",
         "*oauth*.json",
-        "*token*.txt"
+        "*token*.txt",
+        "client_secret*.json"
       ]
     },
     {
@@ -498,7 +506,9 @@
         ".env.*",
         "*oauth*.json",
         "*token*.txt",
-        "mcp-runtime-cache"
+        "mcp-runtime-cache",
+        "client_secret*.json",
+        "backups"
       ]
     },
     {
@@ -518,7 +528,8 @@
         "*token*.txt",
         ".uv-cache",
         "data/raw",
-        "data/features"
+        "data/features",
+        "client_secret*.json"
       ]
     },
     {
@@ -535,7 +546,8 @@
         "*.key",
         ".env.*",
         "*oauth*.json",
-        "*token*.txt"
+        "*token*.txt",
+        "client_secret*.json"
       ]
     },
     {
@@ -549,7 +561,8 @@
         "*.key",
         ".env.*",
         "*oauth*.json",
-        "*token*.txt"
+        "*token*.txt",
+        "client_secret*.json"
       ]
     },
     {
@@ -563,7 +576,8 @@
         "*.key",
         ".env.*",
         "*oauth*.json",
-        "*token*.txt"
+        "*token*.txt",
+        "client_secret*.json"
       ]
     },
     {
@@ -578,7 +592,8 @@
         ".env.*",
         "*oauth*.json",
         "*token*.txt",
-        "model"
+        "model",
+        "client_secret*.json"
       ]
     },
     {
@@ -594,7 +609,8 @@
         "*oauth*.json",
         "*token*.txt",
         "temp",
-        "webview-data"
+        "webview-data",
+        "client_secret*.json"
       ]
     },
     {
@@ -608,7 +624,8 @@
         "*.key",
         ".env.*",
         "*oauth*.json",
-        "*token*.txt"
+        "*token*.txt",
+        "client_secret*.json"
       ]
     },
     {
@@ -622,7 +639,8 @@
         "*.key",
         ".env.*",
         "*oauth*.json",
-        "*token*.txt"
+        "*token*.txt",
+        "client_secret*.json"
       ]
     },
     {
@@ -636,7 +654,8 @@
         "*.key",
         ".env.*",
         "*oauth*.json",
-        "*token*.txt"
+        "*token*.txt",
+        "client_secret*.json"
       ]
     },
     {
@@ -654,7 +673,8 @@
         "*.gguf",
         "*.zip",
         "runtime-*",
-        "UD-*"
+        "UD-*",
+        "client_secret*.json"
       ]
     },
     {
@@ -668,7 +688,8 @@
         "*.key",
         ".env.*",
         "*oauth*.json",
-        "*token*.txt"
+        "*token*.txt",
+        "client_secret*.json"
       ]
     },
     {
@@ -684,7 +705,8 @@
         "*oauth*.json",
         "*token*.txt",
         "models",
-        "releases"
+        "releases",
+        "client_secret*.json"
       ]
     }
   ],

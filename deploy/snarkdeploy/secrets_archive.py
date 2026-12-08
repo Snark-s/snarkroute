@@ -131,6 +131,8 @@ def discover_windows_secrets() -> list[Path]:
         if secrets_dir.exists():
             files.extend(p for p in secrets_dir.rglob("*") if p.is_file() and not p.name.endswith(".example.json"))
         files.extend(p for p in root.glob(".env*") if p.is_file() and not p.name.lower().endswith(".example"))
+        # Google OAuth client files (Buzha's Gmail API) sit next to data/secrets.
+        files.extend(p for p in (root / "data").glob("client_secret*.json") if p.is_file())
 
     unique: list[Path] = []
     seen = set()
