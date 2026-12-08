@@ -2,9 +2,22 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BLENDER_WORKFLOW_IDS, blenderWorkflowGuide, blenderWorkflowsStatus } from "./blender-workflows";
+import { BLENDER_WORKFLOW_IDS, blenderWorkflowGuide, blenderWorkflowsStatus, worldBuildingStatus, worldBuildingGuide } from "./blender-workflows";
 
 describe("shared Blender workflows", () => {
+  it("distinguishes installed world reference source from unverified runtime", () => {
+    const root = mkdtempSync(join(tmpdir(), "world-reference-"));
+    try {
+      mkdirSync(join(root, "Magepunk-City-Walk", "src"), { recursive: true });
+      writeFileSync(join(root, "Magepunk-City-Walk", "src", "main.py"), "# reference");
+      const items = worldBuildingStatus(root);
+      expect(items.find(item => item.id === "magepunk")?.sourcePresent).toBe(true);
+      expect(items.find(item => item.id === "ueagent")?.sourcePresent).toBe(false);
+      expect(items.find(item => item.id === "unreal-mcp")?.sourcePresent).toBeNull();
+      expect(worldBuildingGuide("ueagent", root).guide).toContain("5.7/5.8");
+      expect(() => worldBuildingGuide("../outside" as never, root)).toThrow("Unknown world building reference");
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
   it("reports missing skills and rejects an unknown workflow", () => {
     const root = mkdtempSync(join(tmpdir(), "blender-workflow-"));
     try {

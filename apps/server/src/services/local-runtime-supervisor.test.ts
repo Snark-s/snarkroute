@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { planLocalRuntimeAdmission, type LocalRuntimeSnapshot } from "./local-runtime-supervisor";
+import { QWEN4_MODEL_ID, QWEN4_RUNTIME_ID } from "./qwen4-local";
 
 function snapshot(overrides: Partial<LocalRuntimeSnapshot> = {}): LocalRuntimeSnapshot {
   return {
@@ -18,6 +19,19 @@ function snapshot(overrides: Partial<LocalRuntimeSnapshot> = {}): LocalRuntimeSn
 }
 
 describe("local runtime admission", () => {
+  it("credits both RAM and VRAM for the exact running Qwen4 model", () => {
+    const value = snapshot({ gpu: { name: "RTX 3080 Laptop", totalMiB: 16384, usedMiB: 12500, freeMiB: 3884, utilizationPercent: 5 } });
+    value.runtimes[0] = { ...value.runtimes[0], id: QWEN4_RUNTIME_ID, state: "ready", online: true,
+      resourceClaim: "resident", residentModelIds: [QWEN4_MODEL_ID],
+      residentVramMiB: { [QWEN4_MODEL_ID]: 11000 }, residentRamMiB: { [QWEN4_MODEL_ID]: 11500 } };
+
+    expect(planLocalRuntimeAdmission(QWEN4_RUNTIME_ID, value, "workload", QWEN4_MODEL_ID)).toMatchObject({
+      residentVramMiB: 11000, residentRamMiB: 11500
+    });
+    expect(planLocalRuntimeAdmission(QWEN4_RUNTIME_ID, value, "workload", "other").residentRamMiB).toBeUndefined();
+    expect(planLocalRuntimeAdmission(QWEN4_RUNTIME_ID, value, "start", QWEN4_MODEL_ID).residentRamMiB).toBeUndefined();
+  });
+
   it("reports only measured resident memory for the exact requested model", () => {
     const s = residentTextModel(); s.runtimes[0].residentVramMiB = { "qwen3:8b": 7500 };
     expect(planLocalRuntimeAdmission("ollama", s, "workload", "qwen3:8b").residentVramMiB).toBe(7500);

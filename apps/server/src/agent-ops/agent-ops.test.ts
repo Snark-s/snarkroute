@@ -137,6 +137,34 @@ describe("resource dispatcher", () => {
     expect(dispatcher.list()).toHaveLength(0);
   });
 
+  it("uses the guarded runtime's resident RAM in both preview and lease admission", async () => {
+    const dispatcher = new ResourceDispatcher({
+      telemetry: async () => ({ ...telemetry(), memory: { totalMiB: 32 * GiB, usedMiB: 26 * GiB, freeMiB: 6 * GiB } }),
+      mode: modeOf("free"),
+      ownerActivity: async () => ({ busy: false, confidence: "measured", reasons: [], signals: [] }),
+      guardedRamBudget: runtimeId => runtimeId === "qwen4",
+      runtimeAdmission: async () => ({ allowed: true, requiresConfirmation: false, summary: "", blockers: [], warnings: [], residentRamMiB: 11 * GiB })
+    });
+    const request = { holder: "p", agentId: "a", purpose: "text", class: "heavy", origin: "agent", runtimeId: "qwen4", vramMiB: GiB, ramMiB: 12 * GiB } as const;
+
+    expect(await dispatcher.preview(request)).toMatchObject({ granted: true, estimate: { ramMiB: GiB } });
+    expect(await dispatcher.acquire(request)).toMatchObject({ granted: true, lease: { ramMiB: GiB } });
+  });
+
+  it("denies both preview and acquisition when runtime admission fails", async () => {
+    const dispatcher = new ResourceDispatcher({
+      telemetry: async () => telemetry(),
+      mode: modeOf("free"),
+      ownerActivity: async () => ({ busy: false, confidence: "measured", reasons: [], signals: [] }),
+      runtimeAdmission: async () => { throw new Error("admission offline"); }
+    });
+    const request = { holder: "p", agentId: "a", purpose: "text", class: "heavy", origin: "agent", runtimeId: "qwen4", vramMiB: GiB } as const;
+
+    expect(await dispatcher.preview(request)).toMatchObject({ granted: false, waitFor: "resources", reason: expect.stringContaining("admission offline") });
+    expect(await dispatcher.acquire(request)).toMatchObject({ granted: false, waitFor: "resources", reason: "admission offline" });
+    expect(dispatcher.list()).toHaveLength(0);
+  });
+
   it("verifies an expired lease before freeing it and learns from measured peaks", async () => {
     let now = 1_000_000;
     let alive = true;

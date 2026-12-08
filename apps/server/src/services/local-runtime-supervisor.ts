@@ -1,4 +1,4 @@
-﻿import { execFile } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createConnection } from "node:net";
 import { freemem, totalmem } from "node:os";
 import { promisify } from "node:util";
@@ -15,7 +15,7 @@ import { readSnarkBridgeStatus, snarkBridgeConfig, snarkBridgeLogSources, startS
 import { registerServiceLogProvider } from "./service-logs";
 import { writeEnvValue } from "./env";
 import { localOpenAiConfigs } from "../providers/local-openai";
-import { QWEN4_MODEL_ID, QWEN4_RUNTIME_ID, qwen4Enabled, qwen4Config, readQwen4Status, startQwen4, stopQwen4 } from "./qwen4-local";
+import { QWEN4_MODEL_ID, QWEN4_RUNTIME_ID, qwen4Enabled, qwen4Config, qwen4ResourceProfileRevision, readQwen4Status, startQwen4, stopQwen4 } from "./qwen4-local";
 import { localServiceUrl } from "./local-service-endpoints";
 import { registerAutonomousApps } from "./autonomous-apps";
 import {
@@ -49,6 +49,7 @@ export type LocalRuntimeStatus = {
   resourceClaim: RuntimeClaim;
   residentModelIds?: string[];
   residentVramMiB?: Record<string, number>;
+  residentRamMiB?: Record<string, number>;
   demand: RuntimeDemand;
   claimsOnStart: boolean;
   control: { canStart: boolean; canStop: boolean };
@@ -74,6 +75,7 @@ export type LocalRuntimeSnapshot = {
 
 export type LocalRuntimeAdmission = {
   residentVramMiB?: number;
+  residentRamMiB?: number;
   target: LocalRuntimeId;
   intent: AdmissionIntent;
   allowed: boolean;
@@ -215,7 +217,7 @@ export function planLocalRuntimeAdmission(
   // occupies is its own and must not count as GPU pressure against itself.
   const targetHoldsItsModel = intent === "workload" && status?.online === true
     && (status.resourceClaim === "resident" || status.resourceClaim === "active");
-  const reusesResidentTextModel = targetHoldsItsModel && (target === "bonsai" || target === "ollama")
+  const reusesResidentTextModel = targetHoldsItsModel && (target === "bonsai" || target === "ollama" || target === QWEN4_RUNTIME_ID)
     && Boolean(requestedModelId && status?.residentModelIds?.includes(requestedModelId));
   const blockers: string[] = [];
   const warnings: string[] = [];
@@ -255,7 +257,8 @@ export function planLocalRuntimeAdmission(
       if (!blockers.length && usedRatio >= 0.7 && !targetHoldsItsModel) {
         warnings.push(`GPU уже занят на ${Math.round(usedRatio * 100)}%: свободно ${formatGiB(snapshot.gpu.freeMiB)} из ${formatGiB(snapshot.gpu.totalMiB)}.`);
       }
-      const recommended = profile.recommendedFreeVramMiB;
+      const credited = reusesResidentTextModel && requestedModelId ? Math.min(snapshot.gpu.usedMiB, Math.max(0,status?.residentVramMiB?.[requestedModelId] ?? 0)) : 0;
+      const recommended = profile.recommendedFreeVramMiB === undefined ? undefined : credited > 0 ? Math.max(1024,profile.recommendedFreeVramMiB-credited) : profile.recommendedFreeVramMiB;
       if (recommended && snapshot.gpu.freeMiB < recommended) {
         blockers.push(`Для ${profile.label} требуется хотя бы ${formatGiB(recommended)} свободной VRAM; сейчас ${formatGiB(snapshot.gpu.freeMiB)}.`);
       }
@@ -280,6 +283,7 @@ export function planLocalRuntimeAdmission(
     target,
     intent,
     ...(reusesResidentTextModel && requestedModelId && status?.residentVramMiB?.[requestedModelId] !== undefined ? { residentVramMiB: status.residentVramMiB[requestedModelId] } : {}),
+    ...(reusesResidentTextModel && requestedModelId && status?.residentRamMiB?.[requestedModelId] !== undefined ? { residentRamMiB: status.residentRamMiB[requestedModelId] } : {}),
     allowed,
     requiresConfirmation,
     blockers,
@@ -415,7 +419,7 @@ function ensureRuntimeRegistrations(): void {
 
   if (qwen4Enabled()) {
     const qwen4 = qwen4Config();
-    registerLocalRuntimeEndpoint({ id: QWEN4_RUNTIME_ID, label: "Qwen4 35B (experimental)", endpoint: qwen4.endpoint, provider: "local_openai", demand: "heavy", claimsOnStart: true, source: "builtin", modelIds: [QWEN4_MODEL_ID] });
+    registerLocalRuntimeEndpoint({ id: QWEN4_RUNTIME_ID, label: "Qwen4 35B (experimental)", endpoint: qwen4.endpoint, provider: "local_openai", demand: "heavy", claimsOnStart: true, recommendedFreeVramMiB: 12288, recommendedRamMiB: 12288, guardedRamBudget: true, resourceProfileRevision: qwen4ResourceProfileRevision(), source: "builtin", modelIds: [QWEN4_MODEL_ID] });
     registerLocalRuntimeController(QWEN4_RUNTIME_ID, { start: startQwen4, stop: stopQwen4, status: readQwen4Status });
     registerServiceLogProvider({ id: QWEN4_RUNTIME_ID, label: "Qwen4", sources: () => [{ id: "runtime", title: "llama-server", path: qwen4.logPath, owner: "managed" as const }] });
   }
@@ -493,6 +497,9 @@ async function readDiscoveredRuntimeStatus(runtime: RegisteredLocalRuntime): Pro
       online: reported.online,
       busy: reported.busy ?? false,
       resourceClaim: reported.resourceClaim ?? "none",
+      residentModelIds: reported.residentModelIds,
+      residentVramMiB: reported.residentVramMiB,
+      residentRamMiB: reported.residentRamMiB,
       demand: runtime.demand,
       claimsOnStart: runtime.claimsOnStart,
       control: { canStart: !reported.online && reported.state !== "error" && Boolean(controller.start), canStop: reported.online && Boolean(controller.stop) },

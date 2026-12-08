@@ -7,6 +7,16 @@
                         "directMixarInference":  false
                     },
     "services":  {
+                     "unreal_mcp":  {
+                                        "port":  8000,
+                                        "protocol":  "tcp",
+                                        "watch":  "when_running"
+                                    },
+                     "ueagent_mcp":  {
+                                          "port":  55561,
+                                          "protocol":  "tcp",
+                                          "watch":  "when_running"
+                                      },
                      "snarkroute":  {
                                         "port":  4317,
                                         "protocol":  "http",

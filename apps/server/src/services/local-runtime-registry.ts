@@ -10,6 +10,9 @@ export type RegisteredLocalRuntime = {
   claimsOnStart: boolean;
   recommendedFreeVramMiB?: number;
   recommendedRamMiB?: number;
+  resourceProfileRevision?: string;
+  /** Only built-in controllers with a live physical-RAM reserve watchdog may opt in. */
+  guardedRamBudget?: boolean;
   source: "builtin" | "provider-metadata";
   modelIds: string[];
 };
@@ -18,7 +21,7 @@ export type LocalRuntimeController = {
   start?: () => Promise<unknown>;
   stop?: () => Promise<unknown>;
   /** Optional application-level state (e.g. from an identity-checked health endpoint) instead of a bare port probe. */
-  status?: () => Promise<{ online: boolean; state: "stopped" | "starting" | "loading" | "ready" | "busy" | "error"; busy?: boolean; resourceClaim?: "none"|"active"|"resident"|"unknown"; detail?: string }>;
+  status?: () => Promise<{ online: boolean; state: "stopped" | "starting" | "loading" | "ready" | "busy" | "error"; busy?: boolean; resourceClaim?: "none"|"active"|"resident"|"unknown"; residentModelIds?: string[]; residentVramMiB?: Record<string, number>; residentRamMiB?: Record<string, number>; detail?: string }>;
 };
 
 type RuntimeModelLike = {
@@ -53,6 +56,8 @@ export function registerLocalRuntimeEndpoint(input: {
   recommendedFreeVramMiB?: number;
   source?: RegisteredLocalRuntime["source"];
   recommendedRamMiB?: number;
+  resourceProfileRevision?: string;
+  guardedRamBudget?: boolean;
   modelIds?: string[];
 }): RegisteredLocalRuntime | null {
   const normalized = normalizeLoopbackEndpoint(input.endpoint);
@@ -77,6 +82,8 @@ export function registerLocalRuntimeEndpoint(input: {
       claimsOnStart: incomingWinsIdentity ? input.claimsOnStart ?? existing.claimsOnStart : existing.claimsOnStart,
       recommendedFreeVramMiB: input.recommendedFreeVramMiB ?? existing.recommendedFreeVramMiB,
       recommendedRamMiB: validPositiveNumber(input.recommendedRamMiB) ? input.recommendedRamMiB : existing.recommendedRamMiB,
+      resourceProfileRevision: input.resourceProfileRevision ?? existing.resourceProfileRevision,
+      guardedRamBudget: source === "builtin" ? input.guardedRamBudget ?? existing.guardedRamBudget : existing.guardedRamBudget,
       source: incomingWinsIdentity ? source : existing.source,
       modelIds: unique([...(existing.modelIds ?? []), ...(input.modelIds ?? [])])
     };
@@ -103,6 +110,8 @@ export function registerLocalRuntimeEndpoint(input: {
     claimsOnStart: input.claimsOnStart ?? false,
     ...(validPositiveNumber(input.recommendedFreeVramMiB) ? { recommendedFreeVramMiB: input.recommendedFreeVramMiB } : {}),
     ...(validPositiveNumber(input.recommendedRamMiB) ? { recommendedRamMiB: input.recommendedRamMiB } : {}),
+    resourceProfileRevision: input.resourceProfileRevision,
+    guardedRamBudget: source === "builtin" && input.guardedRamBudget === true,
     source,
     modelIds: unique(input.modelIds ?? [])
   };

@@ -59,7 +59,17 @@ export type Telemetry = {
 
 export type ResourceProfile = { key: string; samples: number; peakVramMiB: number; peakRamMiB: number; lastObservedAt: string };
 
-export type RuntimeAdmissionCheck = (runtimeId: string, modelId?: string) => Promise<{ allowed: boolean; requiresConfirmation: boolean; summary: string; blockers: string[]; warnings: string[]; residentVramMiB?: number }>;
+type RuntimeAdmission = {
+  allowed: boolean;
+  requiresConfirmation: boolean;
+  summary: string;
+  blockers: string[];
+  warnings: string[];
+  residentVramMiB?: number;
+  residentRamMiB?: number;
+};
+
+export type RuntimeAdmissionCheck = (runtimeId: string, modelId?: string) => Promise<RuntimeAdmission>;
 
 export type DispatcherDeps = {
   telemetry: () => Promise<Telemetry>;
@@ -68,6 +78,10 @@ export type DispatcherDeps = {
   ownerActivity: (context: { heavyLeaseActive: boolean }) => Promise<OwnerActivity>;
   runtimeAdmission?: RuntimeAdmissionCheck;
   declaredVramMiB?: (runtimeId: string) => number | undefined;
+  /** Resource measurements are valid only for the same runtime launch configuration. */
+  runtimeProfileRevision?: (runtimeId: string) => string | undefined;
+  /** A trusted controller enforces the configured RAM reserve continuously; global peak deltas remain diagnostic. */
+  guardedRamBudget?: (runtimeId: string) => boolean;
   /** Is the work behind an expired lease still alive (task process, runtime busy)? */
   stillActive?: (lease: Lease) => Promise<boolean>;
   persist?: (state: { leases: Lease[]; profiles: ResourceProfile[] }) => Promise<void>;
@@ -138,19 +152,23 @@ export class ResourceDispatcher {
     if (!request.runtimeId) return undefined;
     const context = request.contextTokens ?? 0;
     const bucket = context <= 8192 ? "ctx8k" : context <= 32768 ? "ctx32k" : "ctx128k";
-    return [request.runtimeId, request.modelId ?? "*", bucket].join("|");
+    const revision = this.deps.runtimeProfileRevision?.(request.runtimeId);
+    return [request.runtimeId, request.modelId ?? "*", bucket, ...(revision ? [revision] : [])].join("|");
   }
 
   /** VRAM estimate: measured peak (+15 %) beats the declared requirement, which beats a default. Never a guarantee. */
-  estimate(request: ResourceRequest): { vramMiB: number; ramMiB: number; source: Lease["estimateSource"]; profileKey?: string } {
+  estimate(request: ResourceRequest, residentRamMiB = 0): { vramMiB: number; ramMiB: number; source: Lease["estimateSource"]; profileKey?: string } {
     const key = this.profileKey(request);
     const measured = key ? this.profiles.get(key) : undefined;
     const declared = request.runtimeId ? this.deps.declaredVramMiB?.(request.runtimeId) : undefined;
-    if (request.vramMiB !== undefined) return { vramMiB: request.vramMiB, ramMiB: request.ramMiB ?? 0, source: "declared", profileKey: key };
+    const guarded = Boolean(request.runtimeId && this.deps.guardedRamBudget?.(request.runtimeId));
+    const ramBudget = Math.max(0, request.ramMiB ?? 0);
+    const guardedBudget = Math.max(1024, ramBudget - Math.max(0, residentRamMiB));
+    if (request.vramMiB !== undefined) return { vramMiB: request.vramMiB, ramMiB: guarded ? guardedBudget : ramBudget, source: "declared", profileKey: key };
     if (measured && measured.samples > 0) {
-      return { vramMiB: Math.round(Math.max(measured.peakVramMiB * 1.15, declared ? declared * 0.5 : 0)), ramMiB: Math.round(Math.max(request.ramMiB ?? 0, measured.peakRamMiB * 1.15)), source: "measured", profileKey: key };
+      return { vramMiB: Math.round(Math.max(measured.peakVramMiB * 1.15, declared ? declared * 0.5 : 0)), ramMiB: guarded ? guardedBudget : Math.round(Math.max(ramBudget, measured.peakRamMiB * 1.15)), source: "measured", profileKey: key };
     }
-    if (declared) return { vramMiB: declared, ramMiB: request.ramMiB ?? 0, source: "declared", profileKey: key };
+    if (declared) return { vramMiB: declared, ramMiB: guarded ? guardedBudget : ramBudget, source: "declared", profileKey: key };
     if (request.class === "heavy" && request.runtimeId) return { vramMiB: DEFAULT_HEAVY_VRAM_MiB, ramMiB: request.ramMiB ?? 0, source: "default", profileKey: key };
     return { vramMiB: 0, ramMiB: request.ramMiB ?? 0, source: "none", profileKey: key };
   }
@@ -158,9 +176,9 @@ export class ResourceDispatcher {
   /** The decision acquire() would make now, without reserving anything. */
   async preview(request: ResourceRequest): Promise<Extract<Decision, { granted: false }> | { granted: true; estimate: ReturnType<ResourceDispatcher["estimate"]> }> {
     const [telemetry, mode, activity] = await Promise.all([this.deps.telemetry(), this.deps.mode(), this.activityFor(request)]);
-    const admission = request.runtimeId && request.class === "heavy" ? await this.deps.runtimeAdmission?.(request.runtimeId, request.modelId).catch(error => ({ allowed: false, requiresConfirmation: false, summary: String(error), blockers: [], warnings: [] })) : undefined;
+    const admission = request.runtimeId && request.class === "heavy" ? await this.deps.runtimeAdmission?.(request.runtimeId, request.modelId).catch<RuntimeAdmission>(error => ({ allowed: false, requiresConfirmation: false, summary: String(error), blockers: [], warnings: [] })) : undefined;
     const denial = this.check(request, telemetry, mode, activity, admission);
-    return denial ?? { granted: true, estimate: this.estimate(request) };
+    return denial ?? { granted: true, estimate: this.estimate(request, this.residentRam(admission, telemetry)) };
   }
 
   private activityFor(request: ResourceRequest): Promise<OwnerActivity | undefined> {
@@ -171,14 +189,14 @@ export class ResourceDispatcher {
   async acquire(request: ResourceRequest): Promise<Decision> {
     const [telemetry, mode, activity] = await Promise.all([this.deps.telemetry(), this.deps.mode(), this.activityFor(request)]);
     const admission = request.runtimeId && request.class === "heavy" && this.deps.runtimeAdmission
-      ? await this.deps.runtimeAdmission(request.runtimeId, request.modelId).catch(error => ({ allowed: false, requiresConfirmation: false, summary: String(error instanceof Error ? error.message : error), blockers: [], warnings: [] }))
+      ? await this.deps.runtimeAdmission(request.runtimeId, request.modelId).catch<RuntimeAdmission>(error => ({ allowed: false, requiresConfirmation: false, summary: String(error instanceof Error ? error.message : error), blockers: [], warnings: [] }))
       : undefined;
     await this.expireStale();
     // Everything below is synchronous: the check and the insert cannot interleave with another caller.
     const denial = this.check(request, telemetry, mode, activity, admission);
     if (denial) return denial;
     const resident = admission && "residentVramMiB" in admission && Number.isFinite(admission.residentVramMiB) ? Math.max(0, Math.min(Number(admission.residentVramMiB), telemetry.gpu?.usedMiB ?? 0)) : 0;
-    const estimate = this.estimate(request);
+    const estimate = this.estimate(request, this.residentRam(admission, telemetry));
     const at = new Date(this.now()).toISOString();
     const lease: Lease = {
       id: randomUUID(), holder: request.holder, agentId: request.agentId, purpose: request.purpose, class: request.class, origin: request.origin,
@@ -194,7 +212,7 @@ export class ResourceDispatcher {
   }
 
   private check(request: ResourceRequest, telemetry: Telemetry, mode: EffectiveMode, activity: OwnerActivity | undefined,
-    admission?: { allowed: boolean; requiresConfirmation: boolean; summary: string; residentVramMiB?: number }): Extract<Decision, { granted: false }> | undefined {
+    admission?: RuntimeAdmission): Extract<Decision, { granted: false }> | undefined {
     const limits = mode.limits;
     const active = this.list();
     const heavyActive = active.filter(lease => lease.class === "heavy");
@@ -218,7 +236,7 @@ export class ResourceDispatcher {
     } else if (request.origin === "agent" && active.filter(lease => lease.class === "light" && lease.origin === "agent").length >= limits.maxLight) {
       return { granted: false, waitFor: "resources", reason: `Лимит лёгких фоновых задач в режиме «${mode.label}»: ${limits.maxLight}.` };
     }
-    const estimate = this.estimate(request);
+    const estimate = this.estimate(request, this.residentRam(admission, telemetry));
     if (estimate.vramMiB > 0) {
       if (!telemetry.gpu) return { granted: false, waitFor: "resources", reason: "Телеметрия GPU недоступна: выделить видеопамять безопасно нельзя." };
       const reserve = request.origin === "owner" ? 0 : Math.min(limits.reserveVramMiB, telemetry.gpu.totalMiB);
@@ -241,6 +259,14 @@ export class ResourceDispatcher {
     if (used + slots > cpuBudget) return { granted: false, waitFor: "resources", reason: `CPU: занято ${used} из ${cpuBudget} разрешённых потоков.` };
     if (request.diskHeavy && active.some(lease => lease.diskHeavy)) return { granted: false, waitFor: "resources", reason: "Тяжёлая работа с диском уже идёт." };
     return undefined;
+  }
+
+  /** Resident RAM must come from the verified owned process, never a whole-system peak. */
+  private residentRam(admission: RuntimeAdmission | undefined, telemetry: Telemetry): number {
+    const residentRamMiB = admission?.residentRamMiB;
+    return typeof residentRamMiB === "number" && Number.isFinite(residentRamMiB)
+      ? Math.min(telemetry.memory.usedMiB, Math.max(0, residentRamMiB))
+      : 0;
   }
 
   /** VRAM promised to leases but not yet visible in the measured usage. */

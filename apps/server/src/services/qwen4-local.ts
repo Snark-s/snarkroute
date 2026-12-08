@@ -1,11 +1,13 @@
 import { existsSync, statSync, readFileSync, mkdirSync, openSync, closeSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { freemem } from "node:os";
-import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
+import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { localServiceHome, localServiceUrl } from "./local-service-endpoints";
 import { repoRoot } from "../server-paths";
 
-export const QWEN4_MODEL_ID = "qwen4-35b-a3b-iq3-xxs";
+export const QWEN4_MODEL_ID = "qwen4-35b-a3b-iq2-xxs";
+export const QWEN4_QUANTIZATION = "UD-IQ2_XXS";
 export const QWEN4_RUNTIME_ID = "qwen4";
 export function qwen4Enabled(env: NodeJS.ProcessEnv = process.env) { return env.QWEN4_LOCAL_ENABLED === "1"; }
 export function qwen4Config() {
@@ -18,26 +20,40 @@ export function qwen4Config() {
 export function qwen4Installed() {
   try {
     const c = qwen4Config();
-    const manifest = JSON.parse(readFileSync(join(c.home,"model-registry.json"),"utf8"));
+    const manifest = JSON.parse(readFileSync(join(c.home,"model-registry-iq2-xxs.json"),"utf8"));
     const expected = [
-      ["Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",17214963808],
-      ["Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",11520258240],
-      ["mmproj-BF16.gguf",902822144]
+      ["Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",11876524128,"514843cfeff9b3d621db01b91ede4607b8796b2a3ad84a22120914bbc1cfa295"],
+      ["Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf",11520258240,"419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"],
+      ["mmproj-BF16.gguf",902822144,"db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"]
     ] as const;
-    return existsSync(c.executable) && manifest.model === QWEN4_MODEL_ID && Boolean(manifest.verifiedAt)
-      && expected.every(([name,bytes])=>manifest.files.some((f:{name:string;bytes:number;sha256:string})=>f.name===name&&f.bytes===bytes&&/^[a-f0-9]{64}$/.test(f.sha256))&&statSync(join(c.home,name)).size===bytes);
+    return existsSync(c.executable) && manifest.model === QWEN4_MODEL_ID && manifest.quantization === QWEN4_QUANTIZATION && manifest.revision === "85a51187d937d87d799be9a10fa30732ee31432c" && Boolean(manifest.verifiedAt)
+      && expected.every(([name,bytes,sha256])=>manifest.files.some((f:{name:string;bytes:number;sha256:string})=>f.name===name&&f.bytes===bytes&&f.sha256===sha256)&&statSync(join(c.home,name)).size===bytes);
   } catch { return false; }
 }
 /** Conservative text-only launch. Vision and tool calls remain unverified. */
 export function qwen4Args(port: string) {
   return ["--host","127.0.0.1","--port",port,"--alias",QWEN4_MODEL_ID,
-    "-m","Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf","--load-mode","mmap","--lazy-mode","on",
-    "--override-tensor","per_layer_token_embd=CPU","--fit","on","--fit-target","4096","-c","4096","--parallel","1","--no-mmproj","--jinja","--no-warmup"];
+    "-m","Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf","--load-mode","mmap","--lazy-mode","on",
+    "--fit","on","--fit-target","2048","-c","4096","--parallel","1","--no-mmproj","--jinja","--no-warmup"];
+}
+/** Hash all memory-affecting launch arguments, plus the verified runtime build. */
+export function qwen4ResourceProfileRevision() {
+  return createHash("sha256").update(JSON.stringify(["llama.cpp-b13004-cuda12.4", ...qwen4Args("8095")])).digest("hex").slice(0,16);
 }
 let child: ChildProcess | undefined;
 let active = 0;
 let idle: NodeJS.Timeout | undefined;
 let lastError: string | undefined;
+let ramWatch: NodeJS.Timeout | undefined;
+let modeWatch: NodeJS.Timeout | undefined;
+const MiB=1048576;
+export function qwen4RamReserveBreached(freeMiB:number,reserveMiB:number) { return !Number.isFinite(freeMiB) || freeMiB < Math.max(4096,reserveMiB)+256; }
+function clearRamWatch(){ if(ramWatch)clearInterval(ramWatch); if(modeWatch)clearInterval(modeWatch); ramWatch=undefined;modeWatch=undefined; }
+function watchRam(p:ChildProcess, initialReserve:number, readReserve:()=>Promise<number>){
+  clearRamWatch();let reserve=initialReserve;
+  ramWatch=setInterval(()=>{if(child!==p||!owned()){clearRamWatch();return;}const free=freemem()/MiB;if(qwen4RamReserveBreached(free,reserve)){lastError=`Qwen4 stopped: free RAM ${Math.floor(free)} MiB approaches owner reserve ${Math.max(4096,reserve)} MiB`;p.kill();clearRamWatch();}},200);ramWatch.unref();
+  modeWatch=setInterval(()=>{void readReserve().then(value=>{if(child===p&&Number.isFinite(value))reserve=value;}).catch(()=>{if(child===p&&owned()){lastError="Qwen4 stopped: RAM reserve policy unavailable";p.kill();clearRamWatch();}});},2000);modeWatch.unref();
+}
 function owned() { return Boolean(child && child.exitCode === null && !child.killed); }
 function armIdle() {
   if (idle) clearTimeout(idle);
@@ -48,23 +64,47 @@ export function markQwen4Job(delta: 1|-1) { active=Math.max(0,active+delta); if(
 export async function qwen4Health() {
   try { const r=await fetch(qwen4Config().endpoint+"/models",{signal:AbortSignal.timeout(1500),redirect:"error"});const j=await r.json() as {object?:string;data?:Array<{id:string;object:string}>};return r.ok&&j.object==="list"&&Array.isArray(j.data)&&j.data.length===1&&j.data[0].id===QWEN4_MODEL_ID&&j.data[0].object==="model"; }catch{return false;}
 }
+let residentSample: {pid:number; at:number; mib:number; ram:number} | undefined;
+let residentProbe: Promise<number> | undefined;
+/** Only credit dedicated GPU memory attributed by Windows to our own live child. */
+async function qwen4ResidentVramMiB(): Promise<number> {
+  const pid=child?.pid;
+  if (!owned() || !pid) return 0;
+  if(residentSample?.pid===pid && Date.now()-residentSample.at<5000) return residentSample.mib;
+  if(residentProbe) return residentProbe;
+  residentProbe=new Promise<number>(resolve=>{
+    const command=`$n=(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -ErrorAction Stop | Where-Object {$_.Name -like 'pid_${pid}_*'} | Measure-Object DedicatedUsage -Sum).Sum; $p=Get-Process -Id ${pid} -ErrorAction Stop; Write-Output "$([long]$n),$($p.WorkingSet64)"`;
+    execFile("powershell.exe",["-NoProfile","-NonInteractive","-Command",command],{windowsHide:true,timeout:4000,maxBuffer:4096},(error,stdout)=>{
+      const [bytes,ramBytes]=stdout.trim().split(",").map(Number); const same=!error&&owned()&&child?.pid===pid;
+      const mib=same&&Number.isFinite(bytes)&&bytes>0?Math.floor(bytes/MiB):0;
+      const ram=same&&Number.isFinite(ramBytes)&&ramBytes>0?Math.floor(ramBytes/MiB):0;
+      residentSample={pid,at:Date.now(),mib,ram}; resolve(mib);
+    });
+  }).finally(()=>{residentProbe=undefined;});
+  return residentProbe;
+}
 export async function readQwen4Status() {
   const ready=owned()&&await qwen4Health();
-  return {online:ready,state:ready?(active?"busy":"ready"):owned()?"loading":lastError?"error":"stopped",busy:active>0,resourceClaim:owned()?(active?"active":"resident"):"none",detail:lastError??(!qwen4Installed()?"Verified installation not found":!qwen4Enabled()?"Staged, enable after acceptance tests":undefined)} as const;
+  const vram=ready?await qwen4ResidentVramMiB():0;
+  const verified=ready&&owned();const ram=verified&&residentSample?.pid===child?.pid?residentSample?.ram??0:0;
+  return {online:verified,...(verified&&vram>0?{residentModelIds:[QWEN4_MODEL_ID],residentVramMiB:{[QWEN4_MODEL_ID]:vram},...(ram>0?{residentRamMiB:{[QWEN4_MODEL_ID]:ram}}:{})}:{}),state:verified?(active?"busy":"ready"):owned()?"loading":lastError?"error":"stopped",busy:active>0,resourceClaim:owned()?(active?"active":"resident"):"none",detail:lastError??(!qwen4Installed()?"Verified installation not found":!qwen4Enabled()?"Staged, enable after acceptance tests":undefined)} as const;
 }
 export async function startQwen4() {
   if(!qwen4Enabled()||!qwen4Installed())throw new Error("Qwen4 is not enabled or verified files are missing");
   if(owned())return;
   if(await qwen4Health())throw new Error("Qwen4 port already occupied by an unmanaged process");
   if(freemem()<16*1024**3)throw new Error("Qwen4 startup requires at least 16 GiB free system RAM for initial validation");
-  const { withLocalRuntimeLease } = await import("../agent-ops");
+  const { withLocalRuntimeLease, agentOpsInstance } = await import("../agent-ops");
+  const readReserve=async()=>{const ops=await agentOpsInstance();if(!ops)throw new Error("AgentOps must be running for guarded Qwen4 RAM admission");return (await ops.mode()).limits.reserveRamMiB;};
+  const reserve=await readReserve();
   await withLocalRuntimeLease(QWEN4_RUNTIME_ID,QWEN4_MODEL_ID,async()=>{
     if(owned())return;
+    if(qwen4RamReserveBreached(freemem()/MiB,reserve))throw new Error("Qwen4 RAM reserve unavailable");
     const c=qwen4Config();mkdirSync(dirname(c.logPath),{recursive:true});const fd=openSync(c.logPath,"a");
     lastError=undefined;
-    try{const p=spawn(c.executable,qwen4Args(c.port),{cwd:c.home,windowsHide:true,stdio:["ignore",fd,fd]});child=p;
-      p.once("error",e=>{lastError=e.message;if(child===p)child=undefined;});
-      p.once("exit",code=>{if(child===p){child=undefined;if(code!==0&&code!==null)lastError="llama-server exited "+code;}});
+    try{const p=spawn(c.executable,qwen4Args(c.port),{cwd:c.home,windowsHide:true,stdio:["ignore",fd,fd]});child=p;watchRam(p,reserve,readReserve);
+      p.once("error",e=>{lastError=e.message;if(child===p){child=undefined;clearRamWatch();}});
+      p.once("exit",code=>{if(child===p){child=undefined;clearRamWatch();if(!lastError&&code!==0&&code!==null)lastError="llama-server exited "+code;}});
     }finally{closeSync(fd);}
     try {for(let i=0;i<150;i++){if(!owned())throw new Error(lastError??"Qwen4 exited");if(await qwen4Health()){armIdle();return;}await new Promise(r=>setTimeout(r,2000));}throw new Error("Qwen4 startup timeout");}
     catch(e){if(owned())child?.kill();throw e;}

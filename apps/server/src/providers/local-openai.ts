@@ -1,4 +1,4 @@
-﻿import type { NodeRunner, ProviderUsageEvent } from "@snarkroute/executor";
+import type { NodeRunner, ProviderUsageEvent } from "@snarkroute/executor";
 import { localServiceUrl, assertLocalInferenceEndpoint } from "../services/local-service-endpoints";
 import { normalizeProviderModelToV1Input, type ProviderModelInfoV1 } from "@snarkroute/model-catalog/dist/v1/index.js";
 import { ModelRoutingPolicyError } from "../services/model-routing-policy";
@@ -330,7 +330,7 @@ function localModel(id: string, config: LocalOpenAiConfig, available: boolean, r
       apiCost: 0,
       ...(bonsai ? { supportsTools: true, supportsReasoning: true } : {}),
       autoEligible: available && id !== QWEN4_MODEL_ID,
-      ...(id === QWEN4_MODEL_ID ? { contextLength: 4096, runtimeId: QWEN4_RUNTIME_ID, preferredQuantization: "UD-IQ3_XXS", supportsTools: false, supportsReasoning: false } : {}),
+      ...(id === QWEN4_MODEL_ID ? { contextLength: 4096, runtimeId: QWEN4_RUNTIME_ID, preferredQuantization: "UD-IQ2_XXS", supportsTools: false, supportsReasoning: false } : {}),
       benchmarkRequired: true,
       baseUrl: config.baseUrl,
       discovered: available,
