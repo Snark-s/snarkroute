@@ -672,10 +672,29 @@ def write_registry(manifest, registry_path=None):
     path_variables = {'snarkroute':'SNARKROUTE_ROOT','mixar_local':'SNARK_MIXAR_BACKEND',
                       'mixar_source':'SNARK_MIXAR_SOURCE','mixar_runtime':'SNARK_MIXAR_INSTALL','mixar_startup':None,
                       'personacore':'PERSONA_HOME','snarkbridge':'SNARKBRIDGE_ROOT','bonsai_home':'SNARK_BONSAI'}
-    canonical['paths'] = {name: expand('{{' + variable + '}}', variables) if variable else
-                          str(Path(expand('{{SNARK_MIXAR_PROFILE}}', variables)) / 'scripts/startup')
-                          for name, variable in path_variables.items()}
-    canonical_path.write_text(json.dumps(canonical, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    # Merge, never replace: `paths` also holds entries SnarkDeploy does not manage
+    # (buzha, tove, factory, ...). Dropping them broke the agent-ops catalog on 08.12.2026.
+    # Rewrite only entries whose resolved location actually moved (restore on a new machine).
+    def same_location(old, new):
+        try:
+            old_path = Path(old)
+            if not old_path.is_absolute():
+                old_path = canonical_path.parent / old_path
+            return os.path.normcase(str(old_path.resolve())) == os.path.normcase(str(Path(new).resolve()))
+        except (OSError, ValueError):
+            return False
+    paths = dict(canonical.get('paths') or {})
+    changed = False
+    for name, variable in path_variables.items():
+        computed = (expand('{{' + variable + '}}', variables) if variable else
+                    str(Path(expand('{{SNARK_MIXAR_PROFILE}}', variables)) / 'scripts/startup'))
+        if name in paths and same_location(paths[name], computed):
+            continue
+        paths[name] = computed
+        changed = True
+    if changed:
+        canonical['paths'] = paths
+        canonical_path.write_text(json.dumps(canonical, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     pointer = Path(os.environ['LOCALAPPDATA']) / 'SnarkDream/service-endpoints.path'
     pointer.parent.mkdir(parents=True, exist_ok=True)
     pointer.write_text(str(canonical_path.resolve()), encoding='utf-8')

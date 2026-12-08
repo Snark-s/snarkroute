@@ -121,6 +121,35 @@ class SnarkDeployTests(unittest.TestCase):
             pointer = root / 'LocalAppData/SnarkDream/service-endpoints.path'
             self.assertEqual(pointer.read_text(), str((route / 'service-endpoints.json').resolve()))
 
+    def test_registry_keeps_unmanaged_paths_and_unchanged_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            route = root / 'SnarkRoute'
+            route.mkdir()
+            variables = {name:{'default':str(root / name)} for name in [
+                'SNARK_MIXAR_BACKEND','SNARK_MIXAR_SOURCE','SNARK_MIXAR_PROFILE','PERSONA_HOME','SNARKBRIDGE_ROOT','SNARK_BONSAI']}
+            variables['SNARKROUTE_ROOT'] = {'default':str(route)}
+            variables['SNARK_REGISTRY_PATH'] = {'default':str(root / 'service-registry.json')}
+            paths = {'snarkroute': '.', 'mixar_local': '../SNARK_MIXAR_BACKEND', 'mixar_source': str(root / 'SNARK_MIXAR_SOURCE'),
+                     'mixar_runtime': str(root / 'SNARK_MIXAR_INSTALL'), 'mixar_startup': str(root / 'SNARK_MIXAR_PROFILE' / 'scripts' / 'startup'),
+                     'personacore': str(root / 'PERSONA_HOME'), 'snarkbridge': str(root / 'SNARKBRIDGE_ROOT'),
+                     'bonsai_home': str(root / 'SNARK_BONSAI'), 'buzha': '../Бужа'}
+            variables['SNARK_MIXAR_INSTALL'] = {'default':str(root / 'SNARK_MIXAR_INSTALL')}
+            registry = {'schemaVersion':1,'host':'127.0.0.1','services':{
+                'snarkroute': {'port':24317,'protocol':'http','healthPath':'/health'}}, 'paths': paths}
+            original = json.dumps(registry, ensure_ascii=False)
+            (route / 'service-endpoints.json').write_text(original, encoding='utf-8')
+            manifest = {'variables':variables,'services':[{'id':'snarkroute','registry_service':'snarkroute'}]}
+            with patch.dict(SNARKDEPLOY.os.environ, {'LOCALAPPDATA':str(root / 'LocalAppData')}, clear=True):
+                SNARKDEPLOY.write_registry(manifest, registry_path=route / 'service-endpoints.json')
+                self.assertEqual((route / 'service-endpoints.json').read_text(encoding='utf-8'), original)
+                variables['PERSONA_HOME'] = {'default':str(root / 'moved')}
+                SNARKDEPLOY.write_registry(manifest, registry_path=route / 'service-endpoints.json')
+            canonical = json.loads((route / 'service-endpoints.json').read_text(encoding='utf-8'))
+            self.assertEqual(canonical['paths']['buzha'], '../Бужа')
+            self.assertEqual(canonical['paths']['snarkroute'], '.')
+            self.assertEqual(canonical['paths']['personacore'], str(root / 'moved'))
+
     def test_service_inventory_uses_authoritative_ports(self):
         registry = {'schemaVersion': 1, 'host': '127.0.0.1', 'services': {
             'bonsai_inference': {'port': 18081, 'protocol': 'http', 'healthPath': '/v1/models'},
