@@ -1,13 +1,21 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { FeedsPanel, TechRadar } from "./TechRadar";
+import { AnalysisModelPanel, FeedsPanel, TechRadar } from "./TechRadar";
 
 describe("Tech Radar initial screen", () => {
   it("renders a Russian intake and catalog while no project or detail is selected", () => {
     const markup = renderToStaticMarkup(createElement(TechRadar, { apiBase: "http://127.0.0.1:4317" }));
     expect(markup).toContain("Технорадар"); expect(markup).toContain("Исследовать"); expect(markup).toContain("Карта возможностей"); expect(markup).toContain("Очередь исследований"); expect(markup).toContain("Каталог проектов");
     expect(markup).toContain("Ссылки"); expect(markup).toContain("Белый Кролик");
+  });
+  it("lists live models of both subscriptions and shows the current choice", () => {
+    const markup = renderToStaticMarkup(createElement(AnalysisModelPanel, { busy: false, onSave: () => undefined, view: {
+      choice: { provider: "codex-subscription", model: "gpt-5.6-luna", effort: "high", updatedAt: "2026-12-09T18:00:00Z" },
+      options: { "codex-subscription": { models: [{ id: "default", label: "По умолчанию Codex CLI", efforts: ["low", "high"], available: true, resolvedModel: "gpt-5.6-luna" }, { id: "gpt-5.6-luna", label: "GPT-5.6 Luna", efforts: ["low", "high"], available: true }] },
+        "claude-subscription": { models: [{ id: "sonnet", label: "Sonnet", efforts: ["low"], available: false, reason: "квота" }] } }
+    } }));
+    expect(markup).toContain("Сейчас: Codex (подписка ChatGPT) · GPT-5.6 Luna · high"); expect(markup).toContain("По умолчанию Codex CLI (gpt-5.6-luna)"); expect(markup).toContain("Sonnet — недоступна: квота");
   });
   it("shows Telegram sources, an overflow warning and White Rabbit's picks", () => {
     const markup = renderToStaticMarkup(createElement(FeedsPanel, { feeds: {

@@ -56,7 +56,9 @@ export type RadarProvider = "codex-subscription" | "claude-subscription";
 /** The subscription that analyses by default (owner setting SNARKROUTE_TECH_RADAR_PROVIDER); the other is the spare. */
 export function preferredRadarProvider(): RadarProvider { return process.env.SNARKROUTE_TECH_RADAR_PROVIDER === "claude-subscription" ? "claude-subscription" : "codex-subscription"; }
 
-export async function analyseProject(snapshot: Snapshot, state: Catalog, invoker: RadarModelInvoker = createDefaultRadarModelInvoker(), chosen?: RadarProvider): Promise<AnalysisResult> {
+/** The owner's choice for Tech Radar: model alias from the live list ('default' = the CLI's own) and reasoning effort. */
+export type RadarPick = { model?: string; effort?: string };
+export async function analyseProject(snapshot: Snapshot, state: Catalog, invoker: RadarModelInvoker = createDefaultRadarModelInvoker(), chosen?: RadarProvider, pick: RadarPick = {}): Promise<AnalysisResult> {
   const schemaExample = {
     description: { text: "Описание на русском", kind: "claim", citations: [{ sourceId: "readme", quote: "exact source excerpt at least 8 characters" }] },
     capabilities: [{ id: "music-shot-planning", name: "Планирование кадров под музыку", finding: { text: "Вывод", kind: "claim", citations: [{ sourceId: "readme", quote: "exact source excerpt" }] } }],
@@ -85,10 +87,10 @@ suggestedStatus: skip|watch|test|implement. implement недопустим до 
   const workspaceRules = " Контекст интеграции мастерской: SnarkRoute использует Fastify API, provider adapters и Model Gateway. Любые модельные запросы от агентов и SnarkBridge идут через SnarkRoute, не напрямую к воркерам. Порты задаёт общий service registry. Установка отдельного приложения и скачивание весов требуют отдельного разрешения. В integration явно оцени, возможен ли адаптер по найденному API; это инженерная интерпретация, а не готовая совместимость. Не выдумывай существующие коннекторы.";
   let correction = "";
   for (let attempt = 0; attempt < 2; attempt++) {
-    const result = await invoker({ provider, model: provider === "codex-subscription" ? "codex-cli-default" : "claude-code-cli", systemPrompt: systemPrompt + workspaceRules, prompt: `${prompt}${correction}`, readOnlyJson: true, outputSchema: analysisJsonSchema });
+    const result = await invoker({ provider, model: pick.model ?? (provider === "codex-subscription" ? "codex-cli-default" : "claude-code-cli"), ...(pick.effort ? { effort: pick.effort } : {}), systemPrompt: systemPrompt + workspaceRules, prompt: `${prompt}${correction}`, readOnlyJson: true, outputSchema: analysisJsonSchema });
     try {
       const value: unknown = JSON.parse(result.text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim());
-      return { analysis: validateAnalysis(value, snapshot), model: { provider: result.provider, model: result.model, providerCost: 0, baseCost: 0 } };
+      return { analysis: validateAnalysis(value, snapshot), model: { provider: result.provider, model: result.model, requested: pick.model ?? "default", ...(pick.effort ? { effort: pick.effort } : {}), providerCost: 0, baseCost: 0 } };
     } catch (error) {
       const reason = error instanceof z.ZodError ? error.issues.map(issue => `${issue.path.join(".")}: ${issue.message}`).slice(0, 5).join("; ") : error instanceof Error ? error.message : "Некорректный JSON";
       if (attempt) {
@@ -97,7 +99,7 @@ suggestedStatus: skip|watch|test|implement. implement недопустим до 
         let candidate: unknown;
         try { candidate = JSON.parse(result.text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim()); } catch { throw new Error(`Не удалось проверить анализ: ${reason}. Источники сохранены.`); }
         const grounded = groundAnalysis(candidate, snapshot);
-        return { analysis: grounded.analysis, warnings: grounded.warnings, model: { provider: result.provider, model: result.model, providerCost: 0, baseCost: 0 } };
+        return { analysis: grounded.analysis, warnings: grounded.warnings, model: { provider: result.provider, model: result.model, requested: pick.model ?? "default", ...(pick.effort ? { effort: pick.effort } : {}), providerCost: 0, baseCost: 0 } };
       }
       correction = `\nПредыдущий ответ не прошёл проверку: ${reason}. Исправь структуру и точные цитаты. Для коротких значений цитируй окружающий контекст (не менее 8 символов). Предыдущий ответ:\n${result.text.slice(0, 60_000)}`;
     }

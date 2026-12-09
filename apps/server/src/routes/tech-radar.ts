@@ -79,6 +79,13 @@ export function registerTechRadarRoutes(app: FastifyInstance, service: TechRadar
     const parsed = z.object({ text: z.string().min(1).max(20_000), note: z.string().max(2000).optional() }).strict().safeParse(request.body); if (!parsed.success) return reply.code(400).send({ error: "Нужен текст со ссылками." });
     return handle(reply, () => service.ownerLinks(parsed.data.text, parsed.data.note));
   });
+  // The owner's analysis model for Tech Radar, from the live Codex/Claude lists.
+  app.get("/api/tech-radar/analysis-model", async (_request, reply) => handle(reply, () => service.analysisModel()));
+  app.put("/api/tech-radar/analysis-model", { bodyLimit: 4096 }, async (request, reply) => {
+    const parsed = z.object({ choice: z.object({ provider: z.enum(["codex-subscription", "claude-subscription"]), model: z.string().min(1).max(80), effort: z.string().regex(/^[a-z]{2,16}$/).optional() }).strict().nullable() }).strict().safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "Нужен choice {provider, model, effort?} или null." });
+    return handle(reply, async () => ({ choice: await service.setAnalysisModel(parsed.data.choice) }));
+  });
   app.post("/api/tech-radar/rabbit/run", async (_request, reply) => handle(reply, async () => ({ rabbit: await service.runRabbit(true) })));
   app.get("/api/tech-radar/capabilities", async (_request, reply) => handle(reply, async () => ({ capabilities: await service.capabilities() })));
 }

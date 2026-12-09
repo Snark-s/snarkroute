@@ -172,6 +172,23 @@ describe("radars", () => {
     expect(captured!.input).toBe("Public sources only");
     expect(captured!.options.env.ANTHROPIC_API_KEY).toBeUndefined(); expect(captured!.options.env.POLZA_API_KEY).toBeUndefined(); expect(captured!.options.env.LOCAL_LLM_API_KEY).toBeUndefined();
     expect(captured!.options.env.CLAUDE_CONFIG_DIR).toContain("analysis-sandbox");
+    expect(captured!.args).not.toContain("--model");
+    expect(result.model).toBe("claude-code-cli");
+  });
+
+  it("passes the owner's Claude model and effort and records the model that really answered", async () => {
+    const root = await mkdtemp(join(tmpdir(), "radar-")); roots.push(root);
+    const tokenPath = join(root, "oauth.txt"); await writeFile(tokenPath, "subscription-test-token");
+    let args: string[] = [];
+    const spawnImpl = ((_command: string, given: string[]) => {
+      args = given;
+      const child = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; stdin: PassThrough };
+      child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough();
+      queueMicrotask(() => { child.stdout.emit("data", JSON.stringify({ result: '{"ok":true}', modelUsage: { "claude-haiku-4-5": { outputTokens: 10 }, "claude-sonnet-5-5": { outputTokens: 900 } } })); child.emit("close", 0); }); return child;
+    }) as unknown as typeof import("node:child_process").spawn;
+    const result = await runClaudeCli({ provider: "claude-subscription", model: "sonnet", effort: "low", systemPrompt: "JSON", prompt: "Public sources only", readOnlyJson: true }, { tokenPath, spawnImpl, env: { PATH: process.env.PATH } });
+    expect(args).toEqual(expect.arrayContaining(["--model", "sonnet", "--effort", "low"]));
+    expect(result.model).toBe("claude-sonnet-5-5");
   });
 
   it("uses isolated Codex subscription auth, disables tools and removes the temporary credential", async () => {
@@ -188,7 +205,12 @@ describe("radars", () => {
     const directory = join(root, "sandbox");
     const result = await runCodexRadarCli({ provider: "codex-subscription", model: "default", systemPrompt: "JSON", prompt: "Public sources", readOnlyJson: true }, { directory, authHome: root, command: "codex", spawnImpl, env: { PATH: process.env.PATH, OPENAI_API_KEY: "must-not-pass", POLZA_API_KEY: "must-not-pass" } });
     expect(result).toMatchObject({ provider: "codex-subscription", text: '{"ok":true}' });
-    expect(captured!.args).toEqual(expect.arrayContaining(["--ignore-user-config", "--ephemeral", "--sandbox", "read-only", 'forced_login_method="chatgpt"', 'features.shell_tool=false', 'features.apps=false', 'features.multi_agent=false']));
+    expect(captured!.args).toEqual(expect.arrayContaining(["--ignore-user-config", "--sandbox", "read-only", 'forced_login_method="chatgpt"', 'features.shell_tool=false', 'features.apps=false', 'features.multi_agent=false']));
+    expect(captured!.args).not.toContain("-m");
+    // The owner's model and effort reach the CLI; without a session file the requested model is recorded.
+    const chosen = await runCodexRadarCli({ provider: "codex-subscription", model: "gpt-5.6-luna", effort: "high", systemPrompt: "JSON", prompt: "Public sources", readOnlyJson: true }, { directory, authHome: root, command: "codex", spawnImpl, env: { PATH: process.env.PATH } });
+    expect(captured!.args).toEqual(expect.arrayContaining(["-m", "gpt-5.6-luna", 'model_reasoning_effort="high"']));
+    expect(chosen.model).toBe("gpt-5.6-luna");
     expect(captured!.input).not.toContain("test-subscription-token"); expect(captured!.options.env.OPENAI_API_KEY).toBeUndefined(); expect(captured!.options.env.POLZA_API_KEY).toBeUndefined();
     await expect(readFile(join(directory, "codex-state", "auth.json"))).rejects.toMatchObject({ code: "ENOENT" });
   });

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { readCodexSession } from "./codex-cli";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -35,6 +36,8 @@ export type RadarModelRequest = {
   /** Source-only analysis: no tools, MCP, project settings or paid fallback. */
   readOnlyJson?: boolean;
   outputSchema?: Record<string, unknown>;
+  /** Reasoning effort the owner chose for Tech Radar (a level the CLI lists for this model). */
+  effort?: string;
 };
 
 export type RadarModelResult = {
@@ -66,6 +69,9 @@ export type RadarClaudeCliOptions = {
 
 export const DEFAULT_CLAUDE_OAUTH_TOKEN_PATH = "Y:\\Приложения\\Tove\\data\\secrets\\claude_oauth_token.txt";
 export const CLAUDE_SUBSCRIPTION_MODEL = "claude-code-cli";
+/** A chosen model, or undefined for the CLI default ("default" and the old placeholders). */
+export const explicitRadarModel = (model: string) => ["default", "codex-cli-default", CLAUDE_SUBSCRIPTION_MODEL].includes(model) || !/^[A-Za-z0-9._:-]{1,80}$/.test(model) ? undefined : model;
+const radarEffort = (effort?: string) => effort && /^[a-z]{2,16}$/.test(effort) ? effort : undefined;
 export const DEFAULT_RADAR_POLZA_TIMEOUT_MS = 120_000;
 
 export type RadarRunResult = {
@@ -218,7 +224,10 @@ export async function runCodexRadarCli(request: RadarModelRequest, options: { co
     'features.browser_use_external=false', 'features.multi_agent=false', 'features.skill_search=false',
     'features.view_image=false', 'features.workspace_dependencies=false'
   ];
-  const args = ["exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--json", "--color", "never", ...config.flatMap(value => ["-c", value]), "-"];
+  const model = explicitRadarModel(request.model), effort = radarEffort(request.effort);
+  if (effort) config.push(`model_reasoning_effort="${effort}"`);
+  // Not --ephemeral: Codex writes its own session file in the isolated home, which names the model that really answered.
+  const args = ["exec", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--sandbox", "read-only", "--json", "--color", "never", ...(model ? ["-m", model] : []), ...config.flatMap(value => ["-c", value]), "-"];
   try {
     // Do not duplicate/rotate the owner's refresh credential in an isolated CLI.
     const tokens = { access_token: auth.tokens.access_token, id_token: auth.tokens.id_token ?? "", account_id: auth.tokens.account_id ?? "", refresh_token: "" };
@@ -234,8 +243,10 @@ export async function runCodexRadarCli(request: RadarModelRequest, options: { co
       for (const secret of Object.values(auth.tokens)) if (typeof secret === "string" && secret.length > 8) reason = reason.replaceAll(secret, "[REDACTED]");
       throw new Error(`Codex по подписке не завершил анализ. ${redactSecrets(reason).slice(0, 400)}`);
     }
-    return { text: answer, provider: "codex-subscription", model: "codex-cli-default", webSearch: false };
-  } finally { await rm(authPath, { force: true }); }
+    const thread = events.find(e => e.type === "thread.started")?.thread_id;
+    const session = typeof thread === "string" ? await readCodexSession(thread, { CODEX_HOME: cliHome }).catch(() => undefined) : undefined;
+    return { text: answer, provider: "codex-subscription", model: session?.model ?? model ?? "codex-cli-default", webSearch: false };
+  } finally { await rm(authPath, { force: true }); await rm(join(cliHome, "sessions"), { recursive: true, force: true }).catch(() => undefined); }
 }
 
 export async function runClaudeCli(request: RadarModelRequest, options: RadarClaudeCliOptions = {}): Promise<RadarClaudeCliResult> {
@@ -263,6 +274,9 @@ export async function runClaudeCli(request: RadarModelRequest, options: RadarCla
     childEnv.CLAUDE_CONFIG_DIR = join(cwd, "cli-state");
     const args = ["--print", "--output-format", "json", "--safe-mode", "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "", "--no-session-persistence", "--system-prompt", request.systemPrompt];
     if (request.outputSchema) args.push("--json-schema", JSON.stringify(request.outputSchema));
+    const model = explicitRadarModel(request.model), effort = radarEffort(request.effort);
+    if (model) args.push("--model", model);
+    if (effort) args.push("--effort", effort);
     const result = await runClaudeProcess(command, args, childEnv, options.spawnImpl ?? spawn, { cwd, input: request.prompt, timeoutMs: 300_000 });
     if (result.exitCode !== 0) {
       let reason = result.stderr;
@@ -413,9 +427,12 @@ function parseClaudeOutput(stdout: string, token: string, webSearch: boolean, en
   const rawText = record.structured_output && typeof record.structured_output === "object" ? JSON.stringify(record.structured_output) : typeof record.result === "string" ? record.result : typeof record.text === "string" ? record.text : "";
   const text = rawText.replaceAll(token, "[REDACTED]").trim();
   if (!text) throw new Error("Claude CLI returned empty text.");
+  // Claude Code names the models that answered in modelUsage; the one with the most output tokens did the work.
+  const usage = record.modelUsage && typeof record.modelUsage === "object" ? Object.entries(record.modelUsage as Record<string, { outputTokens?: number }>) : [];
+  const used = usage.sort((a, b) => (b[1]?.outputTokens ?? 0) - (a[1]?.outputTokens ?? 0))[0]?.[0];
   const model = typeof record.model === "string" && record.model.trim()
     ? record.model.trim()
-    : env.SNARKROUTE_CLAUDE_MODEL?.trim() || CLAUDE_SUBSCRIPTION_MODEL;
+    : used || env.SNARKROUTE_CLAUDE_MODEL?.trim() || CLAUDE_SUBSCRIPTION_MODEL;
   return { text, model, webSearch };
 }
 

@@ -7,14 +7,16 @@ import { analyseProject, compareCapabilities, meaningfulChanges, preferredRadarP
 import { GithubSources, isNetworkError, normalizeGithubUrl } from "./github";
 import { capabilityCatalog, workshopInventory } from "./inventory";
 import { isGithubRepositoryLink, parseTelegramSource, readTelegramSource, type TelegramKind, type TelegramSource } from "./telegram";
+import type { RadarPick } from "./analysis";
+import type { RadarChoice } from "./types";
 import { RABBIT_BATCH, RABBIT_PENDING_LIMIT, runRabbitTriage, type RabbitFinding, type RabbitMessage, type RabbitTriage } from "./rabbit";
 import type { Analysis, AnalysisResult, Catalog, Decision, InventoryTool, Job, Snapshot } from "./types";
 
 /** Before a model call: which subscription may analyse now, or why the job must wait (quota ledger, owner's automation limits). */
-export type RadarGate = () => Promise<{ provider?: RadarProvider; wait?: { reason: string; until: number } }>;
+export type RadarGate = (choice?: RadarChoice) => Promise<{ provider?: RadarProvider; wait?: { reason: string; until: number } }>;
 type Options = {
   directory?: string; collect?: (url: string, fresh?: boolean) => Promise<Snapshot>;
-  analyse?: (snapshot: Snapshot, catalog: Catalog, provider?: RadarProvider) => Promise<Analysis | AnalysisResult>;
+  analyse?: (snapshot: Snapshot, catalog: Catalog, provider?: RadarProvider, pick?: RadarPick) => Promise<Analysis | AnalysisResult>;
   inventory?: () => Promise<InventoryTool[]>; now?: () => Date; gate?: RadarGate; telegramFetch?: typeof fetch; triage?: RabbitTriage;
 };
 const ACTIVE_JOB = ["queued", "fetching", "analysing"];
@@ -54,7 +56,7 @@ export class TechRadarService {
     this.directory = options.directory ?? join(radarDataRoot(), "tech-radar");
     const github = new GithubSources({ directory: join(this.directory, "github-cache") });
     this.collect = options.collect ?? ((url, fresh) => github.collect(url, fresh));
-    this.analyse = options.analyse ?? ((snapshot, catalog, provider) => analyseProject(snapshot, catalog, undefined, provider));
+    this.analyse = options.analyse ?? ((snapshot, catalog, provider, pick) => analyseProject(snapshot, catalog, undefined, provider, pick));
     this.gate = options.gate;
     this.telegramFetch = options.telegramFetch ?? fetch;
     this.triage = options.triage ?? runRabbitTriage;
@@ -301,6 +303,30 @@ export class TechRadarService {
     try { await run; } finally { if (this.telegramPolling === run) this.telegramPolling = undefined; }
   }
 
+  /** The owner's analysis model: stored choice and the live lists of Codex and Claude it must come from. */
+  async analysisModel() {
+    const { codexTransport, claudeTransport } = await import("../../agent-ops/advanced-transports");
+    const options = async (transport: ReturnType<typeof codexTransport>) => { try { return { models: await transport.models() }; } catch (error) { return { models: [], error: errorMessage(error).slice(0, 300) }; } };
+    const [codex, claude] = await Promise.all([options(codexTransport()), options(claudeTransport())]);
+    return { choice: (await this.catalog()).analysisChoice ?? null, options: { "codex-subscription": codex, "claude-subscription": claude } };
+  }
+
+  /** Sets (or clears with null) the analysis model; the model and effort must be in the CLI's live list. */
+  async setAnalysisModel(choice: { provider: RadarChoice["provider"]; model: string; effort?: string } | null) {
+    await this.init();
+    if (choice) {
+      const live = (await this.analysisModel()).options[choice.provider];
+      const model = live.models.find(item => item.id === choice.model);
+      if (!model) throw new Error(`Модели ${choice.model} нет в текущем списке ${choice.provider === "codex-subscription" ? "Codex" : "Claude"}${live.error ? ` (${live.error})` : ""}.`);
+      if (choice.effort && !model.efforts.includes(choice.effort)) throw new Error(`Уровень ${choice.effort} не поддерживается моделью ${choice.model}: ${model.efforts.join(", ") || "уровней нет"}.`);
+    }
+    return this.change(state => {
+      if (choice) state.analysisChoice = { provider: choice.provider, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), updatedAt: this.timestamp() };
+      else delete state.analysisChoice;
+      return state.analysisChoice ?? null;
+    });
+  }
+
   async recordHandoff(id: string, taskId: string, researchId: string) {
     await this.init();
     return this.change(state => { const project = this.project(state, id); project.handoff = { taskId, researchId, at: this.timestamp() }; return project; });
@@ -357,13 +383,16 @@ export class TechRadarService {
         const project = this.project(this.state, job.projectId);
         const snapshot = job.snapshot ?? await this.collect(project.canonicalUrl, project.research.length > 0);
         await this.change(state => { const j = this.job(state, job.id); j.snapshot = snapshot; j.status = "analysing"; j.updatedAt = this.timestamp(); });
-        const gate = await this.gate?.();
+        const choice = this.state.analysisChoice;
+        const gate = await this.gate?.(choice);
         if (gate?.wait) {
           // No usable subscription now: the job waits with the exact reason instead of burning a refused model call.
           await this.change(state => { const j = this.job(state, job.id); j.status = "queued"; j.waiting = { reason: gate.wait!.reason, until: new Date(gate.wait!.until).toISOString() }; j.updatedAt = this.timestamp(); });
           continue;
         }
-        const analysed = await this.analyse(snapshot, structuredClone(this.state), gate?.provider);
+        // The owner's model applies only to his provider; without a choice the CLI default runs, as before.
+        const pick = choice && choice.provider === (gate?.provider ?? choice.provider) ? { model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}) } : undefined;
+        const analysed = await this.analyse(snapshot, structuredClone(this.state), gate?.provider ?? choice?.provider, pick);
         const analysis = validateAnalysis("analysis" in analysed ? analysed.analysis : analysed, snapshot);
         const model = "analysis" in analysed ? analysed.model : { provider: "injected", model: "injected", providerCost: 0, baseCost: 0 };
         if ("analysis" in analysed && analysed.warnings) snapshot.warnings.push(...analysed.warnings);
@@ -446,12 +475,13 @@ let shared: TechRadarService | undefined;
  * Default gate: the shared quota ledger with the owner's automation limits (this is background research, not his
  * direct order). The preferred subscription first, then the other one; never a paid API. No ledger yet: no gate.
  */
-export const ledgerRadarGate: RadarGate = async () => {
+export const ledgerRadarGate: RadarGate = async choice => {
   const { agentOpsInstance } = await import("../../agent-ops");
   const ops = await agentOpsInstance()?.catch(() => undefined);
   if (!ops) return {};
   const preferred = preferredRadarProvider();
-  const order: RadarProvider[] = preferred === "codex-subscription" ? ["codex-subscription", "claude-subscription"] : ["claude-subscription", "codex-subscription"];
+  // The owner's chosen model is never swapped for another provider: research waits for it instead.
+  const order: RadarProvider[] = choice ? [choice.provider] : preferred === "codex-subscription" ? ["codex-subscription", "claude-subscription"] : ["claude-subscription", "codex-subscription"];
   const reasons: string[] = []; let until = Infinity;
   for (const provider of order) {
     const executor = provider === "codex-subscription" ? "codex_cli" : "claude_code";

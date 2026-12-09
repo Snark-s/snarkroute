@@ -16,12 +16,12 @@ export type Analysis = {
   suggestedStatus: Recommendation; rationale: Finding;
   testPlan: { goal: string; steps: string[]; success: string[]; resources: string[]; risks: string[]; cleanup: string[] };
 };
-export type AnalysisResult = { analysis: Analysis; model: { provider: string; model: string; providerCost: number; baseCost: number }; warnings?: string[] };
+export type AnalysisResult = { analysis: Analysis; model: { provider: string; model: string; requested?: string; effort?: string; providerCost: number; baseCost: number }; warnings?: string[] };
 export type Comparison = { capabilityId: string; name: string; newToCatalog: boolean; overlaps: Array<{ id: string; name: string; evidence: EvidenceLevel; source: string; local: boolean }> };
 export type Research = {
   id: string; completedAt: string; snapshot: Snapshot; analysis: Analysis; comparison: Comparison[];
   recommendation: { status: Recommendation; reason: string }; changes: string[];
-  model: { provider: string; model: string; providerCost: number; baseCost: number };
+  model: { provider: string; model: string; requested?: string; effort?: string; providerCost: number; baseCost: number };
 };
 export type Job = { id: string; projectId: string; status: "queued" | "fetching" | "analysing" | "completed" | "failed"; createdAt: string; updatedAt: string; error?: string; snapshot?: Snapshot;
   /** A queued job that may not run before `until`: quota of the analysing subscription, a network failure, GitHub limits. */
@@ -36,7 +36,10 @@ export type Project = {
   /** The integration task prepared from this research in the shared queue (D-28: waits for the owner's dispatch). */
   handoff?: { taskId: string; researchId: string; at: string };
 };
+export type RadarChoice = { provider: "codex-subscription" | "claude-subscription"; model: string; effort?: string; updatedAt: string };
 export type Catalog = { schemaVersion: 1; projects: Project[]; jobs: Job[]; inventory: InventoryTool[]; telegram?: import("./telegram").TelegramSource[];
   /** Messages waiting for White Rabbit, his last run and the tools he picked (owner, 09.12.2026). */
-  rabbitPending?: import("./rabbit").RabbitMessage[]; rabbit?: import("./rabbit").RabbitState; rabbitFindings?: import("./rabbit").RabbitFinding[] };
+  rabbitPending?: import("./rabbit").RabbitMessage[];
+  /** Owner's choice of the analysis model (09.12.2026); absent = old order: Codex default, then Claude. */
+  analysisChoice?: RadarChoice; rabbit?: import("./rabbit").RabbitState; rabbitFindings?: import("./rabbit").RabbitFinding[] };
 export type CapabilityEntry = { id: string; name: string; providers: Array<{ id: string; name: string; local: boolean; evidence: EvidenceLevel; source: string }> };
