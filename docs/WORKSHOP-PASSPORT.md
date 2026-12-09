@@ -49,7 +49,7 @@ ChatGPT, свои агенты). Прочитай его целиком пере
 | Джабервок | Пока механизм маршрутов, не агент (этап D) | MCP `jabberwock_*` | `docs/jabberwock-route-runner.md` |
 | Смотритель | Пульс плиток каждые 5 минут, поднимает упавших Шорька, Фабрику и Бужу, раз в сутки `passport-check --git`; рядом на общем такте `snarkbridge.watch` — раз в 30 минут проверяет SnarkBridge и перезапускает, если не отвечает (остановленный владельцем не трогает) | `data/sentinel/latest.json`, `tickets.jsonl` | SnarkRoute |
 | Codex, Claude Code; облачные | Исполнители очереди. С 20.11 и облачные: `opencode_cli` (OpenCode CLI, бесплатная `opencode/deepseek-v4.1-flash-free`; CLI `@opencode/cli` 2.3.2 установлена 20.11 с согласия владельца; обновление — `npm install -g @opencode/cli@latest`), `qoder_cli` (Qoder CLI `@qoder-ai/qodercli`, установлена 21.11 с согласия владельца, вход — владелец сам: `qodercli login`; бесплатный план с дневными и месячными лимитами), `api_free` (бесплатные API-модели каталога, инструменты рабочей папки), `api_paid` (платные, только ступени 3–4 лестницы без открытой подписки, резерв недельного лимита перед каждым ходом). Идут после открытой подписки и раньше локальной модели; качество `normal` (задачи `high` — подпискам) | `agent_delegate_submit` (auto или `executor`) | `docs/designs/api-executors.md`, `agent-ops/api-executor.ts` |
-| Белый Кролик | MVP: отбор и комплектование черновиков, без автоматической отправки; существующие облачные радары, импорт при доступном SnarkBridge | Мастерская → Агенты → Белый Кролик; `/api/agent-ops/white-rabbit` (владелец) | `Y:\Приложения\Белый Кролик`, [документ](white-rabbit.md) |
+| Белый Кролик | MVP: отбор и комплектование черновиков, без автоматической отправки; существующие облачные радары, импорт при доступном SnarkBridge. С 09.12 читает пачки Технорадара (Telegram-канал cgevent, комментарии чата Aironically раз в 6 ч и ссылки владельца со страницы Технорадара) через ChatGPT по подписке: опенколлы — в свой список, полезные инструменты — в Технорадар с оценкой, на исследование идут только его GitHub-выборы (`rabbit_triage.py`, [tech-radar.md](tech-radar.md)) | Мастерская → Агенты → Белый Кролик; `/api/agent-ops/white-rabbit` (владелец) | `Y:\Приложения\Белый Кролик`, [документ](white-rabbit.md) |
 | Редакция | Код есть, в цепочку не включена | — | `Y:\Приложения\Редакция` |
 | Приёмщик | Модуль ядра, не агент; Foreman и ревью Goldfish внутри | `agent_acceptor_status`, `agent_goldfish_reviews` | `docs/agent-acceptor.md`, `docs/goldfish-review.md` |
 
@@ -89,6 +89,7 @@ Foreman 2.4 — расширение того же Приёмщика, отде�
 | SnarkRoute | `Y:\Процесс\SnarkRoute` | `main` |
 | Tove | `Y:\Приложения\Tove` | `main` |
 | Factory | `Y:\Приложения\Factory` | `main` |
+| Белый Кролик | `Y:\Приложения\Белый Кролик` | `main`, локальный git (данные заявок вне git) |
 | PersonaCore | `I:\PersonaCore` | `main` |
 | SnarkBridge | `I:\SnarkBridge` | `main`, локальный git |
 
