@@ -12,7 +12,7 @@
 .trHeader { display: flex; align-items: center; gap: 28px; flex-wrap: wrap; margin-bottom: 24px; } .trHeader p { margin: 3px 0 0; color: var(--muted, #98a79c); } .trBack { display: flex; gap: 5px; align-items: center; font-size: 12px; text-decoration: none; }
 .trPill { font-size: 11px; padding: 4px 9px; color: var(--accent, #7ccf9f); border: 1px solid var(--line, #2e3932); border-radius: 99px; display: inline-block; }
 .trIntake, .trQueue, .trCatalog, .trDetail, .trMap { background: var(--panel, #181d1a); border: 1px solid var(--line, #2e3932); border-radius: 12px; padding: 22px; }
-.trIntake > div { display: flex; gap: 10px; margin: 7px 0; } .trIntake input { flex: 1; min-width: 0; } .trIntake button { background: var(--accent, #7ccf9f); color: var(--bg, #111513); font-weight: 650; }
+.trIntake > div { display: flex; gap: 10px; margin: 7px 0; } .trIntake input, .trIntake textarea { flex: 1; min-width: 0; resize: vertical; font: inherit; } .trIntake button { background: var(--accent, #7ccf9f); color: var(--bg, #111513); font-weight: 650; }
 .trQueue { margin: 16px 0; } .trQueue > div { display: flex; gap: 10px; overflow-x: auto; } .techRadar .trJob { min-width: 210px; max-width: 300px; text-align: left; display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; } .trJob small { overflow-wrap: anywhere; } .tr-failed { border-color: #bd755d !important; }
 .trTabs { display: flex; gap: 8px; margin: 20px 0 12px; } .trWorkspace { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 18px; align-items: start; }
 .trCatalog { position: sticky; top: 0; max-height: 90vh; overflow: auto; } .trSearch { display: flex; align-items: center; gap: 8px; } .trSearch input { min-width: 0; width: 100%; } .trCatalog select { width: 100%; margin: 10px 0; }
@@ -26,3 +26,7 @@
 .trMapGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; } .trMapGrid article { border: 1px solid var(--line, #2e3932); border-radius: 8px; padding: 16px; } .trMapGrid h3 { margin-top: 0; }
 .trAnalysisSection { border-top: 1px solid var(--line, #2e3932); padding: 8px 0; } .techRadar .trAnalysisSection > summary, .techRadar .trTestPlan > summary { font-size: 16px; font-weight: 650; padding: 8px 0; } .trJob small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; } #tr-decision { scroll-margin-top: 20px; }
 @media (max-width: 850px) { .techRadar { padding: 16px; } .trWorkspace { grid-template-columns: 1fr; } .trCatalog { position: static; max-height: 360px; } .trHeader { gap: 12px; } .trIntake > div { flex-wrap: wrap; } .trIntake input { flex-basis: 100%; } }
+
+.trFeeds { background: var(--panel, #181d1a); border: 1px solid var(--line, #2e3932); border-radius: 12px; padding: 16px 22px; margin-top: 14px; }
+.trFeeds h2 { font-size: 15px; margin: 0 0 8px; } .trFeeds ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; } .trFeeds li span { display: block; opacity: .8; font-size: 13px; }
+.trFeeds .trWarn { color: #f2c46d; } .trFindings { margin-top: 10px !important; font-size: 13px; } .trFindings li span { display: inline !important; color: var(--accent, #7ccf9f); }

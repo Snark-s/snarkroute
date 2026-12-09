@@ -7,6 +7,7 @@ import { analyseProject, compareCapabilities, meaningfulChanges, preferredRadarP
 import { GithubSources, isNetworkError, normalizeGithubUrl } from "./github";
 import { capabilityCatalog, workshopInventory } from "./inventory";
 import { isGithubRepositoryLink, parseTelegramSource, readTelegramSource, type TelegramKind, type TelegramSource } from "./telegram";
+import { RABBIT_BATCH, RABBIT_PENDING_LIMIT, runRabbitTriage, type RabbitFinding, type RabbitMessage, type RabbitTriage } from "./rabbit";
 import type { Analysis, AnalysisResult, Catalog, Decision, InventoryTool, Job, Snapshot } from "./types";
 
 /** Before a model call: which subscription may analyse now, or why the job must wait (quota ledger, owner's automation limits). */
@@ -14,7 +15,7 @@ export type RadarGate = () => Promise<{ provider?: RadarProvider; wait?: { reaso
 type Options = {
   directory?: string; collect?: (url: string, fresh?: boolean) => Promise<Snapshot>;
   analyse?: (snapshot: Snapshot, catalog: Catalog, provider?: RadarProvider) => Promise<Analysis | AnalysisResult>;
-  inventory?: () => Promise<InventoryTool[]>; now?: () => Date; gate?: RadarGate; telegramFetch?: typeof fetch;
+  inventory?: () => Promise<InventoryTool[]>; now?: () => Date; gate?: RadarGate; telegramFetch?: typeof fetch; triage?: RabbitTriage;
 };
 const ACTIVE_JOB = ["queued", "fetching", "analysing"];
 /** A job that keeps hitting a wall (network, quota) waits instead of failing, but not forever. */
@@ -43,6 +44,8 @@ export class TechRadarService {
   private readonly gate?: RadarGate;
   private readonly telegramFetch: typeof fetch;
   private telegramPolling?: Promise<unknown>;
+  private readonly triage: RabbitTriage;
+  private rabbitRunning?: Promise<unknown>;
   private readonly collect: NonNullable<Options["collect"]>;
   private readonly analyse: NonNullable<Options["analyse"]>;
   private readonly inventory: NonNullable<Options["inventory"]>;
@@ -54,6 +57,7 @@ export class TechRadarService {
     this.analyse = options.analyse ?? ((snapshot, catalog, provider) => analyseProject(snapshot, catalog, undefined, provider));
     this.gate = options.gate;
     this.telegramFetch = options.telegramFetch ?? fetch;
+    this.triage = options.triage ?? runRabbitTriage;
     this.inventory = options.inventory ?? workshopInventory;
     this.now = options.now ?? (() => new Date());
   }
@@ -153,7 +157,8 @@ export class TechRadarService {
       queued: queued.length, waiting: waiting[0] ? { project: name(waiting[0]), reason: waiting[0].waiting!.reason, until: waiting[0].waiting!.until, count: waiting.length } : null,
       completed24h: recent("completed").length, failed24h: failed.length,
       lastFailure: failed[0] ? { project: name(failed[0]), error: failed[0].error ?? "", at: failed[0].updatedAt } : null, lastCompletedAt,
-      telegram: (state.telegram ?? []).map(source => ({ id: source.id, handle: source.handle, kind: source.kind, title: source.title ?? null, enabled: source.enabled, lastCheckedAt: source.lastCheckedAt ?? null, lastOkAt: source.lastOkAt ?? null, lastError: source.lastError ?? null, stats: source.stats })),
+      telegram: (state.telegram ?? []).map(source => ({ id: source.id, handle: source.handle, kind: source.kind, title: source.title ?? null, enabled: source.enabled, intervalMinutes: source.intervalMinutes, lastCheckedAt: source.lastCheckedAt ?? null, lastOkAt: source.lastOkAt ?? null, lastError: source.lastError ?? null, overflow: source.overflow ?? null, stats: source.stats })),
+      rabbit: { pending: (state.rabbitPending ?? []).length, ...(state.rabbit ?? {}), findings: (state.rabbitFindings ?? []).slice(-20).reverse() },
       unseenChanges: state.projects.filter(project => project.notification && !project.notification.seen).length
     };
   }
@@ -161,7 +166,7 @@ export class TechRadarService {
   /** The owner's Telegram sources: public channel posts, or the public comment threads of a channel's chat. */
   async telegramSources() { return (await this.catalog()).telegram ?? []; }
 
-  async addTelegramSource(url: string, kind?: TelegramKind, intervalMinutes = 30) {
+  async addTelegramSource(url: string, kind?: TelegramKind, intervalMinutes = 360) {
     const parsed = parseTelegramSource(url, kind); await this.init();
     if (!Number.isInteger(intervalMinutes) || intervalMinutes < 10 || intervalMinutes > 1440) throw new Error("Интервал опроса: от 10 до 1440 минут.");
     const id = `tg_${parsed.kind}_${parsed.handle.toLowerCase()}`;
@@ -176,9 +181,15 @@ export class TechRadarService {
     return (await this.telegramSources()).find(item => item.id === source.id)!;
   }
 
-  async setTelegramSource(id: string, enabled: boolean) {
+  async setTelegramSource(id: string, patch: { enabled?: boolean; intervalMinutes?: number }) {
     await this.init();
-    return this.change(state => { const source = (state.telegram ?? []).find(item => item.id === id); if (!source) throw new Error("Источник не найден."); source.enabled = enabled; return source; });
+    if (patch.intervalMinutes !== undefined && (!Number.isInteger(patch.intervalMinutes) || patch.intervalMinutes < 10 || patch.intervalMinutes > 1440)) throw new Error("Интервал опроса: от 10 до 1440 минут.");
+    return this.change(state => {
+      const source = (state.telegram ?? []).find(item => item.id === id); if (!source) throw new Error("Источник не найден.");
+      if (patch.enabled !== undefined) source.enabled = patch.enabled;
+      if (patch.intervalMinutes !== undefined) source.intervalMinutes = patch.intervalMinutes;
+      return source;
+    });
   }
 
   async removeTelegramSource(id: string) {
@@ -186,36 +197,105 @@ export class TechRadarService {
     return this.change(state => { const before = state.telegram?.length ?? 0; state.telegram = (state.telegram ?? []).filter(item => item.id !== id); if (state.telegram.length === before) throw new Error("Источник не найден."); return { removed: id }; });
   }
 
-  /** Reads due sources (or one, when forced) and sends GitHub links to research; other links are only remembered. */
+  /**
+   * Links the owner enters himself: GitHub repositories go straight to research (his direct order), everything else
+   * goes to White Rabbit with his text, who decides whether it is an open call or a tool.
+   */
+  async ownerLinks(text: string, note?: string) {
+    if (typeof text !== "string" || !text.trim() || text.length > 20_000) throw new Error("Нужен текст со ссылками (до 20 000 символов).");
+    const links = [...new Set((text.match(LINK) ?? []).map(link => link.replace(/[.,;:!?]+$/, "")))].slice(0, 20);
+    if (!links.length) throw new Error("В тексте нет ссылок.");
+    const github = links.filter(isGithubRepositoryLink), other = links.filter(link => !isGithubRepositoryLink(link));
+    const research = github.length ? await this.intake(github.join("\n"), "владелец", note) : { accepted: [], unsupported: [] };
+    const at = this.timestamp();
+    const queued = other.length ? await this.queueForRabbit(other.map(url => ({ key: `owner:${createHash("sha256").update(url).digest("hex").slice(0, 20)}`, url, source: "владелец", date: at, text: `${note ? `${note}\n` : ""}${text}`.slice(0, 1500), links: [url], addedAt: at }))) : 0;
+    if (queued) void this.runRabbit().catch(() => undefined);
+    return { research, rabbit: { queued, links: other } };
+  }
+
+  private async queueForRabbit(messages: RabbitMessage[]) {
+    if (!messages.length) return 0;
+    return this.change(state => {
+      const pending = state.rabbitPending ?? [], known = new Set(pending.map(item => item.key));
+      const fresh = messages.filter(item => !known.has(item.key));
+      state.rabbitPending = [...pending, ...fresh].slice(-RABBIT_PENDING_LIMIT);
+      return fresh.length;
+    });
+  }
+
+  /** Gives the oldest waiting messages to White Rabbit; on failure they stay and he is asked again in 30 minutes. */
+  async runRabbit(force = false): Promise<import("./rabbit").RabbitState | undefined> {
+    // One run at a time: a second caller waits, then sees what is still pending.
+    while (this.rabbitRunning) await this.rabbitRunning.catch(() => undefined);
+    const run = this.rabbitOnce(force);
+    this.rabbitRunning = run;
+    try { return await run; } finally { if (this.rabbitRunning === run) this.rabbitRunning = undefined; }
+  }
+
+  private async rabbitOnce(force: boolean) {
+    const state = await this.catalog(), now = this.now().getTime();
+    const batch = (state.rabbitPending ?? []).slice(0, RABBIT_BATCH);
+    if (!batch.length || (!force && state.rabbit?.nextTryAt && Date.parse(state.rabbit.nextTryAt) > now)) return state.rabbit;
+    try {
+      const result = await this.triage(batch);
+      const byUrl = new Map(batch.map(item => [item.url, item]));
+      const findings: RabbitFinding[] = [];
+      for (const tool of result.tools) {
+        const message = byUrl.get(tool.source_url);
+        let researched = false;
+        if (tool.verdict === "research" && isGithubRepositoryLink(tool.url)) {
+          const origin = message?.source.startsWith("telegram:") || message?.source === "владелец" ? message.source : "Белый Кролик";
+          researched = (await this.intake(tool.url, origin, `Белый Кролик: ${tool.why} · ${tool.source_url}`).catch(() => ({ accepted: [] }))).accepted.length > 0;
+        }
+        findings.push({ ...tool, at: this.timestamp(), researched });
+      }
+      const done = new Set(batch.map(item => item.key));
+      return await this.change(saved => {
+        saved.rabbitPending = (saved.rabbitPending ?? []).filter(item => !done.has(item.key));
+        saved.rabbitFindings = [...(saved.rabbitFindings ?? []), ...findings].slice(-100);
+        saved.rabbit = { lastAt: this.timestamp(), ok: true, model: result.model, messages: result.messages, opportunities: result.opportunities, tools: result.tools.length, notes: result.notes };
+        return saved.rabbit;
+      });
+    } catch (failure) {
+      return this.change(saved => { saved.rabbit = { ...(saved.rabbit ?? {}), lastAt: this.timestamp(), ok: false, error: errorMessage(failure).slice(0, 500), nextTryAt: new Date(now + 30 * 60_000).toISOString() }; return saved.rabbit; });
+    }
+  }
+
+  /** Reads due sources (or one, when forced) and queues their new messages for White Rabbit, then asks him. */
   async pollTelegram(only?: string, force = false) {
     if (this.telegramPolling) { await this.telegramPolling.catch(() => undefined); if (!force) return; }
     const run = (async () => {
       const now = this.now().getTime();
-      const due = ((await this.catalog()).telegram ?? []).filter(source => (only ? source.id === only : source.enabled) && (force || !source.lastCheckedAt || now - Date.parse(source.lastCheckedAt) >= source.intervalMinutes * 60_000));
+      // A thread that overflowed one public page is checked again after an hour instead of the usual interval.
+      const interval = (source: TelegramSource) => (source.overflow ? Math.min(60, source.intervalMinutes) : source.intervalMinutes) * 60_000;
+      const due = ((await this.catalog()).telegram ?? []).filter(source => (only ? source.id === only : source.enabled) && (force || !source.lastCheckedAt || now - Date.parse(source.lastCheckedAt) >= interval(source)));
       for (const source of due) {
-        let error: string | undefined, title: string | undefined, cursor = source.cursor;
-        const stats = { messages: 0, links: 0, github: 0, other: 0 }, other: TelegramSource["recentOther"] = [];
+        let error: string | undefined, title: string | undefined, cursor = source.cursor, overflow: number[] = [];
+        const stats = { messages: 0, links: 0, github: 0, other: 0 }, other: TelegramSource["recentOther"] = [], queue: RabbitMessage[] = [];
         try {
           const read = await readTelegramSource(source, this.telegramFetch, now);
-          title = read.title; cursor = read.cursor;
+          title = read.title; cursor = read.cursor; overflow = read.overflow;
           const origin = `telegram:${source.handle}${source.kind === "comments" ? ":чат" : ""}`;
           for (const message of read.messages) {
             stats.messages++; stats.links += message.links.length;
             const github = message.links.filter(isGithubRepositoryLink);
             stats.github += github.length; stats.other += message.links.length - github.length;
             for (const url of message.links.filter(link => !isGithubRepositoryLink(link))) other.push({ url, at: message.date ?? this.timestamp(), post: `https://t.me/${message.key}` });
-            if (github.length) await this.intake(github.join("\n"), origin, `https://t.me/${message.key}`).catch(failure => { error = errorMessage(failure).slice(0, 300); });
+            if (message.text.trim() || message.links.length) queue.push({ key: `tg:${message.key}`, url: `https://t.me/${message.key}`, source: origin, date: message.date, text: message.text, links: message.links, addedAt: this.timestamp() });
           }
+          await this.queueForRabbit(queue);
         } catch (failure) { error = errorMessage(failure).slice(0, 500); }
         await this.change(state => {
           const saved = (state.telegram ?? []).find(item => item.id === source.id); if (!saved) return;
           const at = this.timestamp();
           saved.lastCheckedAt = at; saved.cursor = cursor; if (title) saved.title = title;
           if (error) saved.lastError = error; else { saved.lastOkAt = at; delete saved.lastError; }
+          if (!error) { if (overflow.length) saved.overflow = { at, posts: overflow }; else delete saved.overflow; }
           for (const key of Object.keys(stats) as Array<keyof typeof stats>) saved.stats[key] += stats[key];
           saved.recentOther = [...saved.recentOther, ...other].slice(-30);
         });
       }
+      await this.runRabbit();
     })();
     this.telegramPolling = run;
     try { await run; } finally { if (this.telegramPolling === run) this.telegramPolling = undefined; }

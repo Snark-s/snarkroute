@@ -70,10 +70,16 @@ export function registerTechRadarRoutes(app: FastifyInstance, service: TechRadar
   });
   app.post<{ Params: { id: string } }>("/api/tech-radar/telegram/:id/poll", async (request, reply) => handle(reply, async () => { await service.pollTelegram(request.params.id, true); return { source: (await service.telegramSources()).find(item => item.id === request.params.id) ?? null }; }));
   app.patch<{ Params: { id: string } }>("/api/tech-radar/telegram/:id", async (request, reply) => {
-    const parsed = z.object({ enabled: z.boolean() }).strict().safeParse(request.body); if (!parsed.success) return reply.code(400).send({ error: "Нужен флаг enabled." });
-    return handle(reply, async () => ({ source: await service.setTelegramSource(request.params.id, parsed.data.enabled) }));
+    const parsed = z.object({ enabled: z.boolean().optional(), intervalMinutes: z.number().int().min(10).max(1440).optional() }).strict().safeParse(request.body); if (!parsed.success) return reply.code(400).send({ error: "Нужны enabled и/или intervalMinutes (10–1440)." });
+    return handle(reply, async () => ({ source: await service.setTelegramSource(request.params.id, parsed.data) }));
   });
   app.delete<{ Params: { id: string } }>("/api/tech-radar/telegram/:id", async (request, reply) => handle(reply, () => service.removeTelegramSource(request.params.id)));
+  // Links the owner enters himself: GitHub to research at once, the rest to White Rabbit.
+  app.post("/api/tech-radar/links", { bodyLimit: 32_768 }, async (request, reply) => {
+    const parsed = z.object({ text: z.string().min(1).max(20_000), note: z.string().max(2000).optional() }).strict().safeParse(request.body); if (!parsed.success) return reply.code(400).send({ error: "Нужен текст со ссылками." });
+    return handle(reply, () => service.ownerLinks(parsed.data.text, parsed.data.note));
+  });
+  app.post("/api/tech-radar/rabbit/run", async (_request, reply) => handle(reply, async () => ({ rabbit: await service.runRabbit(true) })));
   app.get("/api/tech-radar/capabilities", async (_request, reply) => handle(reply, async () => ({ capabilities: await service.capabilities() })));
 }
 function publicResearch(research: Research) { return { ...research, snapshot: { ...research.snapshot, sources: research.snapshot.sources.map(({ text, ...source }) => source) } }; }

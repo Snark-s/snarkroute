@@ -8,6 +8,21 @@ type PublicResearch = Omit<Research, "snapshot"> & { snapshot: PublicSnapshot };
 type PublicProject = Omit<Project, "research"> & { research: PublicResearch[]; researchCount: number };
 type PublicJob = Omit<Job, "snapshot"> & { savedSourceCount?: number; snapshot?: PublicSnapshot };
 type CatalogResponse = { projects: PublicProject[]; jobs: PublicJob[]; inventory: InventoryTool[]; capabilities: CapabilityEntry[] };
+type FeedSource = { id: string; handle: string; kind: "channel" | "comments"; title: string | null; enabled: boolean; intervalMinutes: number; lastCheckedAt: string | null; lastError: string | null; overflow: { at: string; posts: number[] } | null; stats: { messages: number; github: number; other: number } };
+type RabbitView = { pending: number; lastAt?: string; ok?: boolean; error?: string; model?: string; messages?: number; opportunities?: number; tools?: number; notes?: string; nextTryAt?: string; findings: Array<{ url: string; name: string; verdict: "research" | "watch"; why: string; source_url: string; at: string; researched: boolean }> };
+type Feeds = { telegram?: FeedSource[]; rabbit?: RabbitView };
+/** Telegram sources and White Rabbit's reading of them, as /api/tech-radar/health reports them. */
+export function FeedsPanel({ feeds }: { feeds?: Feeds }) {
+  if (!feeds?.telegram?.length && !feeds?.rabbit) return null;
+  const rabbit = feeds.rabbit;
+  return <section className="trFeeds" aria-label="Telegram и Белый Кролик"><h2>Telegram и Белый Кролик</h2>
+    <ul>{(feeds.telegram ?? []).map(source => <li key={source.id}><strong>{source.kind === "comments" ? "Чат" : "Канал"} «{source.title ?? source.handle}»</strong> <a href={`https://t.me/${source.handle}`} target="_blank" rel="noreferrer">t.me/{source.handle}</a>
+      <span>{!source.enabled ? "выключен" : source.lastError ? `ошибка: ${source.lastError}` : `проверен ${date(source.lastCheckedAt)}, раз в ${Math.round(source.intervalMinutes / 60 * 10) / 10} ч, сообщений ${source.stats.messages}`}</span>
+      {source.overflow && <span className="trWarn">За один проход пришло больше 100 комментариев под постом {source.overflow.posts.join(", ")}: часть могла не попасть, следующая проверка через час.</span>}</li>)}</ul>
+    {rabbit && <p className={rabbit.ok === false ? "trWarn" : undefined}>Белый Кролик: {rabbit.pending ? `ждут разбора ${rabbit.pending}. ` : ""}{rabbit.lastAt ? (rabbit.ok ? `последний разбор ${date(rabbit.lastAt)} (${rabbit.model}): сообщений ${rabbit.messages}, опенколлов ${rabbit.opportunities}, инструментов ${rabbit.tools}.` : `не смог разобрать ${date(rabbit.lastAt)}: ${rabbit.error}. Повтор ${date(rabbit.nextTryAt)}.`) : "ещё не разбирал."}</p>}
+    {!!rabbit?.findings.length && <ul className="trFindings">{rabbit.findings.map(item => <li key={`${item.at}-${item.url}`}><a href={item.url} target="_blank" rel="noreferrer">{item.name || item.url}</a> <span>{item.verdict === "research" ? (item.researched ? "на исследовании" : "исследовать") : "следить"}</span> — {item.why} <a href={item.source_url} target="_blank" rel="noreferrer">источник</a></li>)}</ul>}
+  </section>;
+}
 const labels: Record<string, string> = { skip: "Пропустить", watch: "Следить", test: "Испытать", implement: "Внедрить", review_integration: "Рассмотреть внедрение", queued: "В очереди", fetching: "Читаем GitHub", analysing: "Анализируем и сравниваем", completed: "Готово", failed: "Ошибка" };
 const evidence = { declared: "Заявлено", documented: "Подтверждено документацией", local_test: "Проверено локально" };
 const kinds = { fact: "Сведения источника", claim: "Заявление разработчика", inference: "Интерпретация", unknown: "Неизвестно" };
@@ -32,6 +47,7 @@ export function TechRadar({ apiBase = import.meta.env.VITE_API_BASE_URL || "http
   const [researchId, setResearchId] = useState<string>();
   const [url, setUrl] = useState(""); const [search, setSearch] = useState(""); const [filter, setFilter] = useState("all");
   const [view, setView] = useState<"projects" | "capabilities">("projects");
+  const [feeds, setFeeds] = useState<Feeds>();
   const [note, setNote] = useState(""); const [busy, setBusy] = useState(false); const [error, setError] = useState(""); const [notice, setNotice] = useState("");
   const request = useCallback(async <T,>(path: string, body?: unknown, method = "POST"): Promise<T> => {
     const response = await fetch(`${apiBase}/api/tech-radar${path}`, body === undefined ? { credentials: "include" } : { method, credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -40,6 +56,7 @@ export function TechRadar({ apiBase = import.meta.env.VITE_API_BASE_URL || "http
   }, [apiBase]);
   const refresh = useCallback(async () => {
     setCatalog(await request<CatalogResponse>(""));
+    setFeeds(await request<Feeds>("/health").catch(() => undefined));
     if (selectedId) setDetail(await request(`/projects/${selectedId}`));
   }, [request, selectedId]);
   useEffect(() => {
@@ -56,6 +73,16 @@ export function TechRadar({ apiBase = import.meta.env.VITE_API_BASE_URL || "http
       const result = await request<{ projectId: string; duplicate: boolean }>("/projects", { url: link, repeat });
       setSelectedId(result.projectId); setResearchId(undefined); setUrl("");
       setNotice(result.duplicate ? "Проект уже в каталоге или очереди. Для нового анализа нажмите «Повторно исследовать»." : "Исследование добавлено в очередь.");
+    });
+  }
+  /** Any links from the owner: GitHub goes to research at once, the rest to White Rabbit. */
+  async function submitLinks() {
+    await action(async () => {
+      const result = await request<{ research: { accepted: Array<{ projectId: string; duplicate: boolean }> }; rabbit: { queued: number; links: string[] } }>("/links", { text: url });
+      const research = result.research.accepted;
+      if (research.length === 1) { setSelectedId(research[0].projectId); setResearchId(undefined); }
+      setUrl("");
+      setNotice([research.length ? `На исследование: ${research.length}${research.some(item => item.duplicate) ? " (часть уже в каталоге)" : ""}.` : "", result.rabbit.links.length ? `Белому Кролику на разбор: ${result.rabbit.links.length}${result.rabbit.queued < result.rabbit.links.length ? " (часть уже ждёт)" : ""}.` : ""].filter(Boolean).join(" "));
     });
   }
   function select(id: string) { setSelectedId(id); setDetail(undefined); setResearchId(undefined); setNote(""); setNotice(""); }
@@ -75,7 +102,8 @@ export function TechRadar({ apiBase = import.meta.env.VITE_API_BASE_URL || "http
   }, [catalog]);
   return <main className="techRadar">
     <header className="trHeader"><a href={WORKSHOP_URL} className="trBack"><ArrowLeft size={17} /> В Мастерскую</a><div><h1><Radio size={26} /> Технорадар</h1><p>Коллекционируем возможности мастерской</p></div><span className="trPill">GitHub · анализ по подписке · без установок</span></header>
-    <form className="trIntake" onSubmit={e => { e.preventDefault(); void submit(); }}><label htmlFor="tr-url">GitHub-проект</label><div><input id="tr-url" type="url" required value={url} onChange={e => setUrl(e.target.value)} placeholder="https://github.com/owner/project" /><button disabled={busy || !url.trim()}>Исследовать</button></div><small>Читаем публичные источники, сравниваем с каталогом и готовим решение. Код проектов не выполняется.</small></form>
+    <form className="trIntake" onSubmit={e => { e.preventDefault(); void submitLinks(); }}><label htmlFor="tr-url">Ссылки</label><div><textarea id="tr-url" required rows={2} value={url} onChange={e => setUrl(e.target.value)} placeholder="https://github.com/owner/project, сайт модели, пост — можно несколько и с комментарием" /><button disabled={busy || !url.trim()}>Исследовать</button></div><small>GitHub-проекты сразу идут на исследование: читаем публичные источники, сравниваем с каталогом, код не выполняется. Остальные ссылки разбирает Белый Кролик: опенколлы — в его список, полезные инструменты — сюда.</small></form>
+    <FeedsPanel feeds={feeds} />
     {error && <div className="trAlert" role="alert">{error}<button type="button" onClick={() => void action(refresh)}>Обновить</button></div>}
     {notice && <p role="status" className="trNotice">{notice}</p>}
     <section className="trQueue" aria-label="Очередь исследований"><h2>Очередь исследований</h2>{!catalog ? <p>Загружаем каталог…</p> : !queue.length ? <p>Пока пусто. Добавьте первый GitHub-проект.</p> : <div>{queue.map(job => <button key={job.id} type="button" onClick={() => select(job.projectId)} className={`trJob tr-${job.status}`}><strong>{catalog.projects.find(p => p.id === job.projectId)?.name}</strong><span>{labels[job.status]}</span><small>{job.error ?? date(job.updatedAt)}</small>{!!job.savedSourceCount && <small>Источников сохранено: {job.savedSourceCount}</small>}</button>)}</div>}</section>

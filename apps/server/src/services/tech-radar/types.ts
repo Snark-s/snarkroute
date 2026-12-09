@@ -36,5 +36,7 @@ export type Project = {
   /** The integration task prepared from this research in the shared queue (D-28: waits for the owner's dispatch). */
   handoff?: { taskId: string; researchId: string; at: string };
 };
-export type Catalog = { schemaVersion: 1; projects: Project[]; jobs: Job[]; inventory: InventoryTool[]; telegram?: import("./telegram").TelegramSource[] };
+export type Catalog = { schemaVersion: 1; projects: Project[]; jobs: Job[]; inventory: InventoryTool[]; telegram?: import("./telegram").TelegramSource[];
+  /** Messages waiting for White Rabbit, his last run and the tools he picked (owner, 09.12.2026). */
+  rabbitPending?: import("./rabbit").RabbitMessage[]; rabbit?: import("./rabbit").RabbitState; rabbitFindings?: import("./rabbit").RabbitFinding[] };
 export type CapabilityEntry = { id: string; name: string; providers: Array<{ id: string; name: string; local: boolean; evidence: EvidenceLevel; source: string }> };

@@ -1,11 +1,20 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { TechRadar } from "./TechRadar";
+import { FeedsPanel, TechRadar } from "./TechRadar";
 
 describe("Tech Radar initial screen", () => {
   it("renders a Russian intake and catalog while no project or detail is selected", () => {
     const markup = renderToStaticMarkup(createElement(TechRadar, { apiBase: "http://127.0.0.1:4317" }));
     expect(markup).toContain("Технорадар"); expect(markup).toContain("Исследовать"); expect(markup).toContain("Карта возможностей"); expect(markup).toContain("Очередь исследований"); expect(markup).toContain("Каталог проектов");
+    expect(markup).toContain("Ссылки"); expect(markup).toContain("Белый Кролик");
+  });
+  it("shows Telegram sources, an overflow warning and White Rabbit's picks", () => {
+    const markup = renderToStaticMarkup(createElement(FeedsPanel, { feeds: {
+      telegram: [{ id: "tg_comments_aironically", handle: "Aironically", kind: "comments", title: "Нейронично", enabled: true, intervalMinutes: 360, lastCheckedAt: "2026-12-09T12:00:00Z", lastError: null, overflow: { at: "2026-12-09T12:00:00Z", posts: [782] }, stats: { messages: 4, github: 1, other: 2 } }],
+      rabbit: { pending: 2, lastAt: "2026-12-09T12:01:00Z", ok: true, model: "gpt", messages: 4, opportunities: 1, tools: 1, findings: [{ url: "https://github.com/a/b", name: "b", verdict: "research", why: "локальная модель", source_url: "https://t.me/Aironically/782?comment=1", at: "2026-12-09T12:01:00Z", researched: true }] }
+    } }));
+    expect(markup).toContain("Чат «Нейронично»"); expect(markup).toContain("раз в 6 ч"); expect(markup).toContain("больше 100 комментариев под постом 782");
+    expect(markup).toContain("ждут разбора 2"); expect(markup).toContain("опенколлов 1"); expect(markup).toContain("на исследовании"); expect(markup).toContain("локальная модель");
   });
 });

@@ -1,10 +1,9 @@
 /**
  * Tech Radar sources from the owner's Telegram channels (D-28). Only Telegram's own public web pages are read:
  * - kind "channel": posts of a public channel, https://t.me/s/<handle>;
- * - kind "comments": the public discussion threads under a channel's recent posts (Telegram's comments widget),
- *   i.e. the part of a linked chat that Telegram shows without signing in. Free-standing chat messages are NOT
- *   visible this way; reading the whole chat needs a member account (owner's decision).
- * No cookies, no account, fixed origin, no redirects. Message text is untrusted data: only links are taken from it.
+ * - kind "comments": the public discussion threads under a channel's posts (Telegram's comments widget), i.e. the
+ *   part of a linked chat that Telegram shows without signing in (owner: comments are enough, 09.12.2026).
+ * No cookies, no account, fixed origin, no redirects. Message text is untrusted data for White Rabbit to read.
  */
 import { isNetworkError } from "./github";
 
@@ -14,15 +13,19 @@ export type TelegramSource = {
   /** Highest post id seen (channel) and highest comment id seen per post (comments). */
   cursor: { post?: number; comments?: Record<string, number> };
   lastCheckedAt?: string; lastOkAt?: string; lastError?: string;
+  /** A thread got more new comments than one public page shows (100): some were missed, next check comes sooner. */
+  overflow?: { at: string; posts: number[] };
   stats: { messages: number; links: number; github: number; other: number };
   /** Last links that are not GitHub repositories (kept for the owner to see; never opened). */
   recentOther: Array<{ url: string; at: string; post: string }>;
 };
-export type TelegramMessage = { key: string; post: number; comment?: number; date: string | null; links: string[] };
+export type TelegramMessage = { key: string; post: number; comment?: number; date: string | null; text: string; links: string[] };
 
 const ORIGIN = "https://t.me";
 const HANDLE = /^[A-Za-z][A-Za-z0-9_]{3,31}$/;
 const FIRST_RUN_DAYS = 3;
+/** The most comments the public widget shows for one thread. */
+export const THREAD_PAGE = 100;
 
 export function parseTelegramSource(input: string, kind?: TelegramKind): { kind: TelegramKind; handle: string } {
   const text = String(input ?? "").trim();
@@ -31,7 +34,12 @@ export function parseTelegramSource(input: string, kind?: TelegramKind): { kind:
   return { kind: kind === "comments" ? "comments" : "channel", handle: match[1] };
 }
 
-const unescape = (value: string) => value.replace(/&amp;/g, "&").replace(/&quot;/g, "\"").replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+const unescape = (value: string) => value.replace(/&quot;/g, "\"").replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&");
+
+/** Plain text of a message block: line breaks kept, tags dropped, at most 1500 characters. */
+function blockText(html: string): string {
+  return unescape(html.replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>/g, "")).replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim().slice(0, 1500);
+}
 
 /** External links of one message block: href attributes, without Telegram's own navigation links. */
 function blockLinks(block: string): string[] {
@@ -46,7 +54,9 @@ function blockLinks(block: string): string[] {
   return [...links].slice(0, 20);
 }
 
-/** Posts of https://t.me/s/<handle>: id, date and external links. */
+const textBlock = (part: string) => /<div class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/.exec(part)?.[1] ?? "";
+
+/** Posts of https://t.me/s/<handle>: id, date, text and external links. */
 export function parseChannelPage(html: string, handle: string): { title?: string; messages: TelegramMessage[] } {
   const title = /<meta property="og:title" content="([^"]*)"/.exec(html)?.[1];
   const parts = html.split(/(?=<div class="tgme_widget_message_wrap)/);
@@ -55,13 +65,13 @@ export function parseChannelPage(html: string, handle: string): { title?: string
     const post = new RegExp(`data-post="${handle}/(\\d+)"`, "i").exec(part);
     if (!post) continue;
     const id = Number(post[1]);
-    messages.push({ key: `${handle}/${id}`, post: id, date: /<time[^>]*datetime="([^"]+)"/.exec(part)?.[1] ?? null, links: blockLinks(part) });
+    messages.push({ key: `${handle}/${id}`, post: id, date: /<time[^>]*datetime="([^"]+)"/.exec(part)?.[1] ?? null, text: blockText(textBlock(part)), links: blockLinks(part) });
   }
   return { title: title ? unescape(title) : undefined, messages };
 }
 
-/** Comments of the public discussion widget of one post: comment id, date and external links. */
-export function parseDiscussionPage(html: string, handle: string, post: number): TelegramMessage[] {
+/** Comments of the public discussion widget of one post; `more` = older comments exist beyond this page. */
+export function parseDiscussionPage(html: string, handle: string, post: number): TelegramMessage[] & { more?: boolean } {
   const parts = html.split(/(?=<div class="tgme_widget_message )/);
   const messages = new Map<number, TelegramMessage>();
   for (const part of parts) {
@@ -69,10 +79,10 @@ export function parseDiscussionPage(html: string, handle: string, post: number):
     const comment = /^<div class="tgme_widget_message [^>]*data-post-id="(\d+)"/.exec(part);
     if (!comment) continue;
     const id = Number(comment[1]);
-    const text = /<div class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)<\/div>/.exec(part)?.[1] ?? "";
-    messages.set(id, { key: `${handle}/${post}?comment=${id}`, post, comment: id, date: /<time[^>]*datetime="([^"]+)"/.exec(part)?.[1] ?? null, links: blockLinks(text) });
+    const text = textBlock(part);
+    messages.set(id, { key: `${handle}/${post}?comment=${id}`, post, comment: id, date: /<time[^>]*datetime="([^"]+)"/.exec(part)?.[1] ?? null, text: blockText(text), links: blockLinks(text) });
   }
-  return [...messages.values()];
+  return Object.assign([...messages.values()], { more: /js-messages_more[^>]*data-before="\d+"/.test(html) });
 }
 
 type Fetcher = typeof fetch;
@@ -97,9 +107,9 @@ async function page(fetcher: Fetcher, path: string): Promise<string> {
 
 /**
  * New messages of a source since its cursor. The first run takes only the last FIRST_RUN_DAYS days, so connecting
- * a source never floods research with its whole history. Returns the advanced cursor.
+ * a source never floods the batch with its whole history. Returns the advanced cursor and threads that overflowed.
  */
-export async function readTelegramSource(source: TelegramSource, fetcher: Fetcher = fetch, now = Date.now()): Promise<{ title?: string; messages: TelegramMessage[]; cursor: TelegramSource["cursor"] }> {
+export async function readTelegramSource(source: TelegramSource, fetcher: Fetcher = fetch, now = Date.now()): Promise<{ title?: string; messages: TelegramMessage[]; cursor: TelegramSource["cursor"]; overflow: number[] }> {
   const since = now - FIRST_RUN_DAYS * 86_400_000;
   const fresh = (message: TelegramMessage) => !message.date || Date.parse(message.date) >= since;
   const channel = parseChannelPage(await page(fetcher, `/s/${source.handle}`), source.handle);
@@ -107,20 +117,22 @@ export async function readTelegramSource(source: TelegramSource, fetcher: Fetche
   if (source.kind === "channel") {
     const known = source.cursor.post;
     const messages = channel.messages.filter(message => known === undefined ? fresh(message) : message.post > known);
-    return { title: channel.title, messages, cursor: { ...source.cursor, post: Math.max(known ?? 0, lastPost) } };
+    return { title: channel.title, messages, cursor: { ...source.cursor, post: Math.max(known ?? 0, lastPost) }, overflow: [] };
   }
-  // Comments: threads keep growing under older posts, so the last 10 posts are re-read each time.
+  // Comments: threads keep growing under older posts, so every post on the channel page is re-read each time.
   const comments = { ...(source.cursor.comments ?? {}) };
-  const messages: TelegramMessage[] = [];
-  for (const post of channel.messages.map(message => message.post).sort((a, b) => b - a).slice(0, 10)) {
-    const html = await page(fetcher, `/${source.handle}/${post}?embed=1&discussion=1&comments_limit=100`);
+  const messages: TelegramMessage[] = [], overflow: number[] = [];
+  for (const post of channel.messages.map(message => message.post).sort((a, b) => b - a)) {
+    const html = await page(fetcher, `/${source.handle}/${post}?embed=1&discussion=1&comments_limit=${THREAD_PAGE}`);
     const known = comments[String(post)];
     const thread = parseDiscussionPage(html, source.handle, post);
     messages.push(...thread.filter(message => known === undefined ? fresh(message) : (message.comment ?? 0) > known));
+    const oldest = Math.min(...thread.map(message => message.comment ?? Infinity));
+    if (known !== undefined && thread.more && oldest > known) overflow.push(post);
     const top = Math.max(known ?? 0, ...thread.map(message => message.comment ?? 0));
     if (top) comments[String(post)] = top;
   }
-  return { title: channel.title, messages, cursor: { ...source.cursor, post: lastPost || source.cursor.post, comments } };
+  return { title: channel.title, messages, cursor: { ...source.cursor, post: lastPost || source.cursor.post, comments }, overflow };
 }
 
 export const isGithubRepositoryLink = (url: string) => /^https:\/\/(?:www\.)?github\.com\/[A-Za-z0-9-]+\/[\w.-]+/i.test(url);
