@@ -24,6 +24,7 @@ describe("telegram parsing", () => {
     const html = channelPage("cg", [post("cg", 10, "2026-12-09T10:00:00+00:00", `<a href="https://github.com/a/b">repo</a> <a href="https://t.me/cg/9">old</a> <a href="https://x.com/y?a=1&amp;b=2">x</a>`)]);
     const parsed = parseChannelPage(html, "cg");
     expect(parsed.title).toBe("Канал & ИИ");
+    expect(parseChannelPage(channelPage("cg", [post("cg", 11, "2026-12-09T10:00:00+00:00", "Вышла&#33; &#x1F600;")]), "cg").messages[0].text).toBe("Вышла! \u{1F600}");
     expect(parsed.messages).toEqual([{ key: "cg/10", post: 10, date: "2026-12-09T10:00:00+00:00", text: "repo old x", links: ["https://github.com/a/b", "https://x.com/y?a=1&b=2"] }]);
   });
 
@@ -69,7 +70,7 @@ describe("telegram sources in the service", () => {
     const pages: Record<string, string> = {
       "/s/cgnews": channelPage("cgnews", [
         post("cgnews", 1, "2026-11-01T10:00:00+00:00", `<a href="https://github.com/old/one">old</a>`),
-        post("cgnews", 2, "2026-12-09T10:00:00+00:00", `Новая модель<br>смотрите <a href="https://github.com/new/two">new</a> <a href="https://hf.co/m">m</a>`)
+        post("cgnews", 2, "2026-12-09T10:00:00+00:00", `Новая модель&#33;<br>смотрите <a href="https://github.com/new/two">new</a> <a href="https://hf.co/m">m</a>`)
       ])
     };
     const seen: string[] = [], calls: string[][] = [];
