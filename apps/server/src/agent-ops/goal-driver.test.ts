@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { GoalDriver, codeStageTask, outsideStepQuality, codeStepQuality, goalRoute, stagePrompt, trailingFailures } from "./goal-driver";
+import { FACTORY_DOWN_HOLD, GoalDriver, codeStageTask, outsideStepQuality, codeStepQuality, goalRoute, stagePrompt, trailingFailures } from "./goal-driver";
 import { ApiAgentExecutor } from "./api-executor";
 import { ClaudeCodeExecutor, CodexExecutor, LocalRouteExecutor, OpenCodeExecutor } from "./executors";
 import { rankExecutors } from "./router";
@@ -41,17 +41,17 @@ describe("goal driver (Tove pushes every goal)", () => {
     expect(pass.skipped.map(s => s.goalId).sort()).toEqual(["asked", "factory", "limit", "word"]);
   });
 
-  it("while the Factory does not answer, Tove drives its goal through Buzha and the stage knows it is down", async () => {
+  it("a Factory goal is never handed to Buzha: it waits for the Factory (owner, 09.12.2026)", async () => {
     const factory = goal("factory", { title: "15. Фабрика сама находит источники дохода" });
     const down = fixture([factory], {}, { factoryAlive: async () => false });
     const pass = await down.driver.tick();
-    expect(pass.started).toMatchObject({ goalId: "factory", route: "outside" });
-    expect(down.submitted[0]!.content).toContain("Фабрика сейчас не отвечает");
-    expect(down.submitted[0]!.content).toContain("НУЖЕН ВЛАДЕЛЕЦ: owner_decision: запустить Фабрику");
+    expect(pass.started).toBeUndefined();
+    expect(down.submitted).toHaveLength(0);
+    expect(pass.skipped).toEqual([{ goalId: "factory", why: FACTORY_DOWN_HOLD }]);
     const up = fixture([factory], {}, { factoryAlive: async () => true });
     expect((await up.driver.tick()).skipped).toEqual([{ goalId: "factory", why: "цель ведёт сама Фабрика (D-08)" }]);
     const broken = fixture([factory], {}, { factoryAlive: async () => { throw new Error("refused"); } });
-    expect((await broken.driver.tick()).started?.goalId).toBe("factory");
+    expect((await broken.driver.tick()).started).toBeUndefined();
   });
 
   it("a waiting goal that already has stages is driven: someone started it", async () => {
@@ -153,6 +153,9 @@ describe("goal driver (Tove pushes every goal)", () => {
     // 12.11: goal 13 went to Buzha because of «Telegram» in its description; it is Workshop code.
     expect(goalRoute({ title: "13. Вопросы владельцу — только через Секретаря", description: "приходит в Telegram от Секретаря; во вкладке «Задачи»" })).toBe("code");
     expect(goalRoute({ title: "11. Задача останавливается, когда пропала среда", description: "пропал браузер Бужи; подтверждено тестом и живым прогоном" })).toBe("code");
+    // 06–08.12: D-26 went to Buzha three times for «браузер» in its description; it is Workshop code.
+    expect(goalRoute({ title: "D-26: интерактивный SnarkBrowser для всех агентов", description: "общий SnarkBrowser; не создавать второй браузер; не использовать Profile 13" })).toBe("code");
+    expect(goalRoute({ title: "Новая интеграция", description: "подключить провайдера; проверить на сайте" })).toBe("code");
     const m = (label: string, done: boolean) => ({ id: label, label, done, checkedAt: "", source: "s", by: "x" });
     expect(goalRoute({ title: "14. Мост: клик", description: "тестом расширения и живым прохождением на FL.ru", measures: [m("Отказ клика с кодом страницы", true), m("Живое прохождение мастера добавления работы на FL.ru до конца", false)] })).toBe("outside");
     expect(goalRoute({ title: "4. Профиль Бужи на FL.ru", measures: [m("аватар", true), m("3 работы", false)] })).toBe("outside");

@@ -28,8 +28,9 @@ export function partnerOutreachJob(deps: { submit: (identity: AgentIdentity, inp
   const env = deps.env ?? process.env;
   return {
     id: "partner.outreach", title: "Рассылка мультимедиа-партнёрам: до 3 писем в сутки с почты владельца", owner: "app:buzha", cadence: { dailyAt: "12:00" }, class: "light",
-    note: "Перенесена из ChatGPT Automations 28.11.2026. Ждёт подключения Gmail владельца (scripts/connect-owner-gmail.mjs); выключается PARTNER_OUTREACH_ENABLED=0. Лимит, дубли и метку держит код инструмента.",
-    enabled: () => env.PARTNER_OUTREACH_ENABLED !== "0" && outreachConnected(env),
+    note: "С 09.12.2026 выключено: рассылку ведёт ChatGPT через SnarkBridge, Бужа — только для связи с внешним миром (слово владельца). Вернуть задачу Бужи: PARTNER_OUTREACH_BUZHA=1.",
+    // 09.12.2026, owner: «Бужа и не должна это делать». Opt-in only; ChatGPT's day (outreach-bridge.ts) is unchanged.
+    enabled: () => env.PARTNER_OUTREACH_BUZHA === "1" && env.PARTNER_OUTREACH_ENABLED !== "0" && outreachConnected(env),
     run: async () => {
       const day = moscowDay((deps.now ?? (() => new Date()))());
       // 29.11.2026: ChatGPT took the day through SnarkBridge (outreach-bridge.ts): one writer a day, no Codex spent.

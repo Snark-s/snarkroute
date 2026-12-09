@@ -46,8 +46,8 @@ export function startServer() {
     ops.scheduler.register({ id: "partner.outreach.dispatch", title: "Рассылка: отправка очереди с интервалом 30 минут", owner: "app:buzha", cadence: { everyMs: 60_000 }, class: "light",
       firstDelayMs: 30_000, enabled: () => outreachMode() === "scheduled" && process.env.PARTNER_OUTREACH_ENABLED !== "0",
       run: async () => { try { return await sharedPartnerOutreach().dispatchDue(); } finally { await bridge.refreshDispatchReport(); } }, note: "Одна попытка за такт, минимум 30 минут между отправками, общий журнал и повторная сверка Gmail." });
-    ops.scheduler.register({ id: "partner.outreach.watch", title: "Рассылка: сказать владельцу, если день ждёт исполнителя больше 2 ч", owner: "app:buzha", cadence: { everyMs: 15 * 60_000 }, class: "light",
-      firstDelayMs: 60_000, enabled: job.enabled, run: () => bridge.watch(), note: "Письмо Секретаря владельцу, не чаще раза в сутки; молчит, если день взял ChatGPT." });
+    ops.scheduler.register({ id: "partner.outreach.watch", title: "Рассылка: сказать владельцу, если ChatGPT не взял день к 15:00 МСК", owner: "app:secretary", cadence: { everyMs: 15 * 60_000 }, class: "light",
+      firstDelayMs: 60_000, enabled: () => outreachMode() === "scheduled" && process.env.PARTNER_OUTREACH_ENABLED !== "0", run: () => bridge.watch(), note: "Письмо Секретаря владельцу, не чаще раза в сутки; молчит, если день взял ChatGPT." });
   }).catch(error => app.log.error(error));
   void listenWithPortRetry(app, { port, host }).catch((error) => {
     app.log.error(error);

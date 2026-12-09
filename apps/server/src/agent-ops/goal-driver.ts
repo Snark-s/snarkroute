@@ -60,9 +60,10 @@ const CODE = /тест|вкладк|секретар|мастерск|приём
 export function goalRoute(goal: Pick<Goal, "title" | "description"> & { measures?: Goal["measures"] }): GoalRoute {
   const open = goal.measures?.filter(measure => !measure.done).map(measure => measure.label).join("\n");
   if (open) return OUTSIDE.test(open) && !CODE.test(open) ? "outside" : CODE.test(open) ? "code" : goalRoute({ title: goal.title, description: goal.description });
-  if (OUTSIDE.test(goal.title)) return "outside";
-  if (CODE.test(`${goal.title}\n${goal.description ?? ""}`)) return "code";
-  return OUTSIDE.test(goal.description ?? "") ? "outside" : "code";
+  // 09.12.2026, owner: «Отстаньте уж от Бужи. Она чтобы с внешним миром коммуницировать». A word about the outside world
+  // in the description no longer sends a goal to her (D-26 «SnarkBrowser» went to Buzha for «браузер» in its
+  // description, three times, 06–08.12): only a title or a still-open condition about the outside world does.
+  return OUTSIDE.test(goal.title) && !CODE.test(goal.title) ? "outside" : "code";
 }
 
 const BASE_PAUSE_MS = 2 * 60 * 60_000, MAX_PAUSE_MS = 24 * 60 * 60_000, WAIT_PAUSE_MS = 12 * 60 * 60_000;
@@ -125,11 +126,11 @@ export function stageSummary(stage: GoalView["stages"][number]): string {
 
 /**
  * 14.11.2026: the Factory had been stopped since 11.11 and its income goal (15) had no stage: the driver left every
- * Factory goal to the Factory (D-08), and a stopped Factory drives nothing. Now a Factory goal is driven like any
- * other while the Factory does not answer, through Buzha, with this note. Starting the Factory is the owner's
- * (F-07), so a step that cannot go on without it asks him through the goal question.
+ * Factory goal to the Factory (D-08), and a stopped Factory drives nothing. From 14.11 a stopped Factory's goal went
+ * to Buzha; on 09.12.2026 the owner took that away from her (she is for outside communication). The Sentinel raises
+ * a crashed Factory by itself, and a Factory the owner stopped waits for his «Запустить» (F-07).
  */
-export const FACTORY_DOWN_NOTE = "Фабрика сейчас не отвечает (порт 4891). Запускать её может только владелец кнопкой «Запустить» на её плитке. Если шаг без неё невозможен, напиши «НУЖЕН ВЛАДЕЛЕЦ: owner_decision: запустить Фабрику — <зачем, одной фразой>». Иначе двигай доход сам: проверь продажи и статус работ на стоках, ответы и заказы, опубликованные работы; результат — проверяемый факт со ссылкой.";
+export const FACTORY_DOWN_HOLD = "Фабрика не отвечает: её поднимает Смотритель, остановленную запускает владелец (F-07)";
 
 export function stagePrompt(goal: GoalView, route: GoalRoute = goalRoute(goal), notes: string[] = []): string {
   const stages = goal.stages.slice(-8);
@@ -218,7 +219,9 @@ export class GoalDriver {
   private hold(goal: GoalView, factoryDown: boolean): string | undefined {
     if (goal.ownerQuestion) return "вопрос у Секретаря";
     if (goal.paused) return "цель приостановлена владельцем";
-    if (FACTORY.test(goal.title) && !factoryDown) return "цель ведёт сама Фабрика (D-08)";
+    // 09.12.2026, owner: Buzha is not the Factory's stand-in. A Factory goal waits for the Factory; the Sentinel
+    // raises a crashed one, a stopped one is started by the owner (F-07).
+    if (FACTORY.test(goal.title)) return factoryDown ? FACTORY_DOWN_HOLD : "цель ведёт сама Фабрика (D-08)";
     if (goal.measures?.length && goal.measures.every(measure => measure.done)) return "все условия выполнены";
     if (goal.stages.some(stage => !TERMINAL_STATES.has(stage.state))) return "этап уже идёт";
     if (!goal.stages.length && !goal.measures?.length && WAITS_FOR_OWNER.test(goal.description ?? "")) return "ждёт слова владельца или срока";
@@ -295,10 +298,9 @@ export class GoalDriver {
       if (why) { pass.skipped.push({ goalId: goal.id, why }); continue; }
       if (pass.started) { pass.skipped.push({ goalId: goal.id, why: "в этом такте уже начат другой шаг" }); continue; }
       const requestKey = `goal-driver:${goal.id}:${goal.stages.length + 1}:${goal.stages.at(-1)?.id ?? "start"}`;
-      const factoryGoal = factoryDown && FACTORY.test(goal.title);
-      const route: GoalRoute = factoryGoal ? "outside" : goalRoute(goal);
+      const route: GoalRoute = goalRoute(goal);
       const { quality, why: qualityWhy } = route === "code" ? codeStepQuality(goal, await this.lastAnswer(goal), this.deps.failuresSince) : outsideStepQuality(goal, this.deps.failuresSince);
-      const { taskId } = await this.deps.submit(goal, route, stagePrompt(goal, route, factoryGoal ? [FACTORY_DOWN_NOTE] : []), requestKey, quality);
+      const { taskId } = await this.deps.submit(goal, route, stagePrompt(goal, route), requestKey, quality);
       pass.started = { goalId: goal.id, taskId, route, quality, why: qualityWhy };
     }
     return pass;

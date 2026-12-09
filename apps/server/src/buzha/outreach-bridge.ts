@@ -22,6 +22,8 @@ export const BRIDGE_WRITER = "chatgpt_bridge";
 export const OUTREACH_PROMPT_HEAD = "Ежедневная адресная коммерческая рассылка Сергея Козинцева мультимедиа-партнёрам за ";
 /** A day task waiting this long for an executor is reported to the owner through the Secretary, once a day. */
 export const OUTREACH_STALL_MS = 2 * 60 * 60_000;
+/** Moscow hour after which a day ChatGPT has not taken is told to the owner. */
+export const OUTREACH_UNCLAIMED_ALERT_HOUR = 15;
 /** Moscow hours [from, to) in which ChatGPT may take a new mailing day; a day already taken continues outside them. */
 export const OUTREACH_HOURS = [10, 19] as const;
 
@@ -140,7 +142,16 @@ export function createOutreachBridge(deps: {
     const day = today(), state = await read(), record = state.days[day];
     if (record?.claimedAt || record?.alertedAt) return { skipped: record?.claimedAt ? "claimed" : "alerted" };
     const stuck = dayTasks(day).find(task => task.state === "waiting_executor" && now().getTime() - Date.parse(task.createdAt) >= OUTREACH_STALL_MS);
-    if (!stuck) return { skipped: "nothing_stuck" };
+    if (!stuck) {
+      // 09.12.2026: Buzha no longer gets a day task (the owner: she is for outside communication), so ChatGPT is the only
+      // writer. A day it has not taken by OUTREACH_UNCLAIMED_ALERT_HOUR is told to the owner once.
+      const hour = new Date(now().getTime() + 3 * 3_600_000).getUTCHours();
+      if (hour < OUTREACH_UNCLAIMED_ALERT_HOUR || dayTasks(day).length) return { skipped: "nothing_stuck" };
+      await deps.notify?.(`Рассылка за ${day}: ChatGPT не взял день`, [
+        `К ${OUTREACH_UNCLAIMED_ALERT_HOUR}:00 по Москве автоматизация ChatGPT не вызвала outreach_claim, писем за ${day} нет.`,
+        "Бужа рассылку не ведёт. Проверь автоматизацию рассылки в ChatGPT: похоже, она не запустилась или не дошла до SnarkBridge."].join("\n\n"));
+      return serial(async () => { const fresh = await read(); fresh.days[day] = { ...fresh.days[day], alertedAt: now().toISOString() }; await write(fresh); return { alerted: "unclaimed" }; });
+    }
     const hours = Math.floor((now().getTime() - Date.parse(stuck.createdAt)) / 3_600_000);
     await deps.notify?.(`Рассылка за ${day} ждёт исполнителя ${hours} ч`, [
       `Задача ${stuck.id} стоит без исполнителя с ${stuck.createdAt}.`, `Причина: ${stuck.reason.slice(0, 1200)}`,

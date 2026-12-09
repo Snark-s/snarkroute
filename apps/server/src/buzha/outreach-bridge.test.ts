@@ -12,7 +12,7 @@ const CHATGPT = "mcp:snarkbridge-chatgpt";
 const task = (id: string, state: string, createdAt = "2026-11-29T06:00:04Z", day = DAY) =>
   ({ id, agentId: "app:buzha", state, createdAt, reason: "Codex: достигнут резерв владельца", spec: { goal: partnerOutreachPrompt(day) } }) as unknown as AgentTask;
 
-function setup(tasks: AgentTask[] = []) {
+function setup(tasks: AgentTask[] = [], at: Date = NOW) {
   const dir = mkdtempSync(join(tmpdir(), "outreach-bridge-"));
   const cancelled: string[] = [], letters: { input: unknown; author: unknown }[] = [], notes: { subject: string; body: string }[] = [];
   const reserved: string[] = [], gmailDown = { now: false };
@@ -26,7 +26,7 @@ function setup(tasks: AgentTask[] = []) {
       reserved.push("k"); letters.push({ input, author }); return { sent: true, author };
     }
   };
-  const bridge = createOutreachBridge({ tasks: () => tasks, now: () => NOW, stateFile: join(dir, "state.json"), reportDir: join(dir, "work"), outreach: () => outreach as never,
+  const bridge = createOutreachBridge({ tasks: () => tasks, now: () => at, stateFile: join(dir, "state.json"), reportDir: join(dir, "work"), outreach: () => outreach as never,
     cancel: async id => { cancelled.push(id); const t = tasks.find(x => x.id === id); if (t) (t as { state: string }).state = "cancelled"; },
     notify: async (subject, body) => { notes.push({ subject, body }); } });
   return { bridge, cancelled, letters, notes, dir, reserved, gmailDown };
@@ -102,5 +102,14 @@ describe("ChatGPT writes the partner mailing through SnarkBridge", () => {
     await taken.bridge.claim(CHATGPT);
     expect(await taken.bridge.watch()).toEqual({ skipped: "claimed" });
     expect(taken.notes).toHaveLength(0);
+  });
+  it("09.12.2026: with no Buzha day task, a day ChatGPT has not taken by 15:00 МСК is told to the owner once", async () => {
+    const early = setup();
+    expect(await early.bridge.watch()).toEqual({ skipped: "nothing_stuck" });
+    const late = setup([], new Date("2026-11-29T12:30:00Z"));
+    expect(await late.bridge.watch()).toEqual({ alerted: "unclaimed" });
+    expect(late.notes).toHaveLength(1);
+    expect(late.notes[0].subject).toBe("Рассылка за 2026-11-29: ChatGPT не взял день");
+    expect(await late.bridge.watch()).toEqual({ skipped: "alerted" });
   });
 });

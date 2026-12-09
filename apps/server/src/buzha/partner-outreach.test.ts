@@ -157,13 +157,15 @@ describe("the daily job", () => {
   it("waits for the owner's Gmail grant, then submits one task per Moscow day with the scoped tools", async () => {
     const dir = mkdtempSync(join(tmpdir(), "grant-"));
     const submitted: { requestKey: string; tools: string[]; quality: string }[] = [];
-    const env: NodeJS.ProcessEnv = { OWNER_GMAIL_OAUTH_FILE: join(dir, "owner.json") };
+    const env: NodeJS.ProcessEnv = { OWNER_GMAIL_OAUTH_FILE: join(dir, "owner.json"), PARTNER_OUTREACH_BUZHA: "1" };
     const job = partnerOutreachJob({ env, now: () => NOW, identity: () => ({ id: "app:buzha" }) as never, submit: async (_i, input, internal) => { submitted.push({ requestKey: input.requestKey, tools: internal.tools, quality: input.quality }); return {}; } });
     expect(job.cadence).toEqual({ dailyAt: "12:00" });
     expect(await job.enabled!()).toBe(false);
     writeFileSync(join(dir, "owner.json"), "{}");
     expect(await job.enabled!()).toBe(true);
     expect(await partnerOutreachJob({ env: { ...env, PARTNER_OUTREACH_ENABLED: "0" }, identity: () => ({}) as never, submit: async () => ({}) }).enabled!()).toBe(false);
+    // 09.12.2026, owner: Buzha does not run the mailing unless switched on explicitly.
+    expect(await partnerOutreachJob({ env: { OWNER_GMAIL_OAUTH_FILE: env.OWNER_GMAIL_OAUTH_FILE }, identity: () => ({}) as never, submit: async () => ({}) }).enabled!()).toBe(false);
     await job.run();
     expect(submitted).toEqual([{ requestKey: "partner-outreach:2026-11-28", tools: PARTNER_OUTREACH_TASK_TOOLS, quality: "high" }]);
     expect(PARTNER_OUTREACH_TASK_TOOLS).not.toContain("browser_click");
@@ -173,12 +175,12 @@ describe("the daily job", () => {
     const dir = mkdtempSync(join(tmpdir(), "grant-")); writeFileSync(join(dir, "owner.json"), "{}");
     const keys: string[] = [];
     const states: Record<string, string> = { "partner-outreach:2026-11-28": "failed", "partner-outreach:2026-11-28#2": "running" };
-    const job = partnerOutreachJob({ env: { OWNER_GMAIL_OAUTH_FILE: join(dir, "owner.json") }, now: () => NOW, identity: () => ({ id: "app:buzha" }) as never,
+    const job = partnerOutreachJob({ env: { OWNER_GMAIL_OAUTH_FILE: join(dir, "owner.json"), PARTNER_OUTREACH_BUZHA: "1" }, now: () => NOW, identity: () => ({ id: "app:buzha" }) as never,
       submit: async (_i, input) => { keys.push(input.requestKey); return { task: { state: states[input.requestKey] ?? "queued" } }; } });
     await job.run();
     expect(keys).toEqual(["partner-outreach:2026-11-28", "partner-outreach:2026-11-28#2"]);
     const tried: string[] = [];
-    const changed = partnerOutreachJob({ env: { OWNER_GMAIL_OAUTH_FILE: join(dir, "owner.json") }, now: () => NOW, identity: () => ({ id: "app:buzha" }) as never,
+    const changed = partnerOutreachJob({ env: { OWNER_GMAIL_OAUTH_FILE: join(dir, "owner.json"), PARTNER_OUTREACH_BUZHA: "1" }, now: () => NOW, identity: () => ({ id: "app:buzha" }) as never,
       submit: async (_i, input) => { tried.push(input.requestKey); if (tried.length === 1) throw new Error("Ключ запроса уже связан с другим поручением"); return { task: { state: "queued" } }; } });
     await changed.run();
     expect(tried).toEqual(["partner-outreach:2026-11-28", "partner-outreach:2026-11-28#2"]);
@@ -186,7 +188,7 @@ describe("the daily job", () => {
   it("29.11.2026: a day ChatGPT took through SnarkBridge is not submitted to the queue", async () => {
     const dir = mkdtempSync(join(tmpdir(), "grant-")); writeFileSync(join(dir, "owner.json"), "{}");
     const keys: string[] = [];
-    const job = partnerOutreachJob({ env: { OWNER_GMAIL_OAUTH_FILE: join(dir, "owner.json") }, now: () => NOW, identity: () => ({ id: "app:buzha" }) as never,
+    const job = partnerOutreachJob({ env: { OWNER_GMAIL_OAUTH_FILE: join(dir, "owner.json"), PARTNER_OUTREACH_BUZHA: "1" }, now: () => NOW, identity: () => ({ id: "app:buzha" }) as never,
       claimed: async day => day === "2026-11-28", submit: async (_i, input) => { keys.push(input.requestKey); return {}; } });
     expect(await job.run()).toEqual({ skipped: "claimed_by_chatgpt", day: "2026-11-28" });
     expect(keys).toEqual([]);
