@@ -75,15 +75,11 @@ describe("simplification step 1 (owner, 30.11.2026): links fail loudly instead o
     expect(done.ladder).toBeUndefined();
   });
 
-  it("step 2: an agent's own task gets no smart model and stops at once; the owner's task runs on it", async () => {
+  it("an agent's own task may run on a smart model by subscription (step 2 removed 09.12.2026)", async () => {
     const f = await fixture();
-    const { task } = await f.service.submit(f.agent, f.spec);
-    const done = await until(f.service, task.id, t => t.state === "failed");
-    expect(f.calls()).toBe(0);
-    expect(done.reason).toMatch(/работа агента, а не владельца/);
-    expect(f.service.ownerWork(done)).toBe(false);
+    const { task } = await f.service.submit(f.agent, { ...f.spec, goal: "Agent's own" });
+    expect(f.service.rank(task).find(c => c.executorId === "codex_cli")?.suitable).toBe(true);
     const { task: owners } = await f.service.submit(f.owner, { ...f.spec, goal: "Owner's own" });
-    expect(f.service.ownerWork(owners)).toBe(true);
     expect(f.service.rank(owners).find(c => c.executorId === "codex_cli")?.suitable).toBe(true);
   });
 
