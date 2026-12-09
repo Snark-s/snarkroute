@@ -11,6 +11,7 @@ const enqueueSchema = z.object({ url: z.string().min(1).max(2048), repeat: z.boo
 const decisionSchema = z.object({ status: z.enum(["skip", "watch", "test", "review_integration"]), note: z.string().max(4000).optional() }).strict();
 const watchSchema = z.object({ enabled: z.boolean(), intervalDays: z.number().int().min(1).max(365).optional() }).strict();
 const intakeSchema = z.object({ text: z.string().min(1).max(20_000), source: z.string().min(1).max(120), note: z.string().max(500).optional() }).strict();
+const telegramSchema = z.object({ url: z.string().min(1).max(300), kind: z.enum(["channel", "comments"]).optional(), intervalMinutes: z.number().int().min(10).max(1440).optional() }).strict();
 const handoffSchema = z.object({ priority: z.enum(["low", "normal", "high", "urgent"]).optional(), note: z.string().max(2000).optional() }).strict();
 
 export function registerTechRadarRoutes(app: FastifyInstance, service: TechRadarService = techRadarService()) {
@@ -61,6 +62,18 @@ export function registerTechRadarRoutes(app: FastifyInstance, service: TechRadar
       reply.code(deduplicated ? 200 : 201); return { taskId: task.id, state: task.state, deduplicated };
     });
   });
+  // The owner's Telegram sources (public channel posts; public comment threads of a channel's chat).
+  app.get("/api/tech-radar/telegram", async (_request, reply) => handle(reply, async () => ({ sources: await service.telegramSources() })));
+  app.post("/api/tech-radar/telegram", { bodyLimit: 4096 }, async (request, reply) => {
+    const parsed = telegramSchema.safeParse(request.body); if (!parsed.success) return reply.code(400).send({ error: "Нужна ссылка t.me/<канал>; kind: channel | comments; intervalMinutes 10–1440." });
+    return handle(reply, async () => ({ source: await service.addTelegramSource(parsed.data.url, parsed.data.kind, parsed.data.intervalMinutes) }));
+  });
+  app.post<{ Params: { id: string } }>("/api/tech-radar/telegram/:id/poll", async (request, reply) => handle(reply, async () => { await service.pollTelegram(request.params.id, true); return { source: (await service.telegramSources()).find(item => item.id === request.params.id) ?? null }; }));
+  app.patch<{ Params: { id: string } }>("/api/tech-radar/telegram/:id", async (request, reply) => {
+    const parsed = z.object({ enabled: z.boolean() }).strict().safeParse(request.body); if (!parsed.success) return reply.code(400).send({ error: "Нужен флаг enabled." });
+    return handle(reply, async () => ({ source: await service.setTelegramSource(request.params.id, parsed.data.enabled) }));
+  });
+  app.delete<{ Params: { id: string } }>("/api/tech-radar/telegram/:id", async (request, reply) => handle(reply, () => service.removeTelegramSource(request.params.id)));
   app.get("/api/tech-radar/capabilities", async (_request, reply) => handle(reply, async () => ({ capabilities: await service.capabilities() })));
 }
 function publicResearch(research: Research) { return { ...research, snapshot: { ...research.snapshot, sources: research.snapshot.sources.map(({ text, ...source }) => source) } }; }

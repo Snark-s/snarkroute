@@ -7,17 +7,22 @@ export type TechRadarHealth = {
   active: { project: string; status: string; since: string } | null; queued: number;
   waiting: { project: string; reason: string; until: string; count: number } | null;
   completed24h: number; failed24h: number; lastFailure: { project: string; error: string; at: string } | null; lastCompletedAt: string | null; unseenChanges: number;
+  telegram?: Array<{ id: string; handle: string; kind: "channel" | "comments"; title: string | null; enabled: boolean; lastCheckedAt: string | null; lastOkAt: string | null; lastError: string | null; stats: { messages: number; links: number; github: number; other: number } }>;
 };
 
 export function techRadarStatus(health: TechRadarHealth | undefined, error: string): { text: string; tone: "on" | "wait" | "bad" | "off"; title: string } {
   if (!health) return { text: error ? "нет связи" : "проверяю…", tone: error ? "bad" : "off", title: error || "Запрашиваю состояние Технорадара" };
   const time = (value: string) => new Date(value).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-  const tail = [`за сутки: готово ${health.completed24h}, ошибок ${health.failed24h}`, health.lastCompletedAt ? `последнее исследование ${time(health.lastCompletedAt)}` : "исследований ещё не было"];
+  const sources = (health.telegram ?? []).map(source => `Telegram ${source.kind === "comments" ? "чат" : "канал"} ${source.title ?? source.handle}: ${!source.enabled ? "выключен" : source.lastError ? `ошибка — ${source.lastError}` : source.lastCheckedAt ? `проверен ${time(source.lastCheckedAt)}, ссылок на GitHub ${source.stats.github}` : "ещё не проверялся"}`);
+  const tail = [`за сутки: готово ${health.completed24h}, ошибок ${health.failed24h}`, health.lastCompletedAt ? `последнее исследование ${time(health.lastCompletedAt)}` : "исследований ещё не было", ...sources];
+  const brokenSource = (health.telegram ?? []).find(source => source.enabled && source.lastError);
   if (health.state === "stopped") return { text: "остановлен", tone: "bad", title: "Служба Технорадара остановлена." };
   if (health.state === "working") return { text: health.active ? `исследует: ${health.active.project}` : `в очереди ${health.queued}`, tone: "on", title: [`В очереди: ${health.queued}`, ...tail].join("\n") };
   if (health.state === "waiting" && health.waiting) return { text: `ждёт до ${time(health.waiting.until)}`, tone: "wait", title: [`${health.waiting.count} в ожидании: ${health.waiting.reason}`, ...tail].join("\n") };
   if (health.state === "attention" && health.lastFailure) return { text: `ошибка: ${health.lastFailure.project}`, tone: "bad", title: [`${health.lastFailure.error}`, ...tail].join("\n") };
-  return { text: health.unseenChanges ? `новое: ${health.unseenChanges}` : "ждёт ссылок", tone: "off", title: tail.join("\n") };
+  if (brokenSource) return { text: `Telegram: ошибка (${brokenSource.handle})`, tone: "bad", title: tail.join("\n") };
+  const listening = (health.telegram ?? []).filter(source => source.enabled).length;
+  return { text: health.unseenChanges ? `новое: ${health.unseenChanges}` : listening ? `слушает Telegram: ${listening}` : "ждёт ссылок", tone: "off", title: tail.join("\n") };
 }
 
 export function TechRadarCard({ apiBase, running, busy, index, onOpen }: {

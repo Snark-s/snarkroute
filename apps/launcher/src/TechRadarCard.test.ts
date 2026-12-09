@@ -10,6 +10,11 @@ describe("Tech Radar tile shows real work, not a running process", () => {
     expect(techRadarStatus({ ...base, state: "attention", failed24h: 1, lastFailure: { project: "studio", error: "fetch failed", at: "" } }, "")).toMatchObject({ text: "ошибка: studio", tone: "bad" });
     expect(techRadarStatus(base, "")).toMatchObject({ text: "ждёт ссылок", tone: "off" });
   });
+  it("Telegram sources: listening, and a broken source is visible", () => {
+    const source = { id: "tg_channel_cgevent", handle: "cgevent", kind: "channel" as const, title: "Метаверсище и ИИще", enabled: true, lastCheckedAt: "2026-12-09T11:00:00Z", lastOkAt: "2026-12-09T11:00:00Z", lastError: null, stats: { messages: 3, links: 5, github: 2, other: 3 } };
+    expect(techRadarStatus({ ...base, telegram: [source] }, "")).toMatchObject({ text: "слушает Telegram: 1", tone: "off", title: expect.stringContaining("Метаверсище и ИИще: проверен") });
+    expect(techRadarStatus({ ...base, telegram: [{ ...source, lastError: "Сеть: Telegram не ответил" }] }, "")).toMatchObject({ text: "Telegram: ошибка (cgevent)", tone: "bad" });
+  });
   it("no answer from the server is said as such", () => {
     expect(techRadarStatus(undefined, "Failed to fetch")).toMatchObject({ text: "нет связи", tone: "bad" });
   });

@@ -36,5 +36,5 @@ export type Project = {
   /** The integration task prepared from this research in the shared queue (D-28: waits for the owner's dispatch). */
   handoff?: { taskId: string; researchId: string; at: string };
 };
-export type Catalog = { schemaVersion: 1; projects: Project[]; jobs: Job[]; inventory: InventoryTool[] };
+export type Catalog = { schemaVersion: 1; projects: Project[]; jobs: Job[]; inventory: InventoryTool[]; telegram?: import("./telegram").TelegramSource[] };
 export type CapabilityEntry = { id: string; name: string; providers: Array<{ id: string; name: string; local: boolean; evidence: EvidenceLevel; source: string }> };

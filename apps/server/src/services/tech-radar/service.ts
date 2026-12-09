@@ -6,6 +6,7 @@ import { radarDataRoot, startRadarScheduler } from "../radar";
 import { analyseProject, compareCapabilities, meaningfulChanges, preferredRadarProvider, recommend, validateAnalysis, type RadarProvider } from "./analysis";
 import { GithubSources, isNetworkError, normalizeGithubUrl } from "./github";
 import { capabilityCatalog, workshopInventory } from "./inventory";
+import { isGithubRepositoryLink, parseTelegramSource, readTelegramSource, type TelegramKind, type TelegramSource } from "./telegram";
 import type { Analysis, AnalysisResult, Catalog, Decision, InventoryTool, Job, Snapshot } from "./types";
 
 /** Before a model call: which subscription may analyse now, or why the job must wait (quota ledger, owner's automation limits). */
@@ -13,7 +14,7 @@ export type RadarGate = () => Promise<{ provider?: RadarProvider; wait?: { reaso
 type Options = {
   directory?: string; collect?: (url: string, fresh?: boolean) => Promise<Snapshot>;
   analyse?: (snapshot: Snapshot, catalog: Catalog, provider?: RadarProvider) => Promise<Analysis | AnalysisResult>;
-  inventory?: () => Promise<InventoryTool[]>; now?: () => Date; gate?: RadarGate;
+  inventory?: () => Promise<InventoryTool[]>; now?: () => Date; gate?: RadarGate; telegramFetch?: typeof fetch;
 };
 const ACTIVE_JOB = ["queued", "fetching", "analysing"];
 /** A job that keeps hitting a wall (network, quota) waits instead of failing, but not forever. */
@@ -40,6 +41,8 @@ export class TechRadarService {
   private stopScheduler?: () => void;
   private wakeTimer?: NodeJS.Timeout;
   private readonly gate?: RadarGate;
+  private readonly telegramFetch: typeof fetch;
+  private telegramPolling?: Promise<unknown>;
   private readonly collect: NonNullable<Options["collect"]>;
   private readonly analyse: NonNullable<Options["analyse"]>;
   private readonly inventory: NonNullable<Options["inventory"]>;
@@ -50,6 +53,7 @@ export class TechRadarService {
     this.collect = options.collect ?? ((url, fresh) => github.collect(url, fresh));
     this.analyse = options.analyse ?? ((snapshot, catalog, provider) => analyseProject(snapshot, catalog, undefined, provider));
     this.gate = options.gate;
+    this.telegramFetch = options.telegramFetch ?? fetch;
     this.inventory = options.inventory ?? workshopInventory;
     this.now = options.now ?? (() => new Date());
   }
@@ -149,8 +153,72 @@ export class TechRadarService {
       queued: queued.length, waiting: waiting[0] ? { project: name(waiting[0]), reason: waiting[0].waiting!.reason, until: waiting[0].waiting!.until, count: waiting.length } : null,
       completed24h: recent("completed").length, failed24h: failed.length,
       lastFailure: failed[0] ? { project: name(failed[0]), error: failed[0].error ?? "", at: failed[0].updatedAt } : null, lastCompletedAt,
+      telegram: (state.telegram ?? []).map(source => ({ id: source.id, handle: source.handle, kind: source.kind, title: source.title ?? null, enabled: source.enabled, lastCheckedAt: source.lastCheckedAt ?? null, lastOkAt: source.lastOkAt ?? null, lastError: source.lastError ?? null, stats: source.stats })),
       unseenChanges: state.projects.filter(project => project.notification && !project.notification.seen).length
     };
+  }
+
+  /** The owner's Telegram sources: public channel posts, or the public comment threads of a channel's chat. */
+  async telegramSources() { return (await this.catalog()).telegram ?? []; }
+
+  async addTelegramSource(url: string, kind?: TelegramKind, intervalMinutes = 30) {
+    const parsed = parseTelegramSource(url, kind); await this.init();
+    if (!Number.isInteger(intervalMinutes) || intervalMinutes < 10 || intervalMinutes > 1440) throw new Error("Интервал опроса: от 10 до 1440 минут.");
+    const id = `tg_${parsed.kind}_${parsed.handle.toLowerCase()}`;
+    const source = await this.change(state => {
+      state.telegram ??= [];
+      const existing = state.telegram.find(item => item.id === id);
+      if (existing) { existing.enabled = true; existing.intervalMinutes = intervalMinutes; return existing; }
+      const created: TelegramSource = { id, kind: parsed.kind, handle: parsed.handle, enabled: true, addedAt: this.timestamp(), intervalMinutes, cursor: {}, stats: { messages: 0, links: 0, github: 0, other: 0 }, recentOther: [] };
+      state.telegram.push(created); return created;
+    });
+    await this.pollTelegram(id, true);
+    return (await this.telegramSources()).find(item => item.id === source.id)!;
+  }
+
+  async setTelegramSource(id: string, enabled: boolean) {
+    await this.init();
+    return this.change(state => { const source = (state.telegram ?? []).find(item => item.id === id); if (!source) throw new Error("Источник не найден."); source.enabled = enabled; return source; });
+  }
+
+  async removeTelegramSource(id: string) {
+    await this.init();
+    return this.change(state => { const before = state.telegram?.length ?? 0; state.telegram = (state.telegram ?? []).filter(item => item.id !== id); if (state.telegram.length === before) throw new Error("Источник не найден."); return { removed: id }; });
+  }
+
+  /** Reads due sources (or one, when forced) and sends GitHub links to research; other links are only remembered. */
+  async pollTelegram(only?: string, force = false) {
+    if (this.telegramPolling) { await this.telegramPolling.catch(() => undefined); if (!force) return; }
+    const run = (async () => {
+      const now = this.now().getTime();
+      const due = ((await this.catalog()).telegram ?? []).filter(source => (only ? source.id === only : source.enabled) && (force || !source.lastCheckedAt || now - Date.parse(source.lastCheckedAt) >= source.intervalMinutes * 60_000));
+      for (const source of due) {
+        let error: string | undefined, title: string | undefined, cursor = source.cursor;
+        const stats = { messages: 0, links: 0, github: 0, other: 0 }, other: TelegramSource["recentOther"] = [];
+        try {
+          const read = await readTelegramSource(source, this.telegramFetch, now);
+          title = read.title; cursor = read.cursor;
+          const origin = `telegram:${source.handle}${source.kind === "comments" ? ":чат" : ""}`;
+          for (const message of read.messages) {
+            stats.messages++; stats.links += message.links.length;
+            const github = message.links.filter(isGithubRepositoryLink);
+            stats.github += github.length; stats.other += message.links.length - github.length;
+            for (const url of message.links.filter(link => !isGithubRepositoryLink(link))) other.push({ url, at: message.date ?? this.timestamp(), post: `https://t.me/${message.key}` });
+            if (github.length) await this.intake(github.join("\n"), origin, `https://t.me/${message.key}`).catch(failure => { error = errorMessage(failure).slice(0, 300); });
+          }
+        } catch (failure) { error = errorMessage(failure).slice(0, 500); }
+        await this.change(state => {
+          const saved = (state.telegram ?? []).find(item => item.id === source.id); if (!saved) return;
+          const at = this.timestamp();
+          saved.lastCheckedAt = at; saved.cursor = cursor; if (title) saved.title = title;
+          if (error) saved.lastError = error; else { saved.lastOkAt = at; delete saved.lastError; }
+          for (const key of Object.keys(stats) as Array<keyof typeof stats>) saved.stats[key] += stats[key];
+          saved.recentOther = [...saved.recentOther, ...other].slice(-30);
+        });
+      }
+    })();
+    this.telegramPolling = run;
+    try { await run; } finally { if (this.telegramPolling === run) this.telegramPolling = undefined; }
   }
 
   async recordHandoff(id: string, taskId: string, researchId: string) {
@@ -172,6 +240,7 @@ export class TechRadarService {
     await this.init(); return this.change(state => { const p = this.project(state, id); if (p.notification) p.notification.seen = true; return p; });
   }
   async checkDue() {
+    await this.pollTelegram().catch(() => undefined);
     const state = await this.catalog();
     for (const project of state.projects) {
       const status = project.decisions.at(-1)?.status ?? project.research.at(-1)?.recommendation.status;
