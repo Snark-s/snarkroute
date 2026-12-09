@@ -63,7 +63,7 @@ export type ChatGptSubscriptionQuota = {
 
 export type ChatGptConversation = { id: string; sessionId: string; model: string; createdAt: string; updatedAt: string; turns: number };
 
-export type ChatGptModelInfo = { alias: string; displayName: string; description?: string; priority: number };
+export type ChatGptModelInfo = { alias: string; displayName: string; description?: string; priority: number; reasoningLevels?: string[]; defaultReasoningLevel?: string };
 
 export type ChatGptSubscriptionChatRequest = {
   modelRef: string;
@@ -117,7 +117,7 @@ export class ChatGptSubscriptionService {
     }
     if (!this.modelsCache || this.now() - this.modelsCache.at >= MODELS_CACHE_MS) {
       const live = await (this.deps.listModels ?? codexListModels)(this.deps.cli).catch(() => undefined);
-      if (live) this.modelsCache = { value: live.map(model => ({ alias: model.slug.toLowerCase(), displayName: model.displayName, description: model.description, priority: model.priority })), at: this.now() };
+      if (live) this.modelsCache = { value: live.map(model => ({ alias: model.slug.toLowerCase(), displayName: model.displayName, description: model.description, priority: model.priority, reasoningLevels: model.reasoningLevels, defaultReasoningLevel: model.defaultReasoningLevel })), at: this.now() };
     }
     return [defaultModel, ...(this.modelsCache?.value ?? []).filter(model => model.alias !== CHATGPT_DEFAULT_ALIAS)];
   }

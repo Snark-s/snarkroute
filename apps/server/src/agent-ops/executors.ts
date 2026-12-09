@@ -68,6 +68,11 @@ export type ExecutorRunContext = {
   expectedModel?: string;
   /** D-17 top rung: run the executor's strongest model instead of its everyday one. */
   modelTier?: "top";
+  /** D-28: the model and reasoning effort the owner chose; the adapter passes them as is and never substitutes another. */
+  model?: string;
+  effort?: string;
+  /** D-28: the executor confirmed it took the work (its own session id): receipt, not completion. */
+  onSession?: (sessionId: string, model?: string) => void;
   remainingSubscriptionRuns?: number;
   onToolCall?: (call: AgentToolCall) => Promise<void>;
   onModelCall?: (call: ModelCall) => Promise<void>;
@@ -145,7 +150,9 @@ export class CodexExecutor implements ExecutorAdapter {
     const nativeToolWrites:Promise<void>[]=[];
     try {
       const result: CodexExecResult = await (this.deps.run ?? runCodexExec)({
-        model: context.modelTier === "top" ? process.env.AGENT_OPS_CODEX_TOP_MODEL?.trim() || this.deps.model?.() : this.deps.model?.(),
+        // D-28: an owner's choice wins; "default" is his explicit choice of the CLI default (no -m flag).
+        model: context.model ? (context.model === "default" ? undefined : context.model) : context.modelTier === "top" ? process.env.AGENT_OPS_CODEX_TOP_MODEL?.trim() || this.deps.model?.() : this.deps.model?.(),
+        effort: context.effort,
         images:context.images,
         prompt: context.prompt,
         systemPrompt: context.brief,
@@ -159,7 +166,7 @@ export class CodexExecutor implements ExecutorAdapter {
             if(event.itemType==="image_view"&&event.summary&&context.onToolCall)nativeToolWrites.push(Promise.resolve(context.onToolCall({id:randomUUID(),attempt:context.task.attempts.at(-1)?.n??1,at:new Date().toISOString(),tool:"view_image",effectKey:`native-image:${basename(event.summary)}`,arguments:{path:event.summary},ok:true,result:{completed:true,source:"Codex CLI item.completed"}})));
           }
           else if (event.type === "warning") context.log(`[codex warning] ${event.message}`);
-          else if (event.type === "session") context.log(`[codex session] ${event.sessionId}`);
+          else if (event.type === "session") { context.log(`[codex session] ${event.sessionId}`); if (event.sessionId) context.onSession?.(event.sessionId); }
         }
       }, { onSpawn: context.onPid });
       await Promise.all(nativeToolWrites);
@@ -234,7 +241,9 @@ export class ClaudeCodeExecutor implements ExecutorAdapter {
   async run(context: ExecutorRunContext): Promise<ExecutorOutcome> {
     try {
       const result: ClaudeCodeResult = await (this.deps.run ?? runClaudeCode)({
-        model: context.modelTier === "top" ? process.env.AGENT_OPS_CLAUDE_TOP_MODEL?.trim() || "opus" : this.deps.model?.() ?? "sonnet",
+        // D-28: an owner's choice wins and is never replaced by the everyday model.
+        model: context.model ? context.model : context.modelTier === "top" ? process.env.AGENT_OPS_CLAUDE_TOP_MODEL?.trim() || "opus" : this.deps.model?.() ?? "sonnet",
+        effort: context.effort,
         prompt: context.prompt,
         systemPrompt: context.brief,
         timeoutMs: context.timeoutMs,
@@ -243,7 +252,7 @@ export class ClaudeCodeExecutor implements ExecutorAdapter {
           settings: context.task.spec.foreman && context.env.SNARKROUTE_TASK_ID ? foremanHookSettings() : undefined },
         onEvent: event => {
           if (event.type === "tool") context.log(`[claude ${event.name}] ${event.summary}`);
-          else if (event.type === "session") context.log(`[claude session] ${event.sessionId} ${event.model}`);
+          else if (event.type === "session") { context.log(`[claude session] ${event.sessionId} ${event.model}`); if (event.sessionId) context.onSession?.(event.sessionId, event.model); }
           else if (event.type === "rate_limit") context.log(`[claude rate_limit] ${event.info.status ?? ""} ${event.info.rateLimitType ?? ""} resets ${event.info.resetsAt ?? "?"}`);
         }
       }, { onSpawn: context.onPid });

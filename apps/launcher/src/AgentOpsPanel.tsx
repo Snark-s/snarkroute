@@ -3,6 +3,7 @@ import { AutomationPolicyPanel, type AutomationPolicy } from "./AutomationPolicy
 import { DesktopMemoryPanel } from "./DesktopMemoryPanel";
 import { ArrowLeft, ArrowUpRight, Ban, CalendarClock, Cpu, FileText, ListChecks, LoaderCircle, Lock, Plus, ScrollText, Trash2 } from "lucide-react";
 import { continueWithAdditionalAttempt, subscriptionStepsExhausted } from "./task-attempt-control";
+import { AdvancedDispatchPanel, AdvancedExecutorsSettings } from "./AdvancedDispatch";
 
 type Mode = "owner_busy" | "background" | "free";
 type ScheduleRule = { id: string; days: number[]; from: string; to: string; mode: Mode; label?: string };
@@ -10,7 +11,7 @@ type Criterion = { id: string; description: string; required?: boolean; review: 
 type Review = { at: string; attempt: number; decision: string; reason: string; nextStep: string; criteria: Array<{ criterionId: string; status: string; reason: string; evidenceIds: string[] }>; reviewer?: { executor: string; model?: string; level: string } };
 type ChainBudget = { subscriptionRunsUsed: number; subscriptionRunsLeft: number; wallMinutesUsed: number; wallMinutesLeft: number };
 type TaskBudget = { wallMinutesUsed: number; wallMinutesLeft: number; wallMinutesLimit: number; subscriptionRunsUsed: number; subscriptionRunsLimit: number; attemptsUsed: number; attemptsLimit: number; providerCost: number };
-type TaskSummary = { id: string; title: string; state: string; reason: string; executor?: string; agentId: string; priority: number; resourceOrigin?: "owner" | "agent"; depth: number; createdAt: string; updatedAt: string; workdir?: string; attempts: number; nextStep?: string; nextAttemptAt?: string; lastDecision?: Review; criteria?: Criterion[]; chainBudget?: ChainBudget; taskBudget?: TaskBudget; actualModel?: string; actualProvider?: string; launchMethod?: string; routing?: { checkedAt: string; preference: string; resourceReason?: string; candidates: Array<{ executorId: string; label: string; suitable: boolean; available?: boolean; reasons: string[]; availabilityReason?: string; model?: string; runtimeId?: string }> } };
+type TaskSummary = { id: string; title: string; state: string; reason: string; executor?: string; agentId: string; priority: number; resourceOrigin?: "owner" | "agent"; depth: number; createdAt: string; updatedAt: string; workdir?: string; attempts: number; nextStep?: string; nextAttemptAt?: string; lastDecision?: Review; criteria?: Criterion[]; chainBudget?: ChainBudget; taskBudget?: TaskBudget; actualModel?: string; actualProvider?: string; launchMethod?: string; handoff?: { status: { code: string; label: string }; manual: boolean; last: { executor: string; model: string; state: string } | null }; routing?: { checkedAt: string; preference: string; resourceReason?: string; candidates: Array<{ executorId: string; label: string; suitable: boolean; available?: boolean; reasons: string[]; availabilityReason?: string; model?: string; runtimeId?: string }> } };
 type Lease = { id: string; purpose: string; class: "heavy" | "light"; vramMiB: number; agentId: string; state: string; estimateSource: string };
 type LockRecord = { key: string; ownerTaskId: string; ownerAgentId: string; state: "held" | "suspect" };
 type Coverage = {
@@ -310,6 +311,8 @@ export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: 
 export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
   const { status, error } = useAgentOpsStatus(apiBase);
   const [open, setOpen] = useState<string>();
+  const [handoffOpen, setHandoffOpen] = useState<string>();
+  const request = useCallback(<T,>(path: string, init?: RequestInit) => call<T>(apiBase, path, init), [apiBase]);
   const [detail, setDetail] = useState<TaskDetail>();
   const [log, setLog] = useState("");
   const [action, setAction] = useState("");
@@ -343,7 +346,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
   const taskRow = (task: TaskSummary) => <article key={task.id} className={`opsTask state-${task.state}`}>
     <div className="opsTaskHead">
       <strong>{task.title}{task.resourceOrigin === "owner" ? " · Прямое поручение" : ""}</strong>
-      <span className="opsState">{STATE_LABELS[task.state] ?? task.state}</span>
+      <span className="opsState">{task.handoff?.manual ? task.handoff.status.label : STATE_LABELS[task.state] ?? task.state}</span>
     </div>
     <p className="opsReason">{task.reason}</p>
     {task.lastDecision ? <p className="secretaryContext"><strong>Приёмщик: {DECISIONS[task.lastDecision.decision] ?? task.lastDecision.decision}</strong> · попытка {task.lastDecision.attempt} · {task.lastDecision.criteria.filter(c => c.status === "confirmed").length}/{task.criteria?.length ?? task.lastDecision.criteria.length} критериев подтверждено</p> : null}
@@ -358,6 +361,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
     <div className="opsActions">
       {status.identity?.kind === "owner" && !TERMINAL.has(task.state) && task.resourceOrigin !== "owner" ? <button type="button" className="secretaryButton" disabled={Boolean(action)} onClick={() => void act("owner-priority:" + task.id, () => call(apiBase, "/tasks/" + task.id + "/owner-priority", { method: "POST", body: "{}" }))}>Приоритет владельца</button> : null}
       <button type="button" className="secretaryButton" onClick={() => setOpen(open === task.id ? undefined : task.id)}><FileText /> {open === task.id ? "Скрыть" : "Результат и журнал"}</button>
+      {!["verified", "cancelled"].includes(task.state) || task.handoff?.manual ? <button type="button" className={`secretaryButton ${task.handoff?.manual && task.state === "paused" ? "primary" : ""}`} aria-expanded={handoffOpen === task.id} onClick={() => setHandoffOpen(handoffOpen === task.id ? undefined : task.id)}><ArrowUpRight /> {handoffOpen === task.id ? "Скрыть передачу" : "Передать исполнителю"}</button> : null}
       {!TERMINAL.has(task.state) ? <button type="button" className="secretaryButton" disabled={action === `cancel:${task.id}`} onClick={() => void act(`cancel:${task.id}`, () => call(apiBase, `/tasks/${task.id}/cancel`, { method: "POST", body: "{}" }))}><Ban /> Отменить</button> : null}
       {!TERMINAL.has(task.state) ? <button type="button" className="secretaryButton" disabled={Boolean(action)} onClick={() => void act(`pause:${task.id}`, () => call(apiBase, `/tasks/${task.id}/${task.state === "paused" ? "resume" : "pause"}`, { method: "POST", body: "{}" }))}>{task.state === "paused" ? "Возобновить" : "Приостановить"}</button> : null}
       {["blocked", "unknown_outcome"].includes(task.state) ? <>
@@ -366,6 +370,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
       </> : null}
       {["awaiting_verification", "unknown_outcome"].includes(task.state) ? <button type="button" className="secretaryButton" onClick={() => void act(`resolve:${task.id}`, () => call(apiBase, `/tasks/${task.id}/resolve`, { method: "POST", body: JSON.stringify({ action: "mark_verified", note: "проверено владельцем в Мастерской" }) }))}>Я проверил: принять</button> : null}
     </div>
+    {handoffOpen === task.id ? <AdvancedDispatchPanel taskId={task.id} request={request} owner={status.identity?.kind === "owner"} onChanged={changed} /> : null}
     <AdditionalAttemptControl apiBase={apiBase} task={task} onDone={()=>{changed();if(open===task.id)void loadDetail(task.id).catch(reason=>setNotice(String(reason)));}} />
     {open === task.id && detail?.task.id === task.id ? <div className="opsDetail">
       {detail.task.contract ? <>
@@ -414,6 +419,9 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
         <details className="secretaryArchive"><summary>Завершённые ({finished.length})</summary><div className="secretaryArchiveList">{finished.map(taskRow)}</div></details>
       </div>
       <div className="opsColumn">
+        <h3>Продвинутые исполнители</h3>
+        <p className="secretaryContext">Список для ручной передачи из карточки задачи (D-28). Полосы — остаток квоты подписки: верхняя — 5 часов, нижняя — неделя.</p>
+        <AdvancedExecutorsSettings request={request} owner={status.identity?.kind === "owner"} />
         <h3>Исполнители</h3>
         {status.executors.map(executor => <div key={executor.id} className="opsExecutor">
           <strong>{executor.label}</strong>

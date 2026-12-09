@@ -198,6 +198,33 @@ export class QuotaLedger {
     return { usable: true };
   }
 
+  /**
+   * D-28: may the owner's own dispatch use this executor now? The same ledger as availability(), without the switches
+   * and reserves that exist to keep AUTOMATIC work off the owner's quota (owner pause, usage caps, stale-report gate).
+   * Provider exhaustion, login, and concurrency still refuse, each with its own kind so the UI never mixes them up.
+   */
+  ownerAvailability(executorId: string): Availability & { kind?: "auth" | "quota" | "busy" | "limit"; automation?: Availability } {
+    const entry = this.view(executorId);
+    const family = subscriptionFamily(executorId);
+    const automation = this.automationAllowance(executorId, family ? "subscription" : "free");
+    if (entry.auth.state === "not_installed") return { usable: false, permanent: true, kind: "auth", reason: `не установлен${entry.auth.detail ? `: ${entry.auth.detail}` : ""}` };
+    if (entry.auth.state === "not_logged_in" || entry.auth.state === "not_subscription") return { usable: false, permanent: true, kind: "auth", reason: `требуется вход по подписке${entry.auth.detail ? `: ${entry.auth.detail}` : ""}` };
+    if (entry.nextAttemptAt && Date.parse(entry.nextAttemptAt) > this.now()) {
+      const quota = entry.quota.state === "exhausted" || entry.quota.state === "rate_limited";
+      const label = entry.quota.state === "exhausted" ? "квота исчерпана" : entry.quota.state === "rate_limited" ? "временное ограничение частоты" : `пауза после ошибки (${entry.lastFailure?.class ?? "?"})`;
+      return { usable: false, kind: quota ? "quota" : "limit", retryAt: entry.nextAttemptAt, reason: `${label} до ${entry.nextAttemptAt}` };
+    }
+    const exhausted = entry.quota.windows?.find(window => window.usedPercent >= 100 && (!window.resetsAt || Date.parse(window.resetsAt) > this.now()));
+    if (exhausted) return { usable: false, kind: "quota", retryAt: exhausted.resetsAt, reason: `квота исчерпана (${exhausted.label})${exhausted.resetsAt ? ` до ${exhausted.resetsAt}` : ""}` };
+    const perExecutor = this.limits.maxConcurrentPerExecutor[executorId] ?? 1;
+    if (this.activeRuns(executorId) >= perExecutor) return { usable: false, kind: "busy", reason: `исполнитель занят: ${this.activeRuns(executorId)} из ${perExecutor} параллельных запусков` };
+    if (family) {
+      const total = [...new Set([...this.active.keys(), ...this.externalActivity.keys()])].filter(id => Boolean(subscriptionFamily(id))).reduce((sum, id) => sum + this.activeRuns(id), 0);
+      if (total >= this.limits.maxConcurrentSubscriptionRuns) return { usable: false, kind: "busy", reason: `заняты все одновременные подписочные запуски (${this.limits.maxConcurrentSubscriptionRuns})` };
+    }
+    return { usable: true, automation };
+  }
+
   /** Safe before each model round: excludes the queue's own concurrency counters. */
   automationAllowance(executorId: string, tier: ExecutorTier): Availability {
     if (tier === "local" && this.limits.localFallbackEnabled === false) return { usable: false, reason: "Локальное автоматическое исполнение выключено владельцем." };

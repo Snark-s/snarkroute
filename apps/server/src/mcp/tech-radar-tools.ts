@@ -4,7 +4,7 @@ import { appMode } from "../services/env";
 import { errorMessage } from "../services/errors";
 import { techRadarService, type TechRadarService } from "../services/tech-radar/service";
 
-export const TECH_RADAR_INSTRUCTIONS = " Tech Radar: tech_radar_research queues public GitHub source-only research, tech_radar_catalog reads projects and workshop capabilities. No installations or paid API calls. Registry entries are declared capabilities, not proof of working tools; preserve the owner's decisions separately from recommendations.";
+export const TECH_RADAR_INSTRUCTIONS = " Tech Radar: tech_radar_research queues public GitHub source-only research, tech_radar_catalog reads projects and workshop capabilities. No installations or paid API calls. Registry entries are declared capabilities, not proof of working tools; preserve the owner's decisions separately from recommendations. Tech Radar is a task source, not an executor: research becomes a «Готова к передаче» integration task (POST /api/tech-radar/projects/:id/handoff); links from the owner's channels go to POST /api/tech-radar/intake.";
 export function registerTechRadarTools(server: McpServer, service?: TechRadarService) {
   const run = async (work: (radar: TechRadarService) => Promise<unknown>) => {
     try {

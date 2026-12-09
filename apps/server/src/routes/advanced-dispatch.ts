@@ -1,0 +1,90 @@
+/**
+ * D-28: HTTP surface of the owner's dispatch to advanced executors. The same queue, Acceptor, ledger and locks;
+ * routes only translate. Preparing a task is open to any identified agent (ChatGPT via SnarkBridge, Buzha, Tech Radar);
+ * sending it to an executor, and the executor settings, are the owner's.
+ */
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { AgentOps } from "../agent-ops";
+import { AgentOpsError, type DispatchRequest } from "../agent-ops/tasks";
+import type { AgentIdentity, HandoffCard, TaskSpec } from "../agent-ops/types";
+
+type Handler = (fn: (ops: AgentOps, identity: AgentIdentity, request: FastifyRequest, reply: FastifyReply) => Promise<unknown>) => (request: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
+type OwnerOnly = (identity: AgentIdentity, what: string) => void;
+const ROOT = "/api/agent-ops";
+
+export type PrepareInput = { title?: unknown; summary?: unknown; why?: unknown; benefit?: unknown; expectedResult?: unknown; doneCriteria?: unknown; priority?: unknown; prompt?: unknown; workspace?: unknown; source?: unknown; idempotencyKey?: unknown; kind?: unknown; isolation?: unknown };
+
+const text = (value: unknown, max: number) => typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined;
+
+/** A prepared task for the owner: card + prompt, «Готова к передаче», never run by a weaker model on its own. */
+export function preparedTaskSpec(input: PrepareInput): TaskSpec {
+  const title = text(input.title, 200);
+  const prompt = typeof input.prompt === "string" ? input.prompt : undefined;
+  if (!title) throw new AgentOpsError("BAD_SPEC", "Нужно краткое название задачи (title).", {}, 400);
+  if (!prompt?.trim()) throw new AgentOpsError("BAD_SPEC", "Нужен готовый промпт для исполнителя (prompt).", {}, 400);
+  const doneCriteria = Array.isArray(input.doneCriteria) ? input.doneCriteria.map(item => text(item, 1000)).filter((item): item is string => Boolean(item)).slice(0, 30) : undefined;
+  const priority = ["low", "normal", "high", "urgent"].includes(String(input.priority)) ? input.priority as HandoffCard["priority"] : undefined;
+  const card: HandoffCard = { title, summary: text(input.summary, 4000), why: text(input.why, 4000), benefit: text(input.benefit, 4000), expectedResult: text(input.expectedResult, 4000),
+    ...(doneCriteria?.length ? { doneCriteria } : {}), ...(priority ? { priority } : {}), source: text(input.source, 300) };
+  const kind = ["code_edit", "code_review", "text", "analysis"].includes(String(input.kind)) ? input.kind as "code_edit" : "code_edit";
+  return {
+    title, goal: [title, card.summary].filter(Boolean).join("\n\n"), expectedResult: card.expectedResult, acceptance: doneCriteria,
+    dispatch: "manual", handoff: { card, prompt },
+    requirements: { kind, quality: "high" }, permissions: { fileWrite: kind === "code_edit", shell: "tests", network: false },
+    priority: priority === "urgent" ? 90 : priority === "high" ? 70 : priority === "low" ? 30 : 50,
+    ...(text(input.workspace, 1000) ? { workspace: text(input.workspace, 1000) } : {}),
+    ...(input.isolation === "worktree" || input.isolation === "shared" ? { isolation: input.isolation } : {}),
+    ...(text(input.idempotencyKey, 200) ? { idempotencyKey: text(input.idempotencyKey, 200) } : {})
+  };
+}
+
+export function parseDispatchRequest(body: Record<string, unknown>): DispatchRequest {
+  const executor = text(body.executor, 80), model = text(body.model, 200), requestKey = text(body.requestKey, 120);
+  if (!executor || !model) throw new AgentOpsError("BAD_REQUEST", "Нужны исполнитель (executor) и модель (model). «По умолчанию» — тоже явный выбор модели.", {}, 400);
+  if (!requestKey) throw new AgentOpsError("BAD_REQUEST", "Нужен requestKey: защита от повторной отправки.", {}, 400);
+  const permissions = body.permissions && typeof body.permissions === "object" ? body.permissions as { shell?: unknown; network?: unknown } : undefined;
+  const shell = ["none", "tests", "workspace"].includes(String(permissions?.shell)) ? permissions!.shell as "none" | "tests" | "workspace" : undefined;
+  return { executor, model, requestKey, effort: text(body.effort, 40), prompt: typeof body.prompt === "string" && body.prompt.trim() ? body.prompt : undefined,
+    workspace: text(body.workspace, 1000), isolation: body.isolation === "worktree" || body.isolation === "shared" ? body.isolation : undefined,
+    permissions: permissions ? { ...(shell ? { shell } : {}), ...(typeof permissions.network === "boolean" ? { network: permissions.network } : {}) } : undefined,
+    timeoutMinutes: typeof body.timeoutMinutes === "number" && Number.isFinite(body.timeoutMinutes) ? body.timeoutMinutes : undefined };
+}
+
+export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Handler, ownerOnly: OwnerOnly) {
+  const identified = (identity: AgentIdentity) => { if (identity.kind === "anonymous") throw new AgentOpsError("UNAUTHENTICATED", "Нужна идентичность агента или сессия владельца.", {}, 401); };
+  const id = (request: FastifyRequest) => (request.params as { id: string }).id;
+  const body = (request: FastifyRequest) => (request.body ?? {}) as Record<string, unknown>;
+
+  app.get(`${ROOT}/advanced-executors`, handle(async (ops, identity, request) => {
+    identified(identity);
+    const refresh = (request.query as { refresh?: string }).refresh === "1";
+    const executors = await ops.advanced.executors.views({ refresh });
+    return { ok: true, executors, candidates: identity.kind === "owner" ? ops.advanced.executors.candidates(await ops.advanced.executors.list()) : [] };
+  }));
+  app.put(`${ROOT}/advanced-executors/:id`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Настройки продвинутых исполнителей");
+    const action = body(request).action;
+    if (!["add", "remove", "enable", "disable"].includes(String(action))) throw new AgentOpsError("BAD_REQUEST", "action: add, remove, enable или disable.", {}, 400);
+    try { await ops.advanced.executors.change(action as "add", id(request)); } catch (error) { if (error instanceof AgentOpsError) throw error; throw new AgentOpsError("BAD_REQUEST", error instanceof Error ? error.message : String(error), {}, 400); }
+    return { ok: true, executors: await ops.advanced.executors.views(), candidates: ops.advanced.executors.candidates(await ops.advanced.executors.list()) };
+  }));
+
+  app.get(`${ROOT}/tasks/:id/handoff`, handle(async (ops, identity, request) => ({ ok: true, taskId: id(request), ...ops.tasks.handoffView(ops.tasks.requireReadable(id(request), identity)) })));
+  app.put(`${ROOT}/tasks/:id/handoff/prompt`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.saveHandoffPrompt(id(request), identity, String(body(request).text ?? ""))) })));
+  app.post(`${ROOT}/tasks/:id/handoff/continuation`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.prepareContinuation(id(request), identity)) })));
+  app.post(`${ROOT}/tasks/:id/handoff/copied`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.markPromptCopied(id(request), identity)) })));
+
+  app.post(`${ROOT}/tasks/:id/dispatch`, handle(async (ops, identity, request, reply) => {
+    const { task, dispatch, deduplicated } = await ops.advanced.dispatch(id(request), identity, parseDispatchRequest(body(request)));
+    return reply.code(deduplicated ? 200 : 202).send({ ok: true, deduplicated, dispatch, state: task.state, reason: task.reason, ...ops.tasks.handoffView(task) });
+  }));
+  app.post(`${ROOT}/tasks/:id/dispatch/withdraw`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.withdrawDispatch(id(request), identity)) })));
+  app.post(`${ROOT}/tasks/:id/dispatch/stop`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.stopDispatch(id(request), identity)) })));
+
+  /** ChatGPT (SnarkBridge), agents and Tech Radar put a ready prompt in the shared queue for the owner. */
+  app.post(`${ROOT}/handoff/prepare`, handle(async (ops, identity, request, reply) => {
+    identified(identity);
+    const { task, deduplicated } = await ops.tasks.submit(identity, preparedTaskSpec(body(request)));
+    return reply.code(deduplicated ? 200 : 201).send({ ok: true, deduplicated, taskId: task.id, state: task.state, reason: task.reason, status: ops.tasks.handoffView(task).status });
+  }));
+}

@@ -21,10 +21,11 @@ import type { AgentOpsStore } from "./store";
 import {
   TERMINAL_STATES, WAITING_STATES,
   OWNER_REASONS,
-  type AgentIdentity, type AgentTask, type Attempt, type ComputerMode, type EffectRecord, type FailureClass, type OwnerReason, type TaskEvent, type TaskSpec, type TaskState
+  type AgentIdentity, type AgentTask, type Attempt, type ComputerMode, type HandoffDispatch, type EffectRecord, type FailureClass, type OwnerReason, type TaskEvent, type TaskSpec, type TaskState
 } from "./types";
 import { changedPaths, createWorktree, gitTopLevel, killProcessTree, processAlive, processImage, runCheck, snapshotWorkspace } from "./workspace";
 import { beginModelSelectionShadow, observeModelSelectionReview } from "./model-selection-shadow";
+import { activeDispatch, buildContinuationPrompt, buildHandoffPrompt, currentHandoffPrompt, handoffCardView, handoffStatus, HANDOFF_PROMPT_MAX, HANDOFF_VERSIONS_MAX, HandoffSpecError, validateHandoffSpec } from "./handoff";
 
 /**
  * Keys of Buzha's write-ahead effects: browser actions (tool:), her SMS reply and her Gmail reply. Until 11.11.2026
@@ -138,6 +139,12 @@ const PROBE_TTL_MS = 60_000;
 /** Strong (subscription) reviews a task may still get after its chain's step ceiling is reached. */
 const REVIEW_RESERVE = 3;
 const DEFAULT_WALL_MINUTES = 30;
+/** D-28: the Acceptor's own time for judging one manual dispatch (the task's old budget does not limit the owner's order). */
+const MANUAL_REVIEW_MS = 30 * 60_000;
+const READY_REASON = "Готова к передаче: выберите продвинутого исполнителя, модель и нажмите «Отправить исполнителю».";
+/** D-28: what the owner chose in the dispatch form; validated against the live model list before it reaches here. */
+export type DispatchRequest = { executor: string; model: string; effort?: string; requestKey: string; prompt?: string; workspace?: string; isolation?: "shared" | "worktree";
+  permissions?: { shell?: "none" | "tests" | "workspace"; network?: boolean }; timeoutMinutes?: number };
 const AGING_POINTS_PER_MINUTE = 2;
 const STARVATION_MINUTES = 10;
 
@@ -146,6 +153,8 @@ export class AgentTaskService {
   private tasks = new Map<string, AgentTask>();
   private running = new Map<string, RunningTask>();
   private watching = new Set<string>();
+  /** D-28: running manual attempts the owner asked to stop (the task itself stays and can be sent again). */
+  private stopRequested = new Set<string>();
   private verifying = new Map<string, AbortController>();
   private probes = new Map<string, ExecutorProbe>();
   private probedAt = 0;
@@ -239,6 +248,211 @@ export class AgentTaskService {
     }
     this.kick();
     return task;
+  }
+
+  // ---------------------------------------------------------------- D-28: owner dispatch to advanced executors
+
+  /** The owner card, the prompt (saved version or a generated draft), dispatch history and whether a dispatch may start. */
+  handoffView(task: AgentTask) {
+    const prompt = currentHandoffPrompt(task, () => buildHandoffPrompt(task, { describeCheck }));
+    return {
+      status: handoffStatus(task), card: handoffCardView(task), manual: task.spec.dispatch === "manual",
+      prompt: { text: prompt.text, version: prompt.version?.n ?? null, generated: prompt.generated, versions: (task.handoff?.prompts ?? []).map(({ text, ...meta }) => ({ ...meta, chars: text.length })) },
+      dispatches: task.handoff?.dispatches ?? [], active: activeDispatch(task) ?? null, promptCopiedAt: task.handoff?.promptCopiedAt ?? null,
+      workspace: task.workdir ?? null, worktree: task.worktree ?? null, isolation: task.spec.isolation ?? "shared", permissions: task.spec.permissions ?? {},
+      blocked: this.dispatchBlocker(task) ?? null
+    };
+  }
+
+  /** Why a new dispatch of this task must not start now; undefined when it may. */
+  dispatchBlocker(task: AgentTask): string | undefined {
+    if (task.state === "cancelled" || task.cancelRequestedAt) return "Задача отменена; отменённую не возобновить — поставьте новую.";
+    if (task.state === "verified") return "Задача уже выполнена и принята.";
+    if (this.running.has(task.id)) return "Задача сейчас выполняется; дождитесь окончания попытки или остановите её.";
+    if (this.watching.has(task.id)) return "Процесс прошлой попытки ещё жив; повтор запрещён до его завершения.";
+    if (this.verifying.has(task.id)) return "Приёмщик сейчас проверяет результат; дождитесь решения.";
+    if (task.state === "unknown_outcome") return "Исход прошлой попытки неизвестен: сначала сверьте его («Продолжить с текущего состояния» или «Отметить ошибкой»).";
+    if (activeDispatch(task) && ["queued", "waiting_window", "waiting_resources", "waiting_executor", "running"].includes(task.state)) return "Задача уже отправлена исполнителю; дождитесь подтверждения или отзовите отправку.";
+    return undefined;
+  }
+
+  /** Saves a new prompt version (the owner's edit or a prepared continuation); identical text returns the latest version. */
+  async saveHandoffPrompt(id: string, identity: AgentIdentity, text: string, source: "owner_edit" | "continuation" | "generated" = "owner_edit"): Promise<AgentTask> {
+    const task = this.require(id); this.assertControl(task, identity);
+    if (typeof text !== "string" || !text.trim() || text.length > HANDOFF_PROMPT_MAX) throw new AgentOpsError("BAD_REQUEST", `Промпт: непустой текст до ${HANDOFF_PROMPT_MAX} символов.`, {}, 400);
+    this.pushPromptVersion(task, text, identity.id, source);
+    await this.persist(task, "handoff_prompt", `Сохранена версия промпта ${task.handoff!.prompts.at(-1)!.n} (${source === "continuation" ? "продолжение" : source === "generated" ? "черновик системы" : "правка"}, ${identity.id}).`);
+    return task;
+  }
+
+  /** D-28 §8: the prompt for continuing with another executor, from what this task really holds; saved as a version. */
+  async prepareContinuation(id: string, identity: AgentIdentity): Promise<AgentTask> {
+    const task = this.require(id); this.assertControl(task, identity);
+    const base = currentHandoffPrompt(task, () => buildHandoffPrompt(task, { describeCheck })).text;
+    return this.saveHandoffPrompt(id, identity, buildContinuationPrompt(task, base), "continuation");
+  }
+
+  /** «Промпт скопирован» is recorded apart from any executor receipt: copying is not a handoff. */
+  async markPromptCopied(id: string, identity: AgentIdentity): Promise<AgentTask> {
+    const task = this.require(id); this.assertControl(task, identity);
+    task.handoff ??= { prompts: [], dispatches: [] };
+    task.handoff.promptCopiedAt = this.iso();
+    await this.persist(task, "handoff_prompt_copied", "Промпт скопирован владельцем (это не передача исполнителю).");
+    return task;
+  }
+
+  private pushPromptVersion(task: AgentTask, text: string, by: string, source: "submitted" | "generated" | "owner_edit" | "continuation"): number {
+    task.handoff ??= { prompts: [], dispatches: [] };
+    const last = task.handoff.prompts.at(-1);
+    if (last && last.text === text) return last.n;
+    const n = (last?.n ?? 0) + 1;
+    task.handoff.prompts.push({ n, text, at: this.iso(), by, source });
+    const used = new Set(task.handoff.dispatches.map(item => item.promptVersion));
+    while (task.handoff.prompts.length > HANDOFF_VERSIONS_MAX) {
+      const index = task.handoff.prompts.findIndex(version => !used.has(version.n) && version.n !== n);
+      if (index < 0) break;
+      task.handoff.prompts.splice(index, 1);
+    }
+    return n;
+  }
+
+  /** Executor, login and quota as SnarkRoute sees them now; the same checks the start makes. */
+  dispatchPrecheck(task: AgentTask, executorId: string, workdir = task.workdir): string | undefined {
+    const adapter = this.adapter(executorId);
+    if (!adapter) return `Исполнителя ${executorId} нет в каталоге SnarkRoute.`;
+    const probe = this.probes.get(adapter.id);
+    if (!probe) return `${adapter.label}: подключение ещё не проверено; повторите через минуту.`;
+    if (!probe.installed) return `${adapter.label} не подключён: ${probe.detail ?? "не обнаружен"}.`;
+    if (probe.authenticated === false) return `${adapter.label}: требуется авторизация — ${probe.detail ?? "нет входа по подписке"}.`;
+    const availability = this.deps.ledger.ownerAvailability(adapter.id);
+    if (!availability.usable) return `${adapter.label}: ${availability.reason}`;
+    if (workdir) {
+      const key = workspaceLockKey(workdir);
+      const held = this.deps.locks.list().find(lock => lock.ownerTaskId !== task.id && lockKeysOverlap(lock.key, key));
+      if (held) return `Рабочая папка занята задачей ${held.ownerTaskId}: два исполнителя не меняют одни файлы одновременно.`;
+    }
+    return undefined;
+  }
+
+  /**
+   * D-28: the owner presses «Отправить исполнителю». Idempotent by requestKey; refuses at once with the exact reason;
+   * otherwise records the dispatch («Отправляется») and lets the queue start exactly one attempt of the chosen executor
+   * with the chosen model. The model and effort were checked against the executor's live list by the caller.
+   */
+  async startDispatch(id: string, identity: AgentIdentity, request: DispatchRequest): Promise<{ task: AgentTask; dispatch: HandoffDispatch; deduplicated: boolean }> {
+    if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Отправить задачу продвинутому исполнителю может только владелец; агенты готовят поручение.", {}, 403);
+    if (!/^[A-Za-z0-9:_.-]{8,120}$/.test(request.requestKey ?? "")) throw new AgentOpsError("BAD_REQUEST", "Нужен requestKey (8–120 символов) для защиты от повторной отправки.", {}, 400);
+    const task = this.require(id);
+    task.handoff ??= { prompts: [], dispatches: [] };
+    const same = task.handoff.dispatches.find(item => item.requestKey === request.requestKey);
+    if (same) return { task, dispatch: same, deduplicated: true };
+    const blocker = this.dispatchBlocker(task);
+    if (blocker) throw new AgentOpsError("DISPATCH_BLOCKED", blocker, { status: handoffStatus(task) }, 409);
+    let workdir = task.workdir;
+    if (request.workspace !== undefined && request.workspace.trim() && resolve(request.workspace) !== task.workdir) {
+      workdir = resolve(request.workspace);
+      const roots = this.deps.registry.policyForAgent(identity.id).workspaceRoots;
+      if (!workspaceAllowed(workdir, roots)) throw new AgentOpsError("WORKSPACE_NOT_ALLOWED", `Папка ${workdir} вне разрешённых рабочих корней.`, { roots }, 403);
+      if (!(await stat(workdir).then(info => info.isDirectory(), () => false))) throw new AgentOpsError("WORKSPACE_MISSING", `Папки ${workdir} нет.`, {}, 400);
+    }
+    const refused = this.dispatchPrecheck(task, request.executor, workdir);
+    if (refused) {
+      await this.event(task, "handoff_refused", `Отправка не начата: ${refused}`, { executor: request.executor, model: request.model, effort: request.effort });
+      throw new AgentOpsError("DISPATCH_REFUSED", refused, { executor: request.executor }, 409);
+    }
+    const stale = task.handoff.dispatches.at(-1);
+    if (stale && ["sending", "accepted", "running"].includes(stale.state)) { stale.state = "failed"; stale.endedAt ??= this.iso(); stale.reason ??= "Исход попытки сверен владельцем; отправка закрыта."; }
+    if (workdir !== task.workdir) {
+      await this.event(task, "handoff_workspace", `Рабочая папка изменена владельцем: ${task.workdir ?? "нет"} → ${workdir}.`);
+      task.workdir = workdir; if (task.worktree) task.worktree = undefined;
+    }
+    if (request.isolation) task.spec.isolation = request.isolation;
+    if (request.permissions) {
+      const previous = task.spec.permissions ?? {};
+      task.spec.permissions = { ...previous, ...(request.permissions.shell ? { shell: request.permissions.shell } : {}), ...(request.permissions.network !== undefined ? { network: request.permissions.network } : {}) };
+      if (JSON.stringify(previous) !== JSON.stringify(task.spec.permissions)) await this.event(task, "handoff_permissions", `Права исполнителя заданы владельцем: ${JSON.stringify(task.spec.permissions)} (было ${JSON.stringify(previous)}).`);
+    }
+    const text = request.prompt?.trim() ? request.prompt : currentHandoffPrompt(task, () => buildHandoffPrompt(task, { describeCheck })).text;
+    if (text.length > HANDOFF_PROMPT_MAX) throw new AgentOpsError("BAD_REQUEST", `Промпт длиннее ${HANDOFF_PROMPT_MAX} символов.`, {}, 400);
+    const promptVersion = this.pushPromptVersion(task, text, identity.id, request.prompt?.trim() ? "owner_edit" : task.handoff.prompts.length || task.spec.handoff?.prompt ? "submitted" : "generated");
+    const dispatch: HandoffDispatch = { id: randomUUID(), requestKey: request.requestKey, by: identity.id, requestedAt: this.iso(), executor: request.executor, model: request.model,
+      ...(request.effort ? { effort: request.effort } : {}), promptVersion, workspace: task.workdir, isolation: task.spec.isolation ?? "shared", permissions: { shell: task.spec.permissions?.shell, network: task.spec.permissions?.network },
+      timeoutMinutes: Math.max(10, Math.min(600, Math.round(request.timeoutMinutes ?? 180))), state: "sending" };
+    task.handoff.dispatches.push(dispatch);
+    // The owner took the task over: no automatic routing, ladder or retries from now on; the previous attempts stay.
+    task.spec.dispatch = "manual"; task.spec.executor = request.executor;
+    delete task.excludedExecutors[request.executor];
+    task.modelTier = undefined; task.resourceOrigin = "owner"; task.dependsOn = undefined; task.ownerReason = undefined;
+    task.strategy = `manual-${task.handoff.dispatches.length}`; task.strategyStartAttempt = task.attempts.at(-1)?.n ?? 0;
+    if (task.attempts.some(attempt => attempt.changedFiles?.length)) task.spec.onPartial = "continue";
+    task.finishedAt = undefined; task.pauseRequestedAt = undefined; task.nextAttemptAt = undefined; task.reviewPending = false;
+    await this.setState(task, "queued", `Отправляется: ${request.executor} · ${request.model}${request.effort ? ` · усилие ${request.effort}` : ""}. Исполнитель ещё не подтвердил приём.`, "handoff_dispatch",
+      { dispatchId: dispatch.id, executor: dispatch.executor, model: dispatch.model, effort: dispatch.effort ?? null, promptVersion, by: identity.id });
+    this.kick();
+    return { task, dispatch, deduplicated: false };
+  }
+
+  /** Withdraws a dispatch that has not started; a running attempt is stopped with stopDispatch. */
+  async withdrawDispatch(id: string, identity: AgentIdentity): Promise<AgentTask> {
+    if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Отзывает отправку только владелец.", {}, 403);
+    const task = this.require(id), dispatch = activeDispatch(task);
+    if (!dispatch) throw new AgentOpsError("BAD_STATE", "Активной отправки нет.");
+    if (this.running.has(id) || dispatch.attemptN !== undefined) throw new AgentOpsError("STILL_RUNNING", "Исполнитель уже запущен: используйте «Остановить попытку».");
+    dispatch.state = "withdrawn"; dispatch.endedAt = this.iso(); dispatch.reason = "Отозвана владельцем до запуска.";
+    await this.holdManual(task, "Отправка отозвана владельцем до запуска.");
+    return task;
+  }
+
+  /** Stops the running attempt of a manual dispatch; the task, its files and history stay for another dispatch. */
+  async stopDispatch(id: string, identity: AgentIdentity): Promise<AgentTask> {
+    if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Останавливает попытку только владелец.", {}, 403);
+    const task = this.require(id), running = this.running.get(id);
+    if (!running || task.spec.dispatch !== "manual") throw new AgentOpsError("BAD_STATE", "Сейчас нет выполняющейся ручной попытки.");
+    this.stopRequested.add(id);
+    await this.event(task, "handoff_stop", "Владелец остановил попытку исполнителя.");
+    running.controller.abort();
+    return task;
+  }
+
+  private async tryStartManual(task: AgentTask): Promise<void> {
+    const dispatch = activeDispatch(task);
+    if (!dispatch || dispatch.attemptN !== undefined) { await this.holdManual(task, dispatch ? "Попытка этой отправки уже состоялась." : "Выберите продвинутого исполнителя и отправьте."); return; }
+    const refuse = async (reason: string) => {
+      dispatch.state = "refused"; dispatch.endedAt = this.iso(); dispatch.reason = reason.slice(0, 2000);
+      await this.event(task, "handoff_refused", `Отправка не состоялась: ${reason}`, { dispatchId: dispatch.id });
+      await this.holdManual(task, `Отправка не состоялась: ${reason}`);
+    };
+    const refused = this.dispatchPrecheck(task, dispatch.executor);
+    if (refused) { await refuse(refused); return; }
+    const adapter = this.adapter(dispatch.executor)!;
+    if (!(await this.reconcileEffects(task))) { await this.setState(task, "unknown_outcome", "Исход внешнего действия неизвестен; сначала восстановить состояние. Повторное исполнение запрещено."); return; }
+    if (task.spec.isolation === "worktree" && task.workdir && !task.worktree) {
+      const repo = await gitTopLevel(task.workdir).catch(() => undefined);
+      if (!repo) { await refuse("Изоляция в worktree требует git-репозитория в рабочей папке."); return; }
+      const path = join(this.deps.worktreeRoot, task.id), branch = `agent/${task.id}`;
+      const guard = this.deps.locks.tryAcquire([`service:git-worktree:${repo}`], { taskId: task.id, agentId: task.agentId });
+      if (!guard.ok) { await refuse("Другой задаче сейчас создают worktree в этом репозитории; повторите через минуту."); return; }
+      try { await createWorktree(repo, path, branch); }
+      catch (error) { this.deps.locks.releaseOwner(task.id); await refuse(`Не удалось создать worktree: ${error instanceof Error ? error.message : error}`); return; }
+      this.deps.locks.releaseOwner(task.id);
+      task.worktree = { path, branch, repo }; task.workdir = path; dispatch.workspace = path;
+      await this.event(task, "worktree", `Отдельный worktree ${path} на ветке ${branch}.`);
+    }
+    const lockKeys = task.workdir ? [workspaceLockKey(task.workdir)] : [];
+    const lock = this.deps.locks.tryAcquire(lockKeys, { taskId: task.id, agentId: task.agentId });
+    if (!lock.ok) { await refuse(`Рабочая папка занята: ${lock.conflicts.map(conflict => `${conflict.key} — задача ${conflict.heldBy}`).join("; ")}.`); return; }
+    task.lockKeys = lockKeys;
+    const request = adapter.resourceRequest(task, this.probes.get(adapter.id));
+    const decision = await this.deps.dispatcher.acquire({ ...request, holder: task.id, agentId: task.agentId, purpose: `${task.id} · ${adapter.label} · поручение владельца`, origin: "owner", requiresExplicitRuntimeConfirmation: true, ttlMs: 5 * 60_000 });
+    if (!decision.granted) { this.deps.locks.releaseOwner(task.id); task.lockKeys = []; await refuse(`Недостаточно системных ресурсов: ${decision.reason}`); return; }
+    task.routing = { checkedAt: this.iso(), preference: "subscription", candidates: [], selected: adapter.id };
+    await this.launch(task, adapter, decision.lease, dispatch);
+  }
+
+  /** A manual task between dispatches: «Готова к передаче» with the reason of the last outcome. */
+  private async holdManual(task: AgentTask, reason: string): Promise<void> {
+    task.nextAttemptAt = undefined;
+    await this.setState(task, "paused", `Готова к передаче. ${reason}`.slice(0, 3000), "handoff_ready");
   }
 
   list(filter: { agentId?: string; states?: TaskState[]; limit?: number } = {}): AgentTask[] {
@@ -342,7 +556,10 @@ export class AgentTaskService {
     const id = `t-${this.iso().slice(0, 10).replace(/-/g, "")}-${randomUUID().slice(0, 8)}`;
     const at = this.iso();
     const task: AgentTask = {
-      id, spec, title: spec.title?.trim() || spec.goal.split(/\r?\n/)[0].slice(0, 90), state: "queued", reason: "Поставлена в очередь",
+      id, spec, title: spec.handoff?.card?.title?.trim() || spec.title?.trim() || spec.goal.split(/\r?\n/)[0].slice(0, 90),
+      // D-28: a manual task waits for the owner's choice of an advanced executor; nothing runs it automatically.
+      state: spec.dispatch === "manual" ? "paused" : "queued", reason: spec.dispatch === "manual" ? READY_REASON : "Поставлена в очередь",
+      ...(spec.dispatch === "manual" || spec.handoff?.prompt ? { handoff: { prompts: spec.handoff?.prompt ? [{ n: 1, text: spec.handoff.prompt, at: this.iso(), by: identity.id, source: "submitted" as const }] : [], dispatches: [] } } : {}),
       agentId: identity.id,
       resourceOrigin: identity.kind === "owner" || Boolean(identity.taskId && parent?.resourceOrigin === "owner") ? "owner" : "agent",
       chain: { rootTaskId: parent?.chain.rootTaskId ?? id, parentTaskId: parent?.id, depth, agents: chainAgents, fingerprints: [...(parent?.chain.fingerprints ?? []), fingerprint] },
@@ -931,6 +1148,8 @@ export class AgentTaskService {
   private async tryStart(task: AgentTask, subscriptionFallback = false): Promise<void> {
     if (task.cancelRequestedAt) { await this.finish(task, "cancelled", "Отменена до запуска."); return; }
     if (task.pauseRequestedAt) { await this.setState(task, "paused", "Приостановлена до запуска."); return; }
+    // D-28: a manual task runs only the owner's own dispatch: no routing, ladder, local qualification or retries.
+    if (task.spec.dispatch === "manual") { await this.tryStartManual(task); return; }
     if (task.dependsOn?.length) {
       // D-03: a failed sub-task is a failed approach, not a question to the owner. The parent goes on another way.
       const lost = task.dependsOn.filter(id => { const child = this.tasks.get(id); return !child || child.state === "failed" || child.state === "cancelled"; });
@@ -1115,12 +1334,14 @@ export class AgentTaskService {
     await this.launch(task, adapter, decision.lease);
   }
 
-  private async launch(task: AgentTask, adapter: ExecutorAdapter, lease: Lease): Promise<void> {
-    const attempt: Attempt = { n: task.attempts.length + 1, executor: adapter.id, startedAt: this.iso(), strategy: task.strategy ?? "original", baseline: await this.snapshot(task.workdir) };
+  private async launch(task: AgentTask, adapter: ExecutorAdapter, lease: Lease, dispatch?: HandoffDispatch): Promise<void> {
+    const attempt: Attempt = { n: task.attempts.length + 1, executor: adapter.id, startedAt: this.iso(), strategy: task.strategy ?? "original", baseline: await this.snapshot(task.workdir),
+      ...(dispatch ? { dispatchId: dispatch.id, requestedModel: dispatch.model, promptVersion: dispatch.promptVersion, ...(dispatch.effort ? { effort: dispatch.effort } : {}) } : {}) };
     if (adapter.profile.gatewayManaged) attempt.modelCalls = [];
     if (task.cancelRequestedAt || task.pauseRequestedAt || this.closed) { this.deps.dispatcher.release(lease.id); this.deps.locks.releaseOwner(task.id); task.lockKeys = []; if (task.cancelRequestedAt) await this.finish(task, "cancelled", "Отменена до запуска."); else if (task.pauseRequestedAt) await this.setState(task, "paused", "Приостановлена до запуска."); return; }
     const partial = task.attempts.at(-1)?.changedFiles?.length && task.spec.onPartial === "continue" ? task.attempts.at(-1) : undefined;
     task.attempts.push(attempt);
+    if (dispatch) dispatch.attemptN = attempt.n;
     task.executor = adapter.id;
     task.leaseId = lease.id;
     task.startedAt ??= attempt.startedAt;
@@ -1133,7 +1354,7 @@ export class AgentTaskService {
     await this.recordShadowRecommendation(task, adapter.id);
 
     const budget = this.chainBudget(task.chain.rootTaskId);
-    const wallMinutes = Math.max(1 / 60, this.timeLeftMs(task).ms / 60_000);
+    const wallMinutes = dispatch ? dispatch.timeoutMinutes : Math.max(1 / 60, this.timeLeftMs(task).ms / 60_000);
     const childIdentity = this.deps.registry.taskAgent(task.id, `${adapter.label} · ${task.title}`);
     const token = this.deps.registry.issueTaskToken(task.id, (wallMinutes + 30) * 60_000);
     const brief = agentBrief(childIdentity, { taskId: task.id, chainDepth: task.chain.depth, apiUrl: this.deps.apiUrl,
@@ -1144,16 +1365,24 @@ export class AgentTaskService {
     const interrupted = new Promise<ExecutorOutcome>(resolve => {
       timeout = setTimeout(() => { controller.abort(); resolve({ ok: false, failureClass: "timeout", message: "Истёк лимит времени этапа исполнителя." }); }, wallMinutes * 60000);
       this.running.get(task.id)!.timeout = timeout;
-      controller.signal.addEventListener("abort", () => { if (attempt.pid) killProcessTree(attempt.pid); resolve({ ok: false, failureClass: task.cancelRequestedAt ? "cancelled" : "timeout", message: task.cancelRequestedAt ? "Отменено поручителем." : "Истёк лимит времени этапа." }); }, { once: true });
+      controller.signal.addEventListener("abort", () => { if (attempt.pid) killProcessTree(attempt.pid); const stopped = this.stopRequested.delete(task.id); resolve({ ok: false, failureClass: task.cancelRequestedAt || stopped ? "cancelled" : "timeout", message: task.cancelRequestedAt ? "Отменено поручителем." : stopped ? "Попытка остановлена владельцем; задача сохранена и может быть отправлена снова." : "Истёк лимит времени этапа." }); }, { once: true });
     });
     // F: 2–3 knowledge sections as hints, only for executors whose context is large enough (not 8k local models).
     const hints = (adapter.profile.maxContextTokens ?? 0) >= 32_000 ? await this.deps.knowledgeHints?.(task).catch(() => undefined) : undefined;
     const tools = (adapter.profile.maxContextTokens ?? 0) >= 32_000 ? await this.deps.toolHints?.(task).catch(() => undefined) : undefined;
-    const prompt = buildTaskPrompt(task, partial) + (hints ? `\n\n${hints}` : "") + (tools ? `\n\n${tools}` : "") + this.designConstraints(task);
+    // D-28: the owner's dispatch sends exactly the saved prompt version he saw (plus the effect protocol, if any).
+    const prompt = dispatch ? (task.handoff!.prompts.find(version => version.n === dispatch.promptVersion)?.text ?? buildTaskPrompt(task, partial)) + effectProtocol(task)
+      : buildTaskPrompt(task, partial) + (hints ? `\n\n${hints}` : "") + (tools ? `\n\n${tools}` : "") + this.designConstraints(task);
     const outcome = opsContext.run(context, () => adapter.run({
       task: structuredClone(task), workdir: task.workdir, prompt, brief, signal: controller.signal,
       env: { SNARKROUTE_AGENT_TOKEN: token, SNARKROUTE_TASK_ID: task.id, SNARKROUTE_API_URL: this.deps.apiUrl },
-      timeoutMs: wallMinutes * 60_000, maxTurns: task.spec.budget?.maxTurns ?? 40, expectedModel: this.probes.get(adapter.id)?.model, log, modelTier: task.modelTier,
+      timeoutMs: wallMinutes * 60_000, maxTurns: dispatch ? 400 : task.spec.budget?.maxTurns ?? 40, expectedModel: this.probes.get(adapter.id)?.model, log, modelTier: dispatch ? undefined : task.modelTier,
+      ...(dispatch ? { model: dispatch.model, effort: dispatch.effort, onSession: (sessionId: string, model?: string) => {
+        // The executor's own session id is the receipt; until then the dispatch is only «Отправляется».
+        attempt.sessionId = sessionId;
+        dispatch.sessionId = sessionId; dispatch.acceptedAt ??= this.iso(); dispatch.state = "running"; if (model && !model.startsWith("<")) dispatch.actualModel = model;
+        void this.persist(task, "handoff_accepted", `${adapter.label} принял задачу: сессия ${sessionId}${model ? `, модель ${model}` : ""}.`, { dispatchId: dispatch.id, sessionId, model });
+      } } : {}),
       remainingSubscriptionRuns: budget.subscriptionRunsLeft,
       onToolCall: async call => { (attempt.toolCalls ??= []).push(call); await this.persist(task, "tool_result", `${call.tool}: ${call.ok ? "получен результат" : "ошибка"}`, { callId: call.id, tool: call.tool, ok: call.ok }); },
       onModelCall: async call => { const existing = call.id && attempt.modelCalls?.find(c => c.id === call.id); if (existing) Object.assign(existing, call); else (attempt.modelCalls ??= []).push(call); attempt.requestedModel = call.model; if (call.ok) { attempt.model = call.model; attempt.provider = call.provider; } await this.persist(task, "model_call", `${call.provider} · ${call.model}: ${call.ok ? "ответ" : "запрос или ошибка"}`); },
@@ -1161,6 +1390,7 @@ export class AgentTaskService {
       onPid: pid => {
         // Persisted at once: after a crash this pid is how SnarkRoute tells a live run from a lost one.
         attempt.pid = pid;
+        if (dispatch) dispatch.pid = pid;
         void this.deps.store.saveTask(task);
         void processImage(pid).then(image => { if (image) { attempt.pidImage = image; return this.deps.store.saveTask(task); } });
       }
@@ -1185,6 +1415,13 @@ export class AgentTaskService {
     if (outcome.externalEffects === "none") attempt.externalEffects = "none";
     attempt.changedFiles = changedPaths(attempt.baseline, await this.snapshot(task.workdir));
     const adapter = this.adapter(attempt.executor)!;
+    const dispatch = task.handoff?.dispatches.find(item => item.attemptN === attempt.n && item.id === attempt.dispatchId);
+    if (dispatch) {
+      dispatch.endedAt = attempt.endedAt; dispatch.changedFiles = attempt.changedFiles.slice(0, 200);
+      dispatch.sessionId = outcome.sessionId ?? dispatch.sessionId; if (outcome.model) dispatch.actualModel = outcome.model;
+      dispatch.state = outcome.ok ? "finished" : "failed";
+      dispatch.reason = (outcome.ok ? outcome.message : `${failureLabel(outcome.failureClass ?? "process")}: ${outcome.message}`).slice(0, 2000);
+    }
     if (outcome.quotaReport) this.deps.ledger.recordQuotaReport(adapter.id, outcome.quotaReport);
     this.deps.ledger.recordMeasuredRun(adapter.id, { kind: "delegated", inputTokens: outcome.usage?.inputTokens, outputTokens: outcome.usage?.outputTokens });
     if (outcome.budgetExhausted) {
@@ -1237,7 +1474,7 @@ export class AgentTaskService {
       this.deps.ledger.recordFailure(adapter.id, { class: failure, message: outcome.message, resetsAt: outcome.resetsAt, source: `delegated run ${task.id}` });
     }
     await this.event(task, "executor_failed", `${adapter.label}: ${failureLabel(failure)} — ${outcome.message.slice(0, 500)}`, { failureClass: failure, changedFiles: attempt.changedFiles.slice(0, 100) });
-    if (failure === "cancelled" || task.cancelRequestedAt) { await this.finish(task, "cancelled", `Отменена${attempt.changedFiles.length ? `; остались изменения в ${attempt.changedFiles.length} файлах` : ""}.`); return; }
+    if (failure === "cancelled" && task.spec.dispatch !== "manual" || task.cancelRequestedAt) { await this.finish(task, "cancelled", `Отменена${attempt.changedFiles.length ? `; остались изменения в ${attempt.changedFiles.length} файлах` : ""}.`); return; }
     const errorVerdict = { criterionId: "executor", status: "missing" as const, evidenceIds: [], reason: `${failure}: ${attempt.error}` };
     // An expired login sends the work to another executor first; only when none is left is it the owner's sign-in (external barrier).
     const failureDecision = makeReview(task, [errorVerdict], ["quota_exhausted", "rate_limited", "model_unavailable"].includes(failure) ? "wait_resource" : failure === "auth" ? "change_approach" : "continue",
@@ -1257,6 +1494,12 @@ export class AgentTaskService {
     if (attempt.changedFiles.length && task.spec.onPartial === "block") {
       // Explicit opt-in by the delegator only: keep half-done files for its own decision.
       await this.block(task, "owner_decision", `${adapter.label}: ${failureLabel(failure)} после частичных изменений (${attempt.changedFiles.slice(0, 8).join(", ")}); поручитель запросил ручное решение (onPartial: block).`, "partial");
+      return;
+    }
+    if (task.spec.dispatch === "manual") {
+      // D-28: one owner dispatch is one attempt. No fallback, retry or other executor: the owner sees why and chooses.
+      this.deps.locks.releaseOwner(task.id); task.lockKeys = [];
+      await this.holdManual(task, `${adapter.label}: ${failureLabel(failure)} — ${outcome.message.slice(0, 600)}${attempt.changedFiles.length ? ` Изменены файлы (${attempt.changedFiles.length}): работу можно продолжить другим исполнителем.` : ""}`);
       return;
     }
     if (attempt.changedFiles.length) {
@@ -1284,12 +1527,13 @@ export class AgentTaskService {
   private async runVerification(task: AgentTask): Promise<void> {
     if (this.verifying.has(task.id) || task.cancelRequestedAt || TERMINAL_STATES.has(task.state) && task.state !== "failed") return;
     task.contract ??= contractFor(task.spec); task.reviewPending = true;
-    if (this.timeLeftMs(task).ms <= 0
-      || (task.reviewRuns ?? []).filter(run => run.purpose !== "goldfish").length >= (task.spec.review?.maxRuns ?? 12)) { await this.blockBudget(task, "Исчерпан бюджет времени или запусков Приёмщика; результат не принят."); return; }
+    const manualSince = task.spec.dispatch === "manual" ? task.handoff?.dispatches.at(-1)?.requestedAt : undefined;
+    if (!manualSince && this.timeLeftMs(task).ms <= 0
+      || (task.reviewRuns ?? []).filter(run => run.purpose !== "goldfish" && (!manualSince || run.startedAt >= manualSince)).length >= (task.spec.review?.maxRuns ?? 12)) { await this.blockBudget(task, "Исчерпан бюджет времени или запусков Приёмщика; результат не принят."); return; }
     if (task.pauseRequestedAt) { await this.setState(task, "paused", "Приостановлена перед проверкой."); return; }
     // Separate claim processing from execution, including when the previous session crashed.
     const controller = new AbortController(); this.verifying.set(task.id, controller);
-    const deadline = setTimeout(() => controller.abort(), Math.max(1000, this.timeLeftMs(task).ms));
+    const deadline = setTimeout(() => controller.abort(), task.spec.dispatch === "manual" ? MANUAL_REVIEW_MS : Math.max(1000, this.timeLeftMs(task).ms));
     const lock = this.deps.locks.tryAcquire(task.workdir ? [workspaceLockKey(task.workdir)] : [], { taskId: task.id, agentId: `acceptor:${task.id}` });
     if (!lock.ok) { clearTimeout(deadline); this.verifying.delete(task.id); task.nextAttemptAt = this.retryAt(task); await this.setState(task, "awaiting_verification", "Приёмщик ждёт блокировку рабочей папки."); return; }
     try {
@@ -1409,6 +1653,12 @@ export class AgentTaskService {
       if (!(await this.reconcileEffects(task)) || task.spec.permissions?.network && !task.effects?.length && !provenNoExternalEffects(task)) { review.decision = "blocked"; review.nextStep = "Сначала восстановить исход внешних действий; неизвестный результат запрещает повтор."; await this.saveReview(task, review); await this.setState(task, "unknown_outcome", review.nextStep); return; }
       await this.saveReview(task, review);
       if (ownerReason) { task.reviewPending = false; await this.block(task, ownerReason, `${review.reason} ${review.nextStep}`, "acceptor_blocked"); return; }
+      if (task.spec.dispatch === "manual") {
+        // D-28: the Acceptor judges the result but never starts another run of a manual task by itself.
+        task.reviewPending = false;
+        await this.holdManual(task, `Приёмщик не подтвердил результат: ${review.reason.slice(0, 1200)} Следующий шаг: ${review.nextStep.slice(0, 800)}`);
+        return;
+      }
       if (this.attemptsOnStrategy(task) >= this.attemptCap(task)) {
         task.reviewPending = false;
         if (!(await this.rotateStrategy(task, `исчерпаны попытки способа ${task.strategy ?? "approach-1"}; не подтверждено: ${review.reason}`.slice(0, 1500)))) { await this.giveUp(task, review.reason.slice(0, 1500)); return; }
@@ -1739,6 +1989,7 @@ export class AgentTaskService {
 }
 
 export function normalizeSpec(input: TaskSpec): TaskSpec {
+  try { validateHandoffSpec(input ?? {}); } catch (error) { if (error instanceof HandoffSpecError) throw new AgentOpsError("BAD_SPEC", error.message, {}, 400); throw error; }
   if (!input || typeof input.goal !== "string" || !input.goal.trim()) throw new AgentOpsError("BAD_SPEC", "Нужна цель поручения (goal).", {}, 400);
   if (input.deadline !== undefined && !Number.isFinite(Date.parse(input.deadline))) throw new AgentOpsError("BAD_SPEC", "deadline должен быть датой ISO.", {}, 400);
   if (input.goal.length > 40_000) throw new AgentOpsError("BAD_SPEC", "Цель слишком длинная (больше 40 000 символов).", {}, 400);
@@ -1820,6 +2071,11 @@ export function buildTaskPrompt(task: AgentTask, partial?: Attempt): string {
     task.effects?.length && !(spec.actor==="buzha"&&task.agentId==="app:buzha"&&task.executor?.startsWith("buzha_")) ? `\nExternal effects require a write-ahead reservation using POST /api/agent-ops/tasks/${task.id}/effects/{key} {action:"begin"}, with your agent token. Execute ONLY if execute=true. Reconcile afterward with {action:"reconcile"}. Never repeat confirmed/started/unknown actions. Journal: ${JSON.stringify(task.effects)}` : "",
     "\nWhen done, reply with a short summary: what you changed, how you checked it, and anything left undone. Do not claim checks passed unless you ran them."
   ].filter(part => part !== undefined).join("\n");
+}
+
+/** The write-ahead protocol for declared external effects, appended to an owner's prompt as to an automatic one. */
+function effectProtocol(task: AgentTask): string {
+  return task.effects?.length ? `\n\nExternal effects require a write-ahead reservation using POST /api/agent-ops/tasks/${task.id}/effects/{key} {action:"begin"}, with your agent token. Execute ONLY if execute=true. Reconcile afterward with {action:"reconcile"}. Never repeat confirmed/started/unknown actions. Journal: ${JSON.stringify(task.effects)}` : "";
 }
 
 export function describeCheck(check: NonNullable<TaskSpec["checks"]>[number]): string {

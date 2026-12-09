@@ -52,7 +52,11 @@ export function validateAnalysis(value: unknown, snapshot: Snapshot): Analysis {
 }
 
 /** Uses the existing radar provider adapter. No paid fallback, tools, files or local configuration in the prompt. */
-export async function analyseProject(snapshot: Snapshot, state: Catalog, invoker: RadarModelInvoker = createDefaultRadarModelInvoker()): Promise<AnalysisResult> {
+export type RadarProvider = "codex-subscription" | "claude-subscription";
+/** The subscription that analyses by default (owner setting SNARKROUTE_TECH_RADAR_PROVIDER); the other is the spare. */
+export function preferredRadarProvider(): RadarProvider { return process.env.SNARKROUTE_TECH_RADAR_PROVIDER === "claude-subscription" ? "claude-subscription" : "codex-subscription"; }
+
+export async function analyseProject(snapshot: Snapshot, state: Catalog, invoker: RadarModelInvoker = createDefaultRadarModelInvoker(), chosen?: RadarProvider): Promise<AnalysisResult> {
   const schemaExample = {
     description: { text: "Описание на русском", kind: "claim", citations: [{ sourceId: "readme", quote: "exact source excerpt at least 8 characters" }] },
     capabilities: [{ id: "music-shot-planning", name: "Планирование кадров под музыку", finding: { text: "Вывод", kind: "claim", citations: [{ sourceId: "readme", quote: "exact source excerpt" }] } }],
@@ -76,7 +80,7 @@ suggestedStatus: skip|watch|test|implement. implement недопустим до 
 Словарь возможностей: ${JSON.stringify(CAPABILITIES)}.`;
   const publicInventory = state.inventory.map(t => ({ name: t.name, capabilityIds: t.capabilityIds, evidence: t.evidence, availability: t.availability }));
   const knownCapabilities = state.projects.flatMap(p => p.research.at(-1)?.analysis.capabilities.map(c => ({ id: c.id, name: c.name })) ?? []);
-  const provider = process.env.SNARKROUTE_TECH_RADAR_PROVIDER === "claude-subscription" ? "claude-subscription" : "codex-subscription";
+  const provider = chosen ?? preferredRadarProvider();
   const prompt = JSON.stringify({ sources: snapshot.sources, warnings: snapshot.warnings, inventory: publicInventory, knownCapabilities });
   const workspaceRules = " Контекст интеграции мастерской: SnarkRoute использует Fastify API, provider adapters и Model Gateway. Любые модельные запросы от агентов и SnarkBridge идут через SnarkRoute, не напрямую к воркерам. Порты задаёт общий service registry. Установка отдельного приложения и скачивание весов требуют отдельного разрешения. В integration явно оцени, возможен ли адаптер по найденному API; это инженерная интерпретация, а не готовая совместимость. Не выдумывай существующие коннекторы.";
   let correction = "";

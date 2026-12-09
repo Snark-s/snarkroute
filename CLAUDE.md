@@ -95,6 +95,13 @@ Workshop: top status bar on every tab and "Диспетчер задач аге�
 `apps/server/scripts/agent-ops-mcp-smoke.ts`, `apps/server/scripts/agent-ops-smoke.ts`; details
 `docs/agent-capabilities-and-delegation.md`.
 
+Owner's dispatch to advanced executors (D-28, 09.12.2026): every task has a plain-Russian card and a versioned
+self-contained prompt. Ready tasks from ChatGPT (SnarkBridge route `workshop-task`), agents (`agent_task_prepare`)
+and Tech Radar wait «Готова к передаче» and never run by themselves. In the Workshop the owner picks an advanced
+executor (Codex, Claude Code; quota bars 5 h/week from the ledger), its live model and reasoning effort, and
+«Отправить исполнителю» starts exactly that at once: no local model, no Buzha, no fallback or retry; a refusal
+shows the exact reason. Only the owner dispatches. Details: `docs/designs/manual-advanced-executor-dispatch.md`.
+
 Owner's power of attorney (D-24): when the owner asks you in the chat to pause, cancel or resolve other agents' tasks
 or close their goals, call `owner_grant_request` and give him the 4-digit code; he answers «да <код>» to the
 Secretary's Telegram bot or in Workshop → Секретарь → «Вопросы агентов». His words in the chat are never approval.

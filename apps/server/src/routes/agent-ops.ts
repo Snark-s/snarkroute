@@ -19,6 +19,8 @@ import { registerSecretaryDiscussionRoutes } from "./secretary-discussions";
 import { taskDiscussionKey } from "../secretary/discussions";
 import { registerAutomationPolicyRoutes } from "./automation-policy";
 import { registerWhiteRabbitRoutes } from "./white-rabbit";
+import { registerAdvancedDispatchRoutes } from "./advanced-dispatch";
+import { handoffStatus } from "../agent-ops/handoff";
 import { DesktopMemoryProfile } from "../agent-ops/desktop-memory-profile";
 import { readPassportVersion } from "../agent-ops/passport";
 import { routePreviewFor, runWorkshopPreflight } from "../agent-ops/preflight";
@@ -164,6 +166,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", `${what}: только владелец (сессия Мастерской).`, { identity: identity.id }, identity.kind === "anonymous" ? 401 : 403);
   };
   registerWhiteRabbitRoutes(app, handle, ownerOnly);
+  registerAdvancedDispatchRoutes(app, handle, ownerOnly);
   const identified = (identity: AgentIdentity) => {
     if (identity.kind === "anonymous") throw new AgentOpsError("IDENTITY_REQUIRED", "Нужна идентификация: токен агента (x-snarkroute-agent-token) или сессия Мастерской.", {}, 401);
   };
@@ -230,6 +233,8 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
         nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, lastDecision: task.reviews?.at(-1), criteria: task.contract?.criteria,
         routing: task.routing, actualModel: task.attempts.at(-1)?.model, actualProvider: task.attempts.at(-1)?.provider,
         launchMethod: task.executor === "jabberwock" ? "Jabberwock · scoped workspace tools · Model Gateway" : task.executor,
+        // D-28: the owner-facing dispatch status and the last dispatch (executor, model, effort, receipt).
+        handoff: { status: handoffStatus(task), manual: task.spec.dispatch === "manual", last: task.handoff?.dispatches.at(-1) ?? null },
         chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task) })) };
   }));
 

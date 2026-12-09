@@ -1,19 +1,52 @@
-import { ArrowUpRight, CheckCircle2, Circle, LoaderCircle } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AlertTriangle, ArrowUpRight, CheckCircle2, Circle, Clock, LoaderCircle } from "lucide-react";
 
-/** Tech Radar shares the Living Canvas service and its launcher lifecycle. */
-export function TechRadarCard({ running, busy, index, onOpen }: {
+/** Real work state of Tech Radar from /api/tech-radar/health, not "the page process is up". */
+export type TechRadarHealth = {
+  state: "working" | "waiting" | "idle" | "attention" | "stopped";
+  active: { project: string; status: string; since: string } | null; queued: number;
+  waiting: { project: string; reason: string; until: string; count: number } | null;
+  completed24h: number; failed24h: number; lastFailure: { project: string; error: string; at: string } | null; lastCompletedAt: string | null; unseenChanges: number;
+};
+
+export function techRadarStatus(health: TechRadarHealth | undefined, error: string): { text: string; tone: "on" | "wait" | "bad" | "off"; title: string } {
+  if (!health) return { text: error ? "нет связи" : "проверяю…", tone: error ? "bad" : "off", title: error || "Запрашиваю состояние Технорадара" };
+  const time = (value: string) => new Date(value).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  const tail = [`за сутки: готово ${health.completed24h}, ошибок ${health.failed24h}`, health.lastCompletedAt ? `последнее исследование ${time(health.lastCompletedAt)}` : "исследований ещё не было"];
+  if (health.state === "stopped") return { text: "остановлен", tone: "bad", title: "Служба Технорадара остановлена." };
+  if (health.state === "working") return { text: health.active ? `исследует: ${health.active.project}` : `в очереди ${health.queued}`, tone: "on", title: [`В очереди: ${health.queued}`, ...tail].join("\n") };
+  if (health.state === "waiting" && health.waiting) return { text: `ждёт до ${time(health.waiting.until)}`, tone: "wait", title: [`${health.waiting.count} в ожидании: ${health.waiting.reason}`, ...tail].join("\n") };
+  if (health.state === "attention" && health.lastFailure) return { text: `ошибка: ${health.lastFailure.project}`, tone: "bad", title: [`${health.lastFailure.error}`, ...tail].join("\n") };
+  return { text: health.unseenChanges ? `новое: ${health.unseenChanges}` : "ждёт ссылок", tone: "off", title: tail.join("\n") };
+}
+
+export function TechRadarCard({ apiBase, running, busy, index, onOpen }: {
+  apiBase: string;
   running: boolean;
   busy: boolean;
   index: number;
   onOpen: () => void;
 }) {
+  const [health, setHealth] = useState<TechRadarHealth>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let alive = true;
+    const load = () => fetch(`${apiBase}/api/tech-radar/health`, { signal: AbortSignal.timeout(10_000) })
+      .then(async response => { const body = await response.json(); if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`); return body as TechRadarHealth; })
+      .then(value => { if (alive) { setHealth(value); setError(""); } }, reason => { if (alive) setError(reason instanceof Error ? reason.message : String(reason)); });
+    void load();
+    const timer = setInterval(load, 30_000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [apiBase]);
+  const status = techRadarStatus(health, error);
+  const Icon = status.tone === "on" ? (health?.active ? LoaderCircle : CheckCircle2) : status.tone === "wait" ? Clock : status.tone === "bad" ? AlertTriangle : Circle;
   return <div className="appCard cyan" style={{ animationDelay: `${index * 55}ms` }}>
-    <button className="cardMain" onClick={onOpen} disabled={busy} title="Открыть Технорадар">
+    <button className="cardMain" onClick={onOpen} disabled={busy} title={`Открыть Технорадар\n${status.title}${running ? "" : "\nСтраница Технорадара (Living Canvas) сейчас не запущена; откроется по нажатию."}`}>
       <span className="cardGlow" />
       <span className="appIcon branded"><img src="/tech-radar-icon.svg" alt="" /></span>
       <span className="appCopy"><strong>Технорадар</strong><small>Проекты, исследования и решения для SnarkRoute</small></span>
       <span className="cardFooter">
-        <span className={running ? "status on" : "status"}>{running ? <CheckCircle2 /> : <Circle />}{busy ? "запускается" : running ? "доступен" : "готово"}</span>
+        <span className={status.tone === "on" ? "status on" : "status"}><Icon className={health?.active ? "spin" : undefined} />{busy ? "запускается" : status.text}</span>
         {busy ? <LoaderCircle className="spin" /> : <ArrowUpRight />}
       </span>
     </button>

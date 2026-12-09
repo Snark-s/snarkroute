@@ -47,6 +47,7 @@ import { GRANT_SCOPE_LABELS, OwnerGrantService, parseOwnerReply, type OwnerGrant
 
 const moscowTime = (iso: string) => new Date(iso).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 import { AgentTaskService } from "./tasks";
+import { AdvancedDispatch } from "./advanced-transports";
 import { CouncilService, estimateTextCostUsd, type AdvisorModel } from "./ladder";
 import { ProviderSpendService } from "./provider-spend";
 import { modelFamily } from "./goldfish";
@@ -260,6 +261,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       local: new LocalRouteExecutor({ pickModel: prompt => options.adapters ? Promise.resolve(undefined) : pickLocalTextModel(prompt, process.env.AGENT_OPS_REVIEW_MODEL ?? "qwen"), runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }) }) });
   await tasks.init();
   const taskService = tasks;
+  // D-28: the owner sends a task to an advanced executor himself (registry over the catalog, live models, shared quota ledger).
+  const advanced = new AdvancedDispatch({ store, ledger, adapters, tasks: taskService });
   let goalQuestionSink: ((goal: import("./goals").Goal) => void) | undefined, goalAnswerSink: ((goal: import("./goals").Goal, answer: string) => void) | undefined;
   const goals = new GoalService({ store, tasks: taskService, onGrantUse: grantUse, onOwnerQuestion: goal => goalQuestionSink?.(goal), onOwnerAnswer: (goal, answer) => goalAnswerSink?.(goal, answer) });
   await goals.init();
@@ -592,7 +595,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   function close(): void { scheduler.close(); clearInterval(sampler); clearInterval(appPidTimer); activityMonitor.stop(); secretary.close(); telegram.stop(); taskService.close(); buzha.close(); void buzhaTools.close(); }
 
   toolCatalog = catalog;
-  return { apiUrl, callers, scheduler, ownerGrants, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
+  return { apiUrl, callers, scheduler, ownerGrants, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, advanced, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
     modeState: () => modeState };
 }
 

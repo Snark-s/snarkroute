@@ -15,7 +15,17 @@ export function normalizeGithubUrl(input: string) {
 }
 
 type Cache = { fetchedAt: number; etag?: string; value: unknown };
-type Options = { directory: string; fetchImpl?: typeof fetch; now?: () => number; ttlMs?: number };
+/** Errors of the transport itself (no HTTP answer): fetch failed, DNS, connection reset, timeout. */
+export function isNetworkError(error: unknown): boolean {
+  const text = `${error instanceof Error ? `${error.name} ${error.message}` : String(error)} ${String((error as { cause?: { code?: string; message?: string } })?.cause?.code ?? "")} ${String((error as { cause?: { message?: string } })?.cause?.message ?? "")}`;
+  return /fetch failed|network|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|UND_ERR|socket|TimeoutError|AbortError|timed? ?out/i.test(text);
+}
+function networkDetail(error: unknown): string {
+  const cause = (error as { cause?: { code?: string; message?: string } })?.cause;
+  return (cause?.code ?? cause?.message ?? (error instanceof Error ? error.message : String(error))).slice(0, 160);
+}
+
+type Options = { directory: string; fetchImpl?: typeof fetch; now?: () => number; ttlMs?: number; retryDelayMs?: number };
 /** Fixed public API origin, no user tokens, redirects, raw URL fetches or executable content. */
 export class GithubSources {
   private blockedUntil = 0;
@@ -33,10 +43,19 @@ export class GithubSources {
     this.requests = this.requests.filter(at => at > this.now() - 3_600_000);
     if (this.now() < this.blockedUntil || this.requests.length >= 50) throw new Error("Достигнут лимит GitHub. Повторите исследование после сброса лимита (до часа).");
     this.requests.push(this.now());
-    const response = await this.fetchImpl(`https://api.github.com${path}`, {
-      headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "SnarkRoute-TechRadar", ...(cached?.etag ? { "If-None-Match": cached.etag } : {}) },
-      redirect: "error", signal: AbortSignal.timeout(25_000)
-    });
+    // A GET that failed in the network (DNS, reset, timeout) is safe to repeat: two more tries with a pause.
+    let response: Response | undefined;
+    for (let attempt = 0; !response; attempt++) {
+      try {
+        response = await this.fetchImpl(`https://api.github.com${path}`, {
+          headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "SnarkRoute-TechRadar", ...(cached?.etag ? { "If-None-Match": cached.etag } : {}) },
+          redirect: "error", signal: AbortSignal.timeout(25_000)
+        });
+      } catch (error) {
+        if (attempt >= 2 || !isNetworkError(error)) throw new Error(`Сеть: GitHub не ответил (${networkDetail(error)}). Повторю позже.`);
+        await new Promise(resolve => setTimeout(resolve, (this.options.retryDelayMs ?? 2000) * (attempt + 1)));
+      }
+    }
     if (response.status === 429 || response.status === 403) {
       const reset = Number(response.headers.get("x-ratelimit-reset")) * 1000;
       const retry = Number(response.headers.get("retry-after")) * 1000;

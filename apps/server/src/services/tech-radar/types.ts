@@ -23,12 +23,18 @@ export type Research = {
   recommendation: { status: Recommendation; reason: string }; changes: string[];
   model: { provider: string; model: string; providerCost: number; baseCost: number };
 };
-export type Job = { id: string; projectId: string; status: "queued" | "fetching" | "analysing" | "completed" | "failed"; createdAt: string; updatedAt: string; error?: string; snapshot?: Snapshot };
+export type Job = { id: string; projectId: string; status: "queued" | "fetching" | "analysing" | "completed" | "failed"; createdAt: string; updatedAt: string; error?: string; snapshot?: Snapshot;
+  /** A queued job that may not run before `until`: quota of the analysing subscription, a network failure, GitHub limits. */
+  waiting?: { reason: string; until: string }; retries?: number };
 export type Project = {
   id: string; sourceType: "github"; sourceKey: string; canonicalUrl: string; name: string; createdAt: string;
   research: Research[]; decisions: Array<{ status: Decision; note: string; at: string }>;
   watch: { enabled: boolean; intervalDays: number; lastQueuedAt?: string };
   notification?: { at: string; changes: string[]; seen: boolean };
+  /** Where the link came from (owner, Telegram channel, agent); deduplicated by source key, newest last. */
+  mentions?: Array<{ source: string; at: string; note?: string }>;
+  /** The integration task prepared from this research in the shared queue (D-28: waits for the owner's dispatch). */
+  handoff?: { taskId: string; researchId: string; at: string };
 };
 export type Catalog = { schemaVersion: 1; projects: Project[]; jobs: Job[]; inventory: InventoryTool[] };
 export type CapabilityEntry = { id: string; name: string; providers: Array<{ id: string; name: string; local: boolean; evidence: EvidenceLevel; source: string }> };

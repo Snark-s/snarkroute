@@ -89,6 +89,8 @@ export type ClaudeAgentMode = { workdir: string; allowedTools: string[]; disallo
 export type ClaudeCodeRequest = {
   /** CLI alias (`opus`, `sonnet`, `haiku`, ...) or a full model id. */
   model: string;
+  /** D-28: `--effort` level the owner chose (one of claudeEffortLevels()); undefined keeps the CLI default. */
+  effort?: string;
   prompt: string;
   systemPrompt?: string;
   /** Start a new persisted conversation with this id. */
@@ -156,12 +158,13 @@ export function claudeCodeArgs(request: Pick<ClaudeCodeRequest, "model" | "sessi
 }
 
 /** `systemPromptFile` is appended to Claude Code's own coding prompt instead of replacing it. */
-export function claudeAgentArgs(request: Pick<ClaudeCodeRequest, "model">, agent: ClaudeAgentMode, systemPromptFile: string): string[] {
+export function claudeAgentArgs(request: Pick<ClaudeCodeRequest, "model" | "effort">, agent: ClaudeAgentMode, systemPromptFile: string): string[] {
   const args = [
     "-p",
     "--output-format", "stream-json",
     "--verbose",
     "--model", request.model,
+    ...(request.effort && /^[a-z]+$/.test(request.effort) ? ["--effort", request.effort] : []),
     "--append-system-prompt-file", systemPromptFile,
     "--permission-mode", "acceptEdits",
     "--allowedTools", agent.allowedTools.join(","),
@@ -209,6 +212,26 @@ export function interpretAuthStatus(parsed: Record<string, unknown>, base: { com
 }
 
 /** One `claude -p` turn. Resolves with the final text; streams deltas through onEvent. */
+let effortCache: { at: number; levels: string[] } | undefined;
+
+/**
+ * D-28: the effort levels this Claude Code build accepts, read live from `claude --help`
+ * ("--effort <level> ... (low, medium, ...)"). Empty when the CLI has no such flag: the UI then offers no effort
+ * choice instead of an invented one.
+ */
+export async function claudeEffortLevels(options: ClaudeCliOptions = {}): Promise<string[]> {
+  if (effortCache && Date.now() - effortCache.at < 60 * 60_000) return effortCache.levels;
+  const help = await runShort(options.spawnImpl ?? spawn, options.command ?? claudeCliCommand(options.env), ["--help"], claudeCliEnv(options.env)).catch(() => undefined);
+  const levels = parseClaudeEffortLevels(help?.stdout ?? "");
+  if (help) effortCache = { at: Date.now(), levels };
+  return levels;
+}
+
+export function parseClaudeEffortLevels(help: string): string[] {
+  const match = /--effort\s+<level>[\s\S]{0,400}?\(([a-z]+(?:\s*,\s*[a-z]+)+)\)/.exec(help);
+  return match ? match[1].split(",").map(level => level.trim()).filter(Boolean) : [];
+}
+
 export async function runClaudeCode(request: ClaudeCodeRequest, options: ClaudeCliOptions = {}): Promise<ClaudeCodeResult> {
   if (request.signal?.aborted) throw new ClaudeCliError("CANCELLED", "Запрос к Claude отменён.");
   const command = options.command ?? claudeCliCommand(options.env);

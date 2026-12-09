@@ -169,7 +169,7 @@ function Launcher() {
       {tab.id === "tools" ? <BackupCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <AgentOpsCard apiBase={apiBase} /> : null}
       {tab.id === "agents" ? <WhiteRabbitCard /> : null}
-      {tab.id === "agents" && livingCanvas ? <TechRadarCard running={livingCanvas.running} busy={busy === "tech-radar"} index={0} onOpen={() => void openApp(livingCanvas, "/tech-radar")} /> : null}
+      {tab.id === "agents" && livingCanvas ? <TechRadarCard apiBase={apiBase} running={livingCanvas.running} busy={busy === "tech-radar"} index={0} onOpen={() => void openApp(livingCanvas, "/tech-radar")} /> : null}
       {tab.appIds.flatMap(id => apps.filter(app => app.id === id)).map((app, appIndex) => {
         const index = appIndex + (tab.id === "agents" ? 1 : 0);
         if (app.controllable) return <AutonomousAppCard key={app.id} app={app.id === "buzha" ? { ...app, description: "Поручения, постоянная память, инструменты и Приёмщик" } : app} apiBase={apiBase} index={index} openPath={app.id === "buzha" ? "/buzha" : undefined} />;

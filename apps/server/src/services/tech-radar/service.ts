@@ -3,16 +3,30 @@ import { copyFile, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/
 import { join } from "node:path";
 import { errorMessage } from "../errors";
 import { radarDataRoot, startRadarScheduler } from "../radar";
-import { analyseProject, compareCapabilities, meaningfulChanges, recommend, validateAnalysis } from "./analysis";
-import { GithubSources, normalizeGithubUrl } from "./github";
+import { analyseProject, compareCapabilities, meaningfulChanges, preferredRadarProvider, recommend, validateAnalysis, type RadarProvider } from "./analysis";
+import { GithubSources, isNetworkError, normalizeGithubUrl } from "./github";
 import { capabilityCatalog, workshopInventory } from "./inventory";
 import type { Analysis, AnalysisResult, Catalog, Decision, InventoryTool, Job, Snapshot } from "./types";
 
+/** Before a model call: which subscription may analyse now, or why the job must wait (quota ledger, owner's automation limits). */
+export type RadarGate = () => Promise<{ provider?: RadarProvider; wait?: { reason: string; until: number } }>;
 type Options = {
   directory?: string; collect?: (url: string, fresh?: boolean) => Promise<Snapshot>;
-  analyse?: (snapshot: Snapshot, catalog: Catalog) => Promise<Analysis | AnalysisResult>;
-  inventory?: () => Promise<InventoryTool[]>; now?: () => Date;
+  analyse?: (snapshot: Snapshot, catalog: Catalog, provider?: RadarProvider) => Promise<Analysis | AnalysisResult>;
+  inventory?: () => Promise<InventoryTool[]>; now?: () => Date; gate?: RadarGate;
 };
+const ACTIVE_JOB = ["queued", "fetching", "analysing"];
+/** A job that keeps hitting a wall (network, quota) waits instead of failing, but not forever. */
+export const RADAR_MAX_RETRIES = 6;
+const LINK = /https?:\/\/[^\s<>"'`\])]+/gi;
+
+/** Errors worth waiting out: network, provider usage/quota limits, GitHub rate limits. Everything else fails the job. */
+export function radarRetryDelay(error: unknown, retries: number): { reason: string; delayMs: number } | undefined {
+  const message = errorMessage(error);
+  if (/лимит|limit|quota|квот|usage|429|rate|исчерпан|too many/i.test(message)) return { reason: `Ждёт квоты или лимита: ${message.slice(0, 300)}`, delayMs: 30 * 60_000 };
+  if (isNetworkError(error) || /^Сеть:/.test(message)) return { reason: `Сеть недоступна: ${message.slice(0, 300)}`, delayMs: Math.min(60, 2 ** retries) * 60_000 };
+  return undefined;
+}
 /** One durable serial queue, using the same JSON snapshot/atomic rename pattern as H3Queue. */
 export class TechRadarService {
   readonly directory: string;
@@ -24,6 +38,8 @@ export class TechRadarService {
   private readonly lockOwner = randomUUID();
   private ownsLock = false;
   private stopScheduler?: () => void;
+  private wakeTimer?: NodeJS.Timeout;
+  private readonly gate?: RadarGate;
   private readonly collect: NonNullable<Options["collect"]>;
   private readonly analyse: NonNullable<Options["analyse"]>;
   private readonly inventory: NonNullable<Options["inventory"]>;
@@ -32,7 +48,8 @@ export class TechRadarService {
     this.directory = options.directory ?? join(radarDataRoot(), "tech-radar");
     const github = new GithubSources({ directory: join(this.directory, "github-cache") });
     this.collect = options.collect ?? ((url, fresh) => github.collect(url, fresh));
-    this.analyse = options.analyse ?? analyseProject;
+    this.analyse = options.analyse ?? ((snapshot, catalog, provider) => analyseProject(snapshot, catalog, undefined, provider));
+    this.gate = options.gate;
     this.inventory = options.inventory ?? workshopInventory;
     this.now = options.now ?? (() => new Date());
   }
@@ -92,6 +109,55 @@ export class TechRadarService {
     this.kick(); return result;
   }
 
+  /**
+   * Links from any source (the owner, his Telegram channels, an agent): GitHub repositories go to research once per
+   * source key (a repeat only adds the mention); other links are returned as unsupported, never fetched.
+   */
+  async intake(text: string, source: string, note?: string) {
+    if (typeof text !== "string" || !text.trim() || text.length > 20_000) throw new Error("Нужен текст со ссылками (до 20 000 символов).");
+    const origin = String(source ?? "").trim().slice(0, 120) || "unknown";
+    const links = [...new Set((text.match(LINK) ?? []).map(link => link.replace(/[.,;:!?]+$/, "")))].slice(0, 20);
+    if (!links.length) throw new Error("В тексте нет ссылок.");
+    const accepted: Array<{ url: string; projectId: string; jobId?: string; duplicate: boolean }> = [], unsupported: Array<{ url: string; reason: string }> = [];
+    for (const url of links) {
+      let canonical: string;
+      try { canonical = normalizeGithubUrl(url).canonicalUrl; }
+      catch (error) { unsupported.push({ url, reason: /github\.com/i.test(url) ? errorMessage(error) : "Пока исследуются только публичные GitHub-репозитории; ссылка сохранена в ответе, не открывалась." }); continue; }
+      const result = await this.enqueue(canonical);
+      await this.change(state => {
+        const project = this.project(state, result.projectId);
+        project.mentions = [...(project.mentions ?? []).filter(item => item.source !== origin), { source: origin, at: this.timestamp(), ...(note ? { note: note.slice(0, 500) } : {}) }].slice(-20);
+      });
+      accepted.push({ url: canonical, ...result });
+    }
+    return { accepted, unsupported };
+  }
+
+  /** What the tile shows: real work state, not "the service process is up". */
+  async health() {
+    const state = await this.catalog(), now = this.now().getTime(), day = now - 86_400_000;
+    const active = state.jobs.find(job => job.status === "fetching" || job.status === "analysing");
+    const queued = state.jobs.filter(job => job.status === "queued");
+    const waiting = queued.filter(job => job.waiting && Date.parse(job.waiting.until) > now).sort((a, b) => Date.parse(a.waiting!.until) - Date.parse(b.waiting!.until));
+    const recent = (status: string) => state.jobs.filter(job => job.status === status && Date.parse(job.updatedAt) >= day);
+    const failed = recent("failed").sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+    const lastCompletedAt = state.projects.flatMap(project => project.research.map(research => research.completedAt)).sort().at(-1) ?? null;
+    const name = (job: { projectId: string }) => state.projects.find(project => project.id === job.projectId)?.name ?? job.projectId;
+    const code = this.closed ? "stopped" : active ? "working" : queued.length && waiting.length === queued.length ? "waiting" : queued.length ? "working" : failed.length ? "attention" : "idle";
+    return {
+      state: code, active: active ? { jobId: active.id, project: name(active), status: active.status, since: active.updatedAt } : null,
+      queued: queued.length, waiting: waiting[0] ? { project: name(waiting[0]), reason: waiting[0].waiting!.reason, until: waiting[0].waiting!.until, count: waiting.length } : null,
+      completed24h: recent("completed").length, failed24h: failed.length,
+      lastFailure: failed[0] ? { project: name(failed[0]), error: failed[0].error ?? "", at: failed[0].updatedAt } : null, lastCompletedAt,
+      unseenChanges: state.projects.filter(project => project.notification && !project.notification.seen).length
+    };
+  }
+
+  async recordHandoff(id: string, taskId: string, researchId: string) {
+    await this.init();
+    return this.change(state => { const project = this.project(state, id); project.handoff = { taskId, researchId, at: this.timestamp() }; return project; });
+  }
+
   async decide(id: string, status: Decision, note = "") {
     if (!["skip", "watch", "test", "review_integration"].includes(status) || typeof note !== "string" || note.length > 4000) throw new Error("Некорректное решение.");
     await this.init();
@@ -122,7 +188,7 @@ export class TechRadarService {
     while (this.worker) await this.worker;
     await this.writes;
   }
-  async close() { this.closed = true; this.stopScheduler?.(); try { await this.worker; await this.writes; } finally { await this.releaseLock(); } }
+  async close() { this.closed = true; this.stopScheduler?.(); if (this.wakeTimer) clearTimeout(this.wakeTimer); try { await this.worker; await this.writes; } finally { await this.releaseLock(); } }
 
   private kick() {
     if (this.closed || this.worker) return;
@@ -133,13 +199,22 @@ export class TechRadarService {
   private async runQueue() {
     while (!this.closed) {
       await this.writes;
-      const job = this.state.jobs.find(j => j.status === "queued"); if (!job) return;
+      const nowMs = this.now().getTime();
+      const due = (j: Job) => j.status === "queued" && (!j.waiting || Date.parse(j.waiting.until) <= nowMs);
+      const job = this.state.jobs.find(due);
+      if (!job) { this.wakeAt(this.state.jobs.filter(j => j.status === "queued" && j.waiting).map(j => Date.parse(j.waiting!.until))); return; }
       try {
         await this.change(state => { const j = this.job(state, job.id); j.status = j.snapshot ? "analysing" : "fetching"; j.updatedAt = this.timestamp(); });
         const project = this.project(this.state, job.projectId);
         const snapshot = job.snapshot ?? await this.collect(project.canonicalUrl, project.research.length > 0);
         await this.change(state => { const j = this.job(state, job.id); j.snapshot = snapshot; j.status = "analysing"; j.updatedAt = this.timestamp(); });
-        const analysed = await this.analyse(snapshot, structuredClone(this.state));
+        const gate = await this.gate?.();
+        if (gate?.wait) {
+          // No usable subscription now: the job waits with the exact reason instead of burning a refused model call.
+          await this.change(state => { const j = this.job(state, job.id); j.status = "queued"; j.waiting = { reason: gate.wait!.reason, until: new Date(gate.wait!.until).toISOString() }; j.updatedAt = this.timestamp(); });
+          continue;
+        }
+        const analysed = await this.analyse(snapshot, structuredClone(this.state), gate?.provider);
         const analysis = validateAnalysis("analysis" in analysed ? analysed.analysis : analysed, snapshot);
         const model = "analysis" in analysed ? analysed.model : { provider: "injected", model: "injected", providerCost: 0, baseCost: 0 };
         if ("analysis" in analysed && analysed.warnings) snapshot.warnings.push(...analysed.warnings);
@@ -149,12 +224,25 @@ export class TechRadarService {
           p.name = snapshot.name;
           p.research.push({ id: job.id, completedAt: now, snapshot, analysis, comparison, recommendation: recommend(analysis, comparison, snapshot), changes, model });
           if (changes.length) p.notification = { at: now, changes, seen: false };
-          const j = this.job(state, job.id); j.status = "completed"; j.updatedAt = now; delete j.snapshot;
+          const j = this.job(state, job.id); j.status = "completed"; j.updatedAt = now; delete j.snapshot; delete j.waiting; delete j.error;
         });
       } catch (error) {
-        await this.change(state => { const j = this.job(state, job.id); j.status = "failed"; j.updatedAt = this.timestamp(); j.error = errorMessage(error).slice(0, 1000); });
+        await this.change(state => {
+          const j = this.job(state, job.id), retry = (j.retries ?? 0) < RADAR_MAX_RETRIES ? radarRetryDelay(error, j.retries ?? 0) : undefined;
+          j.updatedAt = this.timestamp(); j.error = errorMessage(error).slice(0, 1000);
+          if (retry) { j.status = "queued"; j.retries = (j.retries ?? 0) + 1; j.waiting = { reason: retry.reason, until: new Date(this.now().getTime() + retry.delayMs).toISOString() }; }
+          else { j.status = "failed"; delete j.waiting; if ((j.retries ?? 0) >= RADAR_MAX_RETRIES) j.error = `После ${j.retries} ожиданий: ${j.error}`.slice(0, 1000); }
+        });
       }
     }
+  }
+  /** Wakes the queue when the earliest waiting job becomes due (timer is not kept alive past server shutdown). */
+  private wakeAt(times: number[]) {
+    if (this.wakeTimer) { clearTimeout(this.wakeTimer); this.wakeTimer = undefined; }
+    if (this.closed || !times.length) return;
+    const delay = Math.max(1000, Math.min(2_147_000_000, Math.min(...times) - this.now().getTime()));
+    this.wakeTimer = setTimeout(() => { this.wakeTimer = undefined; this.kick(); }, delay);
+    this.wakeTimer.unref?.();
   }
   private project(state: Catalog, id: string) { const project = state.projects.find(p => p.id === id); if (!project) throw new Error("Проект не найден."); return project; }
   private job(state: Catalog, id: string) { const job = state.jobs.find(j => j.id === id); if (!job) throw new Error("Исследование не найдено."); return job; }
@@ -205,4 +293,25 @@ export class TechRadarService {
 }
 
 let shared: TechRadarService | undefined;
-export function techRadarService() { if (!shared || shared.isClosed) shared = new TechRadarService(); return shared; }
+/**
+ * Default gate: the shared quota ledger with the owner's automation limits (this is background research, not his
+ * direct order). The preferred subscription first, then the other one; never a paid API. No ledger yet: no gate.
+ */
+export const ledgerRadarGate: RadarGate = async () => {
+  const { agentOpsInstance } = await import("../../agent-ops");
+  const ops = await agentOpsInstance()?.catch(() => undefined);
+  if (!ops) return {};
+  const preferred = preferredRadarProvider();
+  const order: RadarProvider[] = preferred === "codex-subscription" ? ["codex-subscription", "claude-subscription"] : ["claude-subscription", "codex-subscription"];
+  const reasons: string[] = []; let until = Infinity;
+  for (const provider of order) {
+    const executor = provider === "codex-subscription" ? "codex_cli" : "claude_code";
+    const availability = ops.ledger.availability(executor, "subscription");
+    if (availability.usable) return { provider };
+    reasons.push(`${executor}: ${availability.reason ?? "недоступен"}`);
+    const retry = availability.retryAt ? Date.parse(availability.retryAt) : NaN;
+    if (retry > Date.now()) until = Math.min(until, retry);
+  }
+  return { wait: { reason: `Нет подписки, которой можно анализировать сейчас — ${reasons.join("; ")}`.slice(0, 600), until: Number.isFinite(until) ? until : Date.now() + 30 * 60_000 } };
+};
+export function techRadarService() { if (!shared || shared.isClosed) shared = new TechRadarService({ gate: ledgerRadarGate }); return shared; }

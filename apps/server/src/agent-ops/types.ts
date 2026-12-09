@@ -101,8 +101,27 @@ export type ReviewRun = { id: string; executor: string; model?: string; level: "
 
 export type TaskKind = "code_edit" | "code_review" | "text" | "analysis" | "agent_tool";
 
+/** D-28: the owner's view of a task — plain Russian, written by whoever prepared it; never invented by the server. */
+export type HandoffCard = { title?: string; summary?: string; why?: string; benefit?: string; expectedResult?: string; doneCriteria?: string[]; priority?: "low" | "normal" | "high" | "urgent"; source?: string };
+/** One saved version of the self-contained prompt for an advanced executor. */
+export type HandoffPromptVersion = { n: number; text: string; at: string; by: string; source: "submitted" | "generated" | "owner_edit" | "continuation" };
+export type HandoffDispatchState = "sending" | "accepted" | "running" | "finished" | "failed" | "refused" | "withdrawn";
+/** One press of «Отправить исполнителю»: exactly one executor attempt, never an automatic fallback (D-28). */
+export type HandoffDispatch = {
+  id: string; requestKey: string; by: string; requestedAt: string;
+  executor: string; model: string; effort?: string; promptVersion: number;
+  workspace?: string; isolation?: "shared" | "worktree"; permissions?: { shell?: "none" | "tests" | "workspace"; network?: boolean }; timeoutMinutes: number;
+  state: HandoffDispatchState; attemptN?: number; pid?: number; sessionId?: string; actualModel?: string;
+  acceptedAt?: string; endedAt?: string; reason?: string; changedFiles?: string[];
+};
+export type HandoffState = { prompts: HandoffPromptVersion[]; dispatches: HandoffDispatch[]; promptCopiedAt?: string };
+
 /** The delegation contract an agent submits. */
 export type TaskSpec = {
+  /** D-28: "manual" — the task waits in «Готова к передаче» until the owner sends it to an advanced executor; no automatic routing. */
+  dispatch?: "manual" | "auto";
+  /** D-28: owner card and the prepared prompt (from ChatGPT, agents, Tech Radar or the owner). */
+  handoff?: { card?: HandoffCard; prompt?: string };
   /** Opt-in monitoring of this same task. No additional registry or executor. */
   foreman?: { sources?: string[]; regressionIntervalMs?: number };
   title?: string;
@@ -166,6 +185,10 @@ export type Attempt = {
   /** The executor's own proof that this attempt could not act outside the workspace (e.g. no shell, no network tool). */
   externalEffects?: "none";
   requestedModel?: string;
+  /** D-28: reasoning effort the owner chose for this attempt, the prompt version sent and the dispatch it belongs to. */
+  effort?: string;
+  promptVersion?: number;
+  dispatchId?: string;
   resourceWait?: boolean;
   /** Ended on the task's own step allowance, which the quota ledger then extended: a continuation of the same
    * work, not a failed approach (D-14: only the quota ledger stops subscription work). */
@@ -197,6 +220,8 @@ export type TaskResult = {
 };
 
 export type AgentTask = {
+  /** D-28: prompt versions and owner dispatches to advanced executors. */
+  handoff?: HandoffState;
   /** Server-assigned resource priority, not part of the caller-supplied TaskSpec. */
   resourceOrigin?: "owner" | "agent";
   ownerWaitNotifiedAt?: string;

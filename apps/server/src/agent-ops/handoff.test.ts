@@ -1,0 +1,207 @@
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it, expect, vi } from "vitest";
+import { AgentTaskService } from "./tasks";
+import { AgentOpsStore } from "./store";
+import { AgentRegistry } from "./agents";
+import { QuotaLedger } from "./quota-ledger";
+import { LockManager } from "./locks";
+import { ResourceDispatcher } from "./resources";
+import { defaultComputerModeState, effectiveComputerMode } from "./computer-mode";
+import type { ExecutorAdapter, ExecutorRunContext } from "./executors";
+import { quotaView } from "./advanced-executors";
+import { AdvancedDispatch } from "./advanced-transports";
+import { buildContinuationPrompt, handoffCardView, handoffStatus } from "./handoff";
+import { preparedTaskSpec } from "../routes/advanced-dispatch";
+import { codexAgentExecArgs } from "../services/codex-cli";
+import { claudeAgentArgs, parseClaudeEffortLevels } from "../services/claude-code-cli";
+
+async function harness(options: { fail?: boolean; holdRun?: boolean } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "handoff-")), store = new AgentOpsStore(join(dir, "data")), work = join(dir, "work");
+  await mkdir(work);
+  const mode = async () => effectiveComputerMode({ ...defaultComputerModeState(), manual: { mode: "owner_busy", by: "test", setAt: new Date().toISOString() } });
+  const registry = new AgentRegistry([dir], { secret: Buffer.alloc(32, 7) });
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const calls: ExecutorRunContext[] = [];
+  const adapter = (id: string, order: number): ExecutorAdapter => ({ id, label: id,
+    profile: { kinds: ["code_edit", "analysis"], quality: "high", editsFiles: true, shell: true, pause: "none", costTier: "subscription", order, maxContextTokens: 200_000 },
+    probe: async () => ({ installed: true, authenticated: true, source: "test", checkedAt: new Date().toISOString() }),
+    resourceRequest: () => ({ class: "light", ramMiB: 1, cpuSlots: 1 }),
+    run: vi.fn(async ctx => {
+      calls.push(ctx);
+      ctx.onSession?.(`session-${id}-${calls.length}`, ctx.model);
+      if (options.holdRun) await gate;
+      await writeFile(join(ctx.workdir!, "result.txt"), `${id}:${ctx.model}:${ctx.effort}`);
+      return options.fail ? { ok: false, failureClass: "process" as const, message: "сбой процесса", externalEffects: "none" as const } : { ok: true, message: "done", model: ctx.model, sessionId: `session-${id}-${calls.length}` };
+    }) });
+  const codex = adapter("codex_cli", 1), claude = adapter("claude_code", 2), local = adapter("local_route", 0);
+  local.profile.costTier = "local";
+  const dispatcher = new ResourceDispatcher({ mode, ownerActivity: async () => ({ busy: false, confidence: "measured", reasons: [], signals: [] }),
+    telemetry: async () => ({ gpu: { name: "controlled", totalMiB: 16384, usedMiB: 0, freeMiB: 16384, utilizationPercent: 0 }, memory: { totalMiB: 65536, usedMiB: 1000, freeMiB: 64536 }, cpuCount: 16, capturedAt: new Date().toISOString() }) });
+  const ledger = new QuotaLedger();
+  const service = new AgentTaskService({ store, registry, ledger, locks: new LockManager(), dispatcher, adapters: [local, codex, claude], mode, apiUrl: "http://127.0.0.1:4317", worktreeRoot: join(dir, "trees"), tickMs: 25 });
+  await service.init();
+  await service.refreshExecutorProbes(true);
+  const models = { codex_cli: [{ id: "default", label: "default", efforts: [], available: true, cliDefault: true }, { id: "gpt-x", label: "GPT X", efforts: ["low", "high"], available: true }, { id: "gpt-off", label: "off", efforts: [], available: false, reason: "снята" }],
+    claude_code: [{ id: "sonnet", label: "Sonnet", efforts: ["low", "medium", "high"], available: true }, { id: "opus", label: "Opus", efforts: ["low", "medium", "high"], available: true }] };
+  const advanced = new AdvancedDispatch({ store, ledger, adapters: [local, codex, claude], tasks: service,
+    transports: (["codex_cli", "claude_code"] as const).map(id => ({ executorId: id, transport: "test", models: async () => models[id] })) });
+  const owner = registry.owner("workshop"), agent = registry.mcpClient("chatgpt-test");
+  const close = async () => { release(); service.close(); await service.drain(); await store.flush(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); };
+  return { dir, work, service, advanced, ledger, owner, agent, codex, claude, local, calls, release: () => release(), close };
+}
+
+const spec = (work: string) => ({ ...preparedTaskSpec({ title: "Подключить X", summary: "Нужно подключить X", why: "чтобы было", prompt: "ПРОМПТ v1", doneCriteria: ["есть result.txt"] }), workspace: work,
+  checks: [{ type: "file_exists" as const, path: "result.txt" }], criteria: [{ id: "result", description: "есть result.txt", review: "machine" as const, checkIndexes: [0] }] });
+
+describe("D-28 owner dispatch to advanced executors", () => {
+  it("a prepared task waits «Готова к передаче» and no executor runs it by itself", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(task.state).toBe("paused");
+      expect(handoffStatus(task).label).toBe("Готова к передаче");
+      expect(h.local.run).not.toHaveBeenCalled(); expect(h.codex.run).not.toHaveBeenCalled(); expect(h.claude.run).not.toHaveBeenCalled();
+      const card = handoffCardView(task);
+      expect(card.title).toBe("Подключить X"); expect(card.why).toBe("чтобы было"); expect(card.benefit).toBeUndefined();
+      expect(card.missing).toContain("что это даст");
+      expect(h.service.handoffView(task).prompt).toMatchObject({ text: "ПРОМПТ v1", version: 1, generated: false });
+    } finally { await h.close(); }
+  });
+
+  it("sends exactly the chosen executor, model, effort and prompt version once; the request key deduplicates", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      await expect(h.service.startDispatch(task.id, h.agent, { executor: "claude_code", model: "opus", requestKey: "agent-tries-1" })).rejects.toMatchObject({ code: "OWNER_ONLY" });
+      const first = await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "opus", effort: "high", requestKey: "click-0001", prompt: "ПРОМПТ v2 владельца" });
+      const again = await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "opus", effort: "high", requestKey: "click-0001" });
+      expect(again.deduplicated).toBe(true); expect(again.dispatch.id).toBe(first.dispatch.id);
+      await vi.waitFor(() => expect(task.state, task.reason).toBe("verified"), { timeout: 5000 });
+      expect(h.claude.run).toHaveBeenCalledTimes(1); expect(h.codex.run).not.toHaveBeenCalled(); expect(h.local.run).not.toHaveBeenCalled();
+      expect(h.calls[0]).toMatchObject({ model: "opus", effort: "high" });
+      expect(h.calls[0].prompt).toContain("ПРОМПТ v2 владельца");
+      const dispatch = task.handoff!.dispatches[0];
+      expect(dispatch).toMatchObject({ executor: "claude_code", model: "opus", effort: "high", promptVersion: 2, state: "finished", sessionId: "session-claude_code-1", actualModel: "opus" });
+      expect(task.attempts.at(-1)).toMatchObject({ executor: "claude_code", requestedModel: "opus", effort: "high", promptVersion: 2, dispatchId: dispatch.id });
+      expect(handoffStatus(task).label).toBe("Выполнена");
+      await expect(h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "click-0002" })).rejects.toMatchObject({ code: "DISPATCH_BLOCKED" });
+    } finally { await h.close(); }
+  });
+
+  it("changing the model changes what the executor receives; an unknown or unavailable model and a foreign effort never start", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      await expect(h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-unknown", requestKey: "click-a001" })).rejects.toMatchObject({ code: "MODEL_UNAVAILABLE" });
+      await expect(h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-off", requestKey: "click-a002" })).rejects.toMatchObject({ code: "MODEL_UNAVAILABLE" });
+      await expect(h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", effort: "max", requestKey: "click-a003" })).rejects.toMatchObject({ code: "EFFORT_UNSUPPORTED" });
+      await expect(h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "default", effort: "low", requestKey: "click-a004" })).rejects.toMatchObject({ code: "EFFORT_UNSUPPORTED" });
+      expect(h.codex.run).not.toHaveBeenCalled();
+      await h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", effort: "low", requestKey: "click-a005" });
+      await vi.waitFor(() => expect(task.state, task.reason).toBe("verified"), { timeout: 5000 });
+      expect(h.calls[0]).toMatchObject({ model: "gpt-x", effort: "low" });
+    } finally { await h.close(); }
+  });
+
+  it("a failed attempt returns to «Готова к передаче» with the reason: no retry, no other executor; continuation goes to another", async () => {
+    const h = await harness({ fail: true });
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      await h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "click-b001" });
+      await vi.waitFor(() => expect(task.state, task.reason).toBe("paused"), { timeout: 5000 });
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(h.codex.run).toHaveBeenCalledTimes(1); expect(h.claude.run).not.toHaveBeenCalled(); expect(h.local.run).not.toHaveBeenCalled();
+      expect(task.reason).toMatch(/Готова к передаче.*сбой процесса/);
+      expect(task.handoff!.dispatches[0]).toMatchObject({ state: "failed", changedFiles: ["result.txt"] });
+      expect(handoffStatus(task).label).toBe("Ошибка");
+      await h.service.prepareContinuation(task.id, h.owner);
+      const continuation = task.handoff!.prompts.at(-1)!;
+      expect(continuation.source).toBe("continuation");
+      expect(continuation.text).toContain("ПРОМПТ v1"); expect(continuation.text).toContain("result.txt"); expect(continuation.text).toContain("codex_cli");
+      await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "sonnet", requestKey: "click-b002" });
+      await vi.waitFor(() => expect(h.claude.run).toHaveBeenCalledTimes(1), { timeout: 5000 });
+      expect(h.calls.at(-1)!.prompt).toContain("Продолжение работы");
+    } finally { await h.close(); }
+  });
+
+  it("refuses at once with the exact reason: exhausted quota, busy executor, disabled executor", async () => {
+    const h = await harness({ holdRun: true });
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      h.ledger.recordQuotaReport("codex_cli", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 100, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }, { id: "week", label: "неделя", usedPercent: 40 }] });
+      await expect(h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "click-c001" })).rejects.toThrow(/квота исчерпана \(5 часов\)/);
+      // The automatic-work reserve (owner cap 50%) does not block the owner's own dispatch.
+      h.ledger.recordQuotaReport("claude_code", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 80 }, { id: "week", label: "неделя", usedPercent: 60 }] });
+      expect(h.ledger.ownerAvailability("claude_code").usable).toBe(true);
+      expect(h.ledger.availability("claude_code", "subscription").usable).toBe(false);
+      await h.advanced.executors.change("disable", "claude_code");
+      await expect(h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "sonnet", requestKey: "click-c002" })).rejects.toThrow(/отключён владельцем/);
+      await h.advanced.executors.change("enable", "claude_code");
+      const other = (await h.service.submit(h.agent, { ...spec(join(h.dir, "other")), workspace: undefined, title: "Другая", handoff: { card: { title: "Другая" }, prompt: "p" } })).task;
+      await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "sonnet", requestKey: "click-c003" });
+      await vi.waitFor(() => expect(h.claude.run).toHaveBeenCalledTimes(1), { timeout: 5000 });
+      await expect(h.advanced.dispatch(other.id, h.owner, { executor: "claude_code", model: "opus", requestKey: "click-c004" })).rejects.toThrow(/занят/);
+      const views = await h.advanced.executors.views();
+      expect(views.find(view => view.id === "claude_code")!.blocker?.kind).toBe("busy");
+      expect(views.find(view => view.id === "codex_cli")!.blocker?.kind).toBe("quota");
+      await h.service.stopDispatch(task.id, h.owner);
+      await vi.waitFor(() => expect(task.state, task.reason).toBe("paused"), { timeout: 5000 });
+      expect(task.handoff!.dispatches.at(-1)!.state).toBe("failed");
+    } finally { await h.close(); }
+  });
+});
+
+describe("quota bars come from the ledger: remaining, not used; unknown and stale are said", () => {
+  const now = Date.parse("2026-12-09T12:00:00Z");
+  const ledger = (windows?: Array<{ id: string; label: string; usedPercent: number; resetsAt?: string }>, observedAt = now) => {
+    const value = new QuotaLedger({ now: () => observedAt });
+    if (windows) value.recordQuotaReport("codex_cli", { source: "fixture", windows });
+    return value;
+  };
+  it("two windows, remaining = 100 − used, sorted 5 h then week", () => {
+    const view = quotaView(ledger([{ id: "week", label: "неделя", usedPercent: 30 }, { id: "five_hour", label: "5 часов", usedPercent: 85 }]), "codex_cli", now);
+    expect(view.windows.map(window => [window.id, window.usedPercent, window.remainingPercent])).toEqual([["five_hour", 85, 15], ["week", 30, 70]]);
+    expect(view.scope).toBe("plan"); expect(view.exhausted).toBe(false);
+  });
+  it("0 % and 100 % remaining; exhausted with reset time", () => {
+    const reset = new Date(now + 3_600_000).toISOString();
+    const view = quotaView(ledger([{ id: "five_hour", label: "5 часов", usedPercent: 100, resetsAt: reset }, { id: "week", label: "неделя", usedPercent: 0 }]), "codex_cli", now);
+    expect(view.windows.map(window => window.remainingPercent)).toEqual([0, 100]);
+    expect(view.exhausted).toBe(true); expect(view.resetsAt).toBe(reset);
+  });
+  it("no report: no numbers; an old report is stale", () => {
+    const empty = quotaView(ledger(), "codex_cli", now);
+    expect(empty.windows).toEqual([]); expect(empty.scope).toBe("none"); expect(empty.state).toBe("unknown");
+    const stale = quotaView(ledger([{ id: "week", label: "неделя", usedPercent: 10 }], now - 2 * 3_600_000), "codex_cli", now);
+    expect(stale.windows[0].stale).toBe(true);
+  });
+});
+
+describe("CLI arguments carry the chosen model and effort", () => {
+  it("codex: -m and model_reasoning_effort", () => {
+    const args = codexAgentExecArgs({ model: "gpt-x", effort: "high" }, { workdir: "C:/w" });
+    expect(args.join(" ")).toContain("-m gpt-x");
+    expect(args).toContain('model_reasoning_effort="high"');
+    expect(codexAgentExecArgs({ model: "gpt-x" }, { workdir: "C:/w" }).join(" ")).not.toContain("model_reasoning_effort");
+  });
+  it("claude: --model and --effort; levels parsed from --help", () => {
+    const args = claudeAgentArgs({ model: "opus", effort: "max" }, { workdir: "C:/w", allowedTools: ["Read"] }, "p.txt");
+    expect(args.join(" ")).toContain("--model opus --effort max");
+    expect(parseClaudeEffortLevels("  --effort <level>    Effort level for the current session\n      (low, medium, high, xhigh, max)\n")).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(parseClaudeEffortLevels("no such flag")).toEqual([]);
+  });
+});
+
+describe("continuation prompt", () => {
+  it("keeps the original assignment once and lists what was done and what is left", () => {
+    const task = { id: "t-1", title: "X", attempts: [{ n: 1, executor: "codex_cli", startedAt: "", changedFiles: ["a.ts"] }], handoff: { prompts: [], dispatches: [{ executor: "codex_cli", model: "gpt-x", state: "failed", reason: "сбой" }] }, nextStep: "дописать тесты" } as never;
+    const once = buildContinuationPrompt(task, "БАЗА");
+    const twice = buildContinuationPrompt(task, once);
+    expect(twice.match(/## Продолжение работы/g)).toHaveLength(1);
+    expect(twice).toContain("a.ts"); expect(twice).toContain("дописать тесты"); expect(twice.startsWith("БАЗА")).toBe(true);
+  });
+});

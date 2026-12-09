@@ -101,6 +101,8 @@ export type CodexExecRequest = {
   images?:string[];
   /** Model slug from `codex debug models`; undefined lets the CLI pick its default. */
   model?: string;
+  /** D-28: `model_reasoning_effort` the owner chose (one of the model's supported_reasoning_levels). */
+  effort?: string;
   prompt: string;
   systemPrompt?: string;
   /** Continue an existing Codex session. */
@@ -195,9 +197,10 @@ const AGENT_DISABLED_FEATURES = [
   "multi_agent", "tool_suggest", "goals", "hooks", "memories", "skill_mcp_dependency_install"
 ];
 
-export function codexAgentExecArgs(request: Pick<CodexExecRequest, "model">, agent: CodexAgentMode): string[] {
+export function codexAgentExecArgs(request: Pick<CodexExecRequest, "model" | "effort">, agent: CodexAgentMode): string[] {
   const sandbox = agent.readOnly ? "read-only" : "workspace-write";
   const config = [
+    ...(request.effort && /^[a-z]+$/.test(request.effort) ? [`model_reasoning_effort="${request.effort}"`] : []),
     'forced_login_method="chatgpt"',
     'model_provider="openai"',
     'approval_policy="never"',
@@ -256,14 +259,17 @@ export function interpretLoginStatus(text: string, exitCode: number | null, base
 }
 
 /** Live model list of the signed-in account, as the CLI itself sees it. */
-export async function codexListModels(options: CodexCliOptions = {}): Promise<Array<{ slug: string; displayName: string; description?: string; priority: number }>> {
+export async function codexListModels(options: CodexCliOptions = {}): Promise<Array<{ slug: string; displayName: string; description?: string; priority: number; reasoningLevels?: string[]; defaultReasoningLevel?: string }>> {
   const command = options.command ?? await codexCliCommand(options.env);
   const result = await runShort(options.spawnImpl ?? spawn, command, ["debug", "models"], codexCliEnv(options.env));
   if (result.exitCode !== 0) throw new CodexCliError("CLI_ERROR", "codex debug models завершился с ошибкой.");
   const parsed = record(JSON.parse(result.stdout));
   return (Array.isArray(parsed.models) ? parsed.models : []).map(record)
     .filter(model => typeof model.slug === "string" && model.visibility === "list")
-    .map(model => ({ slug: String(model.slug), displayName: str(model.display_name) ?? String(model.slug), description: str(model.description), priority: typeof model.priority === "number" ? model.priority : 50 }))
+    .map(model => ({ slug: String(model.slug), displayName: str(model.display_name) ?? String(model.slug), description: str(model.description), priority: typeof model.priority === "number" ? model.priority : 50,
+      // D-28: the reasoning levels this model really supports, as the CLI lists them (never a fixed list in the UI).
+      reasoningLevels: (Array.isArray(model.supported_reasoning_levels) ? model.supported_reasoning_levels : []).map(level => str(record(level).effort)).filter((level): level is string => Boolean(level && /^[a-z]+$/.test(level))),
+      defaultReasoningLevel: str(model.default_reasoning_level) }))
     .sort((a, b) => a.priority - b.priority);
 }
 
