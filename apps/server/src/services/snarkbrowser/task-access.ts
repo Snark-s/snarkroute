@@ -8,7 +8,9 @@ import { BrowserBoundaryError, browserEffectSchema, type BrowserEffect } from ".
 export const acceptorBrowser = Symbol("SnarkBrowser independent check");
 export type BrowserCaller = { agentId: string; taskId?: string; token?: string; verification?: typeof acceptorBrowser };
 
-export async function taskAccess(caller: BrowserCaller | undefined, taskId: string | undefined) {
+export async function taskAccess(caller: BrowserCaller | undefined, taskId: string | undefined, session?: string) {
+  // D-29: a public_only wildcard rule applies only to calls without a saved login session.
+  const context = { session: Boolean(session) };
   const ops = await agentOpsInstance();
   if (!ops || !caller || !taskId) throw new BrowserBoundaryError("task_required", "Требуется действующая задача очереди.");
   const signed = caller.token && ops.registry.identityFromToken(caller.token);
@@ -31,7 +33,7 @@ export async function taskAccess(caller: BrowserCaller | undefined, taskId: stri
       try {
         if (verifying ? permission !== "read" : task.state !== "running" || task.pauseRequestedAt || task.cancelRequestedAt) throw new Error();
         policy = readBrowserPolicy();
-        if (!policy.allowed(agent, new URL(url), permission)) throw new Error();
+        if (!policy.allowed(agent, new URL(url), permission, context)) throw new Error();
       } catch { throw new BrowserBoundaryError("blocked_by_policy", "Политика владельца не разрешает этот сайт, путь или действие."); }
       return policy;
     },

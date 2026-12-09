@@ -248,6 +248,28 @@ authenticated priority, single wait notification, runtime confirmation).
 `apps/launcher/src/advancedDispatchModel.test.ts`, `I:\SnarkBridge\test_workshop_task_route.py`.
 Описание: `docs/designs/manual-advanced-executor-dispatch.md`.
 
+### D-29 · принято · Просьба владельца в чате ChatGPT — его собственная задача в браузере
+Владелец 09.12.2026: на схему «ChatGPT открывает задачу сама и сразу получает ключ» — «Но это же моя задача», затем
+«Да, делай» (с записью в таблице полномочий). Дополняет D-26, D-27 и D-28, не отменяет их.
+1. Когда владелец просит ChatGPT заполнить или отправить что-то на сайте, это его прямое поручение, а не передача
+   другому агенту. ChatGPT одним вызовом моста `browser_task_open` открывает задачу для себя
+   (`POST /api/agent-ops/chatgpt-shift/browser-task`) и сразу получает билет с `task_id` и подписанным токеном задачи
+   для `snarkbrowser_fill` / `snarkbrowser_act`. Задача закреплена за сменой ChatGPT без отката на других исполнителей,
+   помечена как поручение владельца (приоритет D-27) и в «Готова к передаче» D-28 не встаёт. Билет берёт только
+   открывший её чат; ежечасная смена ChatGPT такие билеты не видит.
+2. Всё остальное по D-26: каждое действие — внутри идущей задачи; отправка — объявленный эффект с точной кнопкой и
+   проверкой `browser_read`, резерв до клика, сверка Приёмщика, без повтора при неясном исходе, не больше 20 отправок
+   в сутки на сайт. Пароли, коды, CAPTCHA, оплата, согласия и удаление аккаунта — только владелец.
+3. Запись владельца в `browser.work_policies`: `chatgpt-public-sites` — любой публичный сайт (`origins: ["*"]`,
+   `public_only: true`): чтение, черновик и отправка, без загрузки файлов; `acceptor-public-check` — чтение для сверки
+   Приёмщика. Правило `public_only` никогда не действует для вызова с сохранённым входом: аккаунт требует отдельной
+   записи с точным адресом сайта. Частные адреса закрывает страж SSRF; браузер Chrome моста эти правила не использует.
+4. Мост не отличает живой чат от автоматизаций ChatGPT (D-27); владелец принимает, что `browser_task_open` от клиента
+   `chatgpt` — его аккаунт и его поручение. Слова в чате по-прежнему не дают доверенности D-24 на чужие задачи.
+Код: `agent-ops/chatgpt-browser-task.ts`, `agent-ops/chatgpt-shift.ts`, `services/snarkbridge-policy.ts`,
+`services/snarkbrowser/task-access.ts`, `I:\SnarkBridge\bridge_shift.py`. Страж: `agent-ops/chatgpt-browser-task.test.ts`,
+`services/snarkbridge-policy.test.ts` («D-29: …»), `I:\SnarkBridge\test_shift_v1.py`.
+
 ### R-01 · принято · Модельные вызовы только через SnarkRoute 127.0.0.1:4317
 ### R-02 · принято · Порты только в service-endpoints.json
 ### R-03 · принято · Пока владелец за компьютером, агенты не занимают GPU

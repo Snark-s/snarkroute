@@ -27,7 +27,10 @@ function readConfig(path: string): any {
 }
 
 export type BrowserPermission = "read" | "fill" | "submit" | "upload";
-type BrowserRule = { clients?: string[]; origins?: string[]; actions?: string[]; path_prefixes?: string[] };
+/** public_only (D-29): with origins ["*"] the rule covers any public site, but never a call that uses a saved login
+ *  session — an account still needs its own record with the exact origin. The SSRF guard keeps private addresses out. */
+type BrowserRule = { clients?: string[]; origins?: string[]; actions?: string[]; path_prefixes?: string[]; public_only?: boolean };
+export type BrowserCallContext = { session: boolean };
 
 export function readBrowserPolicy(path = bridgeConfigPath()) {
   const config = readConfig(path);
@@ -39,7 +42,10 @@ export function readBrowserPolicy(path = bridgeConfigPath()) {
   }
   const rules = Object.values(browser.work_policies) as BrowserRule[];
   const includes = (values: unknown, value: string) => Array.isArray(values) && values.includes(value);
-  function allowed(client: string, url: URL, action: BrowserPermission) {
+  // A wildcard counts only when the caller states there is no session; unknown context never widens.
+  const originMatches = (rule: BrowserRule, origin: string, context?: BrowserCallContext) => includes(rule.origins, origin)
+    || rule.public_only === true && includes(rule.origins, "*") && context?.session === false;
+  function allowed(client: string, url: URL, action: BrowserPermission, context?: BrowserCallContext) {
     if (!client || /^task:|^mcp:(?:unknown-client|initializing)$/.test(client) || !["https:", "http:"].includes(url.protocol) || url.username || url.password) return false;
     const bridge = /^(?:mcp:)?snarkbridge-([a-zA-Z0-9_.-]+)$/.exec(client);
     if (bridge) {
@@ -50,7 +56,7 @@ export function readBrowserPolicy(path = bridgeConfigPath()) {
     // An encoded path delimiter can have different meanings in Chromium and at the destination.
     if (/%(?:2f|5c|00|25)/i.test(url.pathname)) return false;
     const pathname = decodeURIComponent(url.pathname);
-    return rules.some(rule => rule && identities.some(id => includes(rule.clients, id)) && includes(rule.origins, url.origin)
+    return rules.some(rule => rule && identities.some(id => includes(rule.clients, id)) && originMatches(rule, url.origin, context)
       && includes(rule.actions, action) && Array.isArray(rule.path_prefixes)
       && rule.path_prefixes.some(prefix => typeof prefix === "string" && prefix.startsWith("/") &&
         (pathname === prefix.replace(/\/$/, "") || pathname.startsWith(prefix.replace(/\/$/, "") + "/"))));

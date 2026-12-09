@@ -3,6 +3,7 @@ import type { AgentOps } from "../agent-ops";
 import { AgentOpsError } from "../agent-ops/tasks";
 import { CHATGPT_SHIFT_CLIENT, ShiftRefused, chatgptShift } from "../agent-ops/chatgpt-shift";
 import type { AgentIdentity } from "../agent-ops/types";
+import { openChatgptBrowserTask } from "../agent-ops/chatgpt-browser-task";
 import { resolveHttpIdentity } from "./agent-ops";
 
 /** The ChatGPT shift's side of the board (agent-ops/chatgpt-shift.ts), reached through SnarkBridge. */
@@ -27,6 +28,16 @@ export function registerChatgptShiftRoutes(app: FastifyInstance, ready: Promise<
     await ops.tasks.refreshExecutorProbes(true).catch(() => undefined);
     return chatgptShift.next(by);
   }));
+  // D-29: the owner's own browser order from the ChatGPT chat; only the ChatGPT client itself, never the owner's session here.
+  app.post(`${root}/browser-task`, async (request: any, reply: any) => {
+    try {
+      const ops = await ready;
+      return { ok: true, ...await openChatgptBrowserTask(ops, chatgptShift, resolveHttpIdentity(ops, request), request.body ?? {}) };
+    } catch (error) {
+      const status = error instanceof AgentOpsError ? error.status : 503;
+      return reply.code(status).send({ ok: false, code: error instanceof AgentOpsError ? error.code : "SHIFT_UNAVAILABLE", error: String(error instanceof Error ? error.message : error) });
+    }
+  });
   app.post(`${root}/read`, handle((_ops, _by, body) => chatgptShift.read(body.ticket_id, body.path)));
   app.post(`${root}/save`, handle((_ops, _by, body) => chatgptShift.save(body.ticket_id, body.path, body.content)));
   app.post(`${root}/done`, handle((_ops, _by, body) => chatgptShift.done(body.ticket_id, body.summary, body.model)));

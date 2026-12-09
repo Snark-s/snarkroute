@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { decideBridgePending, listBridgePending, readBridgePolicy, setBridgeClientLevel } from "./snarkbridge-policy";
+import { decideBridgePending, listBridgePending, readBridgePolicy, readBrowserPolicy, setBridgeClientLevel } from "./snarkbridge-policy";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -43,5 +43,43 @@ describe("B3: политика SnarkBridge из Мастерской", () => {
     expect(existsSync(join(f.state, "pending", `${f.digest}.json`))).toBe(false);
     expect(() => decideBridgePending("../../x", "approve", f.path)).toThrow(/идентификатор/);
     expect(readdirSync(join(f.state, "approvals"))).toHaveLength(1);
+  });
+});
+
+describe("D-29: правило «любой публичный сайт» для ChatGPT", () => {
+  function browserFixture(scopes: string[]) {
+    const dir = mkdtempSync(join(tmpdir(), "bridge-browser-")); dirs.push(dir);
+    const path = join(dir, "bridge-config.json");
+    writeFileSync(join(dir, "protected-categories.json"), JSON.stringify({ version: 1, protected: "password", privateField: "pass" }));
+    writeFileSync(path, JSON.stringify({ schema_version: 1, state_dir: join(dir, "state"), roots: {}, clients: { chatgpt: { scopes }, other: { scopes: ["browser:read", "browser:act"] } },
+      browser: { work_policies: {
+        "chatgpt-public-sites": { clients: ["chatgpt"], origins: ["*"], public_only: true, actions: ["read", "fill", "submit"], path_prefixes: ["/"] },
+        "no-public-flag": { clients: ["other"], origins: ["*"], actions: ["read", "fill", "submit"], path_prefixes: ["/"] },
+        "chatgpt-account": { clients: ["chatgpt"], origins: ["https://forms.example.org"], actions: ["read", "fill"], path_prefixes: ["/my/"] }
+      } } }));
+    return path;
+  }
+  const site = new URL("https://forms.yandex.ru/u/abc/");
+
+  it("покрывает любой публичный сайт только в вызове без сеанса входа", () => {
+    const policy = readBrowserPolicy(browserFixture(["browser:read", "browser:act"]));
+    expect(policy.allowed("mcp:snarkbridge-chatgpt", site, "submit", { session: false })).toBe(true);
+    expect(policy.allowed("mcp:snarkbridge-chatgpt", site, "submit", { session: true })).toBe(false);
+    expect(policy.allowed("mcp:snarkbridge-chatgpt", site, "submit")).toBe(false); // неизвестный контекст не расширяет
+    expect(policy.allowed("mcp:snarkbridge-chatgpt", site, "upload", { session: false })).toBe(false);
+    expect(policy.allowed("mcp:snarkbridge-chatgpt", new URL("ftp://forms.yandex.ru/x"), "read", { session: false })).toBe(false);
+  });
+  it("«*» без public_only и чужой клиент ничего не открывают; вход в аккаунт — только точной записью", () => {
+    const policy = readBrowserPolicy(browserFixture(["browser:read", "browser:act"]));
+    expect(policy.allowed("mcp:snarkbridge-other", site, "read", { session: false })).toBe(false);
+    expect(policy.allowed("mcp:snarkbridge-nobody", site, "read", { session: false })).toBe(false);
+    expect(policy.allowed("mcp:snarkbridge-chatgpt", new URL("https://forms.example.org/my/form"), "fill", { session: true })).toBe(true);
+    expect(policy.allowed("mcp:snarkbridge-chatgpt", new URL("https://forms.example.org/other"), "fill", { session: true })).toBe(false);
+    expect(policy.permissions("forms.yandex.ru")).toEqual([]); // плитка Мастерской показывает только точные записи
+  });
+  it("без права browser:act у клиента моста действия не разрешаются", () => {
+    const policy = readBrowserPolicy(browserFixture(["browser:read"]));
+    expect(policy.allowed("mcp:snarkbridge-chatgpt", site, "read", { session: false })).toBe(true);
+    expect(policy.allowed("mcp:snarkbridge-chatgpt", site, "fill", { session: false })).toBe(false);
   });
 });

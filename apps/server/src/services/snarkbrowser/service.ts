@@ -227,7 +227,7 @@ export class SnarkBrowserService {
   }
 
   async availableSessions(caller: BrowserCaller | undefined, taskId: string | undefined) {
-    const task = await taskAccess(caller, taskId);
+    const task = await taskAccess(caller, taskId, "listing"); // sessions are listed only by exact-origin records
     return (await this.sessions.list()).filter(session => {
       try { task.authorize(session.loginUrl, "read"); return true; } catch { return false; }
     }).map(({ id, host, account, status, signedInAt, usedAt }) => ({ id, host, account, status, signedInAt, usedAt }));
@@ -599,7 +599,7 @@ export class SnarkBrowserService {
     try {
       if (scoped) {
         if (input.script) throw new BrowserBoundaryError("blocked_by_policy", "Произвольный JavaScript недоступен для защищённого сеанса или сценария.");
-        task = await taskAccess(input.caller, input.taskId);
+        task = await taskAccess(input.caller, input.taskId, input.session);
         task.authorize(url, input.session ? "read" : "fill");
         if (input.steps) { this.checkInteractive(actionEpoch); task.authorize(url, "fill"); }
       }
