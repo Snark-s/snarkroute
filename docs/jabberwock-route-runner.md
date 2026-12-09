@@ -93,6 +93,19 @@ corepack pnpm exec tsx scripts/jabberwock-route-acceptance.ts I:/PersonaCore/ext
 corepack pnpm exec tsx scripts/jabberwock-route-acceptance.ts I:/PersonaCore/extension --continue route_...
 ```
 
+### As a queue executor (09.12.2026)
+
+The agent-ops executor `jabberwock` takes automatic work only after an accepted local workspace proof
+(`agent-ops/local-workspace-proof.ts`: read `calc.cjs`, patch it, run the package test). Two fixes:
+
+- When a delegated route stops only on Jabberwock's own verifier (`verification_unknown`, `verification_exhausted`,
+  `max_attempts`), it did work, and the task has machine checks besides `tool_used`, the executor cancels the route and
+  ends the session; the shared Acceptor runs the task's immutable checks. On 28.11 the 8B verifier rejected a correct
+  proof (file fixed, test exit 0) because it took the context-file line for a criterion.
+- A failed proof is tried again at most once a day, in a new sandbox with its own idempotency key. The old sandbox kept
+  the already-fixed `calc.cjs`, so every later proof had nothing to fix. The proof key includes the runtime endpoint name;
+  when it changed on 14.11 the 09.11 proof stopped counting.
+
 ## Limits
 
 Acceptance criteria are evaluated against observable tool evidence, not a general formal proof system. Behavioral criteria require actual calls, events and initialization/cleanup evidence; definitions alone are insufficient. Explicit source/command policies add deterministic necessary conditions. Unknown mutation effects remain `unverified_effects` and block before verification; a failed file tool with an intended content hash is reconciled even if it reports failure after applying the write. Unknown script effects require external evidence or a decision. The runner does not silently change fixed routing or replay writes. Executor speed and capabilities still limit coding progress. An explicitly injected legacy verification runtime retains its three-check compatibility behavior; the production default uses the separate bounded verifier described above. Standalone legacy `execute_step` behavior is preserved.

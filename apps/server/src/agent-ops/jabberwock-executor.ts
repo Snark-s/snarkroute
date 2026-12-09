@@ -25,6 +25,12 @@ export function workspaceOnly(evidence: ExecutionEvidence[] | undefined): boolea
   return evidence.every(run => Array.isArray(run.tools) && run.tools.every(tool =>
     typeof (tool as { name?: unknown })?.name === "string" && WORKSPACE_TOOLS.has((tool as { name: string }).name)));
 }
+/** Route stops that only mean "Jabberwock's own verifier did not accept", not an external decision or a resource wait. */
+const VERIFIER_ONLY = new Set(["verification_unknown", "verification_exhausted", "max_attempts"]);
+/** The route actually did something: at least one successful tool call. */
+function acted(evidence: ExecutionEvidence[] | undefined): boolean {
+  return Array.isArray(evidence) && evidence.some(run => Array.isArray(run.tools) && run.tools.some(tool => (tool as { success?: unknown })?.success === true));
+}
 export type JabberwockRuntime = {
   memory: {
     list_projects(): Array<{ id: string; root_path: string }>;
@@ -184,6 +190,17 @@ export class JabberwockExecutor implements ExecutorAdapter {
         if (/RESOURCE_LEASE_DENIED|AUTOMATION_POLICY_DENIED/.test(JSON.stringify(state.blockedReason))) {
           waitingForResources = true; await checkpoint();
           return { ok: false, message: "Маршрут сохранён до восстановления ресурсов или разрешения автоматической работы.", waitForResources: `Jabberwock ${routeId}: ${JSON.stringify(state.blockedReason).slice(0, 2000)}` };
+        }
+        // 09.12.2026: Jabberwock's own verifier is the same 8B model. On 28.11 it rejected a correct proof (calc.cjs fixed,
+        // test exit 0) because it took the context-file line for a criterion. When only that verifier stands in the way
+        // and the task has machine checks, the session ends and the shared Acceptor runs the immutable checks itself.
+        if (reason?.code && VERIFIER_ONLY.has(reason.code) && spec.checks?.some(check => check.type !== "tool_used") && acted(state.executionEvidence)) {
+          try { runtime.runner.cancel_route(routeId); } catch { /* already finished */ }
+          routeId = ""; await checkpoint();
+          const files = state.changedFiles.length ? `\n\nИзменённые файлы: ${state.changedFiles.join(", ")}` : "";
+          const summary = `Встроенная проверка Jabberwock не подтвердила результат (${reason.code}: ${reason.blockedReason ?? "нет вердикта"}). Решает Приёмщик по неизменным проверкам задачи.${files}`;
+          return { ok: true, message: "Jabberwock закончил работу; приёмку решает Приёмщик.", summary, artifactText: summary, provider: modelRef ? "local_openai" : "jabberwock",
+            model: state.executionEvidence?.filter(run => run.modelCalls > 0).at(-1)?.model ?? modelRef };
         }
         return { ok: false, failureClass: "process", message: `Маршрут Jabberwock ${routeId} остановился: ${reason?.blockedReason ?? reason?.message ?? reason?.code ?? "нужно решение"}. Продолжить можно в Jabberwock (continue_route).`, ...contained };
       }

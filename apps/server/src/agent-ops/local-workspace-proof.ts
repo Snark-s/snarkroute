@@ -8,15 +8,25 @@ import type { LocalTextModel } from "./executors";
 import { workspaceProofKey, type WorkspaceProof } from "./jabberwock-executor";
 
 /** Capability proofs are ordinary accepted tasks; their index shares the Acceptor's calibration file. */
-export function localWorkspaceProofs(store: AgentOpsStore) {
+/** A failed capability proof is tried again after this long. */
+export const PROOF_RETRY_MS = 24 * 60 * 60_000;
+
+export function localWorkspaceProofs(store: AgentOpsStore, now: () => number = Date.now) {
   const read = async (key: string) => (await store.readState<Record<string, WorkspaceProof>>("acceptor-calibration", {}))[key];
   const save = (key: string, proof: WorkspaceProof) => store.updateState<Record<string, WorkspaceProof>>("acceptor-calibration", {}, saved => ({ ...saved, [key]: !proof.passed && saved[key]?.passed ? saved[key] : proof }));
   return { read, save, async prepare(model: LocalTextModel | undefined, tasks: AgentTaskService, registry: AgentRegistry, directory: string) {
     if (!model) return;
     const key = workspaceProofKey(model), proof = await read(key);
     if (proof?.passed) return;
-    if (proof?.taskId) { const existing = tasks.get(proof.taskId); if (existing) return { id: existing.id, state: existing.state }; }
-    const id = createHash("sha256").update(key).digest("hex").slice(0, 20);
+    // 09.12.2026: a failed proof used to stand forever, so Jabberwock stayed unproven after one bad run (14.11, 28.11).
+    // It is tried again at most once a day (D-03 limits repeating a useless way, not the work), in a clean sandbox:
+    // the old one kept the fixed calc.cjs ("wx"), and every later proof had nothing left to fix.
+    if (proof?.taskId) {
+      const existing = tasks.get(proof.taskId);
+      const stale = existing && ["failed", "cancelled", "blocked"].includes(existing.state) && now() - Date.parse(proof.at) >= PROOF_RETRY_MS;
+      if (existing && !stale) return { id: existing.id, state: existing.state };
+    }
+    const id = createHash("sha256").update(key).digest("hex").slice(0, 20) + (proof?.taskId ? `-${now().toString(36)}` : "");
     const workspace = join(directory, "sandbox", "local-workspace-proof", id);
     await mkdir(workspace, { recursive: true });
     for (const [name, content] of Object.entries({

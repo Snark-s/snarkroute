@@ -115,6 +115,33 @@ describe("D5: Jabberwock as an opt-in executor", () => {
     expect((await stopped([{ success: true }])).externalEffects).toBeUndefined();
   });
 
+  // 28.11.2026: the proof fixed calc.cjs and the test passed, but Jabberwock's own 8B verifier rejected it three times.
+  it("hands the result to the Acceptor when only its own verifier stopped a route that did work and the task has machine checks", async () => {
+    const run = async (code: string, opts: { checks?: unknown[]; tools?: unknown[] } = {}) => {
+      const { runtime } = fakeRuntime("blocked"); const cancelled: string[] = []; let saved: Record<string, unknown> = {};
+      runtime.runner.cancel_route = id => { cancelled.push(id); };
+      runtime.runner.get_route_state = () => ({ status: "blocked", blockedReason: { code, blockedReason: "verifier said no" }, completedSteps: 0, totalSteps: 1, changedFiles: ["calc.cjs"],
+        executionEvidence: [{ runId: "r1", model: "qwen3:8b", status: "completed", modelCalls: 2, tools: opts.tools ?? [{ name: "fs.patch", success: true }, { name: "shell.exec", success: true, exitCode: 0 }] }] });
+      const ctx = context("C:/other");
+      (ctx.task.spec as { checks?: unknown[] }).checks = opts.checks ?? [{ type: "tool_used", tool: "fs.patch" }, { type: "command", command: "node", args: ["test.cjs"] }];
+      ctx.checkpoint = async (state: Record<string, unknown>) => { saved = state; };
+      return { outcome: await new JabberwockExecutor({ runtime: () => runtime, pollMs: 1 }).run(ctx), cancelled, saved };
+    };
+    const handed = await run("verification_unknown");
+    expect(handed.outcome).toMatchObject({ ok: true });
+    expect(handed.outcome.summary).toContain("Решает Приёмщик");
+    expect(handed.outcome.summary).toContain("calc.cjs");
+    expect(handed.cancelled).toEqual(["route-1"]);
+    expect(handed.saved.routeId).toBe("");
+    expect((await run("max_attempts")).outcome.ok).toBe(true);
+    // Only tool_used checks: nothing deterministic for the Acceptor to run.
+    expect((await run("verification_unknown", { checks: [{ type: "tool_used", tool: "fs.read" }] })).outcome.ok).toBe(false);
+    // The route did nothing.
+    expect((await run("verification_unknown", { tools: [{ name: "fs.read", success: false }] })).outcome.ok).toBe(false);
+    // A real external decision stays a stop.
+    expect((await run("owner_decision")).outcome.ok).toBe(false);
+  });
+
   it("is never picked by ranking unless the task names it", () => {
     const adapter = new JabberwockExecutor({ runtime: () => undefined });
     const base = { adapters: [adapter], probes: new Map(), policy: { allowedExecutors: ["local_route"] } } as never as Parameters<typeof rankExecutors>[0];

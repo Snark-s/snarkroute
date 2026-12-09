@@ -6,7 +6,7 @@ import { createAgentOps } from "./index";
 import { AgentOpsStore } from "./store";
 import { QuotaLedger } from "./quota-ledger";
 import { ActivityMonitor } from "./activity";
-import { localWorkspaceProofs } from "./local-workspace-proof";
+import { localWorkspaceProofs, PROOF_RETRY_MS } from "./local-workspace-proof";
 import { JabberwockExecutor, workspaceProofKey } from "./jabberwock-executor";
 import { JabberwockMemoryService } from "../jabberwock-memory/service";
 import { RouteRunner } from "../jabberwock-memory/route-runner";
@@ -52,4 +52,36 @@ describe("ordinary durable capability qualification", () => {
       expect(await proofs.prepare(model,ops.tasks,ops.registry,dir)).toBeUndefined();
     } finally {ops.close();await ops.tasks.drain();await runner.close();memory.close();await store.flush();await ops.store.flush();await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:50});}
   },25000);
+});
+
+describe("a failed proof is retried (09.12.2026)", () => {
+  it("keeps a failed proof for a day, then starts a new one in a clean sandbox with its own key", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "proof-retry-")), store = new AgentOpsStore(dir);
+    let clock = Date.parse("2026-12-09T08:00:00Z");
+    const proofs = localWorkspaceProofs(store, () => clock);
+    const model = { provider: "local_openai", providerModelId: "qwen3:8b", displayName: "q", runtimeId: "ollama", contextTokens: 8192 };
+    const submitted: { key: string; workspace: string }[] = [];
+    const states: Record<string, string> = {};
+    const tasks = { get: (id: string) => states[id] ? { id, state: states[id] } : undefined,
+      submit: async (_a: unknown, spec: { idempotencyKey: string; workspace: string }) => { const id = `t-${submitted.length + 1}`; submitted.push({ key: spec.idempotencyKey, workspace: spec.workspace }); states[id] = "queued"; return { task: { id, state: "queued" } }; } };
+    const registry = { app: () => ({ id: "app:secretary" }) };
+    try {
+      await proofs.prepare(model, tasks as never, registry as never, dir);
+      // The first proof fixes calc.cjs; the sandbox keeps it.
+      const { writeFile } = await import("node:fs/promises");
+      await writeFile(join(submitted[0].workspace, "calc.cjs"), "exports.add = (a, b) => a + b;\n");
+      states["t-1"] = "failed";
+      clock += 60 * 60_000;
+      expect(await proofs.prepare(model, tasks as never, registry as never, dir)).toEqual({ id: "t-1", state: "failed" });
+      expect(submitted).toHaveLength(1);
+      clock += PROOF_RETRY_MS;
+      expect(await proofs.prepare(model, tasks as never, registry as never, dir)).toEqual({ id: "t-2", state: "queued" });
+      expect(submitted[1].key).not.toBe(submitted[0].key);
+      expect(submitted[1].workspace).not.toBe(submitted[0].workspace);
+      expect(await readFile(join(submitted[1].workspace, "calc.cjs"), "utf8")).toContain("a - b");
+      // A proof still running is never replaced.
+      clock += 2 * PROOF_RETRY_MS;
+      expect(await proofs.prepare(model, tasks as never, registry as never, dir)).toEqual({ id: "t-2", state: "queued" });
+    } finally { await store.flush(); await rm(dir, { recursive: true, force: true }); }
+  });
 });
