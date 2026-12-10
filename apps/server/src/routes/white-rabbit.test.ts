@@ -15,7 +15,7 @@ const fixture={ok:true,finalUrl:url,form:{title:"Test form",description:"",field
 describe("White Rabbit owner API", () => {
   it("refuses anonymous and malformed requests; inspects only the stored form; deduplicates IDs", async () => {
     const app=Fastify();
-    const run=vi.fn(async (args: string[]) => args[0] === "--list" ? { count: 1, items: [call], errors: [] } : ["folder"]);
+    const run=vi.fn(async (args: string[]) => args[0] === "--list" ? { count: 1, items: [call], errors: [] } : args[0] === "--skip" ? args.slice(1) : ["folder"]);
     const inspect=vi.fn(async (_call: typeof call, _force?: boolean)=>({state:"read"}));
     registerWhiteRabbitRoutes(app, fn => async (req, reply) => {
       const identity = { kind: req.headers.authorization === "test-owner" ? "owner" : "anonymous" } as AgentIdentity;
@@ -32,6 +32,10 @@ describe("White Rabbit owner API", () => {
     expect((await app.inject({method:"POST",url:"/api/agent-ops/white-rabbit/prepare",headers,payload:{ids:[id,id]}})).json()).toEqual({ok:true,folders:["folder"]});
     expect(inspect.mock.calls).toEqual([[call,true],[call]]);
     expect(run.mock.calls).toEqual([[["--list"]],[["--list"]],[["--prepare",id]]]);
+    expect((await app.inject({method:"POST",url:"/api/agent-ops/white-rabbit/skip",payload:{ids:[id]}})).statusCode).toBe(401);
+    expect((await app.inject({method:"POST",url:"/api/agent-ops/white-rabbit/skip",headers,payload:{ids:["--list"]}})).statusCode).toBe(400);
+    expect((await app.inject({method:"POST",url:"/api/agent-ops/white-rabbit/skip",headers,payload:{ids:[id,id]}})).json()).toEqual({ok:true,skipped:[id]});
+    expect(run.mock.calls.at(-1)).toEqual([["--skip",id]]);
     await app.close();
   });
   it("caches read-only fields, flags incomplete pages and errors",async()=>{

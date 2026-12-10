@@ -51,6 +51,17 @@ export function registerWhiteRabbitRoutes(app: FastifyInstance, handle: Handler,
       return form ? { ok: true, form } : reply.code(400).send({ ok: false, error: "Недопустимый адрес формы." });
     });
   }));
+  // Owner: "we do not take part" — status skipped; the item leaves the feed and stays hidden after re-import.
+  app.post("/api/agent-ops/white-rabbit/skip", handle(async (_ops, identity, request, reply) => {
+    ownerOnly(identity, "Белый Кролик");
+    const parsed = idsSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ ok: false, error: "Выбери от 1 до 100 корректных опенколлов." });
+    const ids = [...new Set(parsed.data.ids)];
+    return serial(async () => {
+      const result = await runner(["--skip", ...ids]);
+      return { ok: true, skipped: Array.isArray(result) ? result.filter((x): x is string => typeof x === "string") : [] };
+    });
+  }));
   app.post("/api/agent-ops/white-rabbit/prepare", handle(async (_ops, identity, request, reply) => {
     ownerOnly(identity, "Белый Кролик");
     const parsed = idsSchema.safeParse(request.body);
