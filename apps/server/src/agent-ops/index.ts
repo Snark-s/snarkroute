@@ -881,7 +881,8 @@ async function loadAgentApps() {
   return [
     ...autonomous,
     { id: "secretary", title: "Секретарь", summary: "Единственное окно вопросов к владельцу (Google-таблица).", running: null, invoke: "Вопрос владельцу — только через Секретаря" },
-    { id: "jabberwock", title: "Jabberwock / PersonaCore", summary: "Продолжение задач с общей памятью; маршруты jabberwock_*.", running: null, invoke: "jabberwock_* или Мастерская → Агенты" }
+    { id: "jabberwock", title: "Jabberwock (маршруты задач)", summary: "Продолжение задач с общей рабочей памятью Supervisor; маршруты jabberwock_*. Память владельца (PersonaCore) здесь не читается — для неё persona_*.", running: null, invoke: "jabberwock_* или Мастерская → Агенты" },
+    { id: "personacore", title: "PersonaCore («персона»)", summary: "Память владельца о себе (D-05): реестр идей, профиль, каноническая история его текстов и диалогов. Только чтение через SnarkRoute.", running: null, invoke: "persona_status, persona_ideas_search, persona_ideas_list, persona_search_history, persona_profile" }
   ];
 }
 
