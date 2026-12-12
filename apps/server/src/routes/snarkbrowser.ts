@@ -8,6 +8,7 @@ import { snarkBrowser, type SnarkBrowserService } from "../services/snarkbrowser
 import { BrowserBoundaryError, stepsSchema } from "../services/snarkbrowser/actions";
 import { agentOpsInstance } from "../agent-ops";
 import { resolveHttpIdentity } from "./agent-ops";
+import { browserModes, liveControlSchema, liveInputSchema, liveTabId } from "../services/snarkbrowser/live-tabs";
 
 /**
  * HTTP surface of SnarkBrowser for SnarkBridge (ChatGPT and other bridge clients), the launcher tile and scripts.
@@ -35,13 +36,17 @@ const include = z.object({ text: z.boolean().optional(), links: z.boolean().opti
 const sessionId = z.string().uuid();
 const taskId = z.string().min(1).max(80);
 const readSchema = z.object({
-  url: z.string().url().max(4096), include, mode: z.enum(["auto", "fetch", "browser"]).optional(),
+  url: z.string().url().max(4096).optional(), include, mode: z.enum(["auto", "fetch", "browser"]).optional(),
+  browserMode: browserModes.optional(), tabId: liveTabId.optional(),
   waitForSelector: z.string().max(500).optional(), waitMs: z.number().int().min(0).max(30_000).optional(), timeoutMs: z.number().int().min(3000).max(120_000).optional(),
   maxChars: z.number().int().min(500).max(100_000).optional(), maxLinks: z.number().int().min(0).max(500).optional(), selector: z.string().max(500).optional(),
   scroll: z.boolean().optional(), formPages: z.boolean().optional(), expandDropdowns: z.boolean().optional(), script: z.string().min(1).max(20_000).optional(),
   tool: z.string().max(60).optional(), preview: z.boolean().optional(), session: sessionId.optional(), taskId: taskId.optional()
 });
 const actionSchema = readSchema.omit({ script: true, mode: true }).extend({ steps: stepsSchema, taskId, effectKey: z.string().min(1).max(80).optional() }).strict();
+const liveAgentSchema = z.object({ taskId, tabId: liveTabId.optional(),
+  action: z.enum(["list", "status", "handoff", "close"]).default("list") }).strict()
+  .refine(({ tabId, action }) => Boolean(tabId) === (action !== "list"));
 
 async function owner(request: FastifyRequest) {
   const ops = await agentOpsInstance();
@@ -74,8 +79,10 @@ export function registerSnarkBrowserRoutes(app: FastifyInstance, service: () => 
       const parsed = readSchema.safeParse(request.body);
       if (!parsed.success) return reply.code(400).send({ ok: false, error: parsed.error.issues.map(issue => `${issue.path.join(".")}: ${issue.message}`).join("; ") });
       const { preview, tool, ...input } = parsed.data;
-      const call = { ...input, client: who, caller: { agentId: who, token: agentToken(request) } };
-      if (who === "task" && !input.session) return reply.code(401).send({ ok: false, error: "Для публичного чтения нужен токен MCP." });
+      const call = { ...input, imagePreview: preview, client: who, caller: { agentId: who, token: agentToken(request) } };
+      if (who === "task" && !input.session && !input.tabId && input.browserMode !== "shared") return reply.code(401).send({ ok: false, error: "Для публичного чтения нужен токен MCP." });
+      if (!input.url && !input.tabId) return reply.code(400).send({ ok: false, error: "Укажите URL или ID совместной вкладки." });
+      if (input.tabId || input.browserMode === "shared") reply.header("cache-control", "no-store");
       const result = kind === "web" ? await service().webRead({ ...call, tool: tool ?? "web_read" }) : await service().read({ ...call, tool: tool ?? "read" });
       // Previews are big; callers that can show images ask for them explicitly.
       const strip = (value: unknown) => { const shot = (value as { screenshot?: { preview?: unknown } } | undefined)?.screenshot; if (shot && !preview) delete shot.preview; };
@@ -92,7 +99,8 @@ export function registerSnarkBrowserRoutes(app: FastifyInstance, service: () => 
     if (!parsed.success) return reply.code(400).send({ ok: false, error: { code: "bad_request", message: "Некорректный сценарий браузера." } });
     const { preview, tool, ...input } = parsed.data;
     const agentId = caller(request) ?? "task";
-    const result = await service().read({ ...input, caller: { agentId, token }, client: agentId, tool: "snarkbrowser_act" });
+    reply.header("cache-control", "no-store");
+    const result = await service().read({ ...input, imagePreview: preview, caller: { agentId, token }, client: agentId, tool: "snarkbrowser_act" });
     if (!preview && result.screenshot) delete result.screenshot.preview;
     return result;
   });
@@ -102,6 +110,17 @@ export function registerSnarkBrowserRoutes(app: FastifyInstance, service: () => 
     if (!token || !parsed.success) return reply.code(401).send({ ok: false, error: { code: "task_required", message: "Требуется токен действующей задачи." } });
     try { return { ok: true, sessions: await service().availableSessions({ agentId: caller(request) ?? "task", token }, parsed.data.taskId) }; }
     catch (error) { return boundaryError(reply, error); }
+  });
+  app.post("/api/snarkbrowser/live", async (request, reply) => {
+    const token = agentToken(request);
+    if (!token) return reply.code(401).send({ ok: false, error: { code: "task_required", message: "Требуется подписанный допуск задачи." } });
+    const parsed = liveAgentSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ ok: false, error: { code: "bad_request", message: "Некорректная команда вкладки." } });
+    const { taskId, tabId, action } = parsed.data;
+    try {
+      reply.header("cache-control", "no-store");
+      return { ok: true, ...await service().liveAgent({ agentId: caller(request) ?? "task", token }, taskId, tabId, action) };
+    } catch (error) { return boundaryError(reply, error); }
   });
 
   const ownerRoute = (method: "GET" | "POST" | "DELETE", path: string, handle: (request: FastifyRequest, reply: FastifyReply) => Promise<unknown>) => {
@@ -113,6 +132,36 @@ export function registerSnarkBrowserRoutes(app: FastifyInstance, service: () => 
     } });
   };
   ownerRoute("GET", "", async () => ({ ok: true, ...await service().ownerBrowserStatus() }));
+  ownerRoute("GET", "/live", async (_request, reply) => {
+    reply.header("cache-control", "no-store");
+    return { ok: true, ...await service().liveOwnerStatus() };
+  });
+  ownerRoute("POST", "/live/mode", async (request, reply) => {
+    const parsed = z.object({ mode: browserModes }).strict().safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ ok: false, error: { message: "Выберите режим браузера." } });
+    return { ok: true, mode: await service().setLiveMode(parsed.data.mode) };
+  });
+  ownerRoute("GET", "/live/:id/frame", async (request, reply) => {
+    const parsed = liveTabId.safeParse((request.params as { id: string }).id);
+    if (!parsed.success) return reply.code(400).send({ ok: false });
+    const frame = await service().liveFrame(parsed.data);
+    reply.header("cache-control", "no-store");
+    return frame ? reply.type("image/jpeg").send(frame) : reply.code(204).send();
+  });
+  ownerRoute("POST", "/live/:id/control", async (request, reply) => {
+    const id = liveTabId.safeParse((request.params as { id: string }).id);
+    const body = z.object({ control: liveControlSchema }).strict().safeParse(request.body);
+    if (!id.success || !body.success) return reply.code(400).send({ ok: false, error: { message: "Некорректная команда управления." } });
+    const tab = await service().liveControl(id.data, body.data.control);
+    return { ok: true, tab };
+  });
+  ownerRoute("POST", "/live/:id/input", async (request, reply) => {
+    const id = liveTabId.safeParse((request.params as { id: string }).id);
+    const envelope = z.object({ revision: z.number().int().nonnegative(), event: liveInputSchema }).strict().safeParse(request.body);
+    if (!id.success || !envelope.success) return reply.code(400).send({ ok: false, error: { message: "Некорректное событие ввода." } });
+    reply.header("cache-control", "no-store");
+    return { ok: true, tab: await service().liveInput(id.data, { ...envelope.data.event, revision: envelope.data.revision }) };
+  });
   ownerRoute("POST", "/login", async (request, reply) => {
     const parsed = z.union([z.object({ url: z.string().url().max(4096), account: z.string().trim().min(1).max(120) }).strict(), z.object({ id: sessionId }).strict()]).safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ ok: false, error: { message: "Укажите сайт и аккаунт или выберите сохранённый сеанс." } });

@@ -8,17 +8,23 @@ import { serverLogPath, startLauncherControl } from "./launcher-control.mjs";
 import { launchWindowless } from "./windowless-launch.mjs";
 import { createProjectPublisherControl, defaultProjectPublisherRoot } from "./project-publisher-control.mjs";
 import { registeredPort, serviceHealthy } from "./local-service-registry.mjs";
+import { refreshLauncherFrontend } from "./launcher-frontend.mjs";
 
 try { process.loadEnvFile(join(process.cwd(), ".env")); } catch (error) { if (error.code !== "ENOENT") throw error; }
-
-await ensurePersonaBridge();
-if (process.env.PERSONA_BRIDGE_AUTO_START !== "0") startPersonaBridgeSupervisor();
 
 const apiPort = registeredPort('snarkroute', 'API_PORT');
 const launcherPort = registeredPort('launcher', 'LAUNCHER_PORT');
 const apiUrl = `http://127.0.0.1:${apiPort}/api/health`;
 const launcherUrl = `http://127.0.0.1:${launcherPort}`;
 const controlPort = registeredPort('launcher_control', 'SNARKROUTE_LAUNCHER_CONTROL_PORT');
+const frontendEnv = { LAUNCHER_PORT: String(launcherPort), VITE_API_BASE_URL: `http://127.0.0.1:${apiPort}`, VITE_LAUNCHER_CONTROL_PORT: String(controlPort) };
+const frontend = await refreshLauncherFrontend(process.cwd(), frontendEnv);
+console.log(`Интерфейс Мастерской ${frontend.build.slice(0, 12)} ${frontend.updated ? "обновлён" : "уже актуален"}.`);
+if (process.argv.includes("--frontend-only")) process.exit(0);
+
+await ensurePersonaBridge();
+if (process.env.PERSONA_BRIDGE_AUTO_START !== "0") startPersonaBridgeSupervisor();
+
 const logsDir = join(process.cwd(), "apps", "server", "data", "logs");
 const projectPublisher = createProjectPublisherControl({
   root: defaultProjectPublisherRoot(process.cwd()),
@@ -41,8 +47,7 @@ if (!owner.existing && !await portOpen(apiPort)) {
   catch (error) { printLogTail(serverLogPath(process.cwd())); throw error; }
 }
 if (!await portOpen(launcherPort)) {
-  await runPackageBuild("@snarkroute/launcher", { LAUNCHER_PORT: String(launcherPort), VITE_API_BASE_URL: `http://127.0.0.1:${apiPort}`, VITE_LAUNCHER_CONTROL_PORT: String(controlPort) });
-  await startPackage("@snarkroute/launcher", "preview", { LAUNCHER_PORT: String(launcherPort), VITE_API_BASE_URL: `http://127.0.0.1:${apiPort}`, VITE_LAUNCHER_CONTROL_PORT: String(controlPort) }, ["--host", "127.0.0.1", "--port", String(launcherPort), "--strictPort"]);
+  await startPackage("@snarkroute/launcher", "preview", frontendEnv, ["--host", "127.0.0.1", "--port", String(launcherPort), "--strictPort"]);
 }
 
 const [apiReady, launcherReady] = await Promise.all([waitForUrl(apiUrl, 'snarkroute'), waitForUrl(launcherUrl)]);

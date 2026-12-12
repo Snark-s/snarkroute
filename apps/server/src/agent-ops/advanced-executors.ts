@@ -57,8 +57,12 @@ export class AdvancedExecutors {
 
   async list(): Promise<AdvancedMember[]> {
     if (!this.members) {
-      const saved = await this.deps.store.readState<{ executors?: AdvancedMember[] }>(STATE, {});
+      const saved = await this.deps.store.readState<{ executors?: AdvancedMember[]; freehandAdded?: boolean }>(STATE, {});
       this.members = Array.isArray(saved.executors) ? saved.executors.filter(member => typeof member?.id === "string") : DEFAULT_ADVANCED_EXECUTORS.map(id => ({ id, enabled: true, addedAt: new Date(this.now()).toISOString() }));
+      if (!saved.freehandAdded && this.deps.adapters.some(adapter => adapter.id === "freehand_cli")) {
+        if (!this.members.some(member => member.id === "freehand_cli")) this.members.push({ id: "freehand_cli", enabled: true, addedAt: new Date(this.now()).toISOString() });
+        await this.deps.store.writeState(STATE, { executors: this.members, freehandAdded: true });
+      }
     }
     return structuredClone(this.members);
   }
@@ -73,7 +77,7 @@ export class AdvancedExecutors {
     else if (action === "remove") members.splice(index, 1);
     else members[index].enabled = action === "enable";
     this.members = members;
-    await this.deps.store.writeState(STATE, { executors: members });
+    await this.deps.store.writeState(STATE, { executors: members, freehandAdded: true });
     return structuredClone(members);
   }
 

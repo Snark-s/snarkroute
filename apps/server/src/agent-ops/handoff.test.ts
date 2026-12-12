@@ -88,6 +88,12 @@ describe("D-28 owner dispatch to advanced executors", () => {
       expect(dispatch).toMatchObject({ executor: "claude_code", model: "opus", effort: "high", promptVersion: 2, state: "finished", sessionId: "session-claude_code-1", actualModel: "opus" });
       expect(task.attempts.at(-1)).toMatchObject({ executor: "claude_code", requestedModel: "opus", effort: "high", promptVersion: 2, dispatchId: dispatch.id });
       expect(handoffStatus(task).label).toBe("Выполнена");
+      // Owner dispatch never changes the original authenticated submitter’s read access.
+      const original = h.service.requireReadable(task.id, h.agent);
+      expect(h.service.handoffView(original).result?.summary).toBe("done");
+      expect(h.service.handoffView(original).verification?.decision).toBe("accept");
+      expect(() => h.service.requireReadable(task.id, {...h.agent, id: "mcp:unrelated-test"})).toThrow();
+      expect(handoffStatus({...task, state: "paused", reviews: []}).label).toBe("Требуется доработка");
       await expect(h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "click-0002" })).rejects.toMatchObject({ code: "DISPATCH_BLOCKED" });
     } finally { await h.close(); }
   });

@@ -23,6 +23,21 @@ describe("desktop memory profiles",()=>{
     const p=cleanDesktopPreferences({enabled:true,profile:"custom",selected:ids,labels:Object.fromEntries(ids.map(id=>[id,"low"]))});
     expect(selectDesktopItems(rows,p).map(x=>x.kind).sort()).toEqual(["copilot","notion"]);
   });
+  it("distinguishes unavailable paths and unclassified package apps from protected processes",()=>{
+    const rows=groupDesktopProcesses({session:1,gpuFree:null,rows:[
+      row(20,"new-app",""),
+      row(21,"nvim",String.raw`C:\Tools\Neovim\bin\nvim.exe`),
+      row(22,"new-package",String.raw`C:\Program Files\WindowsApps\New.App\new-package.exe`),
+      row(23,"claude",""),
+      row(24,"Memory Compression",""),
+    ]});
+    expect(rows.map(r=>[r.name,r.risk,r.eligible])).toEqual([
+      ["new-app","unknown",false],["nvim","unknown",false],["new-package","unknown",false],
+      ["claude","protected",false],["Memory Compression","protected",false],
+    ]);
+    expect(rows[0].reason).toContain("путь");
+    expect(rows[3].reason).toContain("агент");
+  });
   it("light profile is low-risk only; maximum respects exclusion and user risk",()=>{
     const rows=items(), notion=rows.find(x=>x.kind==="notion")!,copilot=rows.find(x=>x.kind==="copilot")!;
     expect(selectDesktopItems(rows,cleanDesktopPreferences({profile:"light"})).map(x=>x.kind)).toEqual(["copilot"]);
@@ -105,6 +120,27 @@ describe("desktop memory transitions",()=>{
     const h=harness();await h.profile.configure({enabled:false,profile:"maximum"});
     await h.profile.enter();expect(h.closed).toEqual([]);expect(h.terminated).toEqual([]);
   });
+  it("saves and releases the submitted profile without enabling the automatic link",async()=>{
+    const h=harness(), notion=h.ids.find(i=>i.kind==="notion")!;
+    const result=await h.profile.release({enabled:false,profile:"custom",selected:[notion.id]});
+    expect(result).toMatchObject({preferences:{enabled:false},attempted:1,closed:1,results:["Notion: закрыто"]});
+    expect(h.closed).toEqual([10]);
+    const again=await h.profile.release({enabled:true,profile:"maximum"});
+    expect(again).toMatchObject({preferences:{enabled:false},attempted:0,closed:0});
+    expect(again.results[0]).toContain("Вернуть приложения");
+  });
+  it("reports a windowless selection without performing a second inventory or touching processes",async()=>{
+    const h=harness(), copilot=h.ids.find(i=>i.kind==="copilot")!;
+    const inventory=vi.spyOn(h.io,"inventory");
+    const close=vi.spyOn(h.io,"close"), background=vi.spyOn(h.io,"background");
+    const result=await h.profile.release({profile:"custom",selected:[copilot.id]});
+    expect(result).toMatchObject({attempted:0,closed:0});
+    expect(result.results[0]).toContain("Разрешить завершение без окна");
+    expect(inventory).toHaveBeenCalledTimes(1);
+    expect(close).not.toHaveBeenCalled();
+    expect(background).not.toHaveBeenCalled();
+    expect((await h.profile.status()).snapshot).toBeUndefined();
+  });
   it("recognizes the exact packaged apps without unprotecting unrelated WindowsApps",()=>{
     const rows=groupDesktopProcesses({session:1,gpuFree:null,rows:[
       row(20,"PhoneExperienceHost","C:\\Program Files\\WindowsApps\\Microsoft.YourPhone_1.0.0.0_x64__8wekyb3d8bbwe\\PhoneExperienceHost.exe"),
@@ -142,6 +178,16 @@ describe("real Windows close adapter",()=>{
 });
 
 describe("high-risk opt-in",()=>{
+  it("allows a verified After Effects window with high-risk confirmation and keeps render workers protected",()=>{
+    const rows=groupDesktopProcesses({session:1,gpuFree:null,rows:[
+      row(50,"AfterFX",String.raw`C:\Program Files\Adobe\Adobe After Effects 2026\Support Files\AfterFX.exe`),
+      row(51,"aerender",String.raw`C:\Program Files\Adobe\Adobe After Effects 2026\Support Files\aerender.exe`),
+      row(52,"AfterFX",String.raw`C:\Downloads\AfterFX.exe`),
+    ]});
+    const ids=rows.map(x=>x.id);
+    expect(rows.map(x=>x.risk)).toEqual(["high","protected","protected"]);
+    expect(selectDesktopItems(rows,cleanDesktopPreferences({profile:"custom",selected:ids,highSelected:ids})).map(x=>x.kind)).toEqual(["after-effects"]);
+  });
   it("allows a verified editor only with explicit confirmation, never system processes",()=>{
     const rows=groupDesktopProcesses({session:1,gpuFree:null,rows:[
       row(40,"Photoshop","C:\\Program Files\\Adobe\\Adobe Photoshop (Beta)\\Photoshop.exe"),

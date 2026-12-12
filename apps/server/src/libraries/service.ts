@@ -1,4 +1,4 @@
-import { createReadStream } from "node:fs";
+﻿import { createReadStream } from "node:fs";
 import { copyFile, cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -15,6 +15,7 @@ import { appMode } from "../services/env";
 import { assertModelInvocationPolicy } from '../services/model-routing-policy';
 import { providerNodeManifests } from "../providers/provider-node-manifests";
 import { loadCanvasActionManifests } from "../canvas-actions/service";
+import { runImageLab, IMAGE_LAB_OPERATIONS } from "../services/image-lab";
 import { embedImageProvenance, imageMetadataSchema, type SnarkImageMetadata } from "./image-metadata";
 import type {
   AppendImageStackInput,
@@ -2230,6 +2231,27 @@ export async function createEmptyCanvasNode(input: CreateNodeInput): Promise<Lib
 export async function runCanvasNodeAction(input: RunCanvasNodeActionInput): Promise<LibrarySnapshot | CanvasActionPrepareResult> {
   const libraryPath = await ensureCurrentLibrary();
   const canvas = await ensureCanvas(libraryPath);
+  if (input.actionId.startsWith("image-lab.")) {
+    if (input.phase) throw new Error("Image Lab actions do not require prepare/complete.");
+    const operation = IMAGE_LAB_OPERATIONS.find(op => op.available && "image-lab." + op.id === input.actionId);
+    if (!operation) throw new Error("Image Lab operation unavailable.");
+    const source = await canvasActionSourceInput(libraryPath, input.nodeId, "image");
+    const sourcePath = (source.value as GenerationImageInput).localPath;
+    if (!sourcePath) throw new Error("Import the image locally before processing.");
+    const target = input.targetNodeId ? canvas.nodes.find(node => node.id === input.targetNodeId && node.type === "image") : undefined;
+    if (input.targetNodeId && !target) throw new Error("Target image node not found.");
+    const sourceBuffer = await readFile(sourcePath);
+    const result = await runImageLab({ dataBase64: "data:image/png;base64," + sourceBuffer.toString("base64"), operations: [{ id: operation.id, params: input.params }] });
+    const outputPath = join(libraryPath, ".generated", "image-lab-" + shortId() + ".png");
+    await mkdir(dirname(outputPath), { recursive: true });
+    await writeFile(outputPath, Buffer.from(result.dataBase64.split(",")[1], "base64"));
+    const value = { localPath: outputPath, filename: operation.id + ".png" };
+    if (target) await appendCanvasActionOutputToTargetStack({ targetNodeId: target.id, title: operation.title, type: "image", value });
+    else await materializeCanvasActionOutput({ libraryPath, sourceNodeId: input.nodeId, actionId: input.actionId, title: operation.title, type: "image", value,
+      x: input.x ?? source.canvas.x + source.canvas.width + defaultNodeWidth / 2 + 84,
+      y: input.y ?? source.canvas.y + defaultNodeHeight / 2, width: input.width ?? defaultNodeWidth, height: input.height ?? defaultNodeHeight });
+    return readLibrarySnapshot(libraryPath);
+  }
   const action = await findCanvasActionManifest(input.actionId, "livingCanvas");
   if (!action) throw new Error(`Canvas action "${input.actionId}" was not found.`);
   const inputPort = canvasActionInputPort(action);

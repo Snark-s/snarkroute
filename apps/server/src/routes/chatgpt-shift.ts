@@ -25,6 +25,7 @@ export function registerChatgptShiftRoutes(app: FastifyInstance, ready: Promise<
   app.post(`${root}/next`, handle(async (ops, by) => {
     // The check-in makes the executor available: waiting text/analysis tasks are routed to it within seconds,
     // and next() waits briefly for them, so the shift that opened the door also gets the first ticket.
+    chatgptShift.checkIn();
     await ops.tasks.refreshExecutorProbes(true).catch(() => undefined);
     return chatgptShift.next(by);
   }));
@@ -38,9 +39,9 @@ export function registerChatgptShiftRoutes(app: FastifyInstance, ready: Promise<
       return reply.code(status).send({ ok: false, code: error instanceof AgentOpsError ? error.code : "SHIFT_UNAVAILABLE", error: String(error instanceof Error ? error.message : error) });
     }
   });
-  app.post(`${root}/read`, handle((_ops, _by, body) => chatgptShift.read(body.ticket_id, body.path)));
-  app.post(`${root}/save`, handle((_ops, _by, body) => chatgptShift.save(body.ticket_id, body.path, body.content)));
-  app.post(`${root}/done`, handle((_ops, _by, body) => chatgptShift.done(body.ticket_id, body.summary, body.model)));
-  app.post(`${root}/fail`, handle((_ops, _by, body) => chatgptShift.fail(body.ticket_id, body.reason)));
+  app.post(`${root}/read`, handle((_ops, by, body) => chatgptShift.read(body.ticket_id, body.path, by)));
+  app.post(`${root}/save`, handle((_ops, by, body) => chatgptShift.save(body.ticket_id, body.path, body.content, by)));
+  app.post(`${root}/done`, handle((_ops, by, body) => chatgptShift.done(body.ticket_id, body.summary, body.model, by)));
+  app.post(`${root}/fail`, handle((_ops, by, body) => chatgptShift.fail(body.ticket_id, body.reason, by)));
   app.get(`${root}/board`, handle(() => ({ present: chatgptShift.present(), lastSeenAt: chatgptShift.lastSeenAt() ?? null, tickets: chatgptShift.board() })));
 }

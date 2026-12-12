@@ -1,4 +1,4 @@
-﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Brain, CheckCircle2, Circle, Clock3, Hexagon, LoaderCircle, Music, Paperclip, Pause, Play, Plus, RotateCcw, Route, Send, Sparkles, Square, SquareTerminal, Trash2, Wand2, X } from "lucide-react";
 import { ApiRequestError, codexRetryFromError, confirmedCodexNotice, type CodexHandoffRetry, type CodexHandoffSuccess } from "./codexHandoff";
@@ -14,9 +14,16 @@ import { BeamishControl } from "./BeamishControl";
 import { AutonomousAppCard } from "./AutonomousAppCard";
 import { SnarkBridgeCard } from "./SnarkBridgeCard";
 import { SnarkBrowserCard } from "./SnarkBrowserCard";
+import { SnarkBrowserPage } from "./SnarkBrowserPage";
+import { WorkshopVersions } from "./WorkshopVersions";
 import { PatchyCard } from "./PatchyCard";
+import { ImageLabCard, ImageLabPage } from "./ImageLabCard";
+import { FreehandCard, FreehandPage } from "./FreehandCard";
+import { DkNeuroCard } from "./DkNeuroCard";
 import { FormaCard, FormaPage } from "./FormaCard";
 import { WvyCard, WvyPage } from "./WvyCard";
+import { AnymoveCard, AnymovePage } from "./AnymoveCard";
+import { UnrealCard, UnrealPage } from "./UnrealPanel";
 import { BackupCard } from "./BackupCard";
 import { DesignosCard, DesignosPage } from "./DesignosCard";
 import { UnlimitedSVGCard, UnlimitedSVGPage } from "./UnlimitedSVGCard";
@@ -26,8 +33,8 @@ import { ProviderMoneyCard } from "./ProviderMoneyCard";
 import { TechRadarCard } from "./TechRadarCard";
 import { SecretaryPanel } from "./SecretaryPanel";
 import { BridgePanel } from "./BridgePanel";
-import { GoalsPanel } from "./GoalsPanel";
-import { AgentOpsCard, AgentOpsPage, AgentOpsStatusBar, ownerHeaders, useAgentOpsStatus } from "./AgentOpsPanel";
+import { GoalsPanel, OwnerMailPanel } from "./GoalsPanel";
+import { AgentOpsCard, AgentOpsPage, AgentOpsStatusBar, DesktopMemoryCard, DesktopMemoryPage, ownerHeaders, useAgentOpsStatus } from "./AgentOpsPanel";
 import { BuzhaPage } from "./BuzhaPanel";
 import { WhiteRabbitCard, WhiteRabbitPage } from "./WhiteRabbit";
 import { TerminalPage, TerminalPanel, TerminalsButton, useServiceLogs, useTerminalContextMenu, showTerminal } from "./ServiceTerminals";
@@ -62,22 +69,28 @@ const workshopTabs = [
 ];
 
 function App() {
+  if (location.pathname === "/image-lab") return <ImageLabPage apiBase={apiBase} />;
   if (location.pathname === "/snarksculpt" || location.pathname.startsWith("/snarksculpt/")) return <SnarkSculptPage apiBase={apiBase} />;
   if (location.pathname.startsWith("/logs")) return <TerminalPage apiBase={apiBase} />;
+  if (location.pathname === "/unreal") return <UnrealPage apiBase={apiBase} />;
+  if (location.pathname === "/snarkbrowser") return <SnarkBrowserPage apiBase={apiBase} />;
+  if (location.pathname === "/desktop-memory" || (location.pathname.startsWith("/agent-ops") && location.hash === "#desktop-memory")) return <DesktopMemoryPage apiBase={apiBase} />;
   if (location.pathname.startsWith("/agent-ops")) return <AgentOpsPage apiBase={apiBase} />;
   if (location.pathname.startsWith("/buzha")) return <BuzhaPage apiBase={apiBase} />;
   if (location.pathname.startsWith("/white-rabbit")) return <WhiteRabbitPage apiBase={apiBase} />;
+  if (location.pathname === "/freehand" || location.pathname.startsWith("/freehand/")) return <FreehandPage apiBase={apiBase} />;
   if (location.pathname === "/forma" || location.pathname.startsWith("/forma/")) return <FormaPage apiBase={apiBase} />;
   if (location.pathname === "/unlimited-svg" || location.pathname.startsWith("/unlimited-svg/")) return <UnlimitedSVGPage apiBase={apiBase} />;
   if (location.pathname === "/designos" || location.pathname.startsWith("/designos/")) return <DesignosPage apiBase={apiBase} />;
   if (location.pathname === "/wvy" || location.pathname.startsWith("/wvy/")) return <WvyPage apiBase={apiBase} />;
+  if (location.pathname === "/anymove" || location.pathname.startsWith("/anymove/")) return <AnymovePage apiBase={apiBase} />;
   if (location.pathname === "/ember" || location.pathname.startsWith("/ember/")) return <EmberWorkshopPage apiBase={apiBase} />;
   return location.pathname.startsWith("/persona") ? <PersonaAgent /> : <Launcher />;
 }
 
 function Launcher() {
   const [apps, setApps] = useState<AppCard[]>([]);
-  const [activeTab, setActiveTab] = useState("agents");
+  const [activeTab, setActiveTab] = useState(location.hash === "#system" ? "system" : "agents");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const livingCanvas = apps.find(app => app.id === "living-canvas");
@@ -136,6 +149,7 @@ function Launcher() {
         <ComputerResources apiBase={apiBase} />
         <div className="heroRuntimes"><AgentOpsStatusBar apiBase={apiBase} showResources={false} /><LocalRuntimeControl /></div>
       </div>
+      <WorkshopVersions apiBase={apiBase} />
     </header>
     <TerminalPanel apiBase={apiBase} />
     {error ? <div className="errorBanner">{error}</div> : null}
@@ -158,15 +172,21 @@ function Launcher() {
     {workshopTabs.map(tab => <section key={tab.id} className="appGrid workshopPanel"
       id={`workshop-panel-${tab.id}`} role="tabpanel" aria-labelledby={`workshop-tab-${tab.id}`}
       hidden={activeTab !== tab.id}>
-      {tab.id === "secretary" ? <><OwnerQuestionsPanel apiBase={apiBase} onPendingChange={setAgentQuestions} /><SecretaryPanel apiBase={apiBase} onPendingChange={updateSecretaryPending} bridgePending={bridgePending} /><BridgePanel apiBase={apiBase} onPendingChange={setBridgePending} /><SmsGatewayPanel apiBase={apiBase} /></> : null}
-      {tab.id === "goals" ? <GoalsPanel apiBase={apiBase} /> : null}
+      {tab.id === "secretary" ? <><OwnerQuestionsPanel apiBase={apiBase} onPendingChange={setAgentQuestions} /><SecretaryPanel apiBase={apiBase} onPendingChange={updateSecretaryPending} bridgePending={bridgePending} /><BridgePanel apiBase={apiBase} onPendingChange={setBridgePending} /><SmsGatewayPanel apiBase={apiBase} /><OwnerMailPanel apiBase={apiBase} /></> : null}
+      {tab.id === "goals" ? <GoalsPanel apiBase={apiBase} secretaryPending={secretary?.pending ?? undefined} bridgePending={bridgePending} onOpenSecretary={() => setActiveTab("secretary")} /> : null}
       {tab.id === "tools" ? <EmberWorkshopTile /> : null}
+      {tab.id === "tools" ? <FreehandCard /> : null}
+      {tab.id === "tools" ? <DkNeuroCard apiBase={apiBase} /> : null}
+      {tab.id === "tools" ? <ImageLabCard /> : null}
       {tab.id === "tools" ? <PatchyCard apiBase={apiBase} /> : null}
       {tab.id === "tools" ? <FormaCard /> : null}
       {tab.id === "tools" ? <WvyCard apiBase={apiBase} /> : null}
+      {tab.id === "tools" ? <AnymoveCard apiBase={apiBase} /> : null}
+      {tab.id === "tools" ? <UnrealCard /> : null}
       {tab.id === "tools" ? <DesignosCard /> : null}
       {tab.id === "tools" ? <UnlimitedSVGCard apiBase={apiBase} /> : null}
-      {tab.id === "tools" ? <BackupCard apiBase={apiBase} /> : null}
+      {tab.id === "system" ? <BackupCard apiBase={apiBase} /> : null}
+      {tab.id === "system" ? <DesktopMemoryCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <AgentOpsCard apiBase={apiBase} /> : null}
       {tab.id === "agents" ? <WhiteRabbitCard /> : null}
       {tab.id === "agents" && livingCanvas ? <TechRadarCard apiBase={apiBase} running={livingCanvas.running} busy={busy === "tech-radar"} index={0} onOpen={() => void openApp(livingCanvas, "/tech-radar")} /> : null}

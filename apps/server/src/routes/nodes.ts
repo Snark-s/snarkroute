@@ -3,6 +3,7 @@ import { builtInNodeManifests, getInstalledNodesDirectory, loadInstalledNodeMani
 import { providerNodeManifests } from "../providers/provider-node-manifests";
 import { loadCanvasActionManifests } from "../canvas-actions/service";
 import { publishedTools } from "../tools/catalog";
+import { IMAGE_LAB_OPERATIONS } from "../services/image-lab";
 
 export async function registerNodeCatalogRoutes(app: FastifyInstance) {
 app.get("/api/nodes", async () => {
@@ -27,7 +28,7 @@ app.get<{ Querystring: { surface?: "livingCanvas" | "brandeshmyg" } }>("/api/nod
   ];
   const seen = new Set<string>();
   return {
-    actions: manifests
+    actions: [...(request.query.surface === "brandeshmyg" ? [] : IMAGE_LAB_OPERATIONS.filter(op=>op.available).map(op=>({id:`image-lab.${op.id}`,title:op.title,description:op.description,inputType:"image",inputs:[{id:"image",type:"image",label:"Image",required:true}],outputs:[{id:"image",type:"image",label:"Result"}],params:op.params,dialog:op.params.length?{enabled:true,params:op.params.map(p=>p.id)}:undefined,icon:{kind:"preset",name:"image"},node:null}))), ...manifests
       .filter(isCanvasActionManifest)
       .filter((manifest) => supportsCanvasActionSurface(manifest, request.query.surface))
       .filter((manifest) => {
@@ -47,7 +48,7 @@ app.get<{ Querystring: { surface?: "livingCanvas" | "brandeshmyg" } }>("/api/nod
         poseBindings: manifest.canvasAction?.poseBindings,
         icon: manifest.canvasAction?.icon ?? (manifest.icon ? { kind: "preset", name: manifest.icon } : undefined),
         node: nodeManifestToCatalogEntry(manifest)
-      }))
+      }))]
   };
 });
 

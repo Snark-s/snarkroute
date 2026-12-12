@@ -17,17 +17,21 @@ import { CLOUD_PERMISSION_BASE, type ExecutorAdapter, type ExecutorOutcome, type
 import type { AgentTask } from "./types";
 
 export const CHATGPT_SHIFT_ID = "chatgpt_shift";
+export const CHATGPT_INTERACTIVE_ID = "chatgpt_interactive";
 export const CHATGPT_SHIFT_CLIENT = "mcp:snarkbridge-chatgpt";
 export const SHIFT_LEASE_MS = 45 * 60_000;
 export const SHIFT_PRESENCE_MS = 90 * 60_000;
 export const SHIFT_DEADLINE_MS = 4 * 60 * 60_000;
 const MAX_FILE = 1_000_000, MAX_READ = 200_000;
 
-/** D-29 marker: opened by the ChatGPT client itself through /chatgpt-shift/browser-task, pinned to the shift, network on. */
 export const CHATGPT_BROWSER_KEY_PREFIX = "chatgpt-browser:";
-export function isChatgptBrowserTask(task: Pick<AgentTask, "agentId" | "spec">): boolean {
-  return task.agentId === CHATGPT_SHIFT_CLIENT && task.spec.executor === CHATGPT_SHIFT_ID && task.spec.permissions?.network === true
+export function isLegacyChatgptBrowserTask(task: Pick<AgentTask, "agentId" | "spec" | "callerExecution">): boolean {
+  return !task.callerExecution && task.agentId === CHATGPT_SHIFT_CLIENT && task.spec.executor === CHATGPT_SHIFT_ID && task.spec.permissions?.network === true
     && Boolean(task.spec.idempotencyKey?.startsWith(CHATGPT_BROWSER_KEY_PREFIX));
+}
+export function isChatgptBrowserTask(task: AgentTask): boolean {
+  if (task.callerExecution) return task.agentId === CHATGPT_SHIFT_CLIENT && task.executor === CHATGPT_INTERACTIVE_ID;
+  return isLegacyChatgptBrowserTask(task);
 }
 
 export class ShiftRefused extends Error { constructor(readonly code: string, message: string, readonly status = 409) { super(message); } }
@@ -37,8 +41,8 @@ type Ticket = {
   takenAt?: number; leaseUntil?: number; takes: number; notes: string[];
   /** D-29: the owner's own browser task opened from the ChatGPT chat. Only that chat takes it (by task id), with the
    *  task's signed token for SnarkBrowser; the hourly shift never sees it. */
-  browser?: { token: string };
-  settle: (outcome: ExecutorOutcome) => void;
+  browser?: { token: string; active: () => boolean; expiresAt: string };
+  settle: (outcome: ExecutorOutcome) => void | Promise<void>;
 };
 
 const BROWSER_INSTRUCTIONS = [
@@ -63,11 +67,13 @@ export function createChatgptShift(deps: { now?: () => number } = {}) {
     if (!rel || rel.startsWith("..") || isAbsolute(rel) || rel.split(sep).some(part => part === ".git" || part === "node_modules")) throw new ShiftRefused("bad_path", "Путь выходит за папку задачи.", 400);
     return full;
   }
-  function own(ticketId: unknown): Ticket {
+  function own(ticketId: unknown, by?: string): Ticket {
     const t = typeof ticketId === "string" ? tickets.get(ticketId) : undefined;
-    if (!t) throw new ShiftRefused("no_ticket", "Такого билета нет: задача уже сдана, отменена или ушла другому исполнителю. Вызови shift_next.", 404);
+    if (!t || t.browser && (by !== CHATGPT_SHIFT_CLIENT || !t.browser.active())) {
+      throw new ShiftRefused("no_ticket", "Действующего билета с этим идентификатором нет.", 404);
+    }
     if (!t.takenAt) throw new ShiftRefused("not_taken", "Билет не выдан: сначала shift_next.");
-    t.leaseUntil = now() + SHIFT_LEASE_MS; // every action renews the lease
+    if (!t.browser) t.leaseUntil = now() + SHIFT_LEASE_MS;
     return t;
   }
   async function files(t: Ticket) {
@@ -85,8 +91,7 @@ export function createChatgptShift(deps: { now?: () => number } = {}) {
   }
 
   /** The executor side: one ticket per attempt; resolves when ChatGPT hands in, fails, the deadline passes or the task stops. */
-  function open(task: AgentTask, prompt: string, workdir: string, signal: AbortSignal, deadlineMs: number, token?: string): Promise<ExecutorOutcome> {
-    const browser = isChatgptBrowserTask(task) && token ? { token } : undefined;
+  function open(task: AgentTask, prompt: string, workdir: string, signal: AbortSignal, deadlineMs: number): Promise<ExecutorOutcome> {
     return new Promise(resolveOutcome => {
       const id = `s-${randomUUID().slice(0, 12)}`;
       let done = false;
@@ -97,31 +102,27 @@ export function createChatgptShift(deps: { now?: () => number } = {}) {
       timer.unref?.();
       if (signal.aborted) { done = true; clearTimeout(timer); resolveOutcome({ ok: false, failureClass: "cancelled", message: "Задача остановлена до выдачи билета.", externalEffects: "none" }); return; }
       signal.addEventListener("abort", onAbort, { once: true });
-      tickets.set(id, { id, taskId: task.id, title: task.title, prompt, workdir, createdAt: now(), takes: 0, notes: [], ...(browser ? { browser } : {}), settle: finish });
+      tickets.set(id, { id, taskId: task.id, title: task.title, prompt, workdir, createdAt: now(), takes: 0, notes: [], settle: finish });
       wake();
     });
   }
 
   /** ChatGPT checks in and takes the oldest free ticket; waits a little so a task routed by this very check-in is seen. */
-  /** taskId: the chat that opened its own browser task takes exactly that ticket; otherwise browser tickets are skipped. */
-  async function next(by: string, waitMs = 20_000, taskId?: string) {
+  async function next(by: string, waitMs = 20_000) {
     lastSeen = now();
-    const pick = () => [...tickets.values()].filter(t => free(t) && (taskId ? t.taskId === taskId : !t.browser)).sort((a, b) => a.createdAt - b.createdAt)[0];
+    const pick = () => [...tickets.values()].filter(t => !t.browser && free(t)).sort((a, b) => a.createdAt - b.createdAt)[0];
     let t = pick();
     const until = now() + waitMs;
-    // Without a task id one wake is enough (any new ticket fits); with one, keep waiting for that task's own ticket.
-    while (!t && waitMs > 0 && now() < until) {
+    if (!t && waitMs > 0 && now() < until) {
       await new Promise<void>(done => { const fn = () => { waiters.delete(fn); clearTimeout(timer); done(); }; const timer = setTimeout(fn, Math.max(1, until - now())); timer.unref?.(); waiters.add(fn); });
       t = pick();
-      if (!taskId) break;
     }
-    if (!t) return { ticket: null, note: taskId ? "Билет этой задачи ещё не выдан: задача ждёт запуска." : "Работы для смены нет. Закончи запуск." };
+    if (!t) return { ticket: null, note: "Работы для смены нет. Закончи запуск." };
     const resumed = t.takes > 0;
     t.takes++; t.takenAt = now(); t.leaseUntil = now() + SHIFT_LEASE_MS;
     t.notes.push(`${new Date(now()).toISOString()} выдан ${by}${resumed ? " повторно (прошлая смена не сдала)" : ""}`);
-    return { ticket: { id: t.id, taskId: t.taskId, title: t.title, resumed, leaseMinutes: SHIFT_LEASE_MS / 60_000, ...(t.browser ? { taskToken: t.browser.token } : {}) },
+    return { ticket: { id: t.id, taskId: t.taskId, title: t.title, resumed, leaseMinutes: SHIFT_LEASE_MS / 60_000 },
       instructions: [
-        t.browser ? BROWSER_INSTRUCTIONS : "",
         "Ты исполнитель общей очереди SnarkRoute. Ниже поручение и критерии приёмки; результат проверит независимый Приёмщик.",
         "Файлы задачи — только через shift_read/shift_save (пути относительно папки задачи). Кода не запускаешь, тестов нет.",
         "Сохраняй результат файлами по ходу работы: если запуск прервётся, следующая смена продолжит с них.",
@@ -130,38 +131,58 @@ export function createChatgptShift(deps: { now?: () => number } = {}) {
       prompt: t.prompt, files: await files(t) };
   }
 
-  async function read(ticketId: unknown, path: unknown) {
-    const t = own(ticketId), full = inside(t, path);
+  /** The same file and hand-in tools can serve a private ticket without checking in the scheduled shift. */
+  async function interactive(task: AgentTask, run: { token: string; expiresAt: string; signal: AbortSignal; settle: Ticket["settle"] }, active: () => boolean) {
+    let t = [...tickets.values()].find(ticket => ticket.browser && ticket.taskId === task.id);
+    const resumed = Boolean(t);
+    if (!t) {
+      const id = `s-${randomUUID()}`;
+      const remove = () => { tickets.delete(id); run.signal.removeEventListener("abort", remove); };
+      t = { id, taskId: task.id, title: task.title, prompt: task.spec.goal, workdir: task.workdir!, createdAt: now(), takenAt: now(),
+        takes: 1, notes: [], browser: { token: run.token, active, expiresAt: run.expiresAt },
+        settle: (outcome) => { remove(); return run.settle(outcome); } };
+      if (!active()) return { ticket: null };
+      run.signal.addEventListener("abort", remove, { once: true });
+      tickets.set(id, t);
+    }
+    const saved = await files(t);
+    if (!active()) return { ticket: null };
+    return { ticket: { id: t.id, taskId: t.taskId, title: t.title, resumed, taskToken: t.browser!.token, expiresAt: run.expiresAt,
+      leaseMinutes: Math.max(0, Math.ceil((Date.parse(run.expiresAt) - now()) / 60_000)) },
+      instructions: BROWSER_INSTRUCTIONS, prompt: t.prompt, files: saved };
+  }
+
+  async function read(ticketId: unknown, path: unknown, by?: string) {
+    const t = own(ticketId, by), full = inside(t, path);
     const size = (await stat(full).catch(() => { throw new ShiftRefused("no_file", "Файла нет.", 404); })).size;
     const text = (await readFile(full, "utf8")).slice(0, MAX_READ);
     return { path, bytes: size, truncated: size > MAX_READ, text };
   }
-  async function save(ticketId: unknown, path: unknown, content: unknown) {
-    const t = own(ticketId), full = inside(t, path);
+  async function save(ticketId: unknown, path: unknown, content: unknown, by?: string) {
+    const t = own(ticketId, by), full = inside(t, path);
     if (typeof content !== "string" || Buffer.byteLength(content) > MAX_FILE) throw new ShiftRefused("bad_content", "Нужен текст до 1 МБ.", 400);
     await mkdir(dirname(full), { recursive: true }); await writeFile(full, content);
-    return { path, bytes: Buffer.byteLength(content), leaseMinutes: SHIFT_LEASE_MS / 60_000 };
+    return { path, bytes: Buffer.byteLength(content), ...(t.browser ? { expiresAt: t.browser.expiresAt } : { leaseMinutes: SHIFT_LEASE_MS / 60_000 }) };
   }
-  function doneTicket(ticketId: unknown, summary: unknown, model: unknown) {
-    const t = own(ticketId);
+  async function doneTicket(ticketId: unknown, summary: unknown, model: unknown, by?: string) {
+    const t = own(ticketId, by);
     if (typeof summary !== "string" || summary.trim().length < 20) throw new ShiftRefused("bad_summary", "Нужен итог от 20 символов: что сделано и где лежит результат.", 400);
     const name = typeof model === "string" && model.trim() ? model.trim().slice(0, 60) : "модель не названа";
-    t.settle({ ok: true, message: "Смена ChatGPT сдала работу; её проверит Приёмщик.", summary: summary.slice(0, 12_000), model: `ChatGPT через SnarkBridge (${name}; со слов клиента)`, provider: "chatgpt_bridge", externalEffects: "none" });
-    return { handedIn: t.taskId, next: "Возьми следующий билет: shift_next." };
+    await t.settle({ ok: true, message: t.browser ? "Интерактивное поручение сдано Приёмщику." : "Смена ChatGPT сдала работу; её проверит Приёмщик.", summary: summary.slice(0, 12_000), model: `ChatGPT через SnarkBridge (${name}; со слов клиента)`, provider: "chatgpt_bridge", externalEffects: "none" });
+    return { handedIn: t.taskId, next: t.browser ? "Дождитесь независимой проверки Приёмщика." : "Возьми следующий билет: shift_next." };
   }
-  function failTicket(ticketId: unknown, reason: unknown) {
-    const t = own(ticketId);
-    t.settle({ ok: false, failureClass: "model_unavailable", message: `Смена ChatGPT отказалась: ${String(reason ?? "без причины").slice(0, 2000)}`, externalEffects: "none" });
+  async function failTicket(ticketId: unknown, reason: unknown, by?: string) {
+    const t = own(ticketId, by);
+    await t.settle({ ok: false, failureClass: t.browser ? "process" : "model_unavailable", message: `${t.browser ? "Интерактивное поручение остановлено" : "Смена ChatGPT отказалась"}: ${String(reason ?? "без причины").slice(0, 2000)}`, externalEffects: "none" });
     return { returned: t.taskId };
   }
 
   return {
-    open, next, read, save, done: doneTicket, fail: failTicket,
-    /** A ChatGPT that is opening a task right now is on duty: the queue may route to it at once. */
+    open, next, interactive, read, save, done: doneTicket, fail: failTicket,
     checkIn: () => { lastSeen = now(); },
     present: () => lastSeen !== undefined && now() - lastSeen < SHIFT_PRESENCE_MS,
     lastSeenAt: () => lastSeen === undefined ? undefined : new Date(lastSeen).toISOString(),
-    board: () => [...tickets.values()].map(t => ({ id: t.id, taskId: t.taskId, title: t.title, takes: t.takes, taken: !free(t), notes: t.notes.slice(-5) }))
+    board: () => [...tickets.values()].filter(t => !t.browser).map(t => ({ id: t.id, taskId: t.taskId, title: t.title, takes: t.takes, taken: !free(t), notes: t.notes.slice(-5) }))
   };
 }
 export type ChatgptShift = ReturnType<typeof createChatgptShift>;
@@ -185,6 +206,6 @@ export class ChatgptShiftExecutor implements ExecutorAdapter {
     if (!context.workdir) return { ok: false, failureClass: "process", message: "У задачи нет рабочей папки: смене ChatGPT некуда сдавать файлы.", externalEffects: "none" };
     await mkdir(context.workdir, { recursive: true });
     context.log(`Задача выложена на доску смены ChatGPT; ждём, пока её возьмёт автоматизация через SnarkBridge (до ${SHIFT_DEADLINE_MS / 3_600_000} ч).`);
-    return this.shift.open(context.task, context.prompt, context.workdir, context.signal, Math.min(context.timeoutMs || SHIFT_DEADLINE_MS, SHIFT_DEADLINE_MS), context.env?.SNARKROUTE_AGENT_TOKEN);
+    return this.shift.open(context.task, context.prompt, context.workdir, context.signal, Math.min(context.timeoutMs || SHIFT_DEADLINE_MS, SHIFT_DEADLINE_MS));
   }
 }

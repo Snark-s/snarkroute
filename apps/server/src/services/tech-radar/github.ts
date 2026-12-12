@@ -6,8 +6,8 @@ import type { Snapshot, Source } from "./types";
 export function normalizeGithubUrl(input: string) {
   if (typeof input !== "string" || input.length > 2048 || /[\\\s%]/.test(input.trim()) || /\/(?:\.{1,2})(?:\/|$)/.test(input)) throw new Error("Некорректная GitHub-ссылка.");
   let url: URL;
-  try { url = new URL(input.trim()); } catch { throw new Error("Вставьте полную HTTPS-ссылку на GitHub."); }
-  if (url.protocol !== "https:" || !["github.com", "www.github.com"].includes(url.hostname) || url.port || url.username || url.password) throw new Error("Поддерживаются только публичные HTTPS-ссылки github.com без авторизации и нестандартного порта.");
+  try { url = new URL(input.trim()); } catch { throw new Error("Вставьте полную HTTP- или HTTPS-ссылку на GitHub."); }
+  if (!["http:", "https:"].includes(url.protocol) || !["github.com", "www.github.com"].includes(url.hostname) || url.port || url.username || url.password) throw new Error("Поддерживаются только публичные ссылки github.com без авторизации и нестандартного порта.");
   const [owner, rawRepo] = url.pathname.split("/").filter(Boolean);
   const repo = rawRepo?.replace(/\.git$/i, "");
   if (!owner || !repo || !/^[a-z\d][a-z\d-]{0,38}$/i.test(owner) || !/^[\w.-]{1,100}$/.test(repo) || /^\.+$/.test(repo)) throw new Error("В ссылке нужны владелец и имя репозитория.");

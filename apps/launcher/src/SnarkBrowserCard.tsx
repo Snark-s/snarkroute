@@ -86,6 +86,7 @@ export function SnarkBrowserCard({ apiBase }: { apiBase: string }) {
     return () => { disposed = true; window.clearInterval(timer); };
   }, [apiBase]);
 
+  const latestDraft = owner?.journal.find(entry => entry.action === "draft_snapshot" && entry.screenshot);
   const status = state ? CLASS[state.state] : undefined;
   const summary = state
     ? `${state.browser ? `Chromium ${state.browser.version} · ${state.browser.processes} процесс.` : "Chromium не запущен"} · очередь ${state.queue.active}/${state.queue.maxConcurrent}${state.queue.waiting ? `, ждут ${state.queue.waiting}` : ""}`
@@ -98,6 +99,7 @@ export function SnarkBrowserCard({ apiBase }: { apiBase: string }) {
         <span className={`bridgeBadge ${status ?? "checking"}`}>{state?.state === "starting" ? <LoaderCircle className="spin" /> : null}{state ? LABELS[state.state] : "Проверка…"}</span>
       </span>
       <span className="appCopy"><strong>SnarkBrowser</strong><small>{summary}</small></span>
+      <a className="bridgeBadge" href="/snarkbrowser">Открыть браузер ChatGPT</a>
       {state ? <ul className="bridgeChecks">
         <li className={state.resources.memoryMb !== undefined && state.resources.memoryMb > state.resources.maxMemoryMb ? "warning" : "ok"}><span className="bridgeDot" /><b>Память</b><span>{state.resources.memoryMb !== undefined ? `${state.resources.memoryMb} МБ из ${state.resources.maxMemoryMb}` : `предел ${state.resources.maxMemoryMb} МБ`}{state.resources.cpuPercent !== undefined ? ` · CPU ${state.resources.cpuPercent}%` : ""}</span></li>
         <li className={state.stats.crashes ? "warning" : "ok"}><span className="bridgeDot" /><b>Запросы</b><span>{state.stats.jobs} всего, ошибок {state.stats.failures}, отказов очереди {state.stats.rejected} · запусков {state.stats.launches}, сбоев {state.stats.crashes}</span></li>
@@ -141,12 +143,19 @@ export function SnarkBrowserCard({ apiBase }: { apiBase: string }) {
           <label>Отправок в сутки <input type="number" min={0} max={1000} required value={limit} onChange={event => setLimit(Number(event.target.value))} /></label>
           <button type="submit" disabled={pending}>Сохранить предел</button>
         </form>}
+        {owner && <section aria-label="Просмотр черновика браузера">
+          <strong>Последний черновик браузера</strong>
+          {latestDraft?.screenshot ? <>
+            <p>{latestDraft.host} · {new Date(latestDraft.at).toLocaleString("ru-RU")}</p>
+            <button type="button" onClick={() => void showScreenshot(latestDraft.screenshot!)}>Показать заполненную страницу</button>
+          </> : <p>Снимков черновиков пока нет.</p>}
+          {preview && <><p>Снимок страницы, не живая вкладка.</p><img src={preview} alt="Снимок страницы SnarkBrowser" style={{ maxWidth: "100%" }} /><button type="button" onClick={() => setPreview("")}>Закрыть снимок</button></>}
+        </section>}
         {owner && <details><summary>Журнал действий</summary>
           {owner.journal.length ? <ul>{owner.journal.map((entry, index) => <li key={index}>
             {new Date(entry.at).toLocaleString("ru-RU")} · {entry.client} · {entry.task} · {entry.host} · {entry.action}{entry.field && ` · ${entry.field}`}{entry.effect && ` · ${entry.effect}`}{entry.outcome && ` · ${entry.outcome}`}{entry.status && ` · HTTP ${entry.status}`}
             {entry.screenshot && <button type="button" onClick={() => void showScreenshot(entry.screenshot!)}>Снимок</button>}
           </li>)}</ul> : <p>Действий пока нет.</p>}
-          {preview && <img src={preview} alt="Снимок результата действия" style={{ maxWidth: "100%" }} />}
         </details>}
         {ownerError && <p role="alert">{ownerError}</p>}
       </div>}

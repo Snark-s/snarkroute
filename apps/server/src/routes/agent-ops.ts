@@ -1,4 +1,4 @@
-﻿import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { agentOpsInstance, setAgentOpsTextRunner, startAgentOps, type AgentOps } from "../agent-ops";
 import { agentBrief } from "../agent-ops/agents";
@@ -22,8 +22,11 @@ import { registerWhiteRabbitRoutes } from "./white-rabbit";
 import { registerAdvancedDispatchRoutes } from "./advanced-dispatch";
 import { handoffStatus } from "../agent-ops/handoff";
 import { DesktopMemoryProfile } from "../agent-ops/desktop-memory-profile";
+import { readBridgeResourceProfiles, saveBridgeResourceProfiles } from "../services/snarkbridge-policy";
 import { readPassportVersion } from "../agent-ops/passport";
 import { routePreviewFor, runWorkshopPreflight } from "../agent-ops/preflight";
+import { prepareUnrealProject, selectLiveUnrealProject, unrealWorkshopStatus } from "../services/unreal-projects";
+import { unrealGateway } from "../services/unreal-mcp";
 
 const ROOT = "/api/agent-ops";
 const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
@@ -166,6 +169,26 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", `${what}: только владелец (сессия Мастерской).`, { identity: identity.id }, identity.kind === "anonymous" ? 401 : 403);
   };
   registerWhiteRabbitRoutes(app, handle, ownerOnly);
+  app.get(`${ROOT}/unreal`, handle(async (_ops, identity) => {
+    ownerOnly(identity, "Unreal Engine");
+    return { ok: true, ...await unrealWorkshopStatus() };
+  }));
+  app.post(`${ROOT}/unreal/prepare`, handle(async (_ops, identity, request) => {
+    ownerOnly(identity, "Подготовка Unreal проекта");
+    const path = (request.body as { path?: unknown } | undefined)?.path;
+    if (typeof path !== "string") throw new Error("Укажи путь к .uproject");
+    return { ok: true, ...await prepareUnrealProject(path) };
+  }));
+  app.post(`${ROOT}/unreal/select`, handle(async (_ops, identity, request) => {
+    ownerOnly(identity, "Разрешение Unreal проекта");
+    const project = (request.body as { project?: unknown } | undefined)?.project;
+    if (typeof project !== "string" || project.length > 1024 || !/^[A-Za-z]:[\\/]/.test(project)) throw new Error("Укажи полный путь к проекту");
+    return { ok: true, ...await selectLiveUnrealProject(project) };
+  }));
+  app.post(`${ROOT}/unreal/revoke`, handle(async (_ops, identity) => {
+    ownerOnly(identity, "Отзыв доступа Unreal");
+    return { ok: true, ...unrealGateway.revokeProject() };
+  }));
   registerAdvancedDispatchRoutes(app, handle, ownerOnly);
   const identified = (identity: AgentIdentity) => {
     if (identity.kind === "anonymous") throw new AgentOpsError("IDENTITY_REQUIRED", "Нужна идентификация: токен агента (x-snarkroute-agent-token) или сессия Мастерской.", {}, 401);
@@ -197,6 +220,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     ownerEpochs.set(ops, epoch);
     await ops.store.writeState("owner-sessions", { epoch, revokedAt: new Date().toISOString() });
     // D-24: powers of attorney end with the sessions.
+    unrealGateway.revokeProject();
     const grants = await ops.ownerGrants.revoke("all", "revoke-all");
     return { ok: true, epoch, grantsRevoked: grants.length };
   }));
@@ -489,6 +513,12 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   app.post<{ Params: { id: string } }>(`${ROOT}/tasks/:id/cancel`, handle(async (ops, identity, request) => ({ ok: true, task: await ops.tasks.cancel((request.params as { id: string }).id, identity) })));
   app.post<{ Params: { id: string } }>(`${ROOT}/tasks/:id/budget`, handle(async (ops, identity, request) => { const body=request.body as { budget: { wallMinutes?: number; activeMinutes?: number; subscriptionRuns?: number; maxAttempts?:number }; reason: string }; return {ok:true,task:await ops.tasks.reviseBudget((request.params as {id:string}).id,identity,body.budget,body.reason)}; }));
 
+  app.post(`${ROOT}/tasks/:id/owner-review`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Личная приёмка");
+    const body = (request.body ?? {}) as { reviewId: string; decision: "accept" | "rework"; note?: string };
+    return { ok: true, task: await ops.tasks.ownerReview((request.params as { id: string }).id, identity, body) };
+  }));
+
   app.post(`${ROOT}/tasks/:id/resolve`, handle(async (ops, identity, request) => {
     const body = (request.body ?? {}) as { action?: "requeue" | "continue" | "mark_failed" | "mark_verified"; note?: string };
     if (!body.action) throw new AgentOpsError("BAD_REQUEST", "Нужно действие: requeue, continue, mark_failed или mark_verified.", {}, 400);
@@ -531,9 +561,25 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     ownerOnly(identity, "Профили памяти");
     return { ok: true, ...await desktopFor(ops).status() };
   }));
+  app.get(`${ROOT}/desktop-memory/launch-profiles`, handle(async (_ops, identity) => {
+    ownerOnly(identity, "Профили запуска SnarkBridge");
+    return { ok: true, ...readBridgeResourceProfiles() };
+  }));
+  app.put(`${ROOT}/desktop-memory/launch-profiles`, handle(async (_ops, identity, request) => {
+    ownerOnly(identity, "Профили запуска SnarkBridge");
+    return { ok: true, ...saveBridgeResourceProfiles(request.body) };
+  }));
   app.put(`${ROOT}/desktop-memory`, handle(async (ops, identity, request) => {
     ownerOnly(identity, "Профили памяти");
     return { ok: true, preferences: await desktopFor(ops).configure(request.body) };
+  }));
+  app.post(`${ROOT}/desktop-memory/release`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Освобождение памяти");
+    return serializeDesktopMode(async () => {
+      const result = await desktopFor(ops).release(request.body);
+      if (result.closed > 0) await ops.setManualMode(identity, { mode: "free" });
+      return { ok: true, ...result };
+    });
   }));
   app.post(`${ROOT}/desktop-memory/restore`, handle(async (ops, identity) => {
     ownerOnly(identity, "Восстановление приложений");

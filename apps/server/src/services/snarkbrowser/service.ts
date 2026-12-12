@@ -1,21 +1,24 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setPriority } from "node:os";
-import { chromium, type Browser, type BrowserContext, type Page, type Request, type Response } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type Page, type Request, type Response, type Route, type Frame } from "playwright-core";
 import sharp from "sharp";
 import { checkUrl, defaultPolicy, GuardProxy, guardedFetch, resolveDestination, type GuardPolicy, type Resolver } from "./net-guard";
 import { digestHtml } from "./html-text";
 import { extractExpression, type ExtractedForm, type PageExtract } from "./page-extract";
 import { BrowserBoundaryError, describeTarget, draftRequestAllowed, effectRequestMatches, readUpload, runStep, siteStorage, type BrowserEffect, type DraftScope, type Step } from "./actions";
 import { SessionStore, type Session } from "./sessions";
+import { DraftStore } from "./drafts";
 import { BrowserJournal, acceptorBrowser, taskAccess, type BrowserCaller, type BrowserTask } from "./task-access";
 import { readBrowserPolicy, type BrowserPermission } from "../snarkbridge-policy";
+import { LiveTab, rejectLiveRequest, viewport, safeLiveUrl as safeBrowserUrl, type OwnerInput, type liveControlSchema } from "./live-tabs";
+import type { z } from "zod";
 
 /**
  * SnarkBrowser: one shared headless Chromium for every agent, read-only by default.
- * - Each request gets its own fresh BrowserContext (no cookies, storage, profile or owner data), closed afterwards.
+ * - Background jobs use fresh contexts. Shared tabs keep one isolated context and a bounded lease.
  * - All network traffic goes through GuardProxy (public addresses only, DNS pinned, redirects and subresources checked).
  * - Requests wait in a bounded queue for one of a few slots; every job has a hard deadline.
  * - Chromium starts on demand, stops after idle, restarts after a crash or when it outgrows its memory limit.
@@ -38,6 +41,7 @@ export type SnarkBrowserConfig = {
   dataDir: string;
   blockMedia: boolean;
   actionsEnabled?: boolean;
+  live?: { maxTabs: number; idleMs: number; lifetimeMs: number };
 };
 
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env, dataDir = join(process.cwd(), "data", "snarkbrowser")): SnarkBrowserConfig {
@@ -55,13 +59,19 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env, dataDir = jo
     executablePath: env.SNARKBROWSER_EXECUTABLE || undefined,
     dataDir: env.SNARKBROWSER_DATA_DIR || dataDir,
     blockMedia: env.SNARKBROWSER_BLOCK_MEDIA !== "0",
-    actionsEnabled: env.SNARKBROWSER_ACTIONS === "1"
+    actionsEnabled: env.SNARKBROWSER_ACTIONS === "1",
+    live: { maxTabs: Math.floor(num("SNARKBROWSER_LIVE_MAX_TABS", 1, 1, 8)),
+      idleMs: num("SNARKBROWSER_LIVE_IDLE_MS", 600_000, 10_000, 3_600_000),
+      lifetimeMs: num("SNARKBROWSER_LIVE_LIFETIME_MS", 1_800_000, 10_000, 14_400_000) }
   };
 }
 
 export type ReadInclude = { text?: boolean; links?: boolean; outline?: boolean; aria?: boolean; form?: boolean; screenshot?: boolean };
 export type ReadInput = {
-  url: string;
+  url?: string;
+  browserMode?: "background" | "shared";
+  tabId?: string;
+  imagePreview?: boolean;
   include?: ReadInclude;
   waitForSelector?: string;
   waitMs?: number;
@@ -126,9 +136,10 @@ export type ReadResult = {
   formPages?: FormPage[];
   formNote?: string;
   frames?: Array<{ url: string; title?: string; text?: string; form?: ExtractedForm | null }>;
-  screenshot?: { path: string; file: string; width: number; height: number; bytes: number; truncated: boolean; preview?: { mimeType: "image/jpeg"; data: string; width: number; height: number } };
+  screenshot?: { path: string; file: string; width: number; height: number; bytes: number; truncated: boolean; preview?: { mimeType: "image/jpeg" | "image/png"; data: string; width: number; height: number } };
+  tab?: ReturnType<LiveTab["info"]>;
   scriptResult?: unknown;
-  completed?: Array<{ action: Step["action"]; field?: string }>;
+  completed?: Array<{ action: Step["action"]; field?: string; blockedRequests?: number }>;
   effect?: { key: string; state: string; responseStatus?: number };
   diagnostics: Diagnostics;
   untrusted: true;
@@ -194,6 +205,7 @@ export class SnarkBrowserService {
   private stats = { launches: 0, crashes: 0, recycles: 0, jobs: 0, failures: 0, rejected: 0, lastError: undefined as string | undefined, lastCrashAt: undefined as string | undefined, lastJobAt: undefined as string | undefined };
   private resources: { sampledAt?: string; memoryMb?: number; processes?: number; cpuPercent?: number } = {};
   private readonly sessions: SessionStore;
+  private readonly formDrafts: DraftStore;
   private readonly journal: BrowserJournal;
   private halted = false;
   private actionEpoch = 0;
@@ -201,11 +213,17 @@ export class SnarkBrowserService {
   private readonly reconcilingAccounts = new Map<string, string>();
   private login?: LoginWindow;
   private openingLogin = false;
+  private readonly liveTabs = new Map<string, LiveTab>();
+  private readonly liveLimits;
+  private lastLiveClose?: { id: string; reason: string };
+  private liveMode?: Promise<"background" | "shared">;
 
   constructor(readonly config: SnarkBrowserConfig = configFromEnv(), policy?: GuardPolicy, private readonly resolver?: Resolver) {
     this.policy = policy ?? defaultPolicy();
     this.sessions = new SessionStore(config.dataDir);
+    this.formDrafts = new DraftStore(config.dataDir);
     this.journal = new BrowserJournal(config.dataDir);
+    this.liveLimits = config.live ?? configFromEnv({}).live!;
   }
 
   private checkInteractive(epoch = this.actionEpoch): void {
@@ -217,6 +235,7 @@ export class SnarkBrowserService {
     this.halted = stopped;
     if (stopped) {
       this.actionEpoch++;
+      void this.closeLiveTabs("Владелец остановил браузерные действия.");
       this.waiters = this.waiters.filter(waiter => {
         if (!waiter.interactive) return true;
         clearTimeout(waiter.timer);
@@ -224,6 +243,72 @@ export class SnarkBrowserService {
         return false;
       });
     }
+  }
+
+  private preferredLiveMode() {
+    return this.liveMode ??= readFile(join(this.config.dataDir, "browser-mode"), "utf8")
+      .then(value => value.trim() === "shared" ? "shared" : "background", () => "background");
+  }
+
+  async setLiveMode(mode: "background" | "shared") {
+    const previous = this.preferredLiveMode();
+    const path = join(this.config.dataDir, "browser-mode");
+    const temp = path + "." + randomUUID();
+    const saved = previous.then(async () => {
+      await mkdir(this.config.dataDir, { recursive: true });
+      try { await writeFile(temp, mode); await rename(temp, path); }
+      finally { await rm(temp, { force: true }).catch(() => undefined); }
+      return mode;
+    });
+    this.liveMode = saved.catch(() => previous);
+    return saved;
+  }
+
+  private requireLive(id: string) {
+    const tab = this.liveTabs.get(id);
+    if (!tab || tab.closeReason) throw new BrowserBoundaryError("tab_lost", tab?.closeReason ?? "Вкладка закрыта, истекла или потеряна при перезапуске.");
+    return tab;
+  }
+
+  private closeLiveTabs(reason: string, force = false) {
+    return Promise.all([...this.liveTabs.values()].map(tab => tab.close(reason, force)));
+  }
+
+  async liveOwnerStatus() {
+    return { mode: await this.preferredLiveMode(), tabs: [...this.liveTabs.values()].map(tab => tab.info(true)),
+      lastClosed: this.lastLiveClose, resources: this.status().resources };
+  }
+
+  liveFrame(id: string) { return this.requireLive(id).latestFrame(); }
+  liveControl(id: string, control: z.infer<typeof liveControlSchema>) { return this.requireLive(id).control(control); }
+  liveInput(id: string, input: OwnerInput) { return this.requireLive(id).ownerInput(input); }
+
+  private async liveAccess(caller: BrowserCaller | undefined, id: string | undefined) {
+    if (!caller || caller.verification || !caller.token && !caller.taskId) throw new BrowserBoundaryError("task_required", "Для общей вкладки требуется действующий подписанный допуск задачи.");
+    const task = await taskAccess(caller, id);
+    // Signed delegated HTTP credentials without a service bearer use the root task identity.
+    return { task, binding: { task: task.id, agent: task.agent, client: caller.agentId === "task" || caller.agentId.startsWith("task:") ? task.agent : caller.agentId } };
+  }
+
+  async liveAgent(caller: BrowserCaller, taskId: string, id?: string, action: "list" | "status" | "handoff" | "close" = "list") {
+    const { task, binding } = await this.liveAccess(caller, taskId);
+    const authorize = (tab: LiveTab) => {
+      if (!tab.matches(binding)) throw new BrowserBoundaryError("tab_lost", "Вкладка недоступна для этого допуска.");
+      task.authorize(tab.initialUrl, "read");
+      return tab;
+    };
+    if (!id) {
+      const tabs = [...this.liveTabs.values()].filter(tab => tab.matches(binding) && !tab.closeReason);
+      return { tabs: tabs.map(tab => authorize(tab).info()) };
+    }
+    const tab = authorize(this.requireLive(id));
+    if (action === "handoff") await tab.control("take");
+    if (action === "close") {
+      tab.requireAgent();
+      if (tab.busy) throw new BrowserBoundaryError("tab_busy", "Сейчас выполняется шаг браузера.");
+      await tab.close("Вкладка закрыта агентом.");
+    }
+    return { tab: tab.info() };
   }
 
   async availableSessions(caller: BrowserCaller | undefined, taskId: string | undefined) {
@@ -371,10 +456,11 @@ export class SnarkBrowserService {
   private checkTarget(policy: ReturnType<typeof readBrowserPolicy>, page: string, step: Step, target: Awaited<ReturnType<typeof describeTarget>>["description"]) {
     const { protectedPattern, privateFieldPattern } = policy;
     const destinations = [target.href, target.formAction].filter(Boolean).map(value => new URL(value, page));
+    const radioClick = step.action === "click" && target.type === "radio";
     if (destinations.some(url => !["http:", "https:"].includes(url.protocol) || protectedPattern.test(decodeURIComponent(url.pathname))) ||
       protectedPattern.test([target.name, target.id, target.label, target.autocomplete].join(" ")) ||
       privateFieldPattern.test([target.name, target.id, target.autocomplete, target.type].join(" ")) ||
-      ["hidden", "password"].includes(target.type) || step.action === "click" && (target.unacceptedLegal || target.protectedFields.some(value => privateFieldPattern.test(value)))) {
+      ["hidden", "password"].includes(target.type) || step.action === "click" && !radioClick && (target.unacceptedLegal || target.protectedFields.some(value => privateFieldPattern.test(value)))) {
       throw new BrowserBoundaryError("protected_category", "Выбранный элемент требует владельца.");
     }
     if (["fill", "select", "check", "upload"].includes(step.action) && !target.label && !target.name && !target.id) {
@@ -436,6 +522,7 @@ export class SnarkBrowserService {
     this.browser = undefined;
     this.browserPids = [];
     this.stopMonitor();
+    void this.closeLiveTabs("Вкладка потеряна: Chromium завершился.", true);
     const proxy = this.proxy;
     this.proxy = undefined;
     void proxy?.stop();
@@ -443,9 +530,10 @@ export class SnarkBrowserService {
 
   async stopBrowser(reason = "stop"): Promise<void> {
     const browser = this.browser;
-    if (!browser) return;
     this.closingIntentionally = true;
-    if (reason === "recycle") this.stats.recycles++;
+    await this.closeLiveTabs(reason === "memory" ? "Вкладка закрыта из-за превышения лимита памяти Chromium." : "Вкладка закрыта при остановке Chromium.", reason === "memory");
+    if (!browser) return;
+    if (reason === "recycle" || reason === "memory") this.stats.recycles++;
     await Promise.race([browser.close().catch(() => undefined), new Promise(resolve => setTimeout(resolve, 10_000))]);
     this.onDisconnected(browser);
   }
@@ -459,7 +547,7 @@ export class SnarkBrowserService {
 
   private scheduleIdle(): void {
     clearTimeout(this.idleTimer);
-    if (this.active > 0 || this.waiters.length > 0) return;
+    if (this.active > 0 || this.waiters.length > 0 || this.liveTabs.size || this.closingIntentionally) return;
     if (this.recyclePending && this.browser) { this.recyclePending = false; void this.stopBrowser("recycle"); return; }
     this.idleTimer = setTimeout(() => { if (this.active === 0) void this.stopBrowser("idle"); }, this.config.idleMs);
     this.idleTimer.unref?.();
@@ -491,8 +579,8 @@ export class SnarkBrowserService {
       const memoryMb = await processMemoryMb(pids);
       this.resources = { ...this.resources, sampledAt: new Date().toISOString(), memoryMb, processes: pids.length };
       if (memoryMb !== undefined && memoryMb > this.config.maxMemoryMb) {
-        if (memoryMb > this.config.maxMemoryMb * 1.5) { this.stats.lastError = `Chromium занял ${memoryMb} МБ (предел ${this.config.maxMemoryMb}) — принудительный перезапуск`; await this.stopBrowser("recycle"); }
-        else if (this.active === 0) await this.stopBrowser("recycle");
+        if (memoryMb > this.config.maxMemoryMb * 1.5) { this.stats.lastError = `Chromium занял ${memoryMb} МБ (предел ${this.config.maxMemoryMb}) — принудительный перезапуск`; await this.stopBrowser("memory"); }
+        else if (this.active === 0 && !this.liveTabs.size) await this.stopBrowser("recycle");
         else this.recyclePending = true;
       }
     } catch { /* sampling is best-effort */ }
@@ -526,63 +614,105 @@ export class SnarkBrowserService {
   // ---------------------------------------------------------------------------------------------- read
 
   async read(input: ReadInput): Promise<ReadResult> {
+    let live: LiveTab | undefined;
+    let authorizedTask: BrowserTask | undefined;
+    let url = input.url ?? "";
     const id = `sb-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`;
     const started = Date.now();
     const base = (diagnostics: Partial<Diagnostics> = {}): Diagnostics => ({ loadState: "failed", redirects: [], clientNavigations: [], blockedRequests: [], failedRequests: [], requests: 0, warnings: [], timing: { queuedMs: 0, totalMs: Date.now() - started }, browser: { launchedNow: false }, ...diagnostics });
-    const fail = (code: ErrorCode, message: string, diagnostics?: Partial<Diagnostics>): ReadResult => ({ ok: false, id, method: "browser", url: input.url, error: { code, message }, diagnostics: base(diagnostics), untrusted: true, notice: UNTRUSTED_NOTICE });
+    const fail = (code: ErrorCode, message: string, diagnostics?: Partial<Diagnostics>): ReadResult => ({ ok: false, id, method: "browser", url: safeBrowserUrl(url), error: { code, message }, diagnostics: base(diagnostics), untrusted: true, notice: UNTRUSTED_NOTICE });
     let result: ReadResult;
     let reconcile: (() => Promise<void>) | undefined;
     if (!this.config.enabled) result = fail("disabled", "SnarkBrowser выключен (SNARKBROWSER_ENABLED=0)");
     else {
-      const checked = checkUrl(input.url, this.policy);
-      if (!checked.ok) result = fail(checked.code === "bad_url" ? "bad_url" : "blocked_by_policy", checked.reason);
-      else {
-        const destination = await resolveDestination(checked.url.hostname, checked.port, this.policy, this.resolver);
-        if (!destination.ok) result = fail(destination.code === "dns_error" ? "dns_error" : "blocked_by_policy", destination.reason);
-        else {
-          let queuedMs = 0;
-          try {
-            if (input.steps) this.checkInteractive();
-            queuedMs = await this.acquire(Boolean(input.steps));
-            try {
-              result = await this.runJob(id, checked.url.toString(), input, started, queuedMs, finish => { reconcile = finish; });
-              if (!input.steps && !input.session && !result.ok && result.error?.code === "browser_crashed") {
-                // One automatic retry on a fresh Chromium: reads have no external effects.
-                const retry = await this.runJob(id, checked.url.toString(), input, started, queuedMs);
-                retry.diagnostics.browser.recoveredAfterCrash = true;
-                result = retry;
-              }
-            } finally { this.release(); }
-            await reconcile?.();
-          } catch (error) {
-            result = error instanceof JobError || error instanceof BrowserBoundaryError ? fail(error.code, error.message, { timing: { queuedMs, totalMs: Date.now() - started } }) : fail("internal_error", String(error instanceof Error ? error.message : error).slice(0, 500));
+      let queuedMs = 0;
+      try {
+        const mode = input.browserMode ?? (input.caller?.token && input.taskId && input.steps && !input.session ? await this.preferredLiveMode() : "background");
+        const shared = mode === "shared" || Boolean(input.tabId);
+        if (input.steps || shared) this.checkInteractive();
+        if (shared) {
+          if (input.session || input.script || input.tabId && (input.url || input.browserMode === "background")) {
+            throw new BrowserBoundaryError("blocked_by_policy", "Передайте только ID общей вкладки для продолжения. Сохранённые входы и произвольный JavaScript здесь недоступны.");
+          }
+          const { task, binding } = await this.liveAccess(input.caller, input.taskId);
+          authorizedTask = task;
+          if (input.tabId) {
+            const tab = this.requireLive(input.tabId);
+            if (!tab.matches(binding)) throw new BrowserBoundaryError("tab_lost", "Вкладка недоступна для этого допуска.");
+            task.authorize(tab.initialUrl, input.steps ? "fill" : "read");
+            tab.enterAgent();
+            live = tab;
+            url = tab.page?.url() ?? tab.initialUrl;
+          } else {
+            const checked = checkUrl(url, this.policy);
+            if (!checked.ok) throw new JobError(checked.code === "bad_url" ? "bad_url" : "blocked_by_policy", checked.reason);
+            task.authorize(checked.url.href, input.steps ? "fill" : "read");
+            if (this.liveTabs.size >= this.liveLimits.maxTabs) throw new BrowserBoundaryError("tab_limit", "Все места для совместных вкладок заняты.");
+            const signal = task.signal;
+            const abort = () => { void tab.close(typeof signal?.reason === "string" ? signal.reason : "Интерактивный сеанс прерван."); };
+            const tab = new LiveTab(binding, checked.url.href, this.liveLimits, this.policy, this.config.blockMedia, tab => {
+              signal?.removeEventListener("abort", abort);
+              this.liveTabs.delete(tab.id);
+              this.lastLiveClose = { id: tab.id, reason: tab.closeReason ?? "Вкладка закрыта." };
+              this.scheduleIdle();
+            }, this.formDrafts, this.resolver, host => this.journal.reserveManual(binding, host));
+            live = tab;
+            this.liveTabs.set(tab.id, tab);
+            signal?.addEventListener("abort", abort, { once: true });
+            clearTimeout(this.idleTimer);
           }
         }
+        const checked = checkUrl(url, this.policy);
+        if (!checked.ok) throw new JobError(checked.code === "bad_url" ? "bad_url" : "blocked_by_policy", checked.reason);
+        if (!input.tabId) {
+          const destination = await resolveDestination(checked.url.hostname, checked.port, this.policy, this.resolver);
+          if (!destination.ok) throw new JobError(destination.code === "dns_error" ? "dns_error" : "blocked_by_policy", destination.reason);
+        }
+        queuedMs = await this.acquire(Boolean(input.steps || live));
+        try {
+          result = await this.runJob(id, checked.url.href, input, started, queuedMs, live, authorizedTask, finish => { reconcile = finish; });
+          if (!live && !input.steps && !input.session && !result.ok && result.error?.code === "browser_crashed") {
+            const retry = await this.runJob(id, checked.url.href, input, started, queuedMs);
+            retry.diagnostics.browser.recoveredAfterCrash = true;
+            result = retry;
+          }
+        } finally { this.release(); }
+        await reconcile?.();
+      } catch (error) {
+        result = error instanceof JobError || error instanceof BrowserBoundaryError ? fail(error.code, error.message, { timing: { queuedMs, totalMs: Date.now() - started } }) :
+          fail("internal_error", live ? "Браузер не завершил защищённый шаг." : String(error instanceof Error ? error.message : error).slice(0, 500));
+      } finally {
+        if (live) {
+          if (!live.page || live.page.url() === "about:blank") await live.close("Страница не открылась.");
+          live.finishAgent();
+        }
       }
+      if (live && !live.closeReason) result.tab = live.info();
     }
     this.stats.jobs++;
     this.stats.lastJobAt = new Date().toISOString();
     if (!result.ok) { this.stats.failures++; this.stats.lastError = `${result.error?.code}: ${result.error?.message}`.slice(0, 300); }
-    await this.log({ id, client: input.client ?? "unknown", tool: input.tool ?? "read", url: input.url, ok: result.ok, code: result.error?.code, status: result.diagnostics.status, ms: Date.now() - started, queuedMs: result.diagnostics.timing.queuedMs });
+    await this.log({ id, client: input.client ?? "unknown", tool: input.tool ?? "read", url: live?.initialUrl ?? input.url ?? "", ok: result.ok, code: result.error?.code, status: result.diagnostics.status, ms: Date.now() - started, queuedMs: result.diagnostics.timing.queuedMs });
     return result;
   }
 
-  private async runJob(id: string, url: string, input: ReadInput, started: number, queuedMs: number, afterRelease?: (finish: () => Promise<void>) => void): Promise<ReadResult> {
+  private async runJob(id: string, url: string, input: ReadInput, started: number, queuedMs: number, live?: LiveTab, authorizedTask?: BrowserTask, afterRelease?: (finish: () => Promise<void>) => void): Promise<ReadResult> {
     const include: ReadInclude = { text: true, links: true, ...input.include };
     const timeoutMs = Math.min(Math.max(input.timeoutMs ?? this.config.defaultTimeoutMs, 3000), this.config.maxTimeoutMs);
     const deadline = Date.now() + timeoutMs;
     const remaining = (cap = Infinity) => Math.max(500, Math.min(cap, deadline - Date.now()));
     const diagnostics: Diagnostics = { loadState: "failed", redirects: [], clientNavigations: [], blockedRequests: [], failedRequests: [], requests: 0, warnings: [], timing: { queuedMs, totalMs: 0 }, browser: { launchedNow: false } };
-    const result: ReadResult = { ok: false, id, method: "browser", url: input.url, diagnostics, untrusted: true, notice: UNTRUSTED_NOTICE };
+    const result: ReadResult = { ok: false, id, method: "browser", url, diagnostics, untrusted: true, notice: UNTRUSTED_NOTICE };
     let context: BrowserContext | undefined;
+    let detachJob: (() => Promise<void>) | undefined;
     let hardTimer: NodeJS.Timeout | undefined;
     let phase: "load" | "interact" = "load";
     let pageCrashed = false;
-    const scoped = Boolean(input.steps || input.session);
+    const scoped = Boolean(input.steps || input.session || live);
     const verifying = input.caller?.verification === acceptorBrowser;
     const restricted = scoped || verifying;
     const actionEpoch = this.actionEpoch;
-    const draft: DraftScope = { values: [], forms: [] };
+    const draft: DraftScope = live?.draft ?? { values: [], forms: [] };
     let task: BrowserTask | undefined;
     let session: Session | undefined;
     let acquiredAccount: string | undefined;
@@ -599,8 +729,8 @@ export class SnarkBrowserService {
     try {
       if (scoped) {
         if (input.script) throw new BrowserBoundaryError("blocked_by_policy", "Произвольный JavaScript недоступен для защищённого сеанса или сценария.");
-        task = await taskAccess(input.caller, input.taskId, input.session);
-        task.authorize(url, input.session ? "read" : "fill");
+        task = authorizedTask ?? await taskAccess(input.caller, input.taskId, input.session);
+        task.authorize(url, input.session || live && !input.steps ? "read" : "fill");
         if (input.steps) { this.checkInteractive(actionEpoch); task.authorize(url, "fill"); }
       }
       let storageState;
@@ -620,31 +750,39 @@ export class SnarkBrowserService {
       diagnostics.browser = { launchedNow, version: browser.version() };
       this.jobsSinceLaunch++;
       if (this.jobsSinceLaunch >= this.config.recycleAfterJobs) this.recyclePending = true;
-      context = await browser.newContext({
-        locale: "ru-RU", timezoneId: "Europe/Moscow", viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1,
+      const resumed = Boolean(live?.page);
+      context = live?.context ?? await browser.newContext({
+        locale: "ru-RU", timezoneId: "Europe/Moscow", viewport, deviceScaleFactor: 1,
         userAgent: `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${browser.version()} Safari/537.36 SnarkBrowser/1.0`,
         acceptDownloads: false, serviceWorkers: "block", permissions: [], javaScriptEnabled: true, ignoreHTTPSErrors: false, bypassCSP: false, storageState
       });
       const ctx = context;
-      hardTimer = setTimeout(() => { void ctx.close().catch(() => undefined); }, timeoutMs + 15_000);
-      if (restricted) await context.routeWebSocket(/.*/, socket => { void socket.close(); });
-      await context.route("**/*", async route => {
+      if (live && !resumed) await live.attachContext(ctx);
+      hardTimer = setTimeout(() => { void (live ? live.close("Вкладка закрыта после превышения времени операции.") : ctx.close()).catch(() => undefined); }, timeoutMs + 15_000);
+      if (restricted && !resumed) await context.routeWebSocket(/.*/, socket => { void socket.close(); });
+      const routeJob = async (route: Route) => {
         const request = route.request();
         const requestUrl = request.url();
         const method = request.method();
         const type = request.resourceType();
-        const block = async (reason: string) => { if (diagnostics.blockedRequests.length < 40) diagnostics.blockedRequests.push({ url: redact(requestUrl).slice(0, 200), reason }); await route.abort("blockedbyclient").catch(() => undefined); };
+        const block = async (reason: string) => {
+          if (diagnostics.blockedRequests.length < 40) diagnostics.blockedRequests.push({ url: safeBrowserUrl(requestUrl).slice(0, 200), reason });
+          if (live) await rejectLiveRequest(route);
+          else await route.abort("blockedbyclient").catch(() => undefined);
+        };
         if (/^(data|blob):/i.test(requestUrl)) return route.continue().catch(() => undefined);
         const checked = checkUrl(requestUrl, this.policy);
         if (!checked.ok) return block(checked.reason);
+        if (live?.closeReason) return block("совместная вкладка закрыта");
         if (type === "ping") return block("beacon/ping");
         if (scoped && request.isNavigationRequest()) {
           try {
+            if (live && checked.url.origin !== live.origin) throw new Error();
             if (session && checked.url.origin !== `https://${session.host}`) {
               redirectedToLogin ||= isLoginPath(checked.url);
               throw new Error();
             }
-            task!.authorize(requestUrl, input.session ? "read" : "fill");
+            task!.authorize(requestUrl, input.session || live && !input.steps ? "read" : "fill");
           } catch { blockedPolicy = true; return block("навигация вне разрешённого сайта или пути"); }
         }
         if (dispatchAllowed && reserved && !sent && effectRequestMatches(reserved, requestUrl, method)) {
@@ -663,7 +801,7 @@ export class SnarkBrowserService {
           } catch { return block("отправка прервана; исход требует сверки"); }
           return;
         }
-        if (restricted && !draftRequestAllowed(method, requestUrl, draft)) {
+        if (restricted && (!draftRequestAllowed(method, requestUrl, draft) || live?.ownerEdited && checked.url.search)) {
           if (input.steps && phase === "interact") blockedDraft = true;
           return block("запрос требует резерва внешнего эффекта");
         }
@@ -672,23 +810,45 @@ export class SnarkBrowserService {
         if (this.config.blockMedia && type === "media") return block("медиапоток не загружается (экономия ресурсов)");
         diagnostics.requests++;
         return route.continue().catch(() => undefined);
-      });
-      const page = await context.newPage();
-      page.on("dialog", dialog => void dialog.dismiss().catch(() => undefined));
-      page.on("popup", popup => { diagnostics.warnings.push(`страница открыла всплывающее окно ${redact(popup.url()).slice(0, 120)} — закрыто`); void popup.close().catch(() => undefined); });
-      page.on("crash", () => { pageCrashed = true; });
-      page.on("download", download => { diagnostics.warnings.push("Скачивание отменено."); void download.cancel().catch(() => undefined); });
-      page.on("framenavigated", frame => { if (frame === page.mainFrame() && diagnostics.clientNavigations.length < 20) diagnostics.clientNavigations.push(redact(frame.url()).slice(0, 300)); });
-      page.on("requestfailed", request => {
+      };
+      await context.route("**/*", routeJob);
+      detachJob = () => ctx.unroute("**/*", routeJob).catch(() => undefined);
+      const page = live?.page ?? await context.newPage();
+      if (!resumed) {
+        live?.attachPage(page);
+        page.on("dialog", dialog => void dialog.dismiss().catch(() => undefined));
+        page.on("popup", popup => void popup.close().catch(() => undefined));
+        page.on("download", download => void download.cancel().catch(() => undefined));
+      }
+      const onCrash = () => { pageCrashed = true; };
+      const onPopup = (popup: Page) => {
+        if (diagnostics.warnings.length < 40) diagnostics.warnings.push(`страница открыла всплывающее окно ${redact(popup.url()).slice(0, 120)} — закрыто`);
+      };
+      const onNavigate = (frame: Frame) => { if (frame === page.mainFrame() && diagnostics.clientNavigations.length < 20) diagnostics.clientNavigations.push(redact(frame.url()).slice(0, 300)); };
+      const onRequestFailed = (request: Request) => {
         if (diagnostics.failedRequests.length >= 30) return;
         const failure = request.failure()?.errorText ?? "failed";
         if (failure.includes("ERR_BLOCKED_BY_CLIENT")) return; // already in blockedRequests
         let reason = failure;
         try { const denial = this.proxy?.denialFor(new URL(request.url()).hostname, jobStart); if (denial) reason = `${failure} · страж: ${denial.reason}`; } catch { /* ignore */ }
-        diagnostics.failedRequests.push({ url: redact(request.url()).slice(0, 200), type: request.resourceType(), error: (restricted ? "Запрос завершился ошибкой." : reason).slice(0, 300) });
-      });
+        diagnostics.failedRequests.push({ url: safeBrowserUrl(request.url()).slice(0, 200), type: request.resourceType(), error: (restricted ? "Запрос завершился ошибкой." : reason).slice(0, 300) });
+      };
+      page.on("crash", onCrash);
+      page.on("popup", onPopup);
+      page.on("framenavigated", onNavigate);
+      page.on("requestfailed", onRequestFailed);
+      detachJob = async () => {
+        page.off("crash", onCrash);
+        page.off("popup", onPopup);
+        page.off("framenavigated", onNavigate);
+        page.off("requestfailed", onRequestFailed);
+        await ctx.unroute("**/*", routeJob).catch(() => undefined);
+      };
 
       // Navigation
+      if (live?.closeReason) throw new BrowserBoundaryError("tab_lost", live.closeReason);
+      if (resumed) live?.requireAgent();
+      if (!resumed) {
       const navStart = Date.now();
       let response: Response | null = null;
       try {
@@ -720,8 +880,14 @@ export class SnarkBrowserService {
         if (input.waitForSelector) await page.waitForSelector(input.waitForSelector, { timeout: remaining(30_000), state: "attached" }).catch(() => diagnostics.warnings.push(`селектор ${input.waitForSelector} не появился`));
         await waitForStableText(page, remaining(6000));
         if (input.waitMs) await page.waitForTimeout(Math.min(input.waitMs, remaining(30_000)));
-        if (input.scroll || include.screenshot) await autoScroll(page, remaining(8000));
+        if (input.scroll || !live && include.screenshot) await autoScroll(page, remaining(8000));
       }
+      } else {
+        diagnostics.loadState = "loaded";
+        if (input.waitForSelector) await page.waitForSelector(input.waitForSelector, { timeout: remaining(30_000), state: "attached" });
+        if (input.waitMs) await page.waitForTimeout(Math.min(input.waitMs, remaining(30_000)));
+      }
+      if (live) live.loading = false;
       if (pageCrashed) throw new JobError("page_crashed", "Вкладка упала при загрузке (вероятно, страница превысила предел памяти)");
       if (restricted && task) {
         await this.checkPage(page, task, session, diagnostics.status, input.steps ? "fill" : "read");
@@ -732,18 +898,31 @@ export class SnarkBrowserService {
           }
           phase = "interact";
           for (const step of input.steps) {
+            blockedDraft = false;
+            blockedPolicy = false;
+            const blockedBefore = diagnostics.blockedRequests.length;
+            live?.requireAgent();
             this.checkInteractive(actionEpoch);
+            if (live) live.action = step.action;
             const policy = await this.checkPage(page, task, session, undefined, "fill");
             const target = "selector" in step ? await describeTarget(page, step, remaining()) : undefined;
             const field = target && target.description.name || undefined;
             if (target) this.checkTarget(policy, page.url(), step, target.description);
+            if (live && target) {
+              const box = await target.locator.boundingBox({ timeout: remaining(3000) });
+              if (box) live.cursor = { x: Math.max(0, Math.min(viewport.width - 1, box.x + box.width / 2)),
+                y: Math.max(0, Math.min(viewport.height - 1, box.y + box.height / 2)) };
+            }
             if (step.action === "navigate") {
+              if (live && new URL(step.url).origin !== live.origin) throw new BrowserBoundaryError("blocked_by_policy", "Навигация вне сайта совместной вкладки.");
               task.authorize(step.url, "fill");
               if (session && new URL(step.url).origin !== `https://${session.host}`) throw new BrowserBoundaryError("blocked_by_policy", "Навигация вне сайта сеанса.");
               if (!draftRequestAllowed("GET", step.url, draft)) throw new BrowserBoundaryError("submit_required", "Навигация передаёт данные черновика.");
+              await live?.flushDraft();
             }
             let file;
             if ("submits" in step && step.submits) {
+              if (live?.manualOutcome) throw new BrowserBoundaryError("unknown_outcome", "После ручной отправки автоматическую отправку в этой вкладке выполнять нельзя.");
               const effect = task.effect(input.effectKey, session?.id);
               action = step.action === "upload" ? "upload" : "submit";
               if (new URL(effect.url).origin !== new URL(page.url()).origin || effect.selector !== step.selector || (action === "upload") !== Boolean(effect.file)) {
@@ -766,6 +945,8 @@ export class SnarkBrowserService {
             if (step.action === "fill") draft.values.push(step.value);
             if (step.action === "select") draft.values.push(step.label);
             if (target?.description.formAction) draft.forms.push(new URL(target.description.formAction, page.url()).href);
+            const fieldEdit = step.action === "fill" || step.action === "select" || step.action === "check" ||
+              step.action === "click" && target?.description.type === "radio" && !step.submits;
             try {
               const response = await runStep(page, step, target?.locator, remaining(), file);
               if (response) diagnostics.status = response.status();
@@ -776,9 +957,11 @@ export class SnarkBrowserService {
             }
             await page.waitForLoadState("networkidle", { timeout: remaining(3500) }).catch(() => undefined);
             dispatchAllowed = false;
-            if (blockedPolicy) throw new BrowserBoundaryError("blocked_by_policy", "Следующий адрес вне полномочий.");
-            if (blockedDraft && !reserved) throw new BrowserBoundaryError("submit_required", "Запрос заблокирован. Для отправки нужен объявленный эффект.");
-            result.completed.push({ action: step.action, field });
+            if (!fieldEdit && blockedPolicy) throw new BrowserBoundaryError("blocked_by_policy", "Следующий адрес вне полномочий.");
+            if (!fieldEdit && blockedDraft && !reserved) throw new BrowserBoundaryError("submit_required", "Запрос заблокирован. Для отправки нужен объявленный эффект.");
+            if (fieldEdit) live?.markDraftChanged();
+            const blockedRequests = diagnostics.blockedRequests.length - blockedBefore;
+            result.completed.push({ action: step.action, field, ...(blockedRequests ? { blockedRequests } : {}) });
             await this.journal.record({ client: task.agent, task: task.id, session: session?.id, host: new URL(page.url()).hostname, action: step.action, field, length: step.action === "fill" ? step.value.length : undefined });
           }
           await this.checkPage(page, task, session, diagnostics.status, "fill");
@@ -823,7 +1006,14 @@ export class SnarkBrowserService {
         result.links = result.links?.map(link => ({ ...link, url: redact(link.url) }));
         result.outline = result.outline?.replace(/https?:\/\/[^\s"<>]+/g, redact);
       }
-      if (include.screenshot || reserved) result.screenshot = await this.screenshot(page, id, remaining(25_000), restricted);
+      if (include.screenshot || reserved) {
+        const png = Boolean(input.imagePreview && task?.directBrowser && input.caller?.token && !input.session);
+        result.screenshot = await this.screenshot(page, id, remaining(25_000), restricted, Boolean(live), png);
+      }
+      // D-29: drafts are private, but the owner must be able to inspect their actual image in the existing owner-only journal.
+      if (input.steps?.length && task && !reserved && result.screenshot?.file) {
+        await this.journal.record({ client: task.agent, task: task.id, session: session?.id, host: new URL(page.url()).hostname, action: "draft_snapshot", screenshot: result.screenshot.file }).catch(() => undefined);
+      }
       if (session) await this.sessions.save({ ...session, usedAt: new Date().toISOString() }, await context.storageState(), session.revision);
 
       // Verdict
@@ -859,7 +1049,8 @@ export class SnarkBrowserService {
       return result;
     } finally {
       clearTimeout(hardTimer);
-      if (context) await Promise.race([context.close().catch(() => undefined), new Promise(resolve => setTimeout(resolve, 3000))]);
+      if (live) await detachJob?.();
+      else if (context) await Promise.race([context.close().catch(() => undefined), new Promise(resolve => setTimeout(resolve, 3000))]);
       if (restricted) {
         result.url = redact(result.url);
         for (const redirect of diagnostics.redirects) redirect.url = redact(redirect.url);
@@ -956,24 +1147,25 @@ export class SnarkBrowserService {
     if (pages.length > 1) result.formPages = pages;
   }
 
-  private async screenshot(page: Page, id: string, budgetMs: number, restricted = false): Promise<ReadResult["screenshot"]> {
+  private async screenshot(page: Page, id: string, budgetMs: number, restricted = false, viewportOnly = false, png = false): Promise<ReadResult["screenshot"]> {
     const maxHeight = 16_000;
     const height = await page.evaluate("Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0)") as number;
     const width = await page.evaluate("Math.max(document.documentElement.scrollWidth, window.innerWidth)") as number;
-    const truncated = height > maxHeight;
+    const truncated = !viewportOnly && height > maxHeight;
     const day = new Date().toISOString().slice(0, 10);
     const directory = join(this.config.dataDir, restricted ? "private-screenshots" : "screenshots", day);
     await mkdir(directory, { recursive: true });
     const file = `${id}.png`;
     const path = join(directory, file);
     const mask = restricted ? [page.locator("iframe, input[type=password], input[type=hidden], input[autocomplete=one-time-code], input[autocomplete^=cc-]")] : [];
-    const buffer = await page.screenshot({ fullPage: !truncated, clip: truncated ? { x: 0, y: 0, width: Math.min(width, 1920), height: maxHeight } : undefined, type: "png", animations: "disabled", timeout: budgetMs, caret: "hide", mask });
+    const buffer = await page.screenshot({ fullPage: !viewportOnly && !truncated, clip: truncated ? { x: 0, y: 0, width: Math.min(width, 1920), height: maxHeight } : undefined, type: "png", animations: "disabled", timeout: budgetMs, caret: "hide", mask });
     await writeFile(path, buffer);
     const meta = await sharp(buffer).metadata();
-    const previewBuffer = await sharp(buffer).resize({ width: 900, height: 6000, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer();
+    const resized = sharp(buffer).resize({ width: 900, height: png ? 3000 : 6000, fit: "inside", withoutEnlargement: true });
+    const previewBuffer = await (png ? resized.png({ palette: true }) : resized.jpeg({ quality: 72 })).toBuffer();
     const previewMeta = await sharp(previewBuffer).metadata();
     void this.pruneScreenshots(restricted);
-    return { path: restricted ? "" : path, file: `${day}/${file}`, width: meta.width ?? 0, height: meta.height ?? 0, bytes: buffer.length, truncated, preview: { mimeType: "image/jpeg", data: previewBuffer.toString("base64"), width: previewMeta.width ?? 0, height: previewMeta.height ?? 0 } };
+    return { path: restricted ? "" : path, file: `${day}/${file}`, width: meta.width ?? 0, height: meta.height ?? 0, bytes: buffer.length, truncated, preview: { mimeType: png ? "image/png" : "image/jpeg", data: previewBuffer.toString("base64"), width: previewMeta.width ?? 0, height: previewMeta.height ?? 0 } };
   }
 
   private async pruneScreenshots(restricted = false): Promise<void> {
@@ -1010,10 +1202,10 @@ export class SnarkBrowserService {
   async webRead(input: ReadInput & { mode?: "auto" | "fetch" | "browser" }): Promise<WebReadResult> {
     const mode = input.mode ?? "auto";
     const attempts: WebReadResult["attempts"] = [];
-    const done = (ok: boolean, method: WebReadResult["method"], result?: ReadResult | FetchReadResult, fallbackReason?: string[]): WebReadResult => ({ ok, method, url: input.url, fallbackReason, result, attempts, untrusted: true, notice: UNTRUSTED_NOTICE });
-    const wantsBrowserOnly = Boolean(input.session || input.steps || input.include?.form || input.include?.screenshot || input.include?.aria || input.include?.outline || input.script || input.waitForSelector);
+    const done = (ok: boolean, method: WebReadResult["method"], result?: ReadResult | FetchReadResult, fallbackReason?: string[]): WebReadResult => ({ ok, method, url: result?.url ?? input.url ?? "", fallbackReason, result, attempts, untrusted: true, notice: UNTRUSTED_NOTICE });
+    const wantsBrowserOnly = Boolean(!input.url || input.tabId || input.browserMode === "shared" || input.session || input.steps || input.include?.form || input.include?.screenshot || input.include?.aria || input.include?.outline || input.script || input.waitForSelector);
     let fetched: FetchReadResult | undefined;
-    if (mode !== "browser" && !wantsBrowserOnly) {
+    if (input.url && mode !== "browser" && !wantsBrowserOnly) {
       fetched = await this.fetchRead(input.url, { maxChars: input.maxChars, maxLinks: input.maxLinks });
       attempts.push({ method: "fetch", ok: fetched.ok && !fetched.needsBrowser, code: fetched.error?.code, message: fetched.error?.message ?? fetched.reasons.join("; "), status: fetched.status, ms: fetched.ms });
       await this.log({ id: "fetch", client: input.client ?? "unknown", tool: "web_read:fetch", url: input.url, ok: fetched.ok, code: fetched.error?.code, status: fetched.status, ms: fetched.ms });
@@ -1076,13 +1268,6 @@ async function loginRequired(page: Page): Promise<boolean> {
 
 function isLoginPath(url: URL): boolean {
   return /(?:^|\/)(?:login|log-in|signin|sign-in|authorize)(?:\/|$)/i.test(url.pathname);
-}
-
-function safeBrowserUrl(value: string): string {
-  try {
-    const url = new URL(value);
-    return ["http:", "https:"].includes(url.protocol) ? url.origin + url.pathname : "";
-  } catch { return ""; }
 }
 
 function recipientMatches(effect: BrowserEffect, request: Request): boolean {

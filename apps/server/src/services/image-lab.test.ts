@@ -1,0 +1,10 @@
+import {describe,it,expect} from "vitest";
+import sharp from "sharp";
+import {runImageLab} from "./image-lab";
+async function fixture(){const a=Buffer.alloc(81);for(let i=0;i<81;i++)a[i]=i%9<4?0:255;return "data:image/png;base64,"+(await sharp(a,{raw:{width:9,height:9,channels:1}}).png().toBuffer()).toString("base64");}
+async function pixels(dataBase64:string){return sharp(Buffer.from(dataBase64.split(",")[1],"base64")).toColourspace("b-w").raw().toBuffer();}
+describe("Image Lab",()=>{
+ it("processes real grayscale edges",async()=>{const r=await runImageLab({dataBase64:await fixture(),operations:[{id:"sobel"}]});const p=await pixels(r.dataBase64);expect(p[4*9+3]).toBe(255);expect(p[4*9+1]).toBe(0);});
+ it("preserves ordering across stages",async()=>{const source=await fixture();const a=await runImageLab({dataBase64:source,operations:[{id:"sobel"}]});const b=await runImageLab({dataBase64:a.dataBase64,operations:[{id:"invert"}]});const c=await runImageLab({dataBase64:source,operations:[{id:"sobel"},{id:"invert"}]});expect(await pixels(c.dataBase64)).toEqual(await pixels(b.dataBase64));});
+ it("rejects unsupported operation and invalid params",async()=>{const dataBase64=await fixture();await expect(runImageLab({dataBase64,operations:[{id:"depth"}]})).rejects.toThrow("unavailable");await expect(runImageLab({dataBase64,operations:[{id:"threshold",params:{threshold:300}}]})).rejects.toThrow("parameter");});
+});

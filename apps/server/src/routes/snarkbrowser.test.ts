@@ -20,6 +20,11 @@ it("keeps login, stopping and screenshots under owner authorization", async () =
     expect((await app.inject({ method: "POST", url: stop, headers: mcp, payload: { stopped: false } })).statusCode).toBe(403);
     expect((await app.inject({ method: "GET", url: "/api/snarkbrowser/owner/screenshots/2026-12-06/sb-test.png", headers: mcp })).statusCode).toBe(403);
     expect((await app.inject({ method: "POST", url: "/api/snarkbrowser/act", headers: mcp, payload: {} })).statusCode).toBe(401);
+    const tab = "/api/snarkbrowser/owner/live/2afe98a0-bcf6-4a8c-a057-fd65830ec206";
+    expect((await app.inject({ method: "GET", url: tab + "/frame", headers: mcp })).statusCode).toBe(403);
+    expect((await app.inject({ method: "POST", url: tab + "/control", headers: mcp, payload: { control: "take" } })).statusCode).toBe(403);
+    expect((await app.inject({ method: "POST", url: tab + "/input", payload: { revision: 1, event: { type: "text", text: "unauthorized" } } })).statusCode).toBe(403);
+    expect((await app.inject({ method: "POST", url: "/api/snarkbrowser/live", headers: mcp, payload: { taskId: "fixture" } })).statusCode).toBe(401);
     expect(openLogin).not.toHaveBeenCalled();
     expect(stopActions).not.toHaveBeenCalled();
     expect((await app.inject({ method: "POST", url: login, headers: owner, payload })).json()).toMatchObject({ ok: true, login: { host: "example.com" } });

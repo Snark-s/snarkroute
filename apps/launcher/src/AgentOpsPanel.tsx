@@ -1,7 +1,7 @@
-﻿import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { AutomationPolicyPanel, type AutomationPolicy } from "./AutomationPolicyPanel";
 import { DesktopMemoryPanel } from "./DesktopMemoryPanel";
-import { ArrowLeft, ArrowUpRight, Ban, CalendarClock, Cpu, FileText, ListChecks, LoaderCircle, Lock, Plus, ScrollText, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Ban, CalendarClock, Cpu, FileText, ListChecks, LoaderCircle, Lock, MemoryStick, Plus, ScrollText, Trash2 } from "lucide-react";
 import { continueWithAdditionalAttempt, subscriptionStepsExhausted } from "./task-attempt-control";
 import { AdvancedDispatchPanel, AdvancedExecutorsSettings } from "./AdvancedDispatch";
 
@@ -117,13 +117,14 @@ export class OwnerLoginRequired extends Error {
   constructor() { super("Нужен вход владельца: нажмите «Войти как владелец»."); this.name = "OwnerLoginRequired"; }
 }
 
-async function call<T>(apiBase: string, path: string, init?: RequestInit, retry = true): Promise<T> {
+export async function call<T>(apiBase: string, path: string, init?: RequestInit, retry = true): Promise<T> {
   const headers: Record<string, string> = {};
   const signedIn = await session(apiBase).then(value => { headers["x-snarkroute-owner-session"] = value; return true; }, () => false);
   // Without a session the Workshop still reads the public status; actions answer 401 and ask for login.
   if (!signedIn && (init?.method ?? "GET") !== "GET") throw new OwnerLoginRequired();
   if (init?.body) headers["content-type"] = "application/json";
-  const response = await fetch(`${apiBase}/api/agent-ops${path}`, { ...init, headers, signal: AbortSignal.timeout(path === "/mode" || path === "/desktop-memory/restore" ? 90_000 : 20_000) });
+  const modeTransition = ["/mode", "/desktop-memory/release", "/desktop-memory/restore"].includes(path);
+  const response = await fetch(`${apiBase}/api/agent-ops${path}`, { ...init, headers, signal: AbortSignal.timeout(modeTransition ? 90_000 : 20_000) });
   const body = await response.json().catch(() => ({})) as T & { ok?: boolean; error?: string; code?: string };
   if (response.status === 401 && signedIn && retry) { storeSession(undefined); ownerSession = undefined; throw new OwnerLoginRequired(); }
   if (!response.ok || body.ok === false) throw new Error(body.error || `HTTP ${response.status}`);
@@ -258,6 +259,27 @@ export function AgentOpsCard({ apiBase }: { apiBase: string }) {
   </div>;
 }
 
+export function DesktopMemoryCard({ apiBase }: { apiBase: string }) {
+  const { status, error } = useAgentOpsStatus(apiBase);
+  const ram = status?.resources?.memory;
+  const gpu = status?.resources?.gpu;
+  return <div className="appCard cyan"><button type="button" className="cardMain" onClick={() => { location.href = "/desktop-memory"; }}>
+    <span className="cardGlow" /><span className="appIcon"><MemoryStick /></span>
+    <span className="appCopy"><strong>Память компьютера</strong><small>RAM / VRAM · процессы и профили освобождения</small></span>
+    <span className="cardFooter"><span className={ram ? "status on" : "status"}>{ram ? `RAM ${gb(ram.usedMiB)}/${gb(ram.totalMiB)} ГБ${gpu ? ` · VRAM ${gb(gpu.usedMiB)}/${gb(gpu.totalMiB)} ГБ` : ""}` : error ? "Недоступна" : "Загрузка…"}</span><ArrowUpRight /></span>
+  </button></div>;
+}
+
+export function DesktopMemoryPage({ apiBase }: { apiBase: string }) {
+  const { status, error } = useAgentOpsStatus(apiBase);
+  return <main className="launcherPage"><header className="hero"><a className="secretaryButton" href="/#system"><ArrowLeft /> Мастерская · Система</a><AgentOpsStatusBar apiBase={apiBase} /></header>
+    <div className="opsWorkspace">
+      <header className="secretaryHeader"><div><h2>Память компьютера</h2><p>Использование RAM и VRAM, процессы и профили освобождения памяти.</p></div></header>
+      {status ? <DesktopMemoryPanel owner={status.identity?.kind === "owner"} request={(path, init) => call(apiBase, path, init)} onChanged={changed} /> : <p role="status">{error || "Загрузка…"}</p>}
+    </div>
+  </main>;
+}
+
 export function AgentOpsPage({ apiBase }: { apiBase: string }) {
   return <main className="launcherPage"><header className="hero"><a className="secretaryButton" href="/"><ArrowLeft /> Мастерская</a><AgentOpsStatusBar apiBase={apiBase} /></header><AgentOpsPanel apiBase={apiBase} /></main>;
 }
@@ -288,7 +310,7 @@ export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: 
         {(Object.keys(MODE_LABELS) as Mode[]).map(mode => <option key={mode} value={mode}>{MODE_LABELS[mode]}</option>)}
       </select>
     </label>
-    {owner ? <a className="opsMetric" href="/agent-ops#desktop-memory" title="Настройка профилей RAM и VRAM">Память</a> : null}
+    {owner ? <a className="opsMetric" href="/desktop-memory" title="Настройка профилей RAM и VRAM">Память</a> : null}
     {showResources && gpu ? <span className="opsMetric" title={`GPU загрузка ${gpu.utilizationPercent}%`}><Cpu /> VRAM {gb(gpu.usedMiB)}/{gb(gpu.totalMiB)}</span> : null}
     {showResources && status.resources ? <span className="opsMetric">RAM {gb(status.resources.memory.usedMiB)}/{gb(status.resources.memory.totalMiB)}</span> : null}
     <span className="opsMetric" title="Выполняются / ждут / нужен ответ"><ListChecks /> {status.queue.counts.running ?? 0} · {waiting}{attention ? <b className="opsAttention"> · {attention}!</b> : null}</span>
@@ -352,7 +374,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
     {task.lastDecision ? <p className="secretaryContext"><strong>Приёмщик: {DECISIONS[task.lastDecision.decision] ?? task.lastDecision.decision}</strong> · попытка {task.lastDecision.attempt} · {task.lastDecision.criteria.filter(c => c.status === "confirmed").length}/{task.criteria?.length ?? task.lastDecision.criteria.length} критериев подтверждено</p> : null}
     {task.nextStep ? <p className="secretaryContext">Следующий шаг: {task.nextStep}</p> : null}
     <p className="secretaryContext">{task.taskBudget ? `Попыток исполнения: ${task.taskBudget.attemptsUsed}/${task.taskBudget.attemptsLimit} · подписочные запуски: ${task.taskBudget.subscriptionRunsUsed}/${task.taskBudget.subscriptionRunsLimit} · время: ${task.taskBudget.wallMinutesUsed}/${task.taskBudget.wallMinutesLimit} мин · расходы API: ${task.taskBudget.providerCost}` : `Попыток: ${task.attempts}`}{task.nextAttemptAt && !TERMINAL.has(task.state) ? ` · повтор не раньше ${new Date(task.nextAttemptAt).toLocaleTimeString("ru-RU")}` : ""}</p>
-    <div className="secretaryMeta"><span>{task.id} · {task.agentId}{task.executor ? ` → ${task.executor}` : ""}{task.depth > 1 ? ` · глубина ${task.depth}` : ""}</span><span>{new Date(task.updatedAt).toLocaleString("ru-RU")}</span></div>
+    <div className="secretaryMeta"><span>{task.id} · {task.agentId}{task.executor ? ` → ${task.executor === "chatgpt_interactive" ? "ChatGPT: интерактивное поручение" : task.executor === "chatgpt_shift" ? "ChatGPT: фоновая смена" : task.executor}` : ""}{task.depth > 1 ? ` · глубина ${task.depth}` : ""}</span><span>{new Date(task.updatedAt).toLocaleString("ru-RU")}</span></div>
     {task.actualModel ? <p className="secretaryContext">Фактическая модель: {task.actualProvider ? `${task.actualProvider} · ` : ""}{task.actualModel}{task.launchMethod ? ` · ${task.launchMethod}` : ""}</p> : null}
     {task.routing ? <details className="opsRouting"><summary>Выбор исполнителя · {new Date(task.routing.checkedAt).toLocaleTimeString("ru-RU")}</summary>
       <p>Предпочтение: {task.routing.preference === "local" ? "локально" : "подписка"}{task.routing.resourceReason ? ` · ${task.routing.resourceReason}` : ""}</p>
@@ -410,7 +432,6 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
       {status.manual ? <> · <button type="button" className="secretaryButton" onClick={() => void setManual(status.manual!.mode, 60)}>на 1 час</button><button type="button" className="secretaryButton" onClick={() => void setManual(status.manual!.mode, 240)}>на 4 часа</button></> : null}</p>
     {notice ? <div className="errorBanner" role="status">{notice}</div> : null}
 
-    <DesktopMemoryPanel owner={status.identity?.kind === "owner"} request={(path, init) => call(apiBase, path, init)} onChanged={changed} />
     <AutomationPolicyPanel apiBase={apiBase} owner={status.identity?.kind === "owner"} initialPolicy={status.automationPolicy} />
     <section className="opsColumns">
       <div className="opsColumn">

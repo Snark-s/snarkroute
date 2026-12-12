@@ -3,13 +3,20 @@ import { createServer, type Server } from "node:http";
 import { BlockList } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import Fastify from "fastify";
 import { chromium } from "playwright-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Resolver } from "./net-guard";
 import { configFromEnv, SnarkBrowserService } from "./service";
 import { acceptorBrowser } from "./task-access";
+import { registerSnarkBrowserRoutes } from "../../routes/snarkbrowser";
 
-const effects = vi.hoisted(() => ({ target: "", reserved: new Map<string, string>(), observed: new Set<string>() }));
+const effects = vi.hoisted(() => ({ target: "", reserved: new Map<string, string>(), observed: new Set<string>(), signals: new Map<string, AbortSignal>() }));
+vi.mock("../snarkbridge-policy", async importOriginal => ({
+  ...await importOriginal<typeof import("../snarkbridge-policy")>(),
+  readBrowserPolicy: () => ({ protectedPattern: /password|payment/i, privateFieldPattern: /secret|otp/i }),
+}));
 vi.mock("./task-access", async importOriginal => {
   const original = await importOriginal<typeof import("./task-access")>();
   return {
@@ -19,6 +26,8 @@ vi.mock("./task-access", async importOriginal => {
       if (caller?.taskId !== id || !id) throw new BrowserBoundaryError("task_required", "Task fixture required");
       return {
         agent: "mcp:fixture", id,
+        directBrowser: id === "draft" || id.startsWith("manual-"),
+        signal: effects.signals.get(id),
         authorize: (url: string) => {
           if (new URL(url).hostname !== "fixture.example") throw new BrowserBoundaryError("blocked_by_policy", "Outside fixture");
           return { protectedPattern: /password|payment/i, privateFieldPattern: /secret|otp/i };
@@ -46,6 +55,7 @@ vi.mock("./task-access", async importOriginal => {
 // Real headless Chromium against loopback fixtures served as "fixture.example" (a fake resolver maps it to 127.0.0.1,
 // and the test policy treats exactly 127.0.0.1 as public). "inner.example" maps to 10.0.0.7 and must stay unreachable.
 const hasChromium = (() => {
+  if (process.env.SNARKBROWSER_EXECUTABLE && existsSync(process.env.SNARKBROWSER_EXECUTABLE)) return true;
   try { if (existsSync(chromium.executablePath())) return true; } catch { /* fall through */ }
   const root = process.env.PLAYWRIGHT_BROWSERS_PATH || join(process.env.LOCALAPPDATA ?? join(process.env.USERPROFILE ?? "", "AppData", "Local"), "ms-playwright");
   try { return readdirSync(root).some(name => name.startsWith("chromium_headless_shell-")); } catch { return false; }
@@ -71,6 +81,35 @@ const PAGES: Record<string, string> = {
   "/form-post-next": `<html><head><title>Анкета 2</title></head><body><form><label for="n">Имя</label><input id="n" name="n"><button type="button" onclick="fetch('/validate',{method:'POST',body:'x'})">Далее</button></form></body></html>`,
   "/form-get": `<html><title>GET</title><body><form action="/receive"><label>Имя <input id="n" name="n"></label><button id="next">Далее</button></form></body></html>`,
   "/draft": `<html><title>Черновик</title><body><main><label>Тема <input id="name" name="theme"></label><label>Цвет <select id="color"><option>Бирюза</option></select></label><label><input type="checkbox" id="on"> Включить</label><button id="expand" onclick="document.getElementById('result').hidden=false">Показать</button><p id="result" hidden>Настройки показаны</p></main></body></html>`,
+  "/dynamic-fields": `<main><form><input type="tel" id="phone" oninput="this.value='+'+this.value.replace(/\\D/g,'')">
+    <input id="telegram" oninput="fetch('/validate', {method:'POST',body:this.value}).catch(()=>{})">
+    <label style="position:relative;display:inline-block"><input id="radio" type="radio" name="choice" value="fixture"
+      style="opacity:0" onchange="fetch('/validate', {method:'POST',body:this.value}).catch(()=>{})"><span style="position:absolute;inset:0">Вариант</span></label>
+    </form></main>`,
+  "/shared-cors": `<main><form id="form"><input id="name" name="name"><button type="submit" style="position:absolute;left:20px;top:80px;width:170px;height:30px">Отправить</button></form><p id="receipt"></p>
+    <script>form.onsubmit = async event => {
+      event.preventDefault();
+      try {
+        const path = location.search ? '/cors-denied' : '/cors-submit';
+        const response = await fetch('http://receiver.example:__PORT__' + path, {
+          method: 'POST', headers: {'X-Fixture': 'yes'}, body: new URLSearchParams(new FormData(form))
+        });
+        receipt.textContent = (await response.json()).result;
+      } catch { receipt.textContent = 'CORS failed'; }
+    };</script></main>`,
+  "/shared-form": `<html><title>Ручная анкета</title><body><main><form action="/submit" method="post"><input id="name" name="theme" aria-label="Тема" style="position:absolute;left:20px;top:20px;width:170px;height:30px"><button style="position:absolute;left:20px;top:80px;width:170px;height:30px">Отправить</button></form></main></body></html>`,
+  "/shared-cross-origin": `<html><title>Ручная анкета</title><body><main><form onsubmit="event.preventDefault(); fetch('http://receiver.example:__PORT__/submit', { method: 'POST', body: document.getElementById('name').value }).catch(()=>{})"><input id="name" name="name" aria-label="Тема"><button type="submit" style="position:absolute;left:20px;top:80px;width:170px;height:30px">Отправить</button></form></main></body></html>`,
+  "/shared-cross-blocked": `<html><title>Посторонний запрос</title><body><main><input id="name" name="name"><button type="button" style="position:absolute;left:20px;top:80px;width:170px;height:30px" onclick="fetch('http://receiver.example:__PORT__/submit', { method:'POST',body:'fixture' }).catch(()=>{})">Действие</button></main></body></html>`,
+  "/shared-private-receiver": `<html><title>Закрытый адрес</title><body><main><form onsubmit="event.preventDefault(); fetch('http://inner.example:__PORT__/submit', { method:'POST',body:'fixture' }).catch(()=>{})"><input id="name" name="name"><button type="submit" style="position:absolute;left:20px;top:80px;width:170px;height:30px">Отправить</button></form></main></body></html>`,
+  "/shared-draft-recovery": `<html><title>Восстановление</title><body><main><form>
+    <input id="name" name="name" style="position:absolute;left:20px;top:20px;width:170px;height:30px"><br><br><br>
+    <input id="tel" name="telephone" type="tel" oninput="this.value='+'+this.value.replace(/\\D/g,'')">
+    <input id="telegram" name="telegram"><select id="level" name="level"><option>1</option><option>2</option></select>
+    <label><input id="r1" type="radio" name="experience" value="basic">Базовый</label><label><input id="r2" type="radio" name="experience" value="advanced">Продвинутый</label>
+    <label><input id="consent" type="checkbox" name="consent">Согласие</label><input name="hidden" type="hidden" value="hidden-fixture">
+    <input name="otp" aria-label="otp" value="private-fixture"></form></main></body></html>`,
+  "/shared-unknown": `<main><form><input id="name" name="name"><button type="submit" style="position:absolute;left:20px;top:80px;width:170px;height:30px">Отправить</button></form>
+    <script>document.forms[0].onsubmit = e => { e.preventDefault(); fetch('/manual-unknown', {method:'POST',body:'fixture'}).catch(()=>{}); };</script></main>`,
   "/edit": `<html><title>Настройки</title><body><form method="post" action="/save"><label>Тема <input id="theme" name="theme"></label><button id="apply">Сохранить</button></form></body></html>`,
   "/edit-uncertain": `<html><title>Настройки</title><body><form method="post" action="/uncertain"><button id="apply">Сохранить</button></form></body></html>`,
   "/auto-submit": `<html><body><p>Страница сама отправляет форму.</p><form id="f" action="/submit" method="post"><input name="a" value="1"></form><script>setTimeout(() => document.getElementById('f').submit(), 100)</script></body></html>`,
@@ -83,6 +122,7 @@ describe.skipIf(!hasChromium)("SnarkBrowser in a real headless Chromium", () => 
   let port = 0;
   let base = "";
   let service: SnarkBrowserService;
+  let newService: () => SnarkBrowserService;
   let dataDir = "";
   const posts: string[] = [];
 
@@ -95,10 +135,42 @@ describe.skipIf(!hasChromium)("SnarkBrowser in a real headless Chromium", () => 
   beforeAll(async () => {
     server = createServer((request, response) => {
       const path = (request.url ?? "/").split("?")[0];
+      if (path === "/manual-unknown") {
+        posts.push(`${request.method} ${path}`);
+        response.writeHead(307, { location: "/submit?fixture=never-follow" }).end();
+        return;
+      }
+      if (path === "/cors-denied") {
+        posts.push(`${request.method} ${path}`);
+        response.writeHead(204).end();
+        return;
+      }
+      if (path === "/cors-submit") {
+        const cors = { "access-control-allow-origin": base, "access-control-allow-methods": "POST",
+          "access-control-allow-headers": "x-fixture" };
+        if (request.method === "OPTIONS") {
+          posts.push("OPTIONS /cors-submit");
+          response.writeHead(204, cors).end();
+          return;
+        }
+        posts.push("POST /cors-submit");
+        let body = "";
+        request.setEncoding("utf8");
+        request.on("data", value => { body += value; });
+        request.on("end", () => {
+          const good = request.headers.origin === base && request.headers.referer?.startsWith(base + "/") &&
+            request.headers["content-type"]?.startsWith("application/x-www-form-urlencoded") &&
+            request.headers["x-fixture"] === "yes" && body === "name=cors-fixture";
+          const payload = gzipSync(JSON.stringify({ result: good ? "Принято" : "Неверный запрос" }));
+          response.writeHead(good ? 200 : 400, { ...cors, "content-type": "application/json",
+            "content-encoding": "gzip", "content-length": payload.length }).end(payload);
+        });
+        return;
+      }
       if (request.method !== "GET") {
         posts.push(`${request.method} ${path}`);
         if (path === "/save") effects.observed.add("save");
-        response.writeHead(200, { "content-type": "text/html" }).end("<html><body>Настройки сохранены</body></html>");
+        response.writeHead(200, { "content-type": "text/html", "access-control-allow-origin": base }).end("<html><body>Настройки сохранены</body></html>");
         return;
       }
       if (path === "/api/data") { response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ title: "Динамический заголовок", body: "Текст, отрисованный скриптом после загрузки." })); return; }
@@ -116,12 +188,13 @@ describe.skipIf(!hasChromium)("SnarkBrowser in a real headless Chromium", () => 
     const extra = new BlockList();
     extra.addAddress("127.0.0.1");
     const resolver: Resolver = async host => {
-      if (host === "fixture.example") return [{ address: "127.0.0.1", family: 4 }];
+      if (host === "fixture.example" || host === "receiver.example") return [{ address: "127.0.0.1", family: 4 }];
       if (host === "inner.example") return [{ address: "10.0.0.7", family: 4 }];
       throw Object.assign(new Error("not found"), { code: "ENOTFOUND" });
     };
-    dataDir = mkdtempSync(join(tmpdir(), "snarkbrowser-test-"));
-    service = new SnarkBrowserService({ ...configFromEnv({}), dataDir, actionsEnabled: true, maxConcurrent: 2, maxQueue: 1, queueWaitMs: 20_000, defaultTimeoutMs: 15_000 }, { allowedPorts: new Set([port]), extraAllowed: extra }, resolver);
+    dataDir = mkdtempSync(join(process.env.SNARKBROWSER_TEST_DATA_PARENT || tmpdir(), "snarkbrowser-test-"));
+    newService = () => new SnarkBrowserService({ ...configFromEnv({ SNARKBROWSER_EXECUTABLE: process.env.SNARKBROWSER_EXECUTABLE }), dataDir, actionsEnabled: true, maxConcurrent: 2, maxQueue: 1, queueWaitMs: 20_000, defaultTimeoutMs: 15_000 }, { allowedPorts: new Set([port]), extraAllowed: extra }, resolver);
+    service = newService();
   }, 30_000);
 
   afterAll(async () => {
@@ -142,14 +215,35 @@ describe.skipIf(!hasChromium)("SnarkBrowser in a real headless Chromium", () => 
     expect(result.untrusted).toBe(true);
   }, 60_000);
 
+  it("reports a failed CORS preflight without sending the form body", async () => {
+    const task = { taskId: "manual-cors-denied", caller: { agentId: "mcp:fixture", taskId: "manual-cors-denied" } };
+    const opened = await service.read({ ...task, browserMode: "shared", url: base + "/shared-cors?deny=1",
+      steps: [{ action: "fill", selector: "#name", value: "cors-fixture" }] });
+    expect(opened.ok).toBe(true);
+    const tabId = opened.tab!.id;
+    try {
+      const { revision } = await service.liveControl(tabId, "take");
+      await service.liveInput(tabId, { revision, type: "down", x: 50, y: 92, button: "left" });
+      await service.liveInput(tabId, { revision, type: "up", x: 50, y: 92, button: "left" });
+      await vi.waitFor(async () => expect((await service.liveOwnerStatus()).tabs[0]?.pendingSubmit?.url).toContain("/cors-denied"));
+      const pending = (await service.liveOwnerStatus()).tabs[0].pendingSubmit!;
+      await service.liveInput(tabId, { revision, type: "confirm", requestId: pending.id, send: true });
+      await vi.waitFor(async () => expect((await service.liveOwnerStatus()).tabs[0]?.blockedManualRequest?.reason).toContain("OPTIONS HTTP 204"));
+      expect(posts).toEqual(["OPTIONS /cors-denied"]);
+    } finally { await service.liveControl(tabId, "close"); }
+  }, 60_000);
+
   it("applies a navigable dynamic draft; an owner stop and a missing task both refuse actions", async () => {
-    const input = { url: `${base}/draft`, taskId: "draft", caller: { agentId: "task:draft", taskId: "draft" },
+    const input = { url: `${base}/draft`, taskId: "draft", caller: { agentId: "task:draft", taskId: "draft" }, include: { screenshot: true },
       steps: [{ action: "fill", selector: "#name", value: "Настройка" }, { action: "select", selector: "#color", label: "Бирюза" },
         { action: "check", selector: "#on", checked: true }, { action: "click", selector: "#expand" }, { action: "wait", selector: "#result" }] } satisfies Parameters<SnarkBrowserService["read"]>[0];
     const result = await service.read(input);
     expect(result.ok).toBe(true);
     expect(result.completed?.map(step => step.action)).toEqual(["fill", "select", "check", "click", "wait"]);
     expect(result.text).toContain("Настройки показаны");
+    expect(result.screenshot?.file).toBeTruthy();
+    const owner = await service.ownerBrowserStatus();
+    expect(owner.journal).toEqual(expect.arrayContaining([expect.objectContaining({ task: "draft", action: "draft_snapshot", screenshot: result.screenshot?.file })]));
     expect((await service.read({ ...input, caller: undefined })).error?.code).toBe("task_required");
     service.stopActions(true);
     try {
@@ -168,6 +262,268 @@ describe.skipIf(!hasChromium)("SnarkBrowser in a real headless Chromium", () => 
     expect(posts).not.toContain("POST /validate");
     const undeclared = await service.read({ ...task, url: `${base}/form-get`, steps: [{ action: "click", selector: "#next", submits: true }] });
     expect(undeclared.error?.code).toBe("effect_required");
+  }, 60_000);
+
+  it("reports blocked validation requests separately from successful field edits", async () => {
+    const result = await service.read({
+      url: base + "/dynamic-fields", taskId: "draft", caller: { agentId: "task:draft", taskId: "draft" },
+      include: { aria: true },
+      steps: [{ action: "fill", selector: "#phone", value: "123456" },
+        { action: "fill", selector: "#telegram", value: "@fixture" },
+        { action: "check", selector: "#radio", checked: true }],
+    });
+    expect(result.ok).toBe(true);
+    expect(result.completed?.map(step => step.action)).toEqual(["fill", "fill", "check"]);
+    expect(result.aria).toContain("+123456");
+    expect(result.aria).toContain("@fixture");
+    expect(result.diagnostics.blockedRequests).toEqual(expect.arrayContaining([
+      expect.objectContaining({ url: base + "/validate" }),
+    ]));
+    expect(posts).toEqual([]);
+  }, 60_000);
+
+  it("keeps the same live DOM across calls and hands the real viewport to the owner", async () => {
+    const task = { taskId: "draft", caller: { agentId: "mcp:fixture", taskId: "draft", token: "signed-fixture" } };
+    const opened = await service.read({ ...task, browserMode: "shared", url: `${base}/draft`, imagePreview: true,
+      steps: [{ action: "fill", selector: "#name", value: "Черновик" }, { action: "click", selector: "#expand" }],
+      include: { screenshot: true } });
+    expect(opened.ok).toBe(true);
+    const tabId = opened.tab!.id;
+    try {
+      expect(opened.screenshot?.preview?.mimeType).toBe("image/png");
+      const continuation = await service.read({ ...task, tabId, include: { aria: true } });
+      expect(continuation.aria).toContain("Черновик");
+      expect(continuation.text).toContain("Настройки показаны");
+      expect((await service.liveFrame(tabId))?.subarray(0, 2)).toEqual(Buffer.from([255, 216]));
+      const control = await service.liveControl(tabId, "take");
+      expect(control.controller).toBe("owner");
+      expect((await service.read({ ...task, tabId })).error?.code).toBe("owner_controlled");
+      const input = { revision: control.revision } as const;
+      await service.liveInput(tabId, { ...input, type: "down", x: 100, y: 17, button: "left" });
+      await service.liveInput(tabId, { ...input, type: "up", x: 100, y: 17, button: "left" });
+      await service.liveInput(tabId, { ...input, type: "key", key: "Control+a", phase: "press" });
+      await service.liveInput(tabId, { ...input, type: "text", text: "Исправлено" });
+      await service.liveControl(tabId, "release");
+      expect((await service.read({ ...task, tabId, include: { aria: true } })).aria).toContain("Исправлено");
+      await service.liveControl(tabId, "private");
+      await expect(service.liveControl(tabId, "release")).rejects.toMatchObject({ code: "private_tab" });
+      expect((await service.read({ ...task, tabId, include: { screenshot: true } })).screenshot).toBeUndefined();
+    } finally { await service.liveControl(tabId, "close"); }
+    expect((await service.read({ ...task, tabId })).error?.code).toBe("tab_lost");
+  }, 60_000);
+
+  it("isolates a live tab by task and releases its slot on caller cancellation", async () => {
+    const controller = new AbortController();
+    effects.signals.set("draft", controller.signal);
+    const task = (id: string) => ({ taskId: id, caller: { agentId: "mcp:fixture", taskId: id, token: "signed-fixture" } });
+    const opened = await service.read({ ...task("draft"), browserMode: "shared", url: `${base}/draft` });
+    try {
+      expect(opened.ok).toBe(true);
+      const tabId = opened.tab!.id;
+      expect((await service.read({ ...task("other"), tabId })).error?.code).toBe("tab_lost");
+      const busy = await service.read({ ...task("other"), browserMode: "shared", url: `${base}/draft` });
+      expect(busy.error?.code).toBe("tab_limit");
+      controller.abort("Поручение отменено.");
+      await vi.waitFor(async () => expect((await service.liveOwnerStatus()).tabs).toHaveLength(0));
+      const next = await service.read({ ...task("other"), browserMode: "shared", url: `${base}/draft` });
+      expect(next.ok).toBe(true);
+      await service.liveControl(next.tab!.id, "close");
+    } finally {
+      effects.signals.delete("draft");
+      if (opened.tab && (await service.liveOwnerStatus()).tabs.some(tab => tab.id === opened.tab?.id)) {
+        await service.liveControl(opened.tab.id, "close");
+      }
+    }
+  }, 60_000);
+
+  it("requires an explicit owner confirmation for the exact pending request and dispatches it once", async () => {
+    const task = { taskId: "draft", caller: { agentId: "mcp:fixture", taskId: "draft", token: "signed-fixture" } };
+    const opened = await service.read({ ...task, browserMode: "shared", url: `${base}/shared-form`,
+      steps: [{ action: "fill", selector: "#name", value: "Тест" }] });
+    expect(opened.ok).toBe(true);
+    const tabId = opened.tab!.id;
+    try {
+      expect((await service.read({ ...task, tabId, steps: [{ action: "click", selector: "button" }] })).error?.code).toBe("submit_required");
+      expect((await service.read({ ...task, tabId, include: { aria: true } })).aria).toContain("Тест");
+      expect(posts).toEqual([]);
+      const { revision } = await service.liveControl(tabId, "take");
+      await service.liveInput(tabId, { revision, type: "down", x: 50, y: 92, button: "left" });
+      await service.liveInput(tabId, { revision, type: "up", x: 50, y: 92, button: "left" });
+      await vi.waitFor(async () => expect((await service.liveOwnerStatus()).tabs[0]?.pendingSubmit?.url).toBe(`${base}/submit`));
+      const pending = (await service.liveOwnerStatus()).tabs[0].pendingSubmit!;
+      expect(posts).toEqual([]);
+      await service.liveInput(tabId, { revision, type: "confirm", requestId: pending.id, send: true });
+      await vi.waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts).toEqual(["POST /submit"]);
+      await vi.waitFor(async () => expect((await service.liveOwnerStatus()).tabs[0]?.manualOutcome?.state).toBe("responded"));
+      await expect(async () => service.liveInput(tabId, { revision, type: "confirm", requestId: pending.id, send: true })).rejects.toMatchObject({ code: "tab_lost" });
+    } finally { await service.liveControl(tabId, "close"); }
+  }, 60_000);
+
+  it("requires owner confirmation for a public external form POST and dispatches it once", async () => {
+    const task = { taskId: "manual-cross", caller: { agentId: "mcp:fixture", taskId: "manual-cross" } };
+    const opened = await service.read({ ...task, browserMode: "shared", url: `${base}/shared-cross-origin`,
+      steps: [{ action: "fill", selector: "#name", value: "Черновик" }] });
+    expect(opened.ok).toBe(true);
+    const tabId = opened.tab!.id;
+    try {
+      expect((await service.read({ ...task, tabId, steps: [{ action: "click", selector: "button" }] })).error?.code).toBe("submit_required");
+      expect(posts).toEqual([]);
+      const { revision } = await service.liveControl(tabId, "take");
+      const click = async () => {
+        await service.liveInput(tabId, { revision, type: "down", x: 50, y: 92, button: "left" });
+        await service.liveInput(tabId, { revision, type: "up", x: 50, y: 92, button: "left" });
+      };
+      await click();
+      await vi.waitFor(async () => expect((await service.liveOwnerStatus()).tabs[0]?.pendingSubmit?.url).toBe(`http://receiver.example:${port}/submit`));
+      const rejected = (await service.liveOwnerStatus()).tabs[0].pendingSubmit!;
+      expect(posts).toEqual([]);
+      await service.liveInput(tabId, { revision, type: "confirm", requestId: rejected.id, send: false });
+      await vi.waitFor(async () => expect((await service.liveOwnerStatus()).tabs[0]?.pendingSubmit).toBeUndefined());
+      expect(posts).toEqual([]);
+      await click();
+      await vi.waitFor(async () => expect((await service.liveOwnerStatus()).tabs[0]?.pendingSubmit?.url).toBe(`http://receiver.example:${port}/submit`));
+      const pending = (await service.liveOwnerStatus()).tabs[0].pendingSubmit!;
+      expect(posts).toEqual([]);
+      await service.liveInput(tabId, { revision, type: "confirm", requestId: pending.id, send: true });
+      await vi.waitFor(() => expect(posts).toEqual(["POST /submit"]));
+      await vi.waitFor(async () => expect((await service.liveOwnerStatus()).tabs[0]?.manualOutcome?.state).toBe("responded"));
+      await expect(async () => service.liveInput(tabId, { revision, type: "confirm", requestId: pending.id, send: true })).rejects.toMatchObject({ code: "tab_lost" });
+      expect(posts).toEqual(["POST /submit"]);
+    } finally { await service.liveControl(tabId, "close"); }
+  }, 60_000);
+
+  it("preserves CORS preflight, request encoding and the actual response in Chromium", async () => {
+    const task = { taskId: "manual-cors", caller: { agentId: "mcp:fixture", taskId: "manual-cors" } };
+    const opened = await service.read({ ...task, browserMode: "shared", url: base + "/shared-cors",
+      steps: [{ action: "fill", selector: "#name", value: "cors-fixture" }] });
+    expect(opened.ok).toBe(true);
+    const tabId = opened.tab!.id;
+    try {
+      const { revision } = await service.liveControl(tabId, "take");
+      await service.liveInput(tabId, { revision, type: "down", x: 50, y: 92, button: "left" });
+      await service.liveInput(tabId, { revision, type: "up", x: 50, y: 92, button: "left" });
+      await vi.waitFor(async () => expect((await service.liveOwnerStatus()).tabs[0]?.pendingSubmit?.url).toContain("/cors-submit"));
+      expect(posts).not.toContain("POST /cors-submit");
+      const pending = (await service.liveOwnerStatus()).tabs[0].pendingSubmit!;
+      await service.liveInput(tabId, { revision, type: "confirm", requestId: pending.id, send: true });
+      await vi.waitFor(async () => expect((await service.liveOwnerStatus()).tabs[0]?.manualOutcome).toMatchObject({ state: "responded", status: 200 }));
+      expect(posts).toEqual(["OPTIONS /cors-submit", "POST /cors-submit"]);
+      await service.liveControl(tabId, "release");
+      const result = await service.read({ ...task, tabId, include: { text: true } });
+      expect(result.text).toContain("Принято");
+    } finally { await service.liveControl(tabId, "close"); }
+  }, 60_000);
+
+  it("keeps a draft and refuses a second attempt after an unresolved redirect, including after restart", async () => {
+    const task = { taskId: "manual-unknown", caller: { agentId: "mcp:fixture", taskId: "manual-unknown" } };
+    const url = base + "/shared-unknown";
+    async function attempt() {
+      const opened = await service.read({ ...task, browserMode: "shared", url,
+        steps: [{ action: "fill", selector: "#name", value: "fixture-before-unknown" }] });
+      expect(opened.ok).toBe(true);
+      const tabId = opened.tab!.id;
+      const { revision } = await service.liveControl(tabId, "take");
+      await service.liveInput(tabId, { revision, type: "down", x: 50, y: 92, button: "left" });
+      await service.liveInput(tabId, { revision, type: "up", x: 50, y: 92, button: "left" });
+      await vi.waitFor(async () => expect((await service.liveOwnerStatus()).tabs[0]?.pendingSubmit).toBeDefined());
+      const pending = (await service.liveOwnerStatus()).tabs[0].pendingSubmit!;
+      await service.liveInput(tabId, { revision, type: "confirm", requestId: pending.id, send: true });
+      await vi.waitFor(async () => expect((await service.liveOwnerStatus()).tabs[0]?.manualOutcome?.state).toBe("unknown"));
+      return tabId;
+    }
+    const first = await attempt();
+    expect((await service.liveOwnerStatus()).tabs[0]?.manualOutcome).toMatchObject({ status: 307, redirectOrigin: base });
+    expect(posts).toEqual(["POST /manual-unknown"]);
+    if (process.platform === "win32") {
+      await vi.waitFor(async () => expect((await service.liveOwnerStatus()).tabs[0]?.draftSaved).toBeDefined());
+    }
+    await service.liveControl(first, "close");
+    await service.close();
+    service = newService();
+    const second = await attempt();
+    try { expect(posts).toEqual(["POST /manual-unknown"]); }
+    finally { await service.liveControl(second, "close"); }
+  }, 60_000);
+
+  it("keeps non-form external requests and private receivers blocked", async () => {
+    const task = { taskId: "draft", caller: { agentId: "mcp:fixture", taskId: "draft" } };
+    for (const path of ["/shared-cross-blocked", "/shared-private-receiver"]) {
+      const opened = await service.read({ ...task, browserMode: "shared", url: base + path,
+        steps: [{ action: "fill", selector: "#name", value: "Черновик" }] });
+      expect(opened.ok).toBe(true);
+      const tabId = opened.tab!.id;
+      try {
+        const { revision } = await service.liveControl(tabId, "take");
+        await service.liveInput(tabId, { revision, type: "down", x: 50, y: 92, button: "left" });
+        await service.liveInput(tabId, { revision, type: "up", x: 50, y: 92, button: "left" });
+        await vi.waitFor(async () => expect((await service.liveOwnerStatus()).tabs[0]?.blockedManualRequest).toBeTruthy());
+        expect((await service.liveOwnerStatus()).tabs[0]?.pendingSubmit).toBeUndefined();
+        expect(posts).toEqual([]);
+        await service.liveControl(tabId, "release");
+        expect((await service.read({ ...task, tabId, include: { aria: true } })).aria).toContain("Черновик");
+      } finally { await service.liveControl(tabId, "close"); }
+    }
+  }, 60_000);
+
+  it.skipIf(process.platform !== "win32")("restores an encrypted form draft only on the same page without consent or secret fields", async () => {
+    const api = Fastify();
+    registerSnarkBrowserRoutes(api, () => service);
+    const apiUrl = await api.listen({ port: 0, host: "127.0.0.1" }) + "/api/snarkbrowser/owner/live";
+    vi.stubEnv("SNARKROUTE_LAUNCHER_TOKEN", "local-dpapi-test");
+    const owner = async (path: string, data?: object) => {
+      const response = await fetch(apiUrl + path, {
+        method: data ? "POST" : "GET",
+        headers: { authorization: "Bearer local-dpapi-test", ...(data ? { "content-type": "application/json" } : {}) },
+        body: data && JSON.stringify(data),
+      });
+      const status = await response.json();
+      expect(status.ok).toBe(true);
+      return status;
+    };
+    try {
+      const task = { taskId: "draft", caller: { agentId: "mcp:fixture", taskId: "draft" } };
+      const url = base + "/shared-draft-recovery";
+      const first = await service.read({ ...task, browserMode: "shared", url, steps: [
+        { action: "fill", selector: "#tel", value: "1234567890" },
+        { action: "fill", selector: "#telegram", value: "@draft_fixture" },
+        { action: "check", selector: "#r2", checked: true },
+        { action: "select", selector: "#level", label: "2" },
+      ] });
+      expect(first.ok).toBe(true);
+      try {
+        await vi.waitFor(async () => expect((await service.liveOwnerStatus()).tabs[0]?.draftSaved?.count).toBeGreaterThan(0), { timeout: 8000 });
+        const { tab: { revision, draftSaved } } = await owner(`/${first.tab!.id}/control`, { control: "take" });
+        const input = (event: object) => owner(`/${first.tab!.id}/input`, { revision, event });
+        await input({ type: "down", x: 50, y: 30, button: "left" });
+        await input({ type: "up", x: 50, y: 30, button: "left" });
+        await input({ type: "text", text: "recovery-fixture" });
+        await vi.waitFor(async () => {
+          const saved = (await owner("")).tabs[0]?.draftSaved;
+          expect(saved).toBeDefined();
+          expect(saved?.at).not.toBe(draftSaved?.at);
+        }, { timeout: 8000 });
+      } finally { await service.liveControl(first.tab!.id, "close"); }
+      await service.close();
+      service = newService();
+      const second = await service.read({ ...task, browserMode: "shared", url });
+      expect(second.ok).toBe(true);
+      try {
+        const { tab: { revision } } = await owner(`/${second.tab!.id}/control`, { control: "take" });
+        await owner(`/${second.tab!.id}/input`, { revision, event: { type: "restoreDraft" } });
+        await service.liveControl(second.tab!.id, "release");
+        const restored = await service.read({ ...task, tabId: second.tab!.id, include: { aria: true, form: true } });
+        expect(restored.aria).toContain("recovery-fixture");
+        expect(restored.aria).toContain("+1234567890");
+        expect(restored.aria).toContain("@draft_fixture");
+        expect(restored.form?.fields.find(f => f.name === "experience")?.options?.find(o => o.value === "advanced")?.selected).toBe(true);
+        expect(restored.form?.fields.find(f => f.name === "consent")?.options?.some(o => o.selected)).toBeFalsy();
+        expect(posts).toEqual([]);
+      } finally { await service.liveControl(second.tab!.id, "close"); }
+    } finally {
+      await api.close();
+      vi.unstubAllEnvs();
+    }
   }, 60_000);
 
   it("dispatches exactly one reserved request and never repeats confirmed or unknown effects", async () => {

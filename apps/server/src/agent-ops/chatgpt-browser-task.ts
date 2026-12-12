@@ -8,16 +8,17 @@
  * outcome is never retried; the owner's table browser.work_policies decides sites and actions; passwords, codes,
  * CAPTCHA, payments, consent and account deletion stay with the owner.
  *
- * The task is pinned to the ChatGPT shift (no other executor, no fallback), marked as the owner's order (D-27
- * priority) and its ticket is taken only by the chat that opened it.
+ * The bridge authenticates the already-running caller. The task journal records its attempt and the browser
+ * admits each operation under its own limits. The scheduled ChatGPT shift never receives this ticket.
  */
+import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { browserCheckSchema, browserEffectSchema } from "../services/snarkbrowser/actions";
 import type { AgentOps } from "./index";
 import { AgentOpsError } from "./tasks";
-import { CHATGPT_BROWSER_KEY_PREFIX, CHATGPT_SHIFT_CLIENT, CHATGPT_SHIFT_ID, type ChatgptShift } from "./chatgpt-shift";
+import { CHATGPT_BROWSER_KEY_PREFIX, CHATGPT_INTERACTIVE_ID, CHATGPT_SHIFT_CLIENT, SHIFT_LEASE_MS, type ChatgptShift } from "./chatgpt-shift";
 import type { AgentIdentity, TaskSpec } from "./types";
 
 const effectSchema = z.object({
@@ -37,11 +38,8 @@ export const chatgptBrowserTaskSchema = z.object({
 }).strict();
 export type ChatgptBrowserTaskInput = z.infer<typeof chatgptBrowserTaskSchema>;
 
-/** Wait for the queue to start the task and put its ticket on the board. */
-const TICKET_WAIT_MS = 45_000;
-
-export async function openChatgptBrowserTask(ops: AgentOps, shift: ChatgptShift, identity: AgentIdentity, body: unknown, options: { waitMs?: number } = {}) {
-  if (identity.id !== CHATGPT_SHIFT_CLIENT) throw new AgentOpsError("CHATGPT_ONLY", "Браузерную задачу владельца открывает только ChatGPT, подключённый к SnarkBridge.", {}, 403);
+export async function openChatgptBrowserTask(ops: AgentOps, shift: ChatgptShift, identity: AgentIdentity, body: unknown, options: { timeoutMs?: number } = {}) {
+  if (identity.kind !== "mcp" || identity.id !== CHATGPT_SHIFT_CLIENT) throw new AgentOpsError("CHATGPT_ONLY", "Браузерную задачу владельца открывает только ChatGPT, подключённый к SnarkBridge.", {}, 403);
   const parsed = chatgptBrowserTaskSchema.safeParse(body);
   if (!parsed.success) throw new AgentOpsError("BAD_SPEC", parsed.error.issues.map(issue => `${issue.path.join(".")}: ${issue.message}`).join("; ").slice(0, 1000), {}, 400);
   const input = parsed.data;
@@ -50,7 +48,7 @@ export async function openChatgptBrowserTask(ops: AgentOps, shift: ChatgptShift,
 
   const sandbox = ops.registry.policyForAgent(identity.id).workspaceRoots.map(root => resolve(root)).find(root => root.endsWith(`${sep}sandbox`));
   if (!sandbox) throw new AgentOpsError("WORKSPACE_NOT_ALLOWED", "У ChatGPT нет песочницы для папки задачи.", {}, 503);
-  const workdir = join(sandbox, "chatgpt-browser", input.idempotencyKey.replace(/[^A-Za-z0-9_.-]/g, "_"));
+  const workdir = join(sandbox, "chatgpt-browser", createHash("sha256").update(input.idempotencyKey).digest("hex"));
   await mkdir(workdir, { recursive: true });
 
   const plan = input.effects.length
@@ -65,19 +63,16 @@ export async function openChatgptBrowserTask(ops: AgentOps, shift: ChatgptShift,
     workspace: workdir,
     permissions: { network: true, fileWrite: true, shell: "none" },
     requirements: { kind: "text" },
-    executor: CHATGPT_SHIFT_ID, allowedExecutors: [CHATGPT_SHIFT_ID],
+    budget: { wallMinutes: 90, activeMinutes: 90 },
     idempotencyKey: CHATGPT_BROWSER_KEY_PREFIX + input.idempotencyKey,
     allowDuplicate: true
   };
-  const { task, deduplicated } = await ops.tasks.submit(identity, spec);
-  // D-29: the owner's own order — D-27 priority over background restrictions; the task stays ChatGPT's (its browser identity).
-  if (!deduplicated) await ops.tasks.prioritizeOwnerOrder(task.id, ops.registry.owner("chatgpt-d29"));
-
-  shift.checkIn();
-  await ops.tasks.refreshExecutorProbes(true).catch(() => undefined);
-  const taken = await shift.next(identity.id, options.waitMs ?? TICKET_WAIT_MS, task.id);
-  const current = ops.tasks.get(task.id) ?? task;
-  return { taskId: task.id, deduplicated, state: current.state, reason: current.reason, ...taken,
+  const { task, deduplicated, run } = await ops.tasks.registerCallerTask(identity, spec, {
+    executor: CHATGPT_INTERACTIVE_ID, label: "ChatGPT: интерактивное поручение владельца",
+    timeoutMs: options.timeoutMs ?? SHIFT_LEASE_MS, resourceOrigin: "owner", declaredEffectsOnly: true
+  });
+  const taken = run ? await shift.interactive(task, run, () => ops.tasks.callerTaskActive(task)) : { ticket: null };
+  return { taskId: task.id, deduplicated, state: task.state, reason: task.reason, ...taken,
     next: taken.ticket ? "Работай через snarkbrowser_fill / snarkbrowser_act с task_id и task_token из билета; в конце report.md и shift_done."
-      : "Задача ещё не запущена: повтори browser_task_open с тем же idempotency_key через минуту, чтобы забрать билет." };
+      : "Действующего билета нет. Сверь состояние задачи и причину." };
 }

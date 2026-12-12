@@ -1,6 +1,6 @@
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, win32 } from "node:path";
 import { localServiceHome } from "./local-service-endpoints";
 
 /**
@@ -111,6 +111,111 @@ export function setBridgeClientLevel(id: string, change: { accessLevel?: number;
 }
 
 function stateDir(path: string): string { return readConfig(path).state_dir; }
+
+const resourceProfiles = ["light", "standard", "ai", "unlimited", "custom"] as const;
+type ResourceProfile = { profile: typeof resourceProfiles[number]; limit_mib?: number };
+type ApplicationProfile = Partial<ResourceProfile> & { allowed_env?: string[] };
+type ResourcePolicy = {
+  default?: ResourceProfile;
+  applications?: Record<string, ApplicationProfile>;
+  workflows?: Record<string, ResourceProfile>;
+};
+const blockedLaunchEnvironment = /^(?:PATH|PATHEXT|COMSPEC|SYSTEMROOT|WINDIR|PYTHONPATH|PYTHONHOME|PYTHONSTARTUP|NODE_OPTIONS|NODE_PATH|ENV|BASH_ENV|PSMODULEPATH|RUBYOPT|PERL5OPT|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|CLASSPATH|GIT_CONFIG|GIT_SSH|GIT_SSH_COMMAND)$|^(?:LD_|DYLD_|SNARKBRIDGE_|GIT_CONFIG_)|(?:^|_)(?:PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIALS?|AUTH|AUTHORIZATION|COOKIE|API_KEY|PRIVATE_KEY|ACCESS_KEY)(?:_|$)/i;
+
+function resourceObject(value: unknown, keys?: string[]): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Ожидался объект настроек профиля.");
+  const fields = Object.keys(value);
+  if (keys && fields.some(key => !keys.includes(key))) throw new Error("Неизвестное поле в настройках профиля.");
+  return value as Record<string, unknown>;
+}
+
+function resourceProfile(value: Record<string, unknown>): ResourceProfile {
+  const profile = resourceProfiles.find(name => name === value.profile);
+  if (!profile) throw new Error("Выбери профиль памяти.");
+  if (profile === "custom") {
+    const limit = value.limit_mib;
+    if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit >= 2 ** 43) {
+      throw new Error("Лимит commit должен быть целым положительным числом МиБ.");
+    }
+    return { profile, limit_mib: limit };
+  }
+  if (value.limit_mib !== undefined) throw new Error("Числовой лимит доступен для пользовательского профиля.");
+  return { profile };
+}
+
+function validateResourcePolicy(body: unknown, workflows: object): ResourcePolicy {
+  const input = resourceObject(body, ["default", "applications", "workflows"]);
+  const applications: NonNullable<ResourcePolicy["applications"]> = {};
+  const workflowProfiles: NonNullable<ResourcePolicy["workflows"]> = Object.create(null);
+  const policy: ResourcePolicy = { applications, workflows: workflowProfiles };
+  if (input.default !== undefined) policy.default = resourceProfile(resourceObject(input.default, ["profile", "limit_mib"]));
+  const apps = Object.entries(resourceObject(input.applications ?? {}));
+  const flows = Object.entries(resourceObject(input.workflows ?? {}));
+  if (apps.length > 128 || flows.length > 128) throw new Error("Слишком много индивидуальных профилей.");
+  const paths = new Set<string>();
+  for (const [path, value] of apps) {
+    if (!/^[A-Za-z]:[\\/][^\x00-\x1f]*\.(?:exe|com)$/i.test(path) || path.length > 2048) throw new Error("Укажи полный путь к EXE или COM.");
+    const resolved = realpathSync.native(win32.normalize(path));
+    if (!statSync(resolved).isFile() || !/\.(?:exe|com)$/i.test(resolved)) throw new Error("Исполняемый файл не найден.");
+    const normalized = resolved.toLowerCase();
+    if (paths.has(normalized)) throw new Error("Для приложения уже задан профиль.");
+    paths.add(normalized);
+    const rule = resourceObject(value, ["profile", "limit_mib", "allowed_env"]);
+    const names = rule.allowed_env ?? [];
+    if (!Array.isArray(names) || names.length > 32 || names.some(name => typeof name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name))) {
+      throw new Error("Укажи до 32 имён переменных окружения без значений.");
+    }
+    if (names.some(name => blockedLaunchEnvironment.test(name))) throw new Error("Переменная окружения защищена политикой SnarkBridge.");
+    if (rule.profile === undefined && (rule.limit_mib !== undefined || !names.length)) throw new Error("Выбери профиль или добавь разрешённые переменные.");
+    applications[resolved] = { ...(rule.profile === undefined ? {} : resourceProfile(rule)), allowed_env: [...new Set<string>(names.map(name => name.toUpperCase()))] };
+  }
+  for (const [name, value] of flows) {
+    if (!Object.hasOwn(workflows, name)) throw new Error(`Нет штатного рабочего процесса «${name}».`);
+    workflowProfiles[name] = resourceProfile(resourceObject(value, ["profile", "limit_mib"]));
+  }
+  return policy;
+}
+
+function resourcePolicyRevision(policy: ResourcePolicy) {
+  return createHash("sha256").update(JSON.stringify(policy)).digest("hex");
+}
+
+export function readBridgeResourceProfiles(path = bridgeConfigPath()) {
+  const config = readConfig(path);
+  const policy: ResourcePolicy = config.runtime?.resource_profiles ?? {};
+  const directory = join(config.state_dir, "runtime", "live-memory");
+  const processes: unknown[] = [];
+  if (existsSync(directory)) {
+    for (const file of readdirSync(directory)) {
+      if (!/^[0-9a-f]{32}\.json$/.test(file)) continue;
+      try {
+        const sample = JSON.parse(readFileSync(join(directory, file), "utf8"));
+        const age = Date.now() - Date.parse(sample.memory?.sampled_at);
+        if (sample.id !== file.slice(0, -5) || typeof sample.resolved_executable !== "string" || !(age >= 0 && age < 12_000)) continue;
+        processes.push({ id: sample.id, pid: sample.pid, executable: sample.resolved_executable, workflow: sample.workflow,
+          profile: sample.resource_profile?.profile, source: sample.resource_profile?.source,
+          job: sample.memory?.job, process: sample.memory?.process, parent: sample.memory?.parent_job,
+          inheritedJob: sample.memory?.child_inherited_job });
+      } catch { /* The corresponding Windows process may have just exited. */ }
+    }
+  }
+  const applications = Object.entries(config.executables ?? {}).flatMap(([alias, value]) => {
+    const spec = value as { path?: string; max_memory_bytes?: number };
+    return typeof spec.path === "string" ? [{ alias, path: spec.path, legacyLimit: spec.max_memory_bytes }] : [];
+  });
+  return { policy, revision: resourcePolicyRevision(policy), processes, applications, workflows: Object.keys(config.trusted_workflows ?? {}) };
+}
+
+export function saveBridgeResourceProfiles(body: unknown, path = bridgeConfigPath()) {
+  const update = resourceObject(body, ["revision", "policy"]);
+  const config = readConfig(path);
+  const previous = config.runtime?.resource_profiles ?? {};
+  if (update.revision !== resourcePolicyRevision(previous)) throw new Error("Настройки уже изменились. Обнови список профилей перед сохранением.");
+  const policy = validateResourcePolicy(update.policy, config.trusted_workflows ?? {});
+  config.runtime = { ...config.runtime, resource_profiles: policy };
+  writeAtomic(path, `${JSON.stringify(config, null, 2)}\n`);
+  return readBridgeResourceProfiles(path);
+}
 
 export function listBridgePending(path = bridgeConfigPath()): BridgePending[] {
   const folder = join(stateDir(path), "pending");

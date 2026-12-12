@@ -1,16 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { explainProcess } from "./process-explanations";
+import { BridgeLaunchProfiles } from "./BridgeLaunchProfiles";
 
 type Risk = "low" | "medium" | "high" | "protected" | "unknown";
 type Profile = "light" | "maximum" | "custom";
 type Preferences = { enabled: boolean; profile: Profile; selected: string[]; excluded: string[]; backgroundSelected: string[]; highSelected: string[]; labels: Record<string,Risk> };
-type Proc = { pid:number; parent:number; name:string; session:number; window:boolean; ram:number; privateRam:number|null; vram:number|null };
+type Proc = { pid:number; parent:number; name:string; session:number; started:string; window:boolean; ram:number; privateRam:number|null; vram:number|null };
 type Item = { id:string; name:string; path:string; processes:Proc[]; ram:number; privateRam:number|null; vram:number|null; risk:Risk; reason:string; eligible:boolean; kind?:string; explicit?:boolean; backgroundCapable?:boolean };
 type Snapshot = { at:string; before:number; after?:number; gpuBefore:number|null; gpuAfter?:number|null; items:{name:string;state:string}[]; results:string[] };
 type Status = { preferences:Preferences; snapshot?:Snapshot; last:string[]; items:Item[]; plan:string[]; freeRam:number; totalRam:number; gpuFree:number|null };
+type Release = { preferences:Preferences; saved:boolean; attempted:number; closed:number; results:string[] };
 type Request = (path:string, init?:RequestInit)=>Promise<unknown>;
-const risks:Record<Risk,string>={low:"Низкий",medium:"Средний",high:"Высокий",protected:"Защищён",unknown:"Неизвестен"};
-const colors:Record<Risk,string>={low:"#78c6a3",medium:"#e0be75",high:"#ff8585",protected:"#ff8585",unknown:"#a5aab6"};
+const risks:Record<Risk,string>={low:"Низкий риск",medium:"Средний риск",high:"Высокий риск",protected:"Защищён",unknown:"Не проверен"};
+const colors:Record<Risk,string>={low:"#78c6a3",medium:"#e0be75",high:"#ff8585",protected:"#b6bdcc",unknown:"#a5aab6"};
 const labels:Record<Profile,string>={light:"Лёгкий",maximum:"Максимальный безопасный",custom:"Пользовательский"};
 const mib=(n:number|null|undefined)=>n==null?"—":n>=1024?(n/1024).toFixed(2)+" ГиБ":Math.round(n)+" МиБ";
 const memoryColor={ram:"#69a9e6",vram:"#b098eb"};
@@ -20,36 +22,47 @@ function MemoryBar({value,max,color,label}:{value:number|null|undefined;max:numb
     {value!=null?<div style={{width:width+"%",height:"100%",borderRadius:4,background:color}}/>:null}
   </div>;
 }
-const effectiveRisk=(i:Item,p:Preferences)=>i.risk==="protected"?"protected":i.risk==="high"&&!(["protected","unknown"].includes(p.labels[i.id]??""))?"high":p.labels[i.id]??i.risk;
+const effectiveRisk=(i:Item,p:Preferences)=>!i.eligible?i.risk:i.risk==="high"&&!(["protected","unknown"].includes(p.labels[i.id]??""))?"high":p.labels[i.id]??i.risk;
+const lockedRow:CSSProperties={borderTop:"1px solid #7773",background:"repeating-linear-gradient(135deg,#ffffff08 0 10px,#0000 10px 20px),#00000033"};
+const lockedCell:CSSProperties={borderLeft:"3px solid #b6bdcc88"};
 const canSelect=(i:Item,p:Preferences)=>i.eligible&&!(["protected","unknown"].includes(effectiveRisk(i,p)));
+const hasCloseableWindow=(i:Item)=>i.processes.some(p=>p.window&&p.started);
+const canCloseInBackground=(i:Item,p:Preferences)=>Boolean(i.backgroundCapable&&effectiveRisk(i,p)!=="high"&&i.processes.every(proc=>!proc.window&&proc.started));
 function included(i:Item,p:Preferences){
   if(!canSelect(i,p)||p.excluded.includes(i.id))return false;
   if(effectiveRisk(i,p)==="high")return p.profile==="custom"&&p.selected.includes(i.id)&&(p.highSelected??[]).includes(i.id);
   return i.explicit&&!p.selected.includes(i.id)?false:p.profile==="custom"?p.selected.includes(i.id):p.profile==="light"?i.risk==="low":true;
 }
 export function DesktopMemoryPanel({ owner, request, onChanged }: { owner:boolean; request:Request; onChanged:()=>void }) {
-  const [open,setOpen]=useState(location.hash==="#desktop-memory");
+  const [open,setOpen]=useState(true);
   const [status,setStatus]=useState<Status>();
   const [prefs,setPrefs]=useState<Preferences>();
   const [filter,setFilter]=useState("");
   const [riskFilter,setRiskFilter]=useState("all");
   const [sort,setSort]=useState("ram");
-  const [busy,setBusy]=useState(false);
+  const [actionInProgress,setActionInProgress]=useState<"save"|"enter"|"restore">();
+  const [refreshing,setRefreshing]=useState(false);
   const [dirty,setDirty]=useState(false);
   const [message,setMessage]=useState("");
+  const [refreshError,setRefreshError]=useState("");
+  const [actionResults,setActionResults]=useState<string[]>();
   const ref=useRef(request);ref.current=request;
   const dirtyRef=useRef(dirty);dirtyRef.current=dirty;
-  const busyRef=useRef(false);
-  async function refresh(reset=false){
-    if(busyRef.current)return;
-    busyRef.current=true;setBusy(true);
+  const actionRef=useRef(false);
+  const refreshRef=useRef(0);
+  const refreshPendingRef=useRef(false);
+  async function refresh(){
+    if(actionRef.current||refreshPendingRef.current)return;
+    const version=++refreshRef.current;
+    refreshPendingRef.current=true;setRefreshing(true);
     try {
       const data=await ref.current("/desktop-memory") as Status;
+      if(version!==refreshRef.current)return;
       setStatus(data);
-      if(reset||!dirtyRef.current){setPrefs(data.preferences);setDirty(false);}
-      setMessage("");
-    }catch(e){setMessage(String(e));}
-    finally{busyRef.current=false;setBusy(false);}
+      if(!dirtyRef.current){setPrefs(data.preferences);setDirty(false);}
+      setRefreshError("");
+    }catch(e){if(version===refreshRef.current)setRefreshError(e instanceof Error?e.message:String(e));}
+    finally{if(version===refreshRef.current){refreshPendingRef.current=false;setRefreshing(false);}}
   }
   useEffect(()=>{
     if(!open||!owner)return;
@@ -63,21 +76,31 @@ export function DesktopMemoryPanel({ owner, request, onChanged }: { owner:boolea
   },[]);
   function update(p:Preferences){dirtyRef.current=true;setPrefs(p);setDirty(true);}
   async function action(kind:"save"|"enter"|"restore"){
-    if(busyRef.current||!prefs)return;
-    if(kind==="enter"&&!window.confirm("Перейти в режим «Компьютер свободен» и закрыть выбранные приложения? Проверь, что важные изменения сохранены, загрузки и звонки завершены. Для отдельно отмеченных фоновых приложений разрешено завершение без окна."))return;
-    busyRef.current=true;setBusy(true);setMessage("");
+    if(actionRef.current||!prefs)return;
+    if(kind==="enter"&&!window.confirm("Закрыть выбранные приложения и перейти в режим «Компьютер свободен» после подтверждённой выгрузки? Сохрани документы и заверши загрузки и звонки."))return;
+    actionRef.current=true;setActionInProgress(kind);setMessage("");setActionResults(undefined);
+    ++refreshRef.current;
+    refreshPendingRef.current=false;setRefreshing(false);
     try{
-      if(kind!=="restore"){
-        const value=kind==="enter"?{...prefs,enabled:true}:prefs;
-        await ref.current("/desktop-memory",{method:"PUT",body:JSON.stringify(value)});
-        setPrefs(value);dirtyRef.current=false;setDirty(false);
+      if(kind==="enter"){
+        const result=await ref.current("/desktop-memory/release",{method:"POST",body:JSON.stringify(prefs)}) as Release;
+        if(result.saved){setPrefs(result.preferences);dirtyRef.current=false;setDirty(false);}
+        setActionResults(result.results);
+        if(!result.saved)setMessage("Выгрузка не запущена.");
+        else if(result.closed)setMessage(`Профиль сохранён. Закрыто групп: ${result.closed} из ${result.attempted}. Компьютер свободен.`);
+        else setMessage("Профиль сохранён. Приложения остались запущены.");
+      }else if(kind==="restore"){
+        const result=await ref.current("/desktop-memory/restore",{method:"POST"}) as {results:string[]};
+        setActionResults(result.results);
+        setMessage("Режим «Компьютер нужен мне» включён.");
+      }else{
+        const result=await ref.current("/desktop-memory",{method:"PUT",body:JSON.stringify(prefs)}) as {preferences:Preferences};
+        setPrefs(result.preferences);dirtyRef.current=false;setDirty(false);
+        setMessage("Настройки сохранены.");
       }
-      if(kind==="enter")await ref.current("/mode",{method:"PUT",body:JSON.stringify({mode:"free"})});
-      if(kind==="restore")await ref.current("/desktop-memory/restore",{method:"POST"});
       onChanged();
-      setMessage(kind==="save"?"Настройки сохранены.":"Режим переключён.");
-    }catch(e){setMessage(String(e));}
-    finally{busyRef.current=false;setBusy(false);void refresh();}
+    }catch(e){setMessage(e instanceof Error?e.message:String(e));}
+    finally{actionRef.current=false;setActionInProgress(undefined);void refresh();}
   }
   function toggle(i:Item){
     if(!prefs||!status||!canSelect(i,prefs))return;
@@ -94,7 +117,9 @@ export function DesktopMemoryPanel({ owner, request, onChanged }: { owner:boolea
     update({...prefs,profile:"custom",selected:[...selected],highSelected:[...highSelected],excluded:prefs.excluded.filter(id=>id!==i.id)});
   }
   const rows=(status?.items??[]).filter(i=>!filter||[i.name,i.path,...Object.values(explainProcess(i.name,i.path,i.eligible,i.risk)),...i.processes.map(p=>String(p.pid))].some(s=>s.toLowerCase().includes(filter.toLowerCase()))).filter(i=>!prefs||riskFilter==="all"||effectiveRisk(i,prefs)===riskFilter).sort((a,b)=>sort==="vram"?(b.vram??-1)-(a.vram??-1):sort==="name"?a.name.localeCompare(b.name):(b.privateRam??b.ram)-(a.privateRam??a.ram));
-  const plan=status&&prefs?status.items.filter(i=>included(i,prefs)):[];
+  const selected=status&&prefs?status.items.filter(i=>included(i,prefs)):[];
+  const plan=prefs?selected.filter(i=>hasCloseableWindow(i)||(canCloseInBackground(i,prefs)&&prefs.backgroundSelected.includes(i.id))):[];
+  const busy=Boolean(actionInProgress);
   const all=status?.items??[];
   const ramMax=Math.max(1,...all.map(i=>i.privateRam??0));
   const vramMax=Math.max(1,...all.map(i=>i.vram??0));
@@ -103,11 +128,12 @@ export function DesktopMemoryPanel({ owner, request, onChanged }: { owner:boolea
   return <details id="desktop-memory" className="opsTask" open={open} onToggle={e=>setOpen(e.currentTarget.open)} style={{margin:"14px 0"}}>
     <summary><strong>Память компьютера · режимы RAM / VRAM</strong></summary>
     {!owner?<p>Войди в Мастерскую как владелец, чтобы увидеть процессы и настроить выгрузку.</p>:<>
-      <p className="secretaryContext">При ручном переходе в свободный режим можно закрыть разрешённые приложения, а при возвращении восстановить их. Неизвестные процессы отображаются автоматически, но не закрываются без проверенного способа выхода и запуска. Режим по расписанию сам приложения не закрывает.</p>
-      {!prefs||!status?<><button type="button" className="secretaryButton" disabled={busy} onClick={()=>void refresh()}>Обновить процессы</button><p>{message||"Загружаю список…"}</p></>:<>
+      <BridgeLaunchProfiles request={request} visible={open}/>
+      {!prefs||!status?<><button type="button" className="secretaryButton" disabled={refreshing} onClick={()=>void refresh()}>Обновить процессы</button><p role="status">{refreshError||"Загружаю список…"}</p></>:<>
         <div style={{display:"flex",flexWrap:"wrap",gap:10,alignItems:"center"}}>
           <strong>Свободно RAM {mib(status.freeRam)} / {mib(status.totalRam)}</strong><strong>VRAM {mib(status.gpuFree)}</strong>
-          <button type="button" className="secretaryButton" disabled={busy} onClick={()=>void refresh()}>↻ Обновить</button>
+          <button type="button" className="secretaryButton" disabled={busy||refreshing} onClick={()=>void refresh()}>↻ Обновить</button>
+          {refreshError?<small role="status">Список процессов не обновился. {refreshError}</small>:null}
         </div>
         <div style={{margin:"10px 0 14px",maxWidth:850}}>
           <div style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:12}}><span>RAM занято {mib(Math.max(0,status.totalRam-status.freeRam))}</span><span>{Math.round(100*Math.max(0,status.totalRam-status.freeRam)/Math.max(1,status.totalRam))}%</span></div>
@@ -118,42 +144,66 @@ export function DesktopMemoryPanel({ owner, request, onChanged }: { owner:boolea
             <strong>{chart.title}</strong>
             <small style={{display:"block",opacity:.72,marginTop:3}}>Шкала: максимум среди измеренных групп</small>
             {chart.items.length===0?<p style={{opacity:.75}}>Нет ненулевых измерений.</p>:chart.items.map(i=>{
-              const info=explainProcess(i.name,i.path,i.eligible,i.risk),keep=["protected","high"].includes(effectiveRisk(i,prefs));
-              return <div key={i.id} style={{marginTop:10}}><div style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:12}}><span title={i.name} style={{minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",color:keep?colors.protected:undefined}}>{info.title}</span><strong style={{whiteSpace:"nowrap"}}>{mib(i[chart.key])}</strong></div><MemoryBar value={i[chart.key]} max={chart.max} color={chart.color} label={chart.title}/></div>;
+              const info=explainProcess(i.name,i.path,i.eligible,i.risk);
+              return <div key={i.id} style={{marginTop:10}}><div style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:12}}><span title={i.name} style={{minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{info.title}</span><strong style={{whiteSpace:"nowrap"}}>{mib(i[chart.key])}</strong></div><MemoryBar value={i[chart.key]} max={chart.max} color={chart.color} label={chart.title}/></div>;
             })}
           </section>)}
         </div>
         <div style={{display:"flex",flexWrap:"wrap",gap:12,alignItems:"center",margin:"12px 0"}}>
-          <label><input type="checkbox" checked={prefs.enabled} onChange={e=>update({...prefs,enabled:e.target.checked})}/> Связать с ручным режимом «Компьютер свободен»</label>
-          <label>Профиль <select value={prefs.profile} onChange={e=>update({...prefs,profile:e.target.value as Profile})}>{Object.entries(labels).map(([v,t])=><option key={v} value={v}>{t}</option>)}</select></label>
+          <label><input type="checkbox" disabled={busy} checked={prefs.enabled} onChange={e=>update({...prefs,enabled:e.target.checked})}/> Связать с ручным режимом «Компьютер свободен»</label>
+          <label>Профиль <select disabled={busy} value={prefs.profile} onChange={e=>update({...prefs,profile:e.target.value as Profile})}>{Object.entries(labels).map(([v,t])=><option key={v} value={v}>{t}</option>)}</select></label>
         </div>
-        <p>План: <strong>{plan.length} приложений</strong>, {mib(plan.reduce((s,i)=>s+(i.privateRam??0),0))} частной RAM (не гарантия освобождения), {mib(plan.some(i=>i.vram==null)?null:plan.reduce((s,i)=>s+(i.vram??0),0))} VRAM. Максимальный профиль закрывает только известные разрешённые приложения. Браузер Яндекса, мессенджеры и торренты требуют явного выбора. Chrome, модели, драйверы, синхронизация и инфраструктура защищены. Проверенные редакторы с высоким риском можно выбрать вручную в пользовательском профиле.</p>
+        <p><strong>Доступно к закрытию {plan.length} из {selected.length} выбранных групп.</strong> {mib(plan.reduce((s,i)=>s+(i.privateRam??0),0))} частной RAM и {mib(plan.some(i=>i.vram==null)?null:plan.reduce((s,i)=>s+(i.vram??0),0))} VRAM по текущему замеру.</p>
         <div style={{display:"flex",flexWrap:"wrap",gap:8,margin:"12px 0"}}>
-          <button type="button" className="secretaryButton" disabled={busy||!dirty} onClick={()=>void action("save")}>Сохранить профиль</button>
-          <button type="button" className="secretaryButton primary" disabled={busy||Boolean(status.snapshot)} onClick={()=>void action("enter")}>Сохранить и освободить</button>
-          <button type="button" className="secretaryButton" disabled={busy||!status.snapshot} onClick={()=>void action("restore")}>Вернуть приложения</button>
+          <button type="button" className="secretaryButton" disabled={busy||!dirty} onClick={()=>void action("save")}>{actionInProgress==="save"?"Сохраняю…":"Сохранить профиль"}</button>
+          <button type="button" className="secretaryButton primary" disabled={busy||Boolean(status.snapshot)} onClick={()=>void action("enter")}>{actionInProgress==="enter"?"Освобождаю…":"Сохранить и освободить"}</button>
+          <button type="button" className="secretaryButton" disabled={busy||!status.snapshot} onClick={()=>void action("restore")}>{actionInProgress==="restore"?"Восстанавливаю…":"Вернуть приложения"}</button>
         </div>
-        {status.snapshot?<div className="secretaryContext"><strong>Снимок от {new Date(status.snapshot.at).toLocaleString("ru-RU")}</strong><p>RAM: {mib(status.snapshot.before)} → {mib(status.snapshot.after)}. VRAM: {mib(status.snapshot.gpuBefore)} → {mib(status.snapshot.gpuAfter)}.</p>{status.snapshot.results.map((r,i)=><div key={i}>{r}</div>)}</div>:status.last.length?<div className="secretaryContext">{status.last.map((r,i)=><div key={i}>{r}</div>)}</div>:null}
+        {message?<p role="status"><strong>{message}</strong></p>:null}
+        {status.snapshot?<div className="secretaryContext"><strong>Снимок от {new Date(status.snapshot.at).toLocaleString("ru-RU")}</strong><p>RAM {mib(status.snapshot.before)} → {mib(status.snapshot.after)} · VRAM {mib(status.snapshot.gpuBefore)} → {mib(status.snapshot.gpuAfter)}. Перед следующей выгрузкой нажми «Вернуть приложения».</p></div>:null}
+        <div className="secretaryContext" aria-live="polite">{(actionResults??status.snapshot?.results??status.last).map((r,i)=><div key={i}>{r}</div>)}</div>
         <div style={{display:"flex",flexWrap:"wrap",gap:8,alignItems:"center",margin:"12px 0"}}>
           <input aria-label="Поиск процесса" placeholder="Имя, назначение, путь или PID" value={filter} onChange={e=>setFilter(e.target.value)}/>
           <select aria-label="Фильтр риска" value={riskFilter} onChange={e=>setRiskFilter(e.target.value)}><option value="all">Все риски</option>{Object.entries(risks).map(([v,t])=><option key={v} value={v}>{t}</option>)}</select>
           <select aria-label="Сортировка процессов" value={sort} onChange={e=>setSort(e.target.value)}><option value="ram">По RAM</option><option value="vram">По VRAM</option><option value="name">По имени</option></select>
           <span>{rows.length} / {status.items.length} групп</span>
-          <small style={{color:colors.protected}}>Красный: высокий риск или системная защита</small>
+          <small style={{color:colors.high}}>Красным отмечен высокий риск. Доступные редакторы можно выбрать вручную.</small>
+          <small style={{opacity:.8}}>🔒 Строки в серую полоску выгрузить нельзя.</small>
         </div>
         <div style={{maxHeight:580,overflow:"auto",border:"1px solid #7774",borderRadius:8}}>
           <table style={{width:"100%",fontSize:13,borderCollapse:"collapse"}}><thead style={{position:"sticky",top:0,background:"var(--panel, #24262b)",zIndex:1}}><tr><th>Выгр.</th><th align="left">Приложение / процессы</th><th>RAM частная / WS</th><th>VRAM</th><th>Риск / метка</th></tr></thead><tbody>
-            {rows.map(i=>{const info=explainProcess(i.name,i.path,i.eligible,i.risk);const keep=["protected","high"].includes(effectiveRisk(i,prefs));return <tr key={i.id} style={{borderTop:"1px solid #7773",background:keep?"rgba(190,48,48,.09)":undefined}}>
-              <td align="center"><input type="checkbox" aria-label={"Выгрузить "+i.name} checked={included(i,prefs)} disabled={!canSelect(i,prefs)} title={canSelect(i,prefs)?effectiveRisk(i,prefs)==="high"?"Штатное закрытие с подтверждением":"Выбрать для выгрузки":"Системная защита или непроверенный способ восстановления"} onChange={()=>toggle(i)}/></td>
-              <td style={{padding:"8px",maxWidth:480}}><strong style={{color:keep?colors.protected:undefined}}>{info.title}</strong> <small style={{opacity:.75}}>· {i.processes.length} проц.</small><div style={{fontSize:12,marginTop:3}}>{info.purpose}</div><div style={{fontSize:12,marginTop:4,color:colors[effectiveRisk(i,prefs)]}}>{info.advice}</div><details style={{marginTop:5}}><summary title={i.path}><small>{i.name} · технические сведения</small></summary><small style={{overflowWrap:"anywhere"}}>{i.path||"Путь недоступен"}</small><p>{i.reason}</p>{i.backgroundCapable?<label style={{display:"block",margin:"6px 0",color:"#e0be75"}}><input type="checkbox" checked={(prefs.backgroundSelected??[]).includes(i.id)} disabled={!included(i,prefs)} onChange={e=>{const ids=new Set(prefs.backgroundSelected??[]);if(e.target.checked){if(!window.confirm("Разрешить завершение фонового процесса "+info.title+" без видимого окна? Убедись, что нет активной работы. Это принудительное завершение, не обычный выход."))return;ids.add(i.id);}else ids.delete(i.id);update({...prefs,backgroundSelected:[...ids]});}}/> Разрешить завершение без окна</label>:null}{i.processes.map(p=><div key={p.pid}>PID {p.pid} · родитель {p.parent} · сессия {p.session} · RAM {mib(p.privateRam)} · VRAM {mib(p.vram)} {p.window?"· окно":""}</div>)}</details></td>
+            {rows.map(i=>{
+              const info=explainProcess(i.name,i.path,i.eligible,i.risk);
+              const risk=effectiveRisk(i,prefs), checked=included(i,prefs), selectable=canSelect(i,prefs);
+              const background=canCloseInBackground(i,prefs);
+              return <tr key={i.id} style={selectable?{borderTop:"1px solid #7773"}:lockedRow}>
+              <td align="center" style={selectable?undefined:lockedCell}>{selectable
+                ?<input type="checkbox" aria-label={"Выгрузить "+i.name} checked={checked} disabled={busy} title={risk==="high"?"Штатное закрытие с подтверждением":"Выбрать для выгрузки"} onChange={()=>toggle(i)}/>
+                :<span role="img" aria-label={"Нельзя выгрузить: "+i.reason} title={"Нельзя выгрузить: "+i.reason} style={{fontSize:16,opacity:.8}}>🔒</span>}</td>
+              <td style={{padding:"8px",maxWidth:480}}>
+                <strong>{info.title}</strong> <small style={{opacity:.75}}>· {i.processes.length} проц.</small>
+                {info.title!==i.name?<div style={{fontSize:12,marginTop:3}}>{info.purpose}</div>:null}
+                <div style={{fontSize:12,marginTop:4,color:colors[risk]}}>{i.reason}</div>
+                {selectable&&!hasCloseableWindow(i)?<div style={{fontSize:12,marginTop:4}}>
+                  {background?<label><input type="checkbox" checked={(prefs.backgroundSelected??[]).includes(i.id)} disabled={busy||!checked} onChange={e=>{
+                    const ids=new Set(prefs.backgroundSelected??[]);
+                    if(e.target.checked){
+                      if(!window.confirm("Разрешить принудительное завершение фонового процесса "+info.title+" без видимого окна? Убедись, что приложение сейчас не используется."))return;
+                      ids.add(i.id);
+                    }else ids.delete(i.id);
+                    update({...prefs,backgroundSelected:[...ids]});
+                  }}/> Разрешить завершение без окна</label>:i.processes.some(p=>p.window)?"Время запуска процесса не подтверждено.":"Для выгрузки открой окно приложения."}
+                </div>:null}
+                <details style={{marginTop:5}}><summary title={i.path}><small>{i.name} · технические сведения</small></summary><small style={{overflowWrap:"anywhere"}}>{i.path||"Путь недоступен"}</small>{i.processes.map(p=><div key={p.pid}>PID {p.pid} · родитель {p.parent} · сессия {p.session} · RAM {mib(p.privateRam)} · VRAM {mib(p.vram)} {p.window?"· окно":""}</div>)}</details>
+              </td>
               <td align="right" style={{whiteSpace:"nowrap",padding:"6px 8px",minWidth:125}}><strong>{mib(i.privateRam)}</strong><small style={{display:"block",opacity:.7}}>WS {mib(i.ram)}</small><MemoryBar value={i.privateRam} max={ramMax} color={memoryColor.ram} label="Частная RAM"/></td><td align="right" style={{whiteSpace:"nowrap",padding:"6px 8px",minWidth:90}}>{mib(i.vram)}<MemoryBar value={i.vram} max={vramMax} color={memoryColor.vram} label="VRAM"/></td>
-              <td style={{padding:"5px 8px"}}><span style={{color:colors[effectiveRisk(i,prefs)]}}>{effectiveRisk(i,prefs)==="protected"?"Заблокирован":effectiveRisk(i,prefs)==="high"?"Осторожно: высокий риск":risks[effectiveRisk(i,prefs)]}</span>{keep?<><br/><small>{risks[effectiveRisk(i,prefs)]}</small></>:null}<br/><select aria-label={"Риск "+i.name} value={prefs.labels[i.id]??""} disabled={i.risk==="protected"} onChange={e=>{const next={...prefs.labels};if(e.target.value)next[i.id]=e.target.value as Risk;else delete next[i.id];update({...prefs,labels:next});}}><option value="">Авто: {risks[i.risk]}</option>{Object.entries(risks).map(([v,t])=><option key={v} value={v}>{t}</option>)}</select></td>
+              <td style={{padding:"5px 8px"}}><span style={{color:colors[risk]}}>{risks[risk]}</span>{selectable?null:<small style={{display:"block",opacity:.75}}>нельзя выгрузить</small>}
+                {i.eligible?<><br/><select aria-label={"Риск "+i.name} value={prefs.labels[i.id]??""} disabled={busy} onChange={e=>{const next={...prefs.labels};if(e.target.value)next[i.id]=e.target.value as Risk;else delete next[i.id];update({...prefs,labels:next});}}><option value="">Авто · {risks[i.risk]}</option>{Object.entries(risks).map(([v,t])=><option key={v} value={v}>{t}</option>)}</select></>:null}</td>
             </tr>})}
           </tbody></table>
         </div>
-        <p className="secretaryContext">Полосы RAM и VRAM сравниваются по отдельным шкалам; полная полоса соответствует максимальному измеренному потребителю в своей категории, а не всему объёму памяти. WS включает общие страницы памяти; частная RAM точнее для оценки выгрузки. VRAM может быть неизвестна. Назначение известных процессов справочное: имя само по себе не подтверждает подлинность файла. Метка риска не снимает системную защиту. Приложения, которые не завершились штатно, остаются запущенными. Для отдельных проверенных программ можно явно разрешить завершение без окна (в технических сведениях).</p>
+        <p className="secretaryContext">WS включает общие страницы памяти. Частная RAM точнее оценивает возможное освобождение памяти. Прочерк в VRAM означает, что измерение недоступно.</p>
       </>}
-      {message?<p role="status">{message}</p>:null}
     </>}
   </details>;
 }

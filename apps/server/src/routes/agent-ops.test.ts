@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createAgentOps, type AgentOps } from "../agent-ops";
 import { ActivityMonitor } from "../agent-ops/activity";
 import { currentOpsContext } from "../agent-ops/context";
+import { DesktopMemoryProfile } from "../agent-ops/desktop-memory-profile";
 import type { ExecutorAdapter, ExecutorProfile } from "../agent-ops/executors";
 import { localServicePort } from "../services/local-service-endpoints";
 import { OwnerLoginCodes, registerAgentOpsRoutes } from "./agent-ops";
@@ -53,6 +54,7 @@ describe("agent-ops HTTP authorization", () => {
 
   it("gives no owner rights without a credential", async () => {
     expect((await call("PUT", "/mode", {}, { mode: "free" })).statusCode).toBe(401);
+    expect((await call("POST", "/desktop-memory/release", {}, { profile: "maximum" })).statusCode).toBe(401);
     expect((await call("PUT", "/schedule", {}, { rules: [] })).statusCode).toBe(401);
     expect((await call("POST", "/tasks", {}, { goal: "x" })).statusCode).toBe(401);
     expect((await call("POST", "/leases", {}, { class: "heavy", vramMiB: 1024 })).statusCode).toBe(401);
@@ -61,6 +63,14 @@ describe("agent-ops HTTP authorization", () => {
     const status = await call("GET", "/status");
     expect(status.statusCode).toBe(200);
     expect(status.json().identity).toEqual({ id: "anonymous", kind: "anonymous" });
+  });
+
+  it("protects the Bridge launch profiles from agent tokens and anonymous changes", async () => {
+    for (const method of ["GET", "PUT"] as const) {
+      const payload = method === "PUT" ? { policy: { default: { profile: "unlimited" } } } : undefined;
+      expect((await call(method, "/desktop-memory/launch-profiles", {}, payload)).statusCode).toBe(401);
+      expect((await call(method, "/desktop-memory/launch-profiles", { "x-snarkroute-agent-token": tove }, payload)).statusCode).toBe(403);
+    }
   });
 
   it("does not let an anonymous caller or another agent trigger Buzha's inbox reads", async () => {
@@ -84,6 +94,23 @@ describe("agent-ops HTTP authorization", () => {
     expect((await call("POST", "/owner-session", {}, { code })).statusCode).toBe(401);
     const session = granted.json().session as string;
     expect((await call("PUT", "/mode", { "x-snarkroute-owner-session": session }, { mode: "owner_busy", minutes: 5 })).statusCode).toBe(200);
+    const preferences = { enabled: false, profile: "custom" as const, selected: [], excluded: [], backgroundSelected: [], highSelected: [], labels: {} };
+    const release = vi.spyOn(DesktopMemoryProfile.prototype, "release");
+    try {
+      release.mockResolvedValueOnce({ preferences, saved: true, attempted: 1, closed: 0, results: ["App: осталось запущено"] });
+      const skipped = await call("POST", "/desktop-memory/release", { "x-snarkroute-owner-session": session }, preferences);
+      expect(skipped.statusCode).toBe(200);
+      expect(skipped.json()).toMatchObject({ closed: 0, results: ["App: осталось запущено"] });
+      expect((await ops.mode()).mode).toBe("owner_busy");
+      release.mockResolvedValueOnce({ preferences, saved: true, attempted: 1, closed: 1, results: ["App: закрыто"] });
+      const closed = await call("POST", "/desktop-memory/release", { "x-snarkroute-owner-session": session }, preferences);
+      expect(closed.statusCode).toBe(200);
+      expect(closed.json()).toMatchObject({ closed: 1, preferences: { enabled: false } });
+      expect((await ops.mode()).mode).toBe("free");
+      expect(release).toHaveBeenCalledWith(preferences);
+    } finally {
+      release.mockRestore();
+    }
     expect((await call("PUT", "/mode", { "x-snarkroute-owner-session": `${session}x` }, { mode: "free" })).statusCode).toBe(401);
     expect((await call("GET", "/agents", { "x-snarkroute-owner-session": session })).statusCode).toBe(200);
     expect((await call("PUT", "/mode", { "x-snarkroute-owner-session": session }, { mode: null })).statusCode).toBe(200);

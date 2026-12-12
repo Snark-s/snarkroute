@@ -30,7 +30,14 @@ export function qwen4Installed() {
       && expected.every(([name,bytes,sha256])=>manifest.files.some((f:{name:string;bytes:number;sha256:string})=>f.name===name&&f.bytes===bytes&&f.sha256===sha256)&&statSync(join(c.home,name)).size===bytes);
   } catch { return false; }
 }
-/** Conservative text-only launch. Vision and tool calls remain unverified. */
+/** Only the benchmarked local text installation is eligible for on-demand starts. */
+export function qwen4InferenceVerified(): boolean {
+  if (!qwen4Installed()) return false;
+  try { return JSON.parse(readFileSync(join(qwen4Config().home,"model-registry-iq2-xxs.json"),"utf8")).inferenceVerified === true; }
+  catch { return false; }
+}
+
+/** Conservative text-only launch. Vision is unverified; native tool round trip was simulated. */
 export function qwen4Args(port: string) {
   return ["--host","127.0.0.1","--port",port,"--alias",QWEN4_MODEL_ID,
     "-m","Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf","--load-mode","mmap","--lazy-mode","on",

@@ -26,7 +26,7 @@ async function call<T>(apiBase: string, path: string, body?: unknown): Promise<T
 }
 
 /** Questions the agent queue put to the owner: each one answered here, in one place (the Secretary tab). */
-export function OwnerQuestionsPanel({ apiBase, onPendingChange }: { apiBase: string; onPendingChange?: (count: number) => void }) {
+export function OwnerQuestionsPanel({ apiBase, onPendingChange, actionableOnly = false }: { apiBase: string; onPendingChange?: (count: number) => void; actionableOnly?: boolean }) {
   const [questions, setQuestions] = useState<Question[]>();
   const [goalQuestions, setGoalQuestions] = useState<GoalQuestion[]>([]);
   const [grantRequests, setGrantRequests] = useState<GrantRequest[]>([]);
@@ -80,9 +80,9 @@ export function OwnerQuestionsPanel({ apiBase, onPendingChange }: { apiBase: str
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { actionPending.current = false; setBusy(""); await load(); }
   }
-  if (!questions?.length && !goalQuestions.length && !grantRequests.length && !activeGrants.length && !error) return null;
+  if (!questions?.length && !goalQuestions.length && !grantRequests.length && (actionableOnly || !activeGrants.length) && !error) return null;
   return <section className="secretaryWorkspace ownerQuestions">
-    <header className="secretaryHeader"><div><h2>Вопросы агентов</h2><p>Только решения и действия, которые действительно требуют твоего участия. Недоступные исполнители остаются в технической очереди.</p></div></header>
+    {actionableOnly ? <h4>Вопросы агентов</h4> : <header className="secretaryHeader"><div><h2>Вопросы агентов</h2><p>Только решения и действия, которые действительно требуют твоего участия. Недоступные исполнители остаются в технической очереди.</p></div></header>}
     {error ? <div className="errorBanner" role="alert">{error}</div> : null}
     {notice ? <div className="successBanner" role="status">{notice}</div> : null}
     {grantRequests.map(grant => <article key={grant.id} className="secretaryQuestion">
@@ -93,7 +93,7 @@ export function OwnerQuestionsPanel({ apiBase, onPendingChange }: { apiBase: str
         <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void grantAction(grant.id, "deny")}>{busy === `${grant.id}:deny` ? <LoaderCircle className="spin" /> : <X />} Отказать</button>
       </div>
     </article>)}
-    {activeGrants.map(grant => <article key={grant.id} className="secretaryQuestion">
+    {!actionableOnly && activeGrants.map(grant => <article key={grant.id} className="secretaryQuestion">
       <div className="secretaryMeta"><strong><KeyRound /> Действует доверенность: {grant.agentLabel}</strong><span>{grant.id} · до {grant.expiresAt ? new Date(grant.expiresAt).toLocaleString("ru-RU") : "—"} · действий: {grant.uses}</span></div>
       <p className="secretaryContext">{grant.scopes.map(scope => SCOPE[scope] ?? scope).join("; ")}.</p>
       <div className="secretaryForm"><button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void grantAction(grant.id, "revoke")}>{busy === `${grant.id}:revoke` ? <LoaderCircle className="spin" /> : <Square />} Отозвать</button></div>

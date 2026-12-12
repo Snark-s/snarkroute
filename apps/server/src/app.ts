@@ -1,4 +1,4 @@
-﻿import cors from "@fastify/cors";
+import cors from "@fastify/cors";
 import Fastify from "fastify";
 import { ensureDevUsers } from "./auth/adapters";
 import { registerAdminRoutes } from "./routes/admin";
@@ -17,6 +17,7 @@ import { registerDecisionRoutes } from "./routes/decisions";
 import { registerModelGatewayJobRoutes } from "./routes/model-gateway-jobs";
 import { registerCozyClayModelGateway } from "./routes/cozyclay-model-gateway";
 import { registerNodeCatalogRoutes } from "./routes/nodes";
+import { registerImageLabRoutes } from "./routes/image-lab";
 import { registerNodePackageRoutes } from "./routes/node-packages";
 import { registerPromptLibraryRoutes, refreshPromptLibraryCache } from "./routes/prompt-library";
 import { registerProviderRoutes } from "./routes/providers";
@@ -92,6 +93,7 @@ export function buildServer() {
   void registerProviderRoutes(app);
   void registerPortableToolJobRoutes(app);
   void registerNodeCatalogRoutes(app);
+  registerImageLabRoutes(app);
   void registerNodePackageRoutes(app);
   void registerCanvasActionSessionRoutes(app);
   void registerRouteDocumentRoutes(app);

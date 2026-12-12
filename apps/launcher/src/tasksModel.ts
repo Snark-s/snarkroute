@@ -5,9 +5,14 @@
  */
 export type Bucket = "mine" | "regular" | "service";
 export type Attempt = { executor?: string; model?: string; outcome?: string; resourceWait?: boolean; startedAt?: string };
-export type Review = { decision?: string; reviewer?: { executor?: string; model?: string; level?: string } | null };
+export type Review = { id?: string; decision?: string; reason?: string; reviewer?: { executor?: string; model?: string; level?: string } | null };
 export type QueueTask = { id: string; title: string; state: string; reason: string; agentId: string; createdAt?: string; updatedAt: string;
-  spec: { goalId?: string; inputs?: string[] }; chain?: { parentTaskId?: string }; attempts?: Attempt[]; reviews?: Review[] };
+  spec: { goalId?: string; inputs?: string[]; dispatch?: "manual" | "auto" }; chain?: { parentTaskId?: string }; attempts?: Attempt[]; reviews?: Review[];
+  resourceOrigin?: "owner" | "agent"; ownerReason?: string; finishedAt?: string; workdir?: string; executor?: string;
+  ownerReviewHistory?: Array<{ reviewId: string; at: string; by: string; decision: "accept" | "rework"; note: string }>;
+  foreman?: { ownerAcceptance?: { reviewId: string; at: string; quote: string } };
+  result?: { summary?: string; changedFiles?: string[]; branch?: string; checks?: Array<{ ok: boolean; detail: string; check: { type: string; path?: string; command?: string; url?: string } }> };
+};
 export type GoalLike = { id: string; source: string; createdBy: string; state: string; ownerAdopted?: { at: string } };
 export type Job = { id: string; title: string; owner: string; cadence: string; runs: number; failures: number; lastOk?: boolean; lastFinishedAt?: string; lastError?: string; lastSkipped?: string; nextDueAt?: string; running?: boolean };
 
@@ -27,18 +32,18 @@ export const regularJobOf = (task: Pick<QueueTask, "title">) => REGULAR_TASKS.fi
 export function taskBucket(task: QueueTask, goals: Map<string, GoalLike>, tasks: Map<string, QueueTask>, depth = 0): Bucket {
   const goal = task.spec.goalId ? goals.get(task.spec.goalId) : undefined;
   if (goal) return goalBucket(goal);
-  if (task.agentId === "owner" || task.spec.inputs?.includes("requested-by:owner")) return "mine";
   if (regularJobOf(task)) return "regular";
+  if (task.agentId === "owner" || task.spec.inputs?.includes("requested-by:owner") || task.resourceOrigin === "owner" && !task.chain?.parentTaskId) return "mine";
   const parent = task.chain?.parentTaskId ? tasks.get(task.chain.parentTaskId) : undefined;
   if (parent && depth < 16) return taskBucket(parent, goals, tasks, depth + 1);
   return "service";
 }
 
-const EXECUTOR: Record<string, string> = { codex_cli: "Codex", buzha_codex: "Codex", claude_code: "Claude", buzha_claude: "Claude", chatgpt_shift: "ChatGPT",
+const EXECUTOR: Record<string, string> = { codex_cli: "Codex", buzha_codex: "Codex", claude_code: "Claude", buzha_claude: "Claude", chatgpt_shift: "ChatGPT", freehand_cli: "Freehand",
   buzha_local: "локально", jabberwock: "локально", local_route: "локально", buzha_free: "бесплатная", api_free: "бесплатная", api_paid: "платный API",
   opencode_cli: "OpenCode", qoder_cli: "Qoder", external: "внешний" };
 /** Smart, counted against a subscription: the owner watches these. */
-export const isSubscription = (executor?: string) => /codex|claude|chatgpt/i.test(executor ?? "");
+export const isSubscription = (executor?: string) => /codex|claude|chatgpt|freehand/i.test(executor ?? "");
 export function modelLabel(executor?: string, model?: string): string {
   const who = EXECUTOR[executor ?? ""] ?? executor ?? "?";
   const name = model ? model.split("/").pop()!.replace(/:free$/, "").replace(/^~/, "") : "";
@@ -76,4 +81,15 @@ export function usageByBucket(tasks: QueueTask[], goals: Map<string, GoalLike>, 
     row.reviews += (task.reviews ?? []).filter(r => isSubscription(r.reviewer?.executor) || /gpt|claude|sonnet|opus/i.test(r.reviewer?.model ?? "")).length;
   }
   return [...rows.values()].map(({ chips, ...row }) => ({ ...row, models: [...chips.values()].sort((a, b) => b.count - a.count) }));
+}
+
+/** Machine verification and the owner's personal acceptance are independent. Only deliverables, not delegated substeps or routine work. */
+export function ownerAccepted(task: QueueTask): boolean {
+  const id = task.reviews?.at(-1)?.id;
+  return task.state === "verified" && Boolean(id && (task.ownerReviewHistory?.some(r => r.reviewId === id && r.decision === "accept") || task.foreman?.ownerAcceptance?.reviewId === id) || /^Подтверждено владельцем/.test(task.reason));
+}
+export function needsOwnerReview(task: QueueTask, bucket: Bucket): boolean {
+  return task.state === "verified" && task.reviews?.at(-1)?.decision === "accept" && Boolean(task.reviews?.at(-1)?.id)
+    && !ownerAccepted(task) && !task.chain?.parentTaskId && !regularJobOf(task)
+    && (bucket === "mine" || task.spec.dispatch === "manual");
 }

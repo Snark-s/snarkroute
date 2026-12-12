@@ -155,12 +155,12 @@ export function activeDispatch(task: AgentTask): HandoffDispatch | undefined {
   return last && ["sending", "accepted", "running"].includes(last.state) ? last : undefined;
 }
 
-export type HandoffStatusCode = "preparing" | "ready" | "sending" | "accepted" | "running" | "awaiting_verification" | "done" | "error" | "paused" | "unknown" | "automatic" | "cancelled" | "blocked";
+export type HandoffStatusCode = "preparing" | "ready" | "sending" | "accepted" | "running" | "awaiting_verification" | "done" | "error" | "paused" | "unknown" | "automatic" | "cancelled" | "blocked" | "rework";
 
 export const HANDOFF_STATUS_LABELS: Record<HandoffStatusCode, string> = {
   preparing: "Подготовка", ready: "Готова к передаче", sending: "Отправляется", accepted: "Принята исполнителем", running: "Выполняется",
   awaiting_verification: "Ожидает проверки", done: "Выполнена", error: "Ошибка", paused: "Приостановлена", unknown: "Неизвестный результат",
-  automatic: "В автоматической очереди", cancelled: "Отменена", blocked: "Нужно решение владельца"
+  automatic: "В автоматической очереди", cancelled: "Отменена", blocked: "Нужно решение владельца", rework: "Требуется доработка"
 };
 
 /** One status the owner reads, derived from the task state and its last dispatch; never claims more than they prove. */
@@ -182,6 +182,7 @@ export function handoffStatus(task: AgentTask): { code: HandoffStatusCode; label
     if (task.spec.dispatch === "manual") {
       if (last && (last.state === "failed" || last.state === "refused")) return "error";
       if (task.state === "paused" && task.pauseRequestedAt) return "paused";
+      if (task.state === "paused" && last?.state === "finished" && task.reviews?.at(-1)?.decision !== "accept") return "rework";
       const card = handoffCardView(task);
       return !task.spec.handoff?.prompt && !task.handoff?.prompts.length && card.missing.length >= 4 ? "preparing" : "ready";
     }

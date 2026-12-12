@@ -78,6 +78,7 @@ export type DispatcherDeps = {
   ownerActivity: (context: { heavyLeaseActive: boolean }) => Promise<OwnerActivity>;
   runtimeAdmission?: RuntimeAdmissionCheck;
   declaredVramMiB?: (runtimeId: string) => number | undefined;
+  declaredRamMiB?: (runtimeId: string) => number | undefined;
   /** Resource measurements are valid only for the same runtime launch configuration. */
   runtimeProfileRevision?: (runtimeId: string) => string | undefined;
   /** A trusted controller enforces the configured RAM reserve continuously; global peak deltas remain diagnostic. */
@@ -162,7 +163,7 @@ export class ResourceDispatcher {
     const measured = key ? this.profiles.get(key) : undefined;
     const declared = request.runtimeId ? this.deps.declaredVramMiB?.(request.runtimeId) : undefined;
     const guarded = Boolean(request.runtimeId && this.deps.guardedRamBudget?.(request.runtimeId));
-    const ramBudget = Math.max(0, request.ramMiB ?? 0);
+    const ramBudget = Math.max(0, request.ramMiB ?? 0, guarded && request.runtimeId ? this.deps.declaredRamMiB?.(request.runtimeId) ?? 0 : 0);
     const guardedBudget = Math.max(1024, ramBudget - Math.max(0, residentRamMiB));
     if (request.vramMiB !== undefined) return { vramMiB: request.vramMiB, ramMiB: guarded ? guardedBudget : ramBudget, source: "declared", profileKey: key };
     if (measured && measured.samples > 0) {

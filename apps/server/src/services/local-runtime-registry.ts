@@ -19,6 +19,8 @@ export type RegisteredLocalRuntime = {
 
 export type LocalRuntimeController = {
   start?: () => Promise<unknown>;
+  /** Opt-in only for known, locally verified model weights. Never download on demand. */
+  canStartModel?: (modelId: string) => boolean;
   stop?: () => Promise<unknown>;
   /** Optional application-level state (e.g. from an identity-checked health endpoint) instead of a bare port probe. */
   status?: () => Promise<{ online: boolean; state: "stopped" | "starting" | "loading" | "ready" | "busy" | "error"; busy?: boolean; resourceClaim?: "none"|"active"|"resident"|"unknown"; residentModelIds?: string[]; residentVramMiB?: Record<string, number>; residentRamMiB?: Record<string, number>; detail?: string }>;
@@ -128,6 +130,18 @@ export function registerLocalRuntimeController(id: string, controller: LocalRunt
 
 export function localRuntimeController(id: string): LocalRuntimeController | undefined {
   return controllers.get(id);
+}
+
+/** Only the trusted controller can attest a cold model is installed and startable. */
+export function startableLocalRuntimeForModel(endpoint: string, modelId: string): RegisteredLocalRuntime | undefined {
+  const origin = normalizeLoopbackEndpoint(endpoint)?.origin;
+  if (!origin) return undefined;
+  const runtimeId = runtimeIdByOrigin.get(origin);
+  const runtime = runtimeId ? runtimes.get(runtimeId) : undefined;
+  const controller = runtimeId ? controllers.get(runtimeId) : undefined;
+  const normalized = normalizeLoopbackEndpoint(endpoint);
+  const registered = runtime && normalizeLoopbackEndpoint(runtime.endpoint);
+  return runtime?.source === "builtin" && registered && normalized && new URL(registered.endpoint).pathname === new URL(normalized.endpoint).pathname && runtime.modelIds.includes(modelId) && controller?.start && controller.status && controller.canStartModel?.(modelId) ? runtime : undefined;
 }
 
 export function registerLocalRuntimesFromModels(models: RuntimeModelLike[]): RegisteredLocalRuntime[] {

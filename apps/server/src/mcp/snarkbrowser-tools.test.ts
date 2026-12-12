@@ -21,8 +21,8 @@ describe("SnarkBrowser MCP tools", () => {
     await client.connect(a);
     try {
       const tools = (await client.listTools()).tools;
-      expect(tools.map(tool => tool.name)).toEqual(["web_read", "snarkbrowser_read", "snarkbrowser_form", "snarkbrowser_screenshot", "snarkbrowser_dom", "snarkbrowser_links", "snarkbrowser_fill", "snarkbrowser_act", "snarkbrowser_sessions", "snarkbrowser_evaluate", "snarkbrowser_status"]);
-      expect(tools.filter(tool => tool.annotations?.readOnlyHint === false).map(tool => tool.name)).toEqual(["snarkbrowser_fill", "snarkbrowser_act"]);
+      expect(tools.map(tool => tool.name)).toEqual(["web_read", "snarkbrowser_read", "snarkbrowser_form", "snarkbrowser_screenshot", "snarkbrowser_dom", "snarkbrowser_links", "snarkbrowser_fill", "snarkbrowser_act", "snarkbrowser_sessions", "snarkbrowser_live", "snarkbrowser_evaluate", "snarkbrowser_status"]);
+      expect(tools.filter(tool => tool.annotations?.readOnlyHint === false).map(tool => tool.name)).toEqual(["snarkbrowser_fill", "snarkbrowser_act", "snarkbrowser_live"]);
       await client.callTool({ name: "web_read", arguments: { url: "https://example.com/" } });
       await client.callTool({ name: "snarkbrowser_form", arguments: { url: "https://forms.yandex.ru/u/x/" } });
       const shot = await client.callTool({ name: "snarkbrowser_screenshot", arguments: { url: "https://example.com/" } });
@@ -35,6 +35,10 @@ describe("SnarkBrowser MCP tools", () => {
       expect(invalid.isError).toBe(true);
       await client.callTool({ name: "snarkbrowser_fill", arguments: { url: "https://example.com/", taskId: "fixture", fields: [{ selector: "#name", value: "Test" }], screenshot: false } });
       expect(calls.at(-1)).toMatchObject({ taskId: "fixture", steps: [{ action: "fill", selector: "#name", value: "Test" }], include: { screenshot: false } });
+      const tabId = "2afe98a0-bcf6-4a8c-a057-fd65830ec206";
+      await client.callTool({ name: "snarkbrowser_read", arguments: { tabId, taskId: "fixture", include: { aria: true } } });
+      expect(calls.at(-1)).toMatchObject({ tabId, taskId: "fixture", include: { aria: true } });
+      expect(calls.at(-1)?.url).toBeUndefined();
     } finally {
       await client.close();
       await server.close();

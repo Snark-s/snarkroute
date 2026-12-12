@@ -1,4 +1,4 @@
-﻿import { spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
@@ -177,9 +177,92 @@ export async function registerSystemRoutes(app: FastifyInstance) {
     try{const data=await formaArtifact(request.params.id,request.params.format);return reply.header("Content-Disposition","attachment; filename=model."+request.params.format).type("application/octet-stream").send(data);}
     catch(e){return reply.code(404).send({ok:false,error:errorMessage(e)});}
   });
+  app.get("/api/system/apps/dk-neuro/status", async (request, reply) => {
+    if (!local(request)) return reply.code(403).send({ ok: false });
+    return (await import("../services/dk-neuro-workshop")).dkNeuroStatus();
+  });
+  app.post("/api/system/apps/dk-neuro/start", async (request, reply) => {
+    // F-07 owner-session preHandler covers all system app mutations.
+    if (!local(request)) return reply.code(403).send({ ok: false });
+    try { return await (await import("../services/dk-neuro-workshop")).startDkNeuro(); }
+    catch (e) { return reply.code(503).send({ ok:false,error:errorMessage(e) }); }
+  });
+  app.get("/api/system/apps/freehand/status", async (request, reply) => {
+    if (!local(request)) return reply.code(403).send({ ok: false });
+    const { freehandStatus } = await import("../services/freehand-workshop");
+    return freehandStatus();
+  });
+  app.post<{Params:{action:string}}>("/api/system/apps/freehand/:action", async (request, reply) => {
+    // F-07 preHandler already authenticates owner sessions and bearer credentials.
+    if (!local(request)) return reply.code(403).send({ ok: false, error: "Local client required" });
+    const action = request.params.action;
+    if (action !== "build" && action !== "login" && action !== "open") return reply.code(400).send({ ok: false });
+    try {
+      const { openFreehand } = await import("../services/freehand-workshop");
+      await openFreehand(action);
+      return { ok: true, launched: true };
+    } catch(error) { return reply.code(503).send({ ok: false, error: errorMessage(error) }); }
+  });
   app.get("/api/system/apps/patchy/status", async (request, reply) => {
     if (!local(request)) return reply.code(403).send({ ok: false });
     return patchyStatus();
+  });
+  app.get("/api/system/apps/anymove/status", async (request, reply) => {
+    if (!local(request)) return reply.code(403).send({ ok: false });
+    const { anymoveStatus } = await import("../services/anymove-workshop");
+    return anymoveStatus();
+  });
+  app.post("/api/system/apps/anymove/build-rig", async (request, reply) => {
+    if (!local(request) || !ownerAuthorized(request.headers.authorization)) return reply.code(403).send({ ok: false });
+    const body = request.body as { creature?: string } | undefined;
+    if (!body || typeof body.creature !== "string") return reply.code(400).send({ ok: false, error: "Invalid request" });
+    try { const { anymoveBuildRig } = await import("../services/anymove-workshop"); return await anymoveBuildRig({ creature: body.creature }); }
+    catch (e) { return reply.code(400).send({ ok: false, error: errorMessage(e) }); }
+  });
+  app.post("/api/system/apps/anymove/reference", async (request, reply) => {
+    if (!local(request) || !ownerAuthorized(request.headers.authorization)) return reply.code(403).send({ ok: false });
+    const body = request.body as { creature?: string } | undefined;
+    if (!body || typeof body.creature !== "string") return reply.code(400).send({ ok: false, error: "Invalid request" });
+    try { const { anymovePrepareReference } = await import("../services/anymove-workshop"); return await anymovePrepareReference({ creature: body.creature }); }
+    catch (e) { return reply.code(400).send({ ok: false, error: errorMessage(e) }); }
+  });
+  app.post("/api/system/apps/anymove/train", async (request, reply) => {
+    if (!local(request) || !ownerAuthorized(request.headers.authorization)) return reply.code(403).send({ ok: false });
+    const body = request.body as { creature?: string; samples?: number; epochs?: number; batch?: number } | undefined;
+    if (!body || typeof body.creature !== "string") return reply.code(400).send({ ok: false, error: "Invalid request" });
+    try { const { anymoveTrain } = await import("../services/anymove-workshop"); return await anymoveTrain({ ...body, creature: body.creature }); }
+    catch (e) { return reply.code(400).send({ ok: false, error: errorMessage(e) }); }
+  });
+  app.post("/api/system/apps/anymove/capture", async (request, reply) => {
+    if (!local(request) || !ownerAuthorized(request.headers.authorization)) return reply.code(403).send({ ok: false });
+    const body = request.body as { creature?: string; video?: string; reference?: string } | undefined;
+    if (!body || typeof body.creature !== "string" || typeof body.video !== "string") return reply.code(400).send({ ok: false, error: "Invalid request" });
+    try { const { anymoveCapture } = await import("../services/anymove-workshop"); return await anymoveCapture({ ...body, creature: body.creature, video: body.video }); }
+    catch (e) { return reply.code(400).send({ ok: false, error: errorMessage(e) }); }
+  });
+  app.post("/api/system/apps/anymove/solve", async (request, reply) => {
+    if (!local(request) || !ownerAuthorized(request.headers.authorization)) return reply.code(403).send({ ok: false });
+    const body = request.body as { creature?: string; example?: string; captureJob?: string } | undefined;
+    if (!body || typeof body.creature !== "string" || (typeof body.example !== "string" && typeof body.captureJob !== "string")) return reply.code(400).send({ ok: false, error: "Invalid request" });
+    try { const { anymoveSolve } = await import("../services/anymove-workshop"); return await anymoveSolve({ creature: body.creature, example: body.example, captureJob: body.captureJob }); }
+    catch (e) { return reply.code(400).send({ ok: false, error: errorMessage(e) }); }
+  });
+  app.post("/api/system/apps/anymove/apply", async (request, reply) => {
+    if (!local(request) || !ownerAuthorized(request.headers.authorization)) return reply.code(403).send({ ok: false });
+    const body = request.body as { creature?: string; job?: string } | undefined;
+    if (!body || typeof body.creature !== "string" || typeof body.job !== "string") return reply.code(400).send({ ok: false, error: "Invalid request" });
+    try { const { anymoveApply } = await import("../services/anymove-workshop"); return await anymoveApply({ creature: body.creature, job: body.job }); }
+    catch (e) { return reply.code(400).send({ ok: false, error: errorMessage(e) }); }
+  });
+  app.get<{ Params: { job: string; file: string } }>("/api/system/apps/anymove/artifact/:job/:file", async (request, reply) => {
+    if (!local(request) || !ownerAuthorized(request.headers.authorization)) return reply.code(403).send({ ok: false });
+    try {
+      const { anymoveArtifact, anymoveArtifactNames } = await import("../services/anymove-workshop");
+      const file = anymoveArtifactNames.find(f => f === request.params.file);
+      if (!file) return reply.code(404).send({ ok: false, error: "Unknown artifact" });
+      const data = await anymoveArtifact(request.params.job, file);
+      return reply.header("Content-Disposition", "attachment; filename=" + file).type(file.endsWith(".glb") ? "model/gltf-binary" : "application/json").send(data);
+    } catch (e) { return reply.code(404).send({ ok: false, error: errorMessage(e) }); }
   });
   app.post("/api/system/apps/patchy/open", async (request, reply) => {
     if (!local(request)) return reply.code(403).send({ ok: false });

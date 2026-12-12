@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { decideBridgePending, listBridgePending, readBridgePolicy, readBrowserPolicy, setBridgeClientLevel } from "./snarkbridge-policy";
+import { decideBridgePending, listBridgePending, readBridgePolicy, readBridgeResourceProfiles, readBrowserPolicy, saveBridgeResourceProfiles, setBridgeClientLevel } from "./snarkbridge-policy";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -81,5 +81,30 @@ describe("D-29: правило «любой публичный сайт» для
     const policy = readBrowserPolicy(browserFixture(["browser:read"]));
     expect(policy.allowed("mcp:snarkbridge-chatgpt", site, "read", { session: false })).toBe(true);
     expect(policy.allowed("mcp:snarkbridge-chatgpt", site, "fill", { session: false })).toBe(false);
+  });
+});
+
+describe("профили commit SnarkBridge", () => {
+  it("stores the policy without rewriting access permissions, prevents stale writes and supports virtual-memory-sized limits", () => {
+    const f = fixture();
+    const before = readBridgeResourceProfiles(f.path);
+    expect(before.policy).toEqual({});
+    const policy = { default: { profile: "custom", limit_mib: 96 * 1024 } };
+    const saved = saveBridgeResourceProfiles({ revision: before.revision, policy }, f.path);
+    expect(readBridgeResourceProfiles(f.path).policy.default).toEqual(policy.default);
+    expect(readBridgePolicy(f.path).clients[0]).toMatchObject({ id: "chatgpt", accessLevel: 2 });
+    expect(() => saveBridgeResourceProfiles({ revision: before.revision, policy }, f.path)).toThrow(/изменились/);
+    expect(() => saveBridgeResourceProfiles({ revision: saved.revision, policy: { default: { profile: "unlimited", limit_mib: 5 } } }, f.path)).toThrow(/Числовой лимит/);
+    expect(() => saveBridgeResourceProfiles({ revision: saved.revision, policy: { workflows: { arbitrary: { profile: "ai" } } } }, f.path)).toThrow(/Нет штатного/);
+  });
+
+  it.skipIf(process.platform !== "win32")("matches an existing application by canonical path and rejects dangerous environment names", () => {
+    const f = fixture();
+    const { revision } = readBridgeResourceProfiles(f.path);
+    const executable = process.execPath;
+    const rule = { profile: "ai", allowed_env: ["TELA_MODELS", "comfyui_models"] };
+    expect(() => saveBridgeResourceProfiles({ revision, policy: { applications: { [executable]: { ...rule, allowed_env: ["PATH"] } } } }, f.path)).toThrow(/защищена/);
+    const saved = saveBridgeResourceProfiles({ revision, policy: { applications: { [executable]: rule } } }, f.path);
+    expect(Object.values(saved.policy.applications ?? {})).toEqual([{ profile: "ai", allowed_env: ["TELA_MODELS", "COMFYUI_MODELS"] }]);
   });
 });

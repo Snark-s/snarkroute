@@ -33,6 +33,8 @@ Tesseract: `tesseract_status`, `tesseract_project`, `tesseract_render` (editable
 
 What you can drive right now through the `snarkroute` MCP server
 
+SnarkCompute: `tools:snarkcompute`, `snarkcompute_status` (registered in source, live service not yet verified). Read-only free private ModelScope Studio status. Job dispatch is disabled; see `docs/modelscope-compute.md`.
+
 SnarkSculpt: `snarksculpt_status`, `snarksculpt_run`, `snarksculpt_inspect`, `snarksculpt_prepare_brush`, `snarksculpt_prepare_fit`; `tools:snarksculpt`. CPU geometric fallback, calibrated silhouette fitting, no vision LLM. See `docs/snarksculpt.md`.
 
 Design:OS Blender: `designos_status`, `designos_knowledge`, `designos_validate_spec`, `designos_inspect`, `designos_smoke`; `tools:designos`. CPU, local workspace, no arbitrary Python through shared MCP. See `docs/designos-blender.md`.

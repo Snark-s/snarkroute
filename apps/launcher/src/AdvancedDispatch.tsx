@@ -15,6 +15,8 @@ type Dispatch = { id: string; executor: string; model: string; effort?: string; 
   sessionId?: string; actualModel?: string; reason?: string; changedFiles?: string[]; attemptN?: number; by: string };
 export type HandoffView = {
   taskId: string; status: { code: string; label: string }; manual: boolean;
+  taskState?: string; reason?: string; result?: { summary?: string; changedFiles?: string[]; workdir?: string; branch?: string } | null;
+  verification?: { decision: string; reason: string; nextStep?: string } | null;
   card: { title: string; summary?: string; why?: string; benefit?: string; expectedResult?: string; doneCriteria: string[]; priorityLabel: string; source?: string; missing: string[] };
   prompt: { text: string; version: number | null; generated: boolean; versions: Array<{ n: number; at: string; by: string; source: string; chars: number }> };
   dispatches: Dispatch[]; active: Dispatch | null; promptCopiedAt: string | null; workspace: string | null; worktree: unknown; isolation: string;
@@ -82,6 +84,7 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
   const [workspace, setWorkspace] = useState("");
   const [isolation, setIsolation] = useState("");
   const [timeoutMinutes, setTimeoutMinutes] = useState(90);
+  const [freehandGrant, setFreehandGrant] = useState(false);
 
   const load = useCallback(async (refresh = false) => {
     const [handoff, list] = await Promise.all([
@@ -104,7 +107,8 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
   const model = executor?.models.find(item => item.id === choice?.model);
   const promptText = draft ?? view?.prompt.text ?? "";
   const changedPrompt = draft !== undefined && draft !== view?.prompt.text;
-  const canSend = owner && Boolean(view && executor && model && model.available && !view.blocked && !busy && !executor.blocker);
+  const freehand = choice?.executor === "freehand_cli";
+  const canSend = owner && Boolean(view && executor && model && model.available && !view.blocked && !busy && !executor.blocker && (!freehand || freehandGrant));
 
   const update = (next: Choice) => { setChoice(next); saveChoice(next); };
   const pickExecutor = (id: string) => { const next = resolveChoice({ ...loadChoice(), executor: id, model: id === choice?.executor ? choice.model : undefined }, executors); if (next) update(next); };
@@ -118,7 +122,8 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
   const send = () => run("send", async () => {
     if (!choice || !executor || !model) return;
     const body = { executor: choice.executor, model: choice.model, effort: choice.effort, requestKey: newRequestKey(taskId), timeoutMinutes,
-      prompt: changedPrompt ? promptText : undefined, workspace: workspace.trim() || undefined, isolation: isolation || undefined };
+      prompt: changedPrompt ? promptText : undefined, workspace: workspace.trim() || undefined, isolation: isolation || undefined,
+      ...(freehand && freehandGrant ? { permissions: { shell: "workspace", network: true } } : {}) };
     const answer = await request<{ deduplicated: boolean; dispatch: Dispatch; reason: string }>(`/tasks/${encodeURIComponent(taskId)}/dispatch`, { method: "POST", body: JSON.stringify(body) });
     setDraft(undefined);
     setNotice(answer.deduplicated ? "Эта отправка уже была принята раньше: второй запуск не создан." : `Отправлено: ${executor.label} · ${model.label}${choice.effort ? ` · ${choice.effort}` : ""}. Ждём подтверждения приёма исполнителем.`);
@@ -136,6 +141,9 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
 
   return <div className="dispatchPanel">
     <p className="secretaryContext"><strong>Состояние: {view.status.label}</strong>{view.blocked ? ` · ${view.blocked}` : ""}</p>
+    {view.reason && <p className="secretaryContext">{view.reason}</p>}
+    {view.result && <details className="dispatchHistory" open={view.status.code === "rework"}><summary>Отчёт исполнителя (не подтверждение приёмки)</summary><p style={{whiteSpace:"pre-wrap"}}>{view.result.summary}</p>{view.result.workdir && <p>Рабочая папка: {view.result.workdir}</p>}{view.result.branch && <p>Ветка: {view.result.branch}</p>}{view.result.changedFiles?.length ? <p>Изменены: {view.result.changedFiles.join(", ")}</p> : null}</details>}
+    {view.verification && <div className="secretaryContext"><strong>Решение Приёмщика: {view.verification.decision === "accept" ? "Принято" : "Не принято"}</strong><p>{view.verification.reason}</p>{view.verification.nextStep && <p>Следующий шаг: {view.verification.nextStep}</p>}</div>}
     {card ? <dl className="dispatchCard">
       <dt>Что сделать</dt><dd>{card.summary || card.title}</dd>
       {card.why ? <><dt>Зачем</dt><dd>{card.why}</dd></> : null}
@@ -171,6 +179,7 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
           <option value="">по умолчанию модели</option>
           {efforts.map(level => <option key={level} value={level}>{level}</option>)}
         </select></label> : null}
+      {freehand ? <label className="dispatchField"><span><input type="checkbox" checked={freehandGrant} onChange={event => setFreehandGrant(event.target.checked)} /> Разрешаю Freehand Bash в выбранной папке и доступ к сети для этой отправки</span><small>Контейнер использует подписку ChatGPT. Не отправляй папки с секретами; действия во внешних сервисах не поддерживаются.</small></label> : null}
       <details className="dispatchMore"><summary>Рабочая папка и права</summary>
         <label className="dispatchField"><span>Рабочая папка (пусто — как в задаче: {view.workspace ?? "не задана"})</span><input type="text" value={workspace} onChange={event => setWorkspace(event.target.value)} placeholder="Y:\Процесс\…" /></label>
         <label className="dispatchField"><span>Изоляция</span><select value={isolation} onChange={event => setIsolation(event.target.value)}>

@@ -26,8 +26,9 @@ function service(root: string, extra: Partial<ConstructorParameters<typeof TechR
 describe("GitHub intake and sources", () => {
   it("canonicalizes repository links without duplicates", () => {
     expect(normalizeGithubUrl("https://www.github.com/Demo/Studio.git/tree/main?tab=readme#x").sourceKey).toBe("github:demo/studio");
+    expect(normalizeGithubUrl("http://github.com/Deekey1/dk-neuro")).toEqual(normalizeGithubUrl("https://github.com/deekey1/dk-neuro"));
   });
-  it.each(["http://github.com/a/b", "https://github.com.evil/a/b", "https://user@github.com/a/b", "https://127.0.0.1/a/b", "https://github.com/a/%2e%2e", "file:///etc/passwd", "https://github.com:444/a/b", "https://github.com/a/b/../../c/d"])('rejects unsafe URL %s', url => expect(() => normalizeGithubUrl(url)).toThrow());
+  it.each(["http://github.com.evil/a/b", "http://user@github.com/a/b", "http://github.com:444/a/b", "https://github.com.evil/a/b", "https://user@github.com/a/b", "https://127.0.0.1/a/b", "https://github.com/a/%2e%2e", "file:///etc/passwd", "https://github.com:444/a/b", "https://github.com/a/b/../../c/d"])('rejects unsafe URL %s', url => expect(() => normalizeGithubUrl(url)).toThrow());
   it("caches public API results and handles API failures without executing anything", async () => {
     const fetcher = vi.fn(async () => new Response(JSON.stringify({ name: "studio" }), { headers: { etag: '"v1"' } }));
     const client = new GithubSources({ directory: await directory(), fetchImpl: fetcher as typeof fetch });

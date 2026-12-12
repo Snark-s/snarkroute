@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -36,6 +36,9 @@ describe("telegram parsing", () => {
 
   it("recognises GitHub repository links only", () => {
     expect(isGithubRepositoryLink("https://github.com/a/b")).toBe(true);
+    expect(isGithubRepositoryLink("http://github.com/Deekey1/dk-neuro")).toBe(true);
+    expect(isGithubRepositoryLink("http://github.com.evil/a/b")).toBe(false);
+    expect(isGithubRepositoryLink("https://user@github.com/a/b")).toBe(false);
     expect(isGithubRepositoryLink("https://github.com/a")).toBe(false);
     expect(isGithubRepositoryLink("https://huggingface.co/a/b")).toBe(false);
   });
@@ -70,7 +73,7 @@ describe("telegram sources in the service", () => {
     const pages: Record<string, string> = {
       "/s/cgnews": channelPage("cgnews", [
         post("cgnews", 1, "2026-11-01T10:00:00+00:00", `<a href="https://github.com/old/one">old</a>`),
-        post("cgnews", 2, "2026-12-09T10:00:00+00:00", `Новая модель&#33;<br>смотрите <a href="https://github.com/new/two">new</a> <a href="https://hf.co/m">m</a>`)
+        post("cgnews", 2, "2026-12-09T10:00:00+00:00", `Новая модель&#33;<br>смотрите <a href="http://github.com/New/Two">new</a> <a href="https://github.com/new/two">same</a> <a href="https://hf.co/m">m</a>`)
       ])
     };
     const seen: string[] = [], calls: string[][] = [];
@@ -88,6 +91,31 @@ describe("telegram sources in the service", () => {
     expect(health.telegram[0]).toMatchObject({ handle: "cgnews", lastError: null, intervalMinutes: 360, stats: { messages: 1 } });
     expect(health.rabbit).toMatchObject({ pending: 0, ok: true, model: "mock", tools: 2 });
     expect(health.rabbit.findings.map(item => [item.url, item.verdict, item.researched])).toEqual([["https://hf.co/m", "watch", false], ["https://github.com/new/two", "research", true]]);
+  });
+
+  it("recovers old HTTP research decisions and untriaged links once without resetting cursors", async () => {
+    dir = await mkdtemp(join(tmpdir(), "radar-recover-"));
+    const now = new Date("2026-12-11T12:00:00Z"), at = now.toISOString();
+    const legacy = { schemaVersion: 1, projects: [], jobs: [], inventory: [], rabbitPending: [],
+      rabbitFindings: [{ url: "http://github.com/Deekey1/dk-neuro", name: "DK NEURO", verdict: "research", why: "полезно", source_url: "https://t.me/cgevent/17735", at, researched: false }],
+      telegram: [{ id: "tg_channel_cgevent", handle: "cgevent", kind: "channel", enabled: true, addedAt: at, intervalMinutes: 360, cursor: {post:17735}, stats: {messages:1, links:2, github:0, other:2}, recentOther: [{url:"http://github.com/Deekey1/dk-neuro",at,post:"https://t.me/cgevent/17735"},{url:"http://github.com/Other/Repo",at,post:"https://t.me/cgevent/17734"}] }] };
+    await writeFile(join(dir,"catalog.json"),JSON.stringify(legacy));
+    const calls: string[][] = [];
+    service = radar(dir,now,fakeFetch({},[]),rabbit(calls));
+    await service.recoverGithubLinks();
+    await service.recoverGithubLinks();
+    const recovered = await service.catalog();
+    expect(recovered.projects.map(p => p.canonicalUrl)).toEqual(["https://github.com/deekey1/dk-neuro"]);
+    expect(recovered.jobs).toHaveLength(1);
+    expect(recovered.rabbitFindings?.[0]).toMatchObject({url:"https://github.com/deekey1/dk-neuro",researched:true});
+    expect(recovered.rabbitPending).toHaveLength(1);
+    expect(recovered.rabbitPending?.[0].links).toEqual(["https://github.com/other/repo"]);
+    expect(recovered.telegram?.[0].cursor).toEqual({post:17735});
+    expect(calls).toEqual([]);
+    await service.runRabbit(true);
+    expect((await service.catalog()).projects.map(p=>p.canonicalUrl).sort()).toEqual(["https://github.com/deekey1/dk-neuro","https://github.com/other/repo"]);
+    await service.recoverGithubLinks();
+    expect((await service.catalog()).jobs).toHaveLength(2);
   });
 
   it("keeps the batch when White Rabbit fails and asks again later", async () => {
@@ -117,7 +145,7 @@ describe("telegram sources in the service", () => {
     const now = new Date("2026-12-09T12:00:00Z");
     const calls: string[][] = [];
     service = radar(dir, now, fakeFetch({}, []), rabbit(calls));
-    const result = await service.ownerLinks("Глянь https://github.com/own/repo и https://example.org/tool.", "от владельца");
+    const result = await service.ownerLinks("Глянь http://github.com/own/repo и https://example.org/tool.", "от владельца");
     expect(result.research.accepted.map(item => item.url)).toEqual(["https://github.com/own/repo"]);
     expect(result.rabbit).toEqual({ queued: 1, links: ["https://example.org/tool"] });
     await service.runRabbit(true);

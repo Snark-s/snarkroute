@@ -40,6 +40,8 @@ export type ExecutorProfile = {
   gatewayManaged?: boolean;
   /** Never chosen by ranking alone: only when the task names this executor. */
   explicitOnly?: boolean;
+  /** The adapter handles cancellation and cleans up its own container before releasing workspace locks. */
+  settlesAbort?: boolean;
   /** Existing scoped tool shell may be selected automatically after a real accepted workspace probe. */
   automaticAfterVerification?: boolean;
   /**

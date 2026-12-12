@@ -76,7 +76,7 @@ export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Han
 
   app.post(`${ROOT}/tasks/:id/dispatch`, handle(async (ops, identity, request, reply) => {
     const { task, dispatch, deduplicated } = await ops.advanced.dispatch(id(request), identity, parseDispatchRequest(body(request)));
-    return reply.code(deduplicated ? 200 : 202).send({ ok: true, deduplicated, dispatch, state: task.state, reason: task.reason, ...ops.tasks.handoffView(task) });
+    return reply.code(deduplicated ? 200 : 202).send({ ok: true, deduplicated, dispatch, state: task.state, ...ops.tasks.handoffView(task) });
   }));
   app.post(`${ROOT}/tasks/:id/dispatch/withdraw`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.withdrawDispatch(id(request), identity)) })));
   app.post(`${ROOT}/tasks/:id/dispatch/stop`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.stopDispatch(id(request), identity)) })));

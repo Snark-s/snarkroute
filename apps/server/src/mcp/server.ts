@@ -25,8 +25,10 @@ import { YUE2_STUDIO_INSTRUCTIONS, registerYue2StudioTools } from "./yue2-studio
 import { BLENDER_WORKFLOWS_INSTRUCTIONS, registerBlenderWorkflowTools } from "./blender-workflow-tools";
 import { PATCHY_INSTRUCTIONS, registerPatchyTools } from "./patchy-tools";
 import { FORMA_INSTRUCTIONS, registerFormaTools } from "./forma-tools";
+import { registerSnarkcomputeTools } from "./snarkcompute-tools";
 import { WVY_INSTRUCTIONS, registerWvyTools } from "./wvy-tools";
 import { DESIGNOS_INSTRUCTIONS, registerDesignosTools } from "./designos-tools";
+import { ANYMOVE_INSTRUCTIONS, registerAnymoveTools } from "./anymove-tools";
 import { PERSONA_INSTRUCTIONS, registerPersonaTools } from "./persona-tools";
 
 const instructions = "This server controls local Adobe After Effects and exposes shared SnarkRoute runtime state. Before making After Effects changes, call ae_list_sessions. Before starting heavy local inference, call local_runtime_admission with intent=workload and surface any warnings or blockers instead of blindly starting another GPU-heavy runtime. If exactly one AE session is connected, tools may select it automatically; otherwise pass sessionId. For non-standard operations use ae_run_arbitrary_jsx. JSX executes directly in the currently open After Effects project through the SnarkRoute CEP panel. Arbitrary JSX is intentionally unrestricted and can access the AE DOM and ExtendScript File/Folder APIs. Timeouts stop waiting for a reply but cannot reliably interrupt ExtendScript already running.";
@@ -75,7 +77,7 @@ async function handleExisting(request: FastifyRequest, reply: FastifyReply): Pro
 }
 
 export function createAeMcpServer(bridge: AeBridgeService = aeBridgeService, jabberwock?: JabberwockMcpContext): McpServer {
-  const server = new McpServer({ name: "snarkroute-after-effects", version: "0.1.0" }, { capabilities: { logging: {} }, instructions: instructions + buzhaInstructions + IMAGE_TOOL_INSTRUCTIONS + MODEL_EXPOSURE_INSTRUCTIONS + COZYCLAY_TOOL_INSTRUCTIONS + TESSERACT_TOOL_INSTRUCTIONS + TECH_RADAR_INSTRUCTIONS + HF_ZEROGPU_INSTRUCTIONS + SNARKBROWSER_INSTRUCTIONS + PATCHY_INSTRUCTIONS + FORMA_INSTRUCTIONS + DESIGNOS_INSTRUCTIONS + WVY_INSTRUCTIONS + YUE2_STUDIO_INSTRUCTIONS + BLENDER_WORKFLOWS_INSTRUCTIONS + AGENT_OPS_INSTRUCTIONS + SNARKSCULPT_INSTRUCTIONS + PERSONA_INSTRUCTIONS + (jabberwock ? " Jabberwock routes use the jabberwock_* tools and persistent Supervisor API. Create one route; it runs without per-step client calls. Never transport route operations or results through a ChatGPT web composer." : "") });
+  const server = new McpServer({ name: "snarkroute-after-effects", version: "0.1.0" }, { capabilities: { logging: {} }, instructions: instructions + buzhaInstructions + IMAGE_TOOL_INSTRUCTIONS + MODEL_EXPOSURE_INSTRUCTIONS + COZYCLAY_TOOL_INSTRUCTIONS + TESSERACT_TOOL_INSTRUCTIONS + TECH_RADAR_INSTRUCTIONS + HF_ZEROGPU_INSTRUCTIONS + SNARKBROWSER_INSTRUCTIONS + PATCHY_INSTRUCTIONS + FORMA_INSTRUCTIONS + " SnarkCompute: snarkcompute_status checks the private free ModelScope CPU Studio; job dispatch is disabled until end-to-end verification." + DESIGNOS_INSTRUCTIONS + WVY_INSTRUCTIONS + YUE2_STUDIO_INSTRUCTIONS + BLENDER_WORKFLOWS_INSTRUCTIONS + AGENT_OPS_INSTRUCTIONS + SNARKSCULPT_INSTRUCTIONS + ANYMOVE_INSTRUCTIONS + PERSONA_INSTRUCTIONS + (jabberwock ? " Jabberwock routes use the jabberwock_* tools and persistent Supervisor API. Create one route; it runs without per-step client calls. Never transport route operations or results through a ChatGPT web composer." : "") });
   registerAeTools(server, bridge);
   registerSnarksculptTools(server);
   registerLocalRuntimeTools(server);
@@ -84,8 +86,10 @@ export function createAeMcpServer(bridge: AeBridgeService = aeBridgeService, jab
   registerSnarkBrowserTools(server);
   registerPatchyTools(server);
   registerFormaTools(server);
+  registerSnarkcomputeTools(server);
   registerWvyTools(server);
   registerDesignosTools(server);
+  registerAnymoveTools(server);
   registerModelExposureTools(server);
   registerCozyClayTools(server);
   registerTesseractTools(server);

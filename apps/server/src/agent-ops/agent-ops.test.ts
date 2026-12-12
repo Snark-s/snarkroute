@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+﻿import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, beforeAll, afterAll } from "vitest";
@@ -350,6 +350,41 @@ describe("delegated task queue", () => {
     expect(adapters[1].runs).toBe(1);
   });
 
+  it("keeps personal acceptance separate and owner-only, with a version-bound receipt", async () => {
+    const { service, workspace, agent, registry } = await setup();
+    const { task } = await service.submit(registry.owner(), codeTask(workspace));
+    const done = await until(service, task.id, ["verified"]);
+    await service.drain();
+    const reviewId = done.reviews!.at(-1)!.id;
+    expect(done.ownerReviewHistory).toBeUndefined();
+    await expect(service.ownerReview(done.id, agent, { reviewId, decision: "accept" })).rejects.toMatchObject({ code: "OWNER_ONLY" });
+    await expect(service.ownerReview(done.id, registry.owner(), { reviewId: "stale", decision: "accept" })).rejects.toMatchObject({ code: "BAD_STATE" });
+    const accepted = await service.ownerReview(done.id, registry.owner(), { reviewId, decision: "accept" });
+    expect(accepted.ownerReviewHistory).toMatchObject([{ reviewId, decision: "accept" }]);
+    expect(accepted.state).toBe("verified");
+    await service.ownerReview(done.id, registry.owner(), { reviewId, decision: "accept" });
+    expect(accepted.ownerReviewHistory).toHaveLength(1);
+  });
+
+  it("returns a verified task for manual rework without losing history or resetting its budget", async () => {
+    const { service, workspace, registry } = await setup();
+    const { task } = await service.submit(registry.owner(), codeTask(workspace, { permissions: { network: false } }));
+    const done = await until(service, task.id, ["verified"]);
+    await service.drain();
+    const reviewId = done.reviews!.at(-1)!.id, previousBudget = structuredClone(done.spec.budget);
+    await expect(service.ownerReview(done.id, registry.owner(), { reviewId, decision: "rework", note: " " })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    const returned = await service.ownerReview(done.id, registry.owner(), { reviewId, decision: "rework", note: "Change the layout" });
+    expect(returned.id).toBe(done.id);
+    expect(returned.state).toBe("paused");
+    expect(returned.spec.dispatch).toBe("manual");
+    expect(returned.spec.budget).toEqual(previousBudget);
+    expect(returned.attempts).toHaveLength(1);
+    expect(returned.ownerReviewHistory).toMatchObject([{ reviewId, decision: "rework", note: "Change the layout" }]);
+    expect(service.handoffView(returned).prompt.text).toContain("Change the layout");
+    await service.ownerReview(done.id, registry.owner(), { reviewId, decision: "rework", note: "Change the layout" });
+    expect(returned.ownerReviewHistory).toHaveLength(1);
+  });
+
   it("logs a shadow routing recommendation next to the real attempt without changing which executor runs (T06)", async () => {
     const { service, workspace, agent, adapters, store } = await setup();
     const { task } = await service.submit(agent, codeTask(workspace));
@@ -445,17 +480,17 @@ describe("delegated task queue", () => {
     expect(adapters[0].runs).toBe(1);
   });
 
-  it("notifies an owner order's wait once with the real blocker", async () => {
+  it("keeps technical waits of direct owner orders in the dispatcher without notifying the owner", async () => {
     const notes: string[] = [];
     const { service, registry, dispatcher } = await setup({ mode: "free", onOwnerWait: task => notes.push(task.reason) });
     const blocker = await dispatcher.acquire({ holder: "other-render", agentId: "a", purpose: "GPU render", class: "heavy", origin: "agent", vramMiB: GiB });
     if (!blocker.granted) throw new Error(blocker.reason);
     const task = (await service.submit(registry.owner(), { goal: "owner needs GPU", executor: "local_route", allowedExecutors: ["local_route"] })).task;
     await until(service, task.id, ["waiting_resources"]);
-    expect(notes).toHaveLength(1);
-    expect(notes[0]).toContain("other-render");
+    expect(notes).toHaveLength(0);
+    expect(service.get(task.id)?.reason).toContain("other-render");
     service.kick(); await service.settle();
-    expect(notes).toHaveLength(1);
+    expect(notes).toHaveLength(0);
     dispatcher.release(blocker.lease.id);
     await until(service, task.id, ["running","awaiting_verification","verified"]);
   });

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { agentOpsInstance } from "../../agent-ops";
 import { readBrowserPolicy, type BrowserPermission } from "../snarkbridge-policy";
 import { BrowserBoundaryError, browserEffectSchema, type BrowserEffect } from "./actions";
+import { isChatgptBrowserTask } from "../../agent-ops/chatgpt-shift";
 
 export const acceptorBrowser = Symbol("SnarkBrowser independent check");
 export type BrowserCaller = { agentId: string; taskId?: string; token?: string; verification?: typeof acceptorBrowser };
@@ -20,7 +21,9 @@ export async function taskAccess(caller: BrowserCaller | undefined, taskId: stri
   const task = ops.tasks.requireReadable(taskId, identity);
   const verifying = caller.verification === acceptorBrowser;
   const agent = verifying ? "service:acceptor" : task.chain.agents[0];
-  if (!agent || agent.startsWith("task:") || !verifying && task.state !== "running" || task.spec.permissions?.network !== true) {
+  const active = () => task.state === "running" && !task.pauseRequestedAt && !task.cancelRequestedAt
+    && (!task.callerExecution || ops.tasks.callerTaskActive(task));
+  if (!agent || agent.startsWith("task:") || !verifying && !active() || task.spec.permissions?.network !== true) {
     throw new BrowserBoundaryError("blocked_by_policy", "Задача не выполняется или не имеет сетевого доступа.");
   }
   if (caller.agentId.startsWith("mcp:snarkbridge-") && agent !== caller.agentId) {
@@ -28,10 +31,12 @@ export async function taskAccess(caller: BrowserCaller | undefined, taskId: stri
   }
   return {
     id: taskId, agent, workdir: task.workdir,
+    directBrowser: !verifying && isChatgptBrowserTask(task),
+    signal: !verifying && task.callerExecution ? ops.tasks.callerTaskSignal(task) : undefined,
     authorize(url: string, permission: BrowserPermission) {
       let policy: ReturnType<typeof readBrowserPolicy>;
       try {
-        if (verifying ? permission !== "read" : task.state !== "running" || task.pauseRequestedAt || task.cancelRequestedAt) throw new Error();
+        if (verifying ? permission !== "read" : !active()) throw new Error();
         policy = readBrowserPolicy();
         if (!policy.allowed(agent, new URL(url), permission, context)) throw new Error();
       } catch { throw new BrowserBoundaryError("blocked_by_policy", "Политика владельца не разрешает этот сайт, путь или действие."); }
@@ -98,6 +103,9 @@ export class BrowserJournal {
 
   reserve(task: BrowserTask, key: string, host: string, session?: string) {
     return this.serialize(async () => {
+      if (await this.hasManualReservation(task.id)) {
+        throw new BrowserBoundaryError("unknown_outcome", "В этой задаче уже зарезервирована ручная отправка. Сначала требуется сверка.");
+      }
       const rates = await this.readRates();
       const keys = [`site:${host}`, ...(session ? [`site:${host}:account:${session}`] : [])];
       for (const id of keys) if ((rates.counts[id] ?? 0) >= (rates.limits[id] ?? 20)) throw new BrowserBoundaryError("rate_limit", "Достигнут суточный предел отправок.");
@@ -107,6 +115,26 @@ export class BrowserJournal {
       try { await this.writeRates(rates); }
       catch { throw new BrowserBoundaryError("unknown_outcome", "После резервирования не удалось записать счётчик. Требуется сверка."); }
       return receipt;
+    });
+  }
+
+  private async hasManualReservation(task: string) {
+    const raw = await this.actionLog();
+    for (const line of raw.split("\n")) {
+      if (!line) continue;
+      const row: JournalEntry = JSON.parse(line);
+      if (row.action === "manual_submit" && row.task === task) return true;
+    }
+    return false;
+  }
+
+  reserveManual(binding: { agent: string; task: string }, host: string) {
+    return this.serialize(async () => {
+      if (await this.hasManualReservation(binding.task)) return false;
+      // Write ahead. A crash between this record and dispatch leaves an unknown
+      // attempt, which must never be retried automatically in the same task.
+      await this.record({ client: binding.agent, task: binding.task, host, action: "manual_submit", outcome: "reserved" });
+      return true;
     });
   }
 
@@ -123,8 +151,12 @@ export class BrowserJournal {
     await appendFile(join(this.directory, "actions.jsonl"), JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n", "utf8");
   }
 
+  private actionLog() {
+    return readFile(join(this.directory, "actions.jsonl"), "utf8").catch(error => { if (error.code === "ENOENT") return ""; throw error; });
+  }
+
   async recent() {
-    const raw = await readFile(join(this.directory, "actions.jsonl"), "utf8").catch(error => { if (error.code === "ENOENT") return ""; throw error; });
+    const raw = await this.actionLog();
     return raw.trim().split("\n").slice(-80).reverse().filter(Boolean).map(line => JSON.parse(line) as JournalEntry);
   }
 }

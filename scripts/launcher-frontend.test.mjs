@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { test } from "node:test";
+import { publishLauncherBuild } from "./launcher-frontend.mjs";
+
+test("publishes the next launcher document while keeping assets for open launcher tabs", async () => {
+  const parent = resolve(tmpdir());
+  const root = await mkdtemp(join(parent, "workshop-frontend-test-"));
+  const staging = join(root, "staging");
+  const dist = join(root, "dist");
+  try {
+    await mkdir(join(staging, "assets"), { recursive: true });
+    await mkdir(join(dist, "assets"), { recursive: true });
+    await writeFile(join(dist, "assets", "old.js"), "old");
+    await writeFile(join(staging, "assets", "new.js"), "new");
+    await writeFile(join(staging, "index.html"), '<script src="/assets/new.js"></script>');
+    await writeFile(join(staging, "workshop-version.json"), '{"build":"new"}');
+    await publishLauncherBuild(staging, dist);
+    assert.match(await readFile(join(dist, "index.html"), "utf8"), /new\.js/);
+    assert.deepEqual(JSON.parse(await readFile(join(dist, "workshop-version.json"), "utf8")), { build: "new" });
+    assert.equal(await readFile(join(dist, "assets", "old.js"), "utf8"), "old");
+    assert.equal(await readFile(join(dist, "assets", "new.js"), "utf8"), "new");
+  } finally {
+    if (dirname(root) === parent) await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the running launcher serves separate Workshop and SnarkBrowser tab metadata", {
+  skip: !process.env.SNARKROUTE_TEST_LIVE_LAUNCHER,
+}, async () => {
+  const { chromium } = await import("../apps/server/node_modules/playwright-core/index.mjs");
+  const browser = await chromium.launch({ channel: "chromium", headless: true });
+  const base = new URL(process.env.SNARKROUTE_TEST_LIVE_LAUNCHER);
+  assert.equal(base.hostname, "127.0.0.1");
+  try {
+    const page = await browser.newPage();
+    await page.goto(new URL("/snarkbrowser", base).href);
+    await page.waitForFunction(() => document.title === "Браузер ChatGPT");
+    const icon = page.locator('link[rel="icon"]');
+    assert.equal(await icon.getAttribute("href"), "/snarkbrowser-icon.svg");
+    const response = await page.request.get(new URL("/snarkbrowser-icon.svg", base).href);
+    assert.match(response.headers()["content-type"], /image\/svg\+xml/);
+    assert.match(await response.text(), /viewBox="0 0 32 32"/);
+    await page.getByRole("link", { name: "Мастерская" }).click();
+    await page.waitForFunction(() => document.title === "Мастерская");
+    assert.equal(await icon.getAttribute("href"), "/launcher-icon.png");
+  } finally {
+    await browser.close();
+  }
+});

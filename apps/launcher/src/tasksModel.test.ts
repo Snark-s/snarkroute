@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attemptChips, goalBucket, modelLabel, OWNER_JOB, taskBucket, usageByBucket, type GoalLike, type QueueTask } from "./tasksModel";
+import { needsOwnerReview, ownerAccepted, attemptChips, goalBucket, modelLabel, OWNER_JOB, taskBucket, usageByBucket, type GoalLike, type QueueTask } from "./tasksModel";
 
 const NOW = Date.parse("2026-11-30T00:00:00Z");
 const task = (id: string, patch: Partial<QueueTask> = {}): QueueTask => ({ id, title: "Задача", state: "verified", reason: "", agentId: "app:tove", createdAt: "2026-11-29T10:00:00Z", updatedAt: "2026-11-29T10:00:00Z", spec: {}, ...patch });
@@ -45,5 +45,27 @@ describe("Tasks tab: which models worked and how much was spent", () => {
     ], goals, NOW);
     expect(rows.find(r => r.bucket === "mine")).toMatchObject({ tasks: 1, subscription: 1, cheap: 0 });
     expect(rows.find(r => r.bucket === "service")).toMatchObject({ tasks: 1, subscription: 1, cheap: 1, reviews: 1 });
+  });
+});
+
+describe("owner delivery review", () => {
+  const verified = task("review", { agentId: "owner", reviews: [{ id: "r1", decision: "accept" }] });
+  it("requires personal review of a checked owner deliverable but not internal or regular work", () => {
+    expect(needsOwnerReview(verified, "mine")).toBe(true);
+    expect(needsOwnerReview(verified, "service")).toBe(false);
+    expect(needsOwnerReview({ ...verified, spec: { dispatch: "manual" } }, "service")).toBe(true);
+    expect(needsOwnerReview({ ...verified, chain: { parentTaskId: "root" } }, "mine")).toBe(false);
+    expect(needsOwnerReview({ ...verified, state: "awaiting_verification" }, "mine")).toBe(false);
+    expect(needsOwnerReview({ ...verified, title: "Ежедневная адресная коммерческая рассылка" }, "mine")).toBe(false);
+  });
+  it("acceptance belongs to a specific technical review and does not accept a later result", () => {
+    const accepted: QueueTask = { ...verified, ownerReviewHistory: [{ reviewId: "r1", at: "", by: "owner", decision: "accept", note: "" }] };
+    expect(ownerAccepted(accepted)).toBe(true);
+    expect(needsOwnerReview(accepted, "mine")).toBe(false);
+    expect(needsOwnerReview({ ...accepted, reviews: [...accepted.reviews!, { id: "r2", decision: "accept" }] }, "mine")).toBe(true);
+  });
+  it("counts direct owner work and Freehand correctly", () => {
+    expect(taskBucket(task("direct", { resourceOrigin: "owner" }), new Map(), new Map())).toBe("mine");
+    expect(attemptChips([{executor: "freehand_cli", model: "gpt-6.2-sol", outcome: "succeeded"}])[0]).toMatchObject({label: "Freehand · gpt-6.2-sol", subscription: true});
   });
 });

@@ -36,3 +36,25 @@
 .tasksPage .usage-service .usageNumbers span:first-child b { color: #ffb59c; }
 @media (max-width: 1100px) { .tasksPage { height: auto !important; overflow: visible; } .tasksPage .taskColumns { grid-template-columns: 1fr 1fr; } .tasksPage .taskBlock { max-height: 70vh; } }
 @media (max-width: 700px) { .tasksPage .taskColumns { grid-template-columns: 1fr; } }
+
+/* Direct D-28 handoff from the Tasks tab; the dialog escapes the narrow scrolling columns. */
+.tasksPage .taskHandoffButton { grid-column: 1 / -1; justify-self: stretch; width: 100%; min-height: 32px; margin-top: 5px; white-space: normal; font-size: 12px; }
+.taskHandoffDialog { box-sizing: border-box; width: min(780px, calc(100vw - 32px)); max-height: calc(100dvh - 40px); padding: 20px; overflow: auto; background: #121625; color: #e9eaf4; border: 1px solid #38415f; border-radius: 16px; box-shadow: 0 18px 90px #0009; }
+.taskHandoffDialog::backdrop { background: #070914bc; }
+.taskHandoffHeader { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; margin-bottom: 12px; }
+.taskHandoffHeader small { color: #a3a8c6; }
+.taskHandoffHeader h2 { margin: 5px 0 0; font-size: 20px; overflow-wrap: anywhere; }
+.taskHandoffDialog .dispatchPanel { min-width: 0; }
+
+/* Owner actions and delivery review: five independently scrolling columns on wide screens. */
+@media (min-width: 1501px) { .tasksPage .taskColumns { grid-template-columns: minmax(280px,1.45fr) minmax(220px,1.15fr) minmax(180px,.9fr) minmax(150px,.68fr) minmax(200px,1fr); } }
+@media (min-width: 1101px) and (max-width: 1500px) { .tasksPage { height: auto !important; overflow: visible; } .tasksPage .taskColumns { grid-template-columns: minmax(280px,1.25fr) minmax(240px,1fr) minmax(200px,.8fr); } .tasksPage .taskBlock { max-height: 70vh; } }
+.tasksPage .taskBlock > h4 { margin: 5px 0 0; font-size: 13px; color: #c9cced; }
+.tasksPage .ownerQuestions { padding: 0; border: 0; background: transparent; }
+.ownerReviewCard { display: flex; flex-direction: column; gap: 9px; flex: none; min-width: 0; }
+.ownerReviewStatus { color: #a8e1bd; font-size: 12px; }
+.ownerReviewCard textarea { box-sizing: border-box; width: 100%; resize: vertical; min-height: 70px; background: #101322; color: inherit; border: 1px solid #3b415e; border-radius: 8px; padding: 9px; font: inherit; }
+.ownerReviewCard .secretaryForm { display: flex; flex-wrap: wrap; gap: 6px; }
+.ownerResult { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.ownerResultText { white-space: pre-wrap; max-height: 360px; overflow-y: auto; }
+.ownerResult code { white-space: normal; }

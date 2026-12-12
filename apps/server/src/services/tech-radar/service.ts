@@ -345,7 +345,52 @@ export class TechRadarService {
   async acknowledge(id: string) {
     await this.init(); return this.change(state => { const p = this.project(state, id); if (p.notification) p.notification.seen = true; return p; });
   }
+  /** Recover old HTTP GitHub links misclassified by the previous filter and research picks
+   * that could not enter a full/unavailable queue. Retry only the already chosen research,
+   * never the Rabbit's external inbox actions. Do not reset Telegram cursors. */
+  async recoverGithubLinks() {
+    const state = await this.catalog();
+    const findings = (state.rabbitFindings ?? []).filter(f => f.verdict === "research" && !f.researched && isGithubRepositoryLink(f.url));
+    for (const finding of findings) {
+      const canonical = normalizeGithubUrl(finding.url).canonicalUrl;
+      const origin = /^https:\/\/t\.me\/([A-Za-z0-9_]+)\/\d+/i.exec(finding.source_url)?.[1];
+      try {
+        await this.intake(canonical, origin ? `telegram:${origin}` : "Белый Кролик", `Восстановлено из решения Белого Кролика: ${finding.why} · ${finding.source_url}`);
+        await this.change(saved => {
+          for (const item of saved.rabbitFindings ?? []) {
+            if (item.at === finding.at && item.url === finding.url && item.source_url === finding.source_url && item.verdict === "research") {
+              item.url = canonical; item.researched = true;
+            }
+          }
+        });
+      } catch { /* Leave the decision intact for the next scheduled recovery. */ }
+    }
+    // Older Telegram history can contain links which never reached a decision.
+    // Queue only those records, preserving source and not overriding an explicit "watch".
+    await this.change(saved => {
+      const pending = saved.rabbitPending ?? [];
+      const keys = new Set(pending.map(item => item.key));
+      for (const source of saved.telegram ?? []) {
+        source.recentOther = (source.recentOther ?? []).filter(item => {
+          if (!/^http:\/\//i.test(item.url) || !isGithubRepositoryLink(item.url)) return true;
+          const link = normalizeGithubUrl(item.url);
+          const hasProject = saved.projects.some(p => p.sourceKey === link.sourceKey);
+          const hasDecision = (saved.rabbitFindings ?? []).some(f => isGithubRepositoryLink(f.url) && normalizeGithubUrl(f.url).sourceKey === link.sourceKey);
+          if (hasProject || hasDecision) return false;
+          const key = `recover-http:${createHash("sha256").update(source.id + "|" + item.post + "|" + link.sourceKey).digest("hex").slice(0, 24)}`;
+          if (keys.has(key)) return false;
+          if (pending.length >= RABBIT_PENDING_LIMIT) return true;
+          pending.push({ key, url: item.post, source: `telegram:${source.handle}${source.kind === "comments" ? ":чат" : ""}`, date: item.at, text: "Восстановленная GitHub-ссылка из истории Telegram.", links: [link.canonicalUrl], addedAt: this.timestamp() });
+          keys.add(key);
+          return false;
+        });
+      }
+      saved.rabbitPending = pending;
+    });
+  }
+
   async checkDue() {
+    await this.recoverGithubLinks();
     await this.pollTelegram().catch(() => undefined);
     const state = await this.catalog();
     for (const project of state.projects) {

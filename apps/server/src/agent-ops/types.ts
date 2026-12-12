@@ -220,11 +220,15 @@ export type TaskResult = {
 };
 
 export type AgentTask = {
+  /** Server-recorded lifetime of an already-running caller. This is not a dispatch option. */
+  callerExecution?: { expiresAt: string };
   /** D-28: prompt versions and owner dispatches to advanced executors. */
   handoff?: HandoffState;
   /** Server-assigned resource priority, not part of the caller-supplied TaskSpec. */
   resourceOrigin?: "owner" | "agent";
   ownerWaitNotifiedAt?: string;
+  /** The owner's decision is separate from machine acceptance; tied to the exact review. */
+  ownerReviewHistory?: Array<{ reviewId: string; at: string; by: string; decision: "accept" | "rework"; note: string }>;
   foreman?: { status: "current" | "stale" | "regressed" | "unknown"; checkedAt: string; nextCheckAt: string; fingerprint?: string; regressions: number; acceptedReviewId?: string; ownerAcceptance?: { at: string; by: string; quote: string; reviewId: string }; comments?: Array<{ ts: string; by: string; text: string }>; actionKeys?: string[] };
   id: string;
   spec: TaskSpec;

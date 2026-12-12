@@ -136,7 +136,11 @@ export async function discoverLocalOpenAiModels(options: {
     return ids.map((id) => localModel(id, config, true, fetchedAt));
   } catch (error) {
     if (config.optionalDiscovery) return [];
-    return (config.modelIds ?? [config.fallbackModelId]).map(id => localModel(id, config, false, fetchedAt, safeErrorMessage(error)));
+    const { localRuntimeForOnDemandModel } = await import("../services/local-runtime-supervisor");
+    return (config.modelIds ?? [config.fallbackModelId]).map(id => {
+      const startable = !(error instanceof ModelRoutingPolicyError) && Boolean(localRuntimeForOnDemandModel(config.baseUrl, id));
+      return localModel(id, config, false, fetchedAt, safeErrorMessage(error), startable);
+    });
   }
 }
 
@@ -197,11 +201,22 @@ export function createLocalOpenAiTextNodeRunner(options: {
     try {
       release = await acquisition;
       throwIfAborted(context.signal);
-      const verifiedIds = await verifiedLocalModelIds(config, fetchImpl, context.signal);
-      if (!verifiedIds.includes(model)) throw new ModelRoutingPolicyError("LOCAL_MODEL_UNAVAILABLE", `Local inference service does not expose the requested model "${model}".`, LOCAL_OPENAI_PROVIDER_ID);
+      const { localRuntimeForOnDemandModel, ensureLocalModelReady } = await import("../services/local-runtime-supervisor");
+      const managed = localRuntimeForOnDemandModel(config.baseUrl, model);
+      const verify = async () => {
+        const verifiedIds = await verifiedLocalModelIds(config, fetchImpl, context.signal);
+        if (!verifiedIds.includes(model)) throw new ModelRoutingPolicyError("LOCAL_MODEL_UNAVAILABLE", `Local inference service does not expose the requested model "${model}".`, LOCAL_OPENAI_PROVIDER_ID);
+      };
+      if (!managed) await verify();
       const { withLocalRuntimeLease } = await import("../agent-ops");
-      // The resource lease (admission included) covers exactly the inference call.
-      const { response, text: responseText } = await withLocalRuntimeLease(model === QWEN4_MODEL_ID ? QWEN4_RUNTIME_ID : config.baseUrl === localServiceUrl("ollama_inference", "/v1") ? "ollama" : "bonsai", model, async () => {
+      // For opt-in managed models the same workload lease covers cold start and inference.
+      const { response, text: responseText } = await withLocalRuntimeLease(managed?.id ?? (model === QWEN4_MODEL_ID ? QWEN4_RUNTIME_ID : config.baseUrl === localServiceUrl("ollama_inference", "/v1") ? "ollama" : "bonsai"), model, async () => {
+        throwIfAborted(context.signal);
+        if (managed) {
+          await ensureLocalModelReady(managed.id, model);
+          throwIfAborted(context.signal);
+          await verify();
+        }
         if (model === QWEN4_MODEL_ID) markQwen4Job(1);
         try {
         throwIfAborted(context.signal);
@@ -296,7 +311,7 @@ export function localOpenAiRuntimeSnapshot(baseUrl = localOpenAiConfig().baseUrl
   return localInferenceGate(normalizeBaseUrl(baseUrl), DEFAULT_LOCAL_LLM_MAX_CONCURRENCY).snapshot();
 }
 
-function localModel(id: string, config: LocalOpenAiConfig, available: boolean, refreshedAt: string, reason?: string): ProviderModelInfoV1 {
+function localModel(id: string, config: LocalOpenAiConfig, available: boolean, refreshedAt: string, reason?: string, startable = false): ProviderModelInfoV1 {
   const bonsaiSize = /(?:^|[-_])(?:ternary[-_]?)?bonsai[-_]?2[-_:]?(2b|4b|9b|27b)(?:[-_.]|$)/i.exec(id)?.[1]?.toLowerCase();
   const bonsai = Boolean(bonsaiSize) || isBonsai2Model(id);
   return normalizeProviderModelToV1Input({
@@ -310,11 +325,11 @@ function localModel(id: string, config: LocalOpenAiConfig, available: boolean, r
     capabilities: ["text.generate", "json.generate"],
     roles: ["generator"],
     availability: {
-      status: available ? "available" : "unavailable",
+      status: available || startable ? "available" : "unavailable",
       source: "live",
       configured: true,
       refreshedAt,
-      reason: available ? undefined : `Local OpenAI-compatible endpoint ${config.baseUrl} is unavailable: ${reason ?? "unknown error"}`
+      reason: available ? undefined : startable ? "Verified local installation; stopped, starts on demand after resource admission." : `Local OpenAI-compatible endpoint ${config.baseUrl} is unavailable: ${reason ?? "unknown error"}`
     },
     pricing: {
       status: "fresh",
@@ -329,9 +344,11 @@ function localModel(id: string, config: LocalOpenAiConfig, available: boolean, r
       local: true,
       apiCost: 0,
       ...(bonsai ? { supportsTools: true, supportsReasoning: true } : {}),
-      autoEligible: available && id !== QWEN4_MODEL_ID,
+      autoEligible: available || startable,
+      runtimeReady: available,
+      launchOnDemand: startable,
       ...(id === QWEN4_MODEL_ID ? { contextLength: 4096, runtimeId: QWEN4_RUNTIME_ID, preferredQuantization: "UD-IQ2_XXS", supportsTools: false, supportsReasoning: false } : {}),
-      benchmarkRequired: true,
+      benchmarkRequired: id !== QWEN4_MODEL_ID || !(available || startable),
       baseUrl: config.baseUrl,
       discovered: available,
       ...(bonsai ? {

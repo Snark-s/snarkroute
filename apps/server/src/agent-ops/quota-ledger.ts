@@ -73,7 +73,7 @@ export type AutomationPolicyUpdate = {
 
 /** Executors of one subscription: Claude Code and Buzha-on-Claude share the Claude plan, and so on. */
 export function subscriptionFamily(executorId: string): "claude" | "codex" | undefined {
-  return /claude/i.test(executorId) ? "claude" : /codex/i.test(executorId) ? "codex" : undefined;
+  return /claude/i.test(executorId) ? "claude" : /codex/i.test(executorId) || executorId === "freehand_cli" ? "codex" : undefined;
 }
 
 export const DEFAULT_LEDGER_LIMITS: LedgerLimits = {

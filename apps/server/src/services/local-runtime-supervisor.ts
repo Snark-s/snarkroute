@@ -15,7 +15,7 @@ import { readSnarkBridgeStatus, snarkBridgeConfig, snarkBridgeLogSources, startS
 import { registerServiceLogProvider } from "./service-logs";
 import { writeEnvValue } from "./env";
 import { localOpenAiConfigs } from "../providers/local-openai";
-import { QWEN4_MODEL_ID, QWEN4_RUNTIME_ID, qwen4Enabled, qwen4Config, qwen4ResourceProfileRevision, readQwen4Status, startQwen4, stopQwen4 } from "./qwen4-local";
+import { QWEN4_MODEL_ID, QWEN4_RUNTIME_ID, qwen4Enabled, qwen4Config, qwen4InferenceVerified, qwen4ResourceProfileRevision, readQwen4Status, startQwen4, stopQwen4 } from "./qwen4-local";
 import { localServiceUrl } from "./local-service-endpoints";
 import { registerAutonomousApps } from "./autonomous-apps";
 import {
@@ -23,6 +23,8 @@ import {
   isRegisteredLocalRuntime,
   listRegisteredLocalRuntimes,
   localRuntimeController,
+  startableLocalRuntimeForModel,
+  type LocalRuntimeController,
   registerLocalRuntimeController,
   registerLocalRuntimeEndpoint,
   type RegisteredLocalRuntime,
@@ -322,6 +324,30 @@ async function startLocalRuntimeAdmitted(target: LocalRuntimeId, options: { forc
   return { decision, snapshot: await readLocalRuntimeSnapshot() };
 }
 
+/** Read-only discovery: never starts a process or downloads a model. */
+export function localRuntimeForOnDemandModel(endpoint: string, modelId: string) {
+  ensureRuntimeRegistrations();
+  return startableLocalRuntimeForModel(endpoint, modelId);
+}
+
+/** Called under the existing workload lease. The shared start serializer owns admission. */
+export async function ensureRegisteredLocalModelReady(modelId: string, controller: LocalRuntimeController, admittedStart: () => Promise<unknown>) {
+  if (!controller.start || !controller.status || !controller.canStartModel?.(modelId)) throw new Error(`Local model ${modelId} has no verified on-demand controller.`);
+  let status = await controller.status();
+  if (!status.online) {
+    await admittedStart();
+    status = await controller.status();
+  }
+  if (!status.online || !status.residentModelIds?.includes(modelId)) throw new Error(`Local runtime has not verified the requested model ${modelId}.`);
+}
+
+export async function ensureLocalModelReady(runtimeId: string, modelId: string) {
+  ensureRuntimeRegistrations();
+  const controller = localRuntimeController(runtimeId);
+  if (!controller) throw new Error(`Unknown managed runtime ${runtimeId}`);
+  await ensureRegisteredLocalModelReady(modelId, controller, () => startLocalRuntime(runtimeId));
+}
+
 export async function stopLocalRuntime(target: LocalRuntimeId) {
   ensureRuntimeRegistrations();
   const controller = localRuntimeController(target);
@@ -420,7 +446,7 @@ function ensureRuntimeRegistrations(): void {
   if (qwen4Enabled()) {
     const qwen4 = qwen4Config();
     registerLocalRuntimeEndpoint({ id: QWEN4_RUNTIME_ID, label: "Qwen4 35B (experimental)", endpoint: qwen4.endpoint, provider: "local_openai", demand: "heavy", claimsOnStart: true, recommendedFreeVramMiB: 12288, recommendedRamMiB: 12288, guardedRamBudget: true, resourceProfileRevision: qwen4ResourceProfileRevision(), source: "builtin", modelIds: [QWEN4_MODEL_ID] });
-    registerLocalRuntimeController(QWEN4_RUNTIME_ID, { start: startQwen4, stop: stopQwen4, status: readQwen4Status });
+    registerLocalRuntimeController(QWEN4_RUNTIME_ID, { start: startQwen4, stop: stopQwen4, status: readQwen4Status, canStartModel: id => id === QWEN4_MODEL_ID && qwen4Enabled() && qwen4InferenceVerified() });
     registerServiceLogProvider({ id: QWEN4_RUNTIME_ID, label: "Qwen4", sources: () => [{ id: "runtime", title: "llama-server", path: qwen4.logPath, owner: "managed" as const }] });
   }
 

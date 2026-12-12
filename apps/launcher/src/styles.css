@@ -612,3 +612,12 @@ button:disabled { opacity: .5; cursor: wait; } .spin { animation: spin 1s linear
 .dispatchBadge.tone-ok { color:#b9f2c4; } .dispatchBadge.tone-wait { color:#ffc85d; } .dispatchBadge.tone-bad { color:#ff8fa3; }
 .dispatchHistory ol { margin:6px 0 0; padding-left:18px; display:grid; gap:6px; font-size:13px; } .dispatchHistory p { margin:2px 0; color:#c6cbe0; }
 .dispatchSettings { display:grid; gap:8px; } .dispatchSettings .opsExecutor .dispatchRow { border-radius:8px; overflow:hidden; }
+.workshopVersions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem 1rem;
+  font-size: 0.75rem;
+  color: #a5b3c8;
+}
+.workshopVersions [role="alert"] { color: #ffd187; }

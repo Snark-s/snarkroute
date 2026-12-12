@@ -1,13 +1,15 @@
 import { experientialConfigured } from "../providers/experiential";
 import type { FastifyInstance } from "fastify";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { requireAdmin } from "../auth/adapters";
 import { appCapabilities, appMode, deleteEnvValue, isElevenLabsEnabled, isGeminiEnabled, isKieEnabled, isOpenAiEnabled, isOpenRouterEnabled, isPolzaEnabled, isSegmindEnabled, isReplicateEnabled, isTripoEnabled, isSeedanceEnabled, isWorldLabsEnabled, maskSecret, stringValue, writeEnvValue } from "../services/env";
 import { errorMessage } from "../services/errors";
 import { openRouterSettingsStatus } from "../providers/openrouter";
 import { normalizeSeedanceBackend, seedanceSettingsStatus, SEEDANCE_BACKENDS } from "../providers/seedance";
 export async function registerSettingsRoutes(app: FastifyInstance) {
-const health = async () => ({ ok: true, app: "snarkroute", service: "snarkroute-server", apiVersion: 1, replicateEnabled: isReplicateEnabled(), tripoEnabled: isTripoEnabled(), geminiEnabled: isGeminiEnabled(), openaiEnabled: isOpenAiEnabled(), openrouterEnabled: isOpenRouterEnabled(), polzaEnabled: isPolzaEnabled(), segmindEnabled: isSegmindEnabled(), kieEnabled: isKieEnabled(), elevenlabsEnabled: isElevenLabsEnabled(), seedanceEnabled: isSeedanceEnabled(), worldLabsEnabled: isWorldLabsEnabled() });
+const backendVersion = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
+const health = async () => ({ ok: true, app: "snarkroute", service: "snarkroute-server", apiVersion: 1, backendVersion, snarkBrowserLiveVersion: 2, replicateEnabled: isReplicateEnabled(), tripoEnabled: isTripoEnabled(), geminiEnabled: isGeminiEnabled(), openaiEnabled: isOpenAiEnabled(), openrouterEnabled: isOpenRouterEnabled(), polzaEnabled: isPolzaEnabled(), segmindEnabled: isSegmindEnabled(), kieEnabled: isKieEnabled(), elevenlabsEnabled: isElevenLabsEnabled(), seedanceEnabled: isSeedanceEnabled(), worldLabsEnabled: isWorldLabsEnabled() });
 app.get("/api/health", health);
 app.get("/health", health);
 

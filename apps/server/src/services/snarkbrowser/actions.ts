@@ -30,7 +30,7 @@ export type Storage = Awaited<ReturnType<BrowserContext["storageState"]>>;
 export type DraftScope = { values: string[]; forms: string[] };
 
 export class BrowserBoundaryError extends Error {
-  constructor(readonly code: "blocked_by_policy" | "protected_category" | "submit_required" | "task_required" | "effect_required" | "unknown_outcome" | "session_expired" | "session_corrupt" | "session_write_failed" | "external_barrier" | "account_busy" | "rate_limit" | "actions_stopped", message: string) {
+  constructor(readonly code: "blocked_by_policy" | "protected_category" | "submit_required" | "task_required" | "effect_required" | "unknown_outcome" | "session_expired" | "session_corrupt" | "session_write_failed" | "external_barrier" | "account_busy" | "rate_limit" | "actions_stopped" | "owner_controlled" | "tab_lost" | "tab_busy" | "tab_limit" | "private_tab", message: string) {
     super(message);
   }
 }
@@ -83,15 +83,16 @@ export async function describeTarget(page: Page, step: Extract<Step, { selector:
   const locator = page.locator("css=" + step.selector);
   await locator.waitFor({ state: "visible", timeout });
   const description = await locator.evaluate(element => {
-    const field = element as HTMLInputElement;
+    const control = (element.closest("label") as HTMLLabelElement | null)?.control;
+    const field = (control ?? element) as HTMLInputElement;
     const form = field.form ?? element.closest("form");
     const role = element.getAttribute("role") ?? "";
     const label = [element.getAttribute("aria-label"), element.getAttribute("title"), element.getAttribute("placeholder"),
       ...(Array.from(field.labels ?? []).map(item => item.textContent)), element.textContent].filter(Boolean).join(" ").trim().slice(0, 300);
     const href = element.closest("a[href]")?.getAttribute("href") ?? "";
     const formAction = element.getAttribute("formaction") ?? form?.getAttribute("action") ?? (form ? document.URL : "");
-    return { tag: element.tagName.toLowerCase(), role, type: element.getAttribute("type") ?? "", name: field.name ?? "",
-      id: element.id, label, href, formAction, autocomplete: element.getAttribute("autocomplete") ?? "",
+    return { tag: field.tagName.toLowerCase(), role, type: field.getAttribute("type") ?? "", name: field.name ?? "",
+      id: field.id, label, href, formAction, autocomplete: field.getAttribute("autocomplete") ?? "",
       protectedFields: [...(form?.querySelectorAll("input,textarea,select") ?? [])].filter(input => input.getAttribute("type") !== "hidden").map(input =>
         [input.getAttribute("type"), input.getAttribute("name"), input.getAttribute("autocomplete"), input.getAttribute("aria-label")].join(" ")),
       unacceptedLegal: Boolean(form?.querySelector("input[type=checkbox][required]:not(:checked)")),
@@ -126,6 +127,14 @@ export async function readUpload(workdir: string | undefined, file: string, decl
 export async function runStep(page: Page, step: Step, locator: Locator | undefined, timeout: number, file?: Awaited<ReturnType<typeof readUpload>>) {
   if (step.action === "navigate") return page.goto(step.url, { waitUntil: "domcontentloaded", timeout });
   if (!locator) throw new BrowserBoundaryError("blocked_by_policy", "Цель действия недоступна.");
+  if ((step.action === "click" && !step.submits || step.action === "check" && step.checked) &&
+      await locator.evaluate(element => element instanceof HTMLInputElement && element.type === "radio", undefined, { timeout })) {
+    // Custom radio indicators can cover the native input. Keyboard activation
+    // uses normal input/change events without forcing a click through the overlay.
+    if (!await locator.isChecked({ timeout })) await locator.press("Space", { timeout });
+    if (!await locator.isChecked({ timeout })) throw new BrowserBoundaryError("blocked_by_policy", "Радиокнопка осталась невыбранной после ввода.");
+    return;
+  }
   switch (step.action) {
     case "wait": return;
     case "click": return locator.click({ timeout });

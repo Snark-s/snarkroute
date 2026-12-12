@@ -7,17 +7,25 @@ import { BrowserBoundaryError, siteStorage, type Storage } from "./actions";
 export type Session = { id: string; host: string; account: string; loginUrl: string; version: 1; revision: string; status: "active" | "expired"; signedInAt: string; usedAt?: string };
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
-function protectedData(operation: "Protect" | "Unprotect" | "Acl", input: Buffer): Promise<Buffer> {
+export function protectedData(operation: "Protect" | "Unprotect" | "Acl", input: Buffer): Promise<Buffer> {
   if (process.platform !== "win32") throw new BrowserBoundaryError("external_barrier", "Сохранённые входы требуют Windows DPAPI.");
   const script = operation === "Acl" ? `
     $ErrorActionPreference = 'Stop'
     $p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-    $acl = [Security.AccessControl.DirectorySecurity]::new()
-    $acl.SetOwner($sid)
+    # On a mapped volume WRITE_DAC can be granted without WRITE_OWNER.
+    $acl = [IO.Directory]::GetAccessControl($p, [Security.AccessControl.AccessControlSections]::Access)
     $acl.SetAccessRuleProtection($true, $false)
+    foreach ($rule in $acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])) {
+      $acl.RemoveAccessRuleSpecific($rule)
+    }
     $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
     [IO.Directory]::SetAccessControl($p, $acl)
+    $updated = [IO.Directory]::GetAccessControl($p, [Security.AccessControl.AccessControlSections]::Access)
+    $rules = @($updated.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    if (-not $updated.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value) {
+      throw 'Private directory ACL verification failed.'
+    }
   ` : `
     $ErrorActionPreference = 'Stop'
     $null = [Reflection.Assembly]::Load('System.Security, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a')
@@ -26,23 +34,35 @@ function protectedData(operation: "Protect" | "Unprotect" | "Acl", input: Buffer
     [Console]::Out.Write([Convert]::ToBase64String($out))
   `;
   return new Promise((resolve, reject) => {
-    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
-      { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+    const wrapped = `try { ${script} } catch { [Console]::Error.Write($_.Exception.GetBaseException().GetType().Name); exit 1 }`;
+    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(wrapped, "utf16le").toString("base64")],
+      { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     const output: Buffer[] = [];
-    const timer = setTimeout(() => child.kill(), 15_000);
+    let failureType = "";
+    const error = (message: string, code: string) => Object.assign(new Error(message), { code });
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; child.kill(); }, 10_000);
     child.stdout.on("data", chunk => output.push(chunk));
+    child.stderr.on("data", chunk => { failureType = (failureType + chunk.toString("ascii")).slice(0, 100); });
     child.stdin.on("error", () => child.kill());
-    child.on("error", () => { clearTimeout(timer); reject(new Error("Windows DPAPI недоступен.")); });
+    child.on("error", () => { clearTimeout(timer); reject(error("Windows DPAPI недоступен.", "POWERSHELL_START_FAILED")); });
     child.on("close", code => {
       clearTimeout(timer);
-      if (code !== 0) reject(new Error(`Операция Windows ${operation} завершилась с кодом ${code}.`));
-      else resolve(Buffer.from(Buffer.concat(output).toString("ascii"), "base64"));
+      if (timedOut) return reject(error(`Истекло время операции Windows ${operation}.`, "WINDOWS_TIMEOUT"));
+      if (code !== 0) {
+        const reason = failureType === "UnauthorizedAccessException" ? "ACCESS_DENIED" :
+          failureType === "CryptographicException" ? "DPAPI_CRYPTOGRAPHIC_ERROR" : "WINDOWS_OPERATION_FAILED";
+        return reject(error(`Операция Windows ${operation} завершилась ошибкой.`, reason));
+      }
+      const result = Buffer.from(Buffer.concat(output).toString("ascii"), "base64");
+      if (operation !== "Acl" && !result.length) return reject(error("DPAPI вернула пустой результат.", "DPAPI_EMPTY_RESULT"));
+      resolve(result);
     });
     child.stdin.end(input.toString("base64"));
   });
 }
 
-async function atomicWrite(file: string, content: string | Buffer) {
+export async function atomicWrite(file: string, content: string | Buffer) {
   const temp = file + "." + randomUUID() + ".tmp";
   try { await writeFile(temp, content, { flag: "wx", mode: 0o600 }); await rename(temp, file); }
   finally { await rm(temp, { force: true }).catch(() => undefined); }

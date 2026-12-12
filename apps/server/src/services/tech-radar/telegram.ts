@@ -5,7 +5,7 @@
  *   part of a linked chat that Telegram shows without signing in (owner: comments are enough, 09.12.2026).
  * No cookies, no account, fixed origin, no redirects. Message text is untrusted data for White Rabbit to read.
  */
-import { isNetworkError } from "./github";
+import { isNetworkError, normalizeGithubUrl } from "./github";
 
 export type TelegramKind = "channel" | "comments";
 export type TelegramSource = {
@@ -49,7 +49,8 @@ function blockLinks(block: string): string[] {
     let parsed: URL;
     try { parsed = new URL(url); } catch { continue; }
     if (/^(?:www\.)?(?:t\.me|telegram\.me|telegram\.org)$/i.test(parsed.hostname)) continue;
-    links.add(parsed.toString());
+    try { links.add(normalizeGithubUrl(url).canonicalUrl); }
+    catch { links.add(parsed.toString()); }
   }
   return [...links].slice(0, 20);
 }
@@ -135,4 +136,4 @@ export async function readTelegramSource(source: TelegramSource, fetcher: Fetche
   return { title: channel.title, messages, cursor: { ...source.cursor, post: lastPost || source.cursor.post, comments }, overflow };
 }
 
-export const isGithubRepositoryLink = (url: string) => /^https:\/\/(?:www\.)?github\.com\/[A-Za-z0-9-]+\/[\w.-]+/i.test(url);
+export const isGithubRepositoryLink = (url: string) => { try { normalizeGithubUrl(url); return true; } catch { return false; } };

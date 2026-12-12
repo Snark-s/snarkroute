@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+﻿import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { agentBrief, workspaceAllowed, type AgentRegistry } from "./agents";
@@ -9,6 +9,8 @@ import { goldfishCheckProblem, modelFamily } from "./goldfish";
 import type { AcceptanceReviewer } from "./acceptor-reviewer";
 import { opsContext } from "./context";
 import type { ExecutorAdapter, ExecutorOutcome, ExecutorProbe } from "./executors";
+import { CHATGPT_BROWSER_KEY_PREFIX, isLegacyChatgptBrowserTask } from "./chatgpt-shift";
+import { FREEHAND_ID, freehandPermissionProblem } from "./freehand-executor";
 import { lockKeysOverlap, normalizeLockKey, workspaceLockKey, type LockManager } from "./locks";
 import { BUZHA_BROWSER_LOCK } from "../buzha/channel-tools";
 import type { QuotaLedger } from "./quota-ledger";
@@ -97,7 +99,9 @@ export class AgentOpsError extends Error {
   }
 }
 
-type RunningTask = { controller: AbortController; heartbeat: NodeJS.Timeout; adapter: ExecutorAdapter; timeout?: NodeJS.Timeout };
+type RunningTask = { controller: AbortController; heartbeat?: NodeJS.Timeout; timeout?: NodeJS.Timeout; caller?: CallerRun };
+type CallerRegistration = { executor: string; label: string; timeoutMs: number; resourceOrigin: "owner" | "agent"; declaredEffectsOnly: boolean };
+type CallerRun = { token: string; signal: AbortSignal; expiresAt: string; settle: (outcome: ExecutorOutcome) => Promise<void> };
 
 export type TaskServiceDeps = {
   store: AgentOpsStore;
@@ -150,6 +154,7 @@ const STARVATION_MINUTES = 10;
 
 export class AgentTaskService {
   private decisionWrites = new Map<string, Promise<AgentTask>>();
+  private callerRegistrations = new Map<string, Promise<{ task: AgentTask; deduplicated: boolean }>>();
   private tasks = new Map<string, AgentTask>();
   private running = new Map<string, RunningTask>();
   private watching = new Set<string>();
@@ -190,6 +195,10 @@ export class AgentTaskService {
     await this.reconcileAfterRestart();
     // Migrate CLI authentication outages mistakenly parked as owner questions by older versions.
     for (const task of this.tasks.values()) {
+      if (isLegacyChatgptBrowserTask(task) && WAITING_STATES.has(task.state)) {
+        await this.setState(task, "paused", "Браузерное поручение закреплено за исходным чатом. Для выдачи билета повторите browser_task_open с прежним ключом.", "caller_waits_for_reconnect");
+        continue;
+      }
       const root = this.tasks.get(task.chain.rootTaskId) ?? task;
       if (task.state === "blocked" && root.agentId !== "owner" && task.ownerReason === "owner_decision"
         && /Бюджет подписочных модельных шагов задачи исчерпан|Достигнут потолок подписочных запусков/.test(task.reason ?? "")) {
@@ -212,7 +221,11 @@ export class AgentTaskService {
   close(): void {
     this.closed = true;
     if (this.timer) clearInterval(this.timer);
-    for (const run of this.running.values()) { clearInterval(run.heartbeat); if (run.timeout) clearTimeout(run.timeout); }
+    for (const run of this.running.values()) {
+      clearInterval(run.heartbeat);
+      clearTimeout(run.timeout);
+      if (run.caller) run.controller.abort();
+    }
     for (const controller of this.verifying.values()) controller.abort();
   }
 
@@ -236,15 +249,9 @@ export class AgentTaskService {
     // the background restriction just removed. Executor/provider cooldowns stay.
     if (task.state === "waiting_resources" || task.state === "waiting_window" || task.state === "queued") {
       task.nextAttemptAt = undefined;
-      task.ownerWaitNotifiedAt = undefined;
       await this.setState(task, "queued", "Прямое поручение принято: перепроверяю возможность запуска.", "owner_priority");
     } else {
       await this.persist(task, "owner_priority", "Владелец назначил приоритет прямого поручения.");
-    }
-    if (task.state === "waiting_executor" && !task.ownerWaitNotifiedAt) {
-      task.ownerWaitNotifiedAt = this.iso();
-      await this.deps.store.saveTask(task);
-      try { this.deps.onOwnerWait?.(task); } catch { /* status remains authoritative */ }
     }
     this.kick();
     return task;
@@ -257,11 +264,47 @@ export class AgentTaskService {
     const prompt = currentHandoffPrompt(task, () => buildHandoffPrompt(task, { describeCheck }));
     return {
       status: handoffStatus(task), card: handoffCardView(task), manual: task.spec.dispatch === "manual",
+      taskState: task.state, reason: task.reason, result: task.result ?? null,
+      verification: task.reviews?.at(-1) ?? null,
       prompt: { text: prompt.text, version: prompt.version?.n ?? null, generated: prompt.generated, versions: (task.handoff?.prompts ?? []).map(({ text, ...meta }) => ({ ...meta, chars: text.length })) },
       dispatches: task.handoff?.dispatches ?? [], active: activeDispatch(task) ?? null, promptCopiedAt: task.handoff?.promptCopiedAt ?? null,
       workspace: task.workdir ?? null, worktree: task.worktree ?? null, isolation: task.spec.isolation ?? "shared", permissions: task.spec.permissions ?? {},
       blocked: this.dispatchBlocker(task) ?? null
     };
+  }
+
+  /** Owner acceptance is separate from the Acceptor's technical verification. */
+  async ownerReview(id: string, identity: AgentIdentity, input: { reviewId: string; decision: "accept" | "rework"; note?: string }): Promise<AgentTask> {
+    if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Личную приёмку выполняет только владелец.", {}, 403);
+    const task = this.require(id);
+    if (!input || !["accept", "rework"].includes(input.decision) || typeof input.reviewId !== "string") throw new AgentOpsError("BAD_REQUEST", "Нужны решение и идентификатор проверки.", {}, 400);
+    const note = typeof input.note === "string" ? input.note.trim() : "";
+    if (note.length > 6000 || input.decision === "rework" && !note) throw new AgentOpsError("BAD_REQUEST", "Для доработки нужны замечания (до 6000 символов).", {}, 400);
+    const previous = task.ownerReviewHistory?.find(r => r.reviewId === input.reviewId);
+    if (previous) {
+      if (previous.decision !== input.decision || previous.note !== note) throw new AgentOpsError("REVIEW_CONFLICT", "Решение по этой версии уже записано.", {}, 409);
+      await this.deps.store.saveTask(task); return task;
+    }
+    const review = task.reviews?.at(-1);
+    if (task.state !== "verified" || review?.decision !== "accept" || review.id !== input.reviewId || task.cancelRequestedAt || this.running.has(id) || this.verifying.has(id) || this.watching.has(id)) throw new AgentOpsError("BAD_STATE", "Результат или версия проверки изменились. Обнови карточку.", {}, 409);
+    if (input.decision === "accept") {
+      (task.ownerReviewHistory ??= []).push({ reviewId: review.id, at: this.iso(), by: identity.id, decision: "accept", note });
+      await this.persist(task, "owner_accepted", "Владелец лично принял проверенный результат.", { reviewId: review.id });
+      return task;
+    }
+    if (task.callerExecution || isLegacyChatgptBrowserTask(task)) throw new AgentOpsError("CALLER_TASK", "Интерактивное поручение закреплено за исходным клиентом; его нельзя повторно передать через очередь.", {}, 409);
+    if (task.effects?.some(e => ["started", "unknown"].includes(e.state)) || task.spec.permissions?.network && !task.effects?.length && !provenNoExternalEffects(task)) throw new AgentOpsError("UNKNOWN_EFFECT", "Нельзя автоматически повторять задачу с непроверенным исходом внешних действий. Сначала нужна сверка.", {}, 409);
+    const base = currentHandoffPrompt(task, () => buildHandoffPrompt(task, { describeCheck })).text;
+    const feedback = "Замечания владельца к результату:\n" + note + "\nПродолжи существующую работу, не повторяй уже совершённые внешние действия. Проверь все исходные критерии и замечания.";
+    const next = buildContinuationPrompt({ ...task, nextStep: feedback }, base) + "\n\n" + feedback;
+    if (next.length > HANDOFF_PROMPT_MAX) throw new AgentOpsError("BAD_REQUEST", "Промпт продолжения слишком длинный.", {}, 400);
+    // The transition and the review receipt are saved together. No automatic replay or budget reset.
+    (task.ownerReviewHistory ??= []).push({ reviewId: review.id, at: this.iso(), by: identity.id, decision: "rework", note });
+    this.pushPromptVersion(task, next, identity.id, "continuation");
+    task.spec.dispatch = "manual"; task.resourceOrigin = "owner"; task.spec.onPartial = "continue";
+    task.nextStep = feedback; task.finishedAt = undefined; task.pauseRequestedAt = undefined; task.nextAttemptAt = undefined; task.reviewPending = false;
+    await this.setState(task, "paused", "На доработку по замечаниям владельца. Выбери исполнителя.", "owner_rework", { reviewId: review.id });
+    return task;
   }
 
   /** Why a new dispatch of this task must not start now; undefined when it may. */
@@ -355,7 +398,8 @@ export class AgentTaskService {
       if (!workspaceAllowed(workdir, roots)) throw new AgentOpsError("WORKSPACE_NOT_ALLOWED", `Папка ${workdir} вне разрешённых рабочих корней.`, { roots }, 403);
       if (!(await stat(workdir).then(info => info.isDirectory(), () => false))) throw new AgentOpsError("WORKSPACE_MISSING", `Папки ${workdir} нет.`, {}, 400);
     }
-    const refused = this.dispatchPrecheck(task, request.executor, workdir);
+    const permissionProblem = request.executor === FREEHAND_ID ? freehandPermissionProblem({ spec: { ...task.spec, permissions: { ...task.spec.permissions, ...request.permissions } } }, workdir) : undefined;
+    const refused = permissionProblem ?? this.dispatchPrecheck(task, request.executor, workdir);
     if (refused) {
       await this.event(task, "handoff_refused", `Отправка не начата: ${refused}`, { executor: request.executor, model: request.model, effort: request.effort });
       throw new AgentOpsError("DISPATCH_REFUSED", refused, { executor: request.executor }, 409);
@@ -482,13 +526,57 @@ export class AgentTaskService {
     return task;
   }
 
-  async submit(identity: AgentIdentity, input: TaskSpec, options: { inspectExisting?: boolean } = {}): Promise<{ task: AgentTask; deduplicated: boolean }> {
+  submit(identity: AgentIdentity, input: TaskSpec, options: { inspectExisting?: boolean } = {}) {
+    if (typeof input?.idempotencyKey === "string" && input.idempotencyKey.startsWith(CHATGPT_BROWSER_KEY_PREFIX)) {
+      return Promise.reject(new AgentOpsError("CALLER_KEY_RESERVED", "Этот ключ принадлежит регистрации действующего исполнителя.", {}, 400));
+    }
+    return this.saveSubmission(identity, input, options);
+  }
+
+  /** Internal boundary for integrations that already authenticated and authorized the running caller.
+   * The caller obtains leases for individual operations through the tool performing them.
+   */
+  async registerCallerTask(identity: AgentIdentity, spec: TaskSpec, caller: CallerRegistration) {
+    if (!spec.idempotencyKey || identity.taskId || spec.parentTaskId || spec.after?.length || spec.dispatch || spec.isolation === "worktree") {
+      throw new AgentOpsError("BAD_SPEC", "Регистрация исполнителя требует ключа и самостоятельной задачи без диспетчеризации.", {}, 400);
+    }
+    const key = JSON.stringify([identity.id, spec.idempotencyKey]);
+    const existing = this.callerRegistrations.get(key);
+    const registered = existing ?? this.saveSubmission(identity, spec, { caller });
+    if (!existing) this.callerRegistrations.set(key, registered);
+    try {
+      const { task, deduplicated } = await registered;
+      const run = task.state === "running" && this.callerTaskActive(task) ? this.running.get(task.id)?.caller : undefined;
+      return { task, deduplicated: Boolean(existing) || deduplicated, run };
+    } finally {
+      if (!existing) this.callerRegistrations.delete(key);
+    }
+  }
+
+  callerTaskActive(task: AgentTask): boolean {
+    return Boolean(task.callerExecution && task.state === "running" && !task.cancelRequestedAt && !task.pauseRequestedAt
+      && !task.attempts.at(-1)?.endedAt && Date.parse(task.callerExecution.expiresAt) > this.now()
+      && this.running.get(task.id)?.caller && !this.closed);
+  }
+
+  callerTaskSignal(task: AgentTask): AbortSignal | undefined {
+    return this.running.get(task.id)?.caller?.signal;
+  }
+
+  private async saveSubmission(identity: AgentIdentity, input: TaskSpec, options: { inspectExisting?: boolean; caller?: CallerRegistration }): Promise<{ task: AgentTask; deduplicated: boolean }> {
     if (identity.kind === "anonymous") throw new AgentOpsError("IDENTITY_REQUIRED", "Поручения принимаются только от агента с токеном или от владельца.", {}, 401);
     const spec = normalizeSpec(input);
     if (spec.deadline && Date.parse(spec.deadline) <= this.now()) throw new AgentOpsError("BAD_SPEC", "Дедлайн уже прошёл.", {}, 400);
     if (spec.idempotencyKey) {
       const existing = [...this.tasks.values()].find(task => task.spec.idempotencyKey === spec.idempotencyKey && task.agentId === identity.id);
-      if (existing) return { task: existing, deduplicated: true };
+      if (existing) {
+        // Preserve the original contract and effect journal. Only a legacy task that never ran can be adopted.
+        if (options.caller && isLegacyChatgptBrowserTask(existing) && !existing.attempts.length && !existing.cancelRequestedAt
+          && !existing.pauseRequestedAt && (WAITING_STATES.has(existing.state) || existing.state === "paused")) {
+          await this.startCaller(existing, options.caller);
+        }
+        return { task: existing, deduplicated: true };
+      }
     }
     const policy = identity.policy;
     const parent = identity.taskId ? this.tasks.get(identity.taskId) : spec.parentTaskId ? this.tasks.get(spec.parentTaskId) : undefined;
@@ -576,10 +664,93 @@ export class AgentTaskService {
       task.reviewPending = true;
     }
     if (spec.budget) task.spec.budget = { ...spec.budget, wallMinutes: Math.min(spec.budget.wallMinutes ?? DEFAULT_WALL_MINUTES, rootPolicy.chainBudget.wallMinutes) };
+    if (options.caller) {
+      return { task: await this.startCaller(task, options.caller), deduplicated: false };
+    }
     this.tasks.set(id, task);
     await this.persist(task, "submitted", `Поручение принято от ${identity.id}${parent ? ` (подзадача ${parent.id}, глубина ${depth})` : ""}.`, { spec });
     this.kick();
     return { task, deduplicated: false };
+  }
+
+  private async startCaller(task: AgentTask, caller: CallerRegistration) {
+    if (this.closed) throw new AgentOpsError("SERVICE_CLOSED", "Служба задач останавливается.", {}, 503);
+    const keys = task.workdir ? [workspaceLockKey(task.workdir)] : [];
+    const lock = this.deps.locks.tryAcquire(keys, { taskId: task.id, agentId: task.agentId });
+    if (!lock.ok) throw new AgentOpsError("WORKSPACE_BUSY", "Рабочая папка задачи занята.", {}, 409);
+    const registeredAt = this.iso();
+    const expiresAt = new Date(this.now() + caller.timeoutMs).toISOString();
+    const original = this.tasks.get(task.id);
+    const recorded: AgentTask = { ...task, state: "running", reason: caller.label,
+      callerExecution: { expiresAt }, executor: caller.executor, resourceOrigin: caller.resourceOrigin,
+      startedAt: registeredAt, updatedAt: registeredAt, lockKeys: keys, ownerWaitNotifiedAt: undefined,
+      nextAttemptAt: undefined, routing: undefined,
+      attempts: [{ n: 1, executor: caller.executor, startedAt: registeredAt, modelCalls: [],
+        ...(caller.declaredEffectsOnly ? { externalEffects: "none" } : {}) }]
+    };
+    try {
+      await this.deps.store.saveTask(recorded);
+    } catch (error) {
+      this.deps.locks.releaseOwner(task.id);
+      throw error;
+    }
+    if (this.closed) {
+      this.deps.locks.releaseOwner(task.id);
+      throw new AgentOpsError("SERVICE_CLOSED", "Служба задач останавливается.", {}, 503);
+    }
+    if (original && (task.cancelRequestedAt || task.pauseRequestedAt || TERMINAL_STATES.has(task.state))) {
+      this.deps.locks.releaseOwner(task.id);
+      return task;
+    }
+    if (original) Object.assign(task, recorded);
+    else this.tasks.set(task.id, task = recorded);
+    const controller = new AbortController();
+    const run: CallerRun = {
+      token: this.deps.registry.issueTaskToken(task.id, Math.max(1, Date.parse(expiresAt) - this.now())),
+      signal: controller.signal, expiresAt,
+      settle: outcome => this.completeCaller(task, outcome)
+    };
+    const timeout = setTimeout(() => {
+      void run.settle({ ok: false, failureClass: "timeout", message: "Истёк срок действия интерактивного билета." })
+        .catch(error => this.recoverVerificationError(task, error));
+    }, Math.max(1, Date.parse(expiresAt) - this.now()));
+    timeout.unref();
+    this.running.set(task.id, { controller, timeout, caller: run });
+    await this.event(task, "caller_registered", caller.label, { executor: caller.executor, expiresAt });
+    return task;
+  }
+
+  private async completeCaller(task: AgentTask, outcome: ExecutorOutcome) {
+    const run = this.running.get(task.id);
+    if (this.closed || !run?.caller) return;
+    this.running.delete(task.id);
+    clearTimeout(run.timeout);
+    const attempt = task.attempts.at(-1)!;
+    attempt.endedAt = this.iso();
+    attempt.outcome = outcome.ok ? "succeeded" : outcome.failureClass === "cancelled" ? "cancelled" : "failed";
+    attempt.model = outcome.model;
+    attempt.provider = outcome.provider;
+    attempt.failureClass = outcome.failureClass;
+    attempt.error = outcome.ok ? undefined : outcome.message;
+    if (!outcome.ok) run.controller.abort(outcome.message);
+    if (task.cancelRequestedAt) {
+      await this.finish(task, "cancelled", outcome.message);
+    } else if (!outcome.ok && (!(await this.reconcileEffects(task))
+      || task.spec.permissions?.network && !task.effects?.length && !provenNoExternalEffects(task))) {
+      this.deps.locks.releaseOwner(task.id); task.lockKeys = [];
+      await this.setState(task, "unknown_outcome", `${outcome.message} Исход внешнего действия требует сверки.`);
+    } else if (!outcome.ok) {
+      await this.finish(task, "failed", outcome.message);
+    } else {
+      attempt.changedFiles = changedPaths(attempt.baseline, await this.snapshot(task.workdir));
+      task.result = { summary: outcome.summary ?? outcome.message, executor: attempt.executor, model: outcome.model, provider: outcome.provider,
+        changedFiles: attempt.changedFiles, checks: [], workdir: task.workdir,
+        cost: { tier: "local", providerCost: 0, note: "Регистрация действующего клиента без запуска модели Мастерской." } };
+      task.reviewPending = true;
+      this.deps.locks.releaseOwner(task.id); task.lockKeys = [];
+      await this.setState(task, "awaiting_verification", outcome.message, "caller_handed_in");
+      this.kick();
+    }
   }
 
   /** D-15: majors that did not block the accepted design reach the implementation stage as constraints to honour. */
@@ -711,7 +882,9 @@ export class AgentTaskService {
     this.verifying.get(id)?.abort();
     for (const child of this.tasks.values()) if (child.chain.parentTaskId === id && !TERMINAL_STATES.has(child.state)) await this.cancel(child.id, this.deps.registry.owner("cancel delegated descendants"), `Отмена родительской задачи ${id} (${identity.id})`);
     const run = this.running.get(id);
-    if (run) {
+    if (run?.caller) {
+      await run.caller.settle({ ok: false, failureClass: "cancelled", message: `${reason} (${actorOf(identity)}).` });
+    } else if (run) {
       run.controller.abort();
       const pid = task.attempts.at(-1)?.pid;
       if (pid) killProcessTree(pid);
@@ -740,7 +913,7 @@ export class AgentTaskService {
     if (TERMINAL_STATES.has(task.state)) return task;
     task.pauseRequestedAt = this.iso();
     this.verifying.get(id)?.abort();
-    if (this.running.has(id)) await this.persist(task, "pause_requested", "Пауза после текущего этапа исполнителя; новые этапы не запускаются.");
+    if (this.running.has(id) && !task.callerExecution) await this.persist(task, "pause_requested", "Пауза после текущего этапа исполнителя; новые этапы не запускаются.");
     else await this.setState(task, "paused", "Приостановлена поручителем; состояние и доказательства сохранены.");
     return task;
   }
@@ -755,6 +928,13 @@ export class AgentTaskService {
     task.pauseRequestedAt = undefined;
     // Resume means "now": a stale wait for an executor recheck does not survive it.
     task.nextAttemptAt = undefined;
+    if (task.callerExecution || isLegacyChatgptBrowserTask(task)) {
+      const live = this.running.get(id)?.caller;
+      await this.setState(task, live ? "running" : task.reviewPending ? "awaiting_verification" : "paused",
+        live ? "Интерактивное поручение возобновлено." : "Активного билета нет. Продолжение доступно из исходного чата с прежним ключом.");
+      this.kick();
+      return task;
+    }
     // Unknown external effects must still be reconciled; resume is no authorization to repeat them.
     await this.setState(task, task.reviewPending ? "awaiting_verification" : "queued", "Возобновлена поручителем."); this.kick(); return task;
   }
@@ -868,11 +1048,16 @@ export class AgentTaskService {
       (task.evidence ??= []).push(...evidence);
       await this.saveReview(task, makeReview(task, evidence.map(e => ({ criterionId: e.criterionId, status: "confirmed", evidenceIds: [e.id], reason: `Независимое подтверждение владельцем: ${note}` })), "accept", `Подтверждено владельцем: ${note}`, "Задача принята владельцем.", this.iso()));
       task.reviewPending = false;
+      const ownerReviewId = task.reviews?.at(-1)?.id;
+      if (ownerReviewId) (task.ownerReviewHistory ??= []).push({ reviewId: ownerReviewId, at: this.iso(), by: identity.id, decision: "accept", note });
       await this.finish(task, "verified", `Подтверждено владельцем${note ? `: ${note}` : ""}.`);
     } else if (action === "mark_failed") {
       await this.finish(task, "failed", `Отмечено как ошибка (${actorOf(identity)})${note ? `: ${note}` : ""}.`);
     } else {
       if (!(await this.reconcileEffects(task))) throw new AgentOpsError("UNKNOWN_EFFECT", "Исход внешнего действия неизвестен. Сначала восстановите его состояние через журнал действий.");
+      if (task.callerExecution || isLegacyChatgptBrowserTask(task)) {
+        throw new AgentOpsError("CALLER_TASK", "Поручение закреплено за вызвавшим его клиентом. Диспетчер не назначает ему исполнителя.");
+      }
       // No await between this receipt and setState's task mutation/save; both reach the same task.json.
       if (decision) (task.ownerDecisions ??= []).push({ id: decision.id, by: identity.id, at: this.iso(), discussionUrl: decision.discussionUrl, answer: note ?? "" });
       if (action === "continue") task.spec.onPartial = "continue";
@@ -1000,7 +1185,7 @@ export class AgentTaskService {
         const probe = await adapter.probe(force);
         this.probes.set(adapter.id, probe);
         if (adapter.profile.costTier === "subscription") {
-          this.deps.ledger.recordAuth(adapter.id, !probe.installed ? "not_installed" : probe.authenticated === false ? "not_subscription" : "ok", probe.source, probe.detail);
+          this.deps.ledger.recordAuth(adapter.id, !probe.installed ? "not_installed" : probe.authenticated === false ? (adapter.id === "chatgpt_shift" ? "unknown" : "not_subscription") : "ok", probe.source, probe.detail);
         }
       } catch (error) {
         this.probes.set(adapter.id, { installed: false, authenticated: null, detail: error instanceof Error ? error.message : String(error), checkedAt: this.iso(), source: "probe-error" });
@@ -1069,7 +1254,7 @@ export class AgentTaskService {
       && (!task.nextAttemptAt || Date.parse(task.nextAttemptAt) <= this.now())) void this.runVerification(task).catch(error => this.recoverVerificationError(task, error));
 
     await this.reapOrphans();
-    const waiting = [...this.tasks.values()].filter(task => WAITING_STATES.has(task.state) && !this.running.has(task.id) && !task.pauseRequestedAt && !this.verifying.has(task.id) && (!task.nextAttemptAt || Date.parse(task.nextAttemptAt) <= this.now()))
+    const waiting = [...this.tasks.values()].filter(task => WAITING_STATES.has(task.state) && !task.callerExecution && !isLegacyChatgptBrowserTask(task) && !this.running.has(task.id) && !task.pauseRequestedAt && !this.verifying.has(task.id) && (!task.nextAttemptAt || Date.parse(task.nextAttemptAt) <= this.now()))
       .sort((a, b) => Number(b.resourceOrigin === "owner") - Number(a.resourceOrigin === "owner") || this.effectivePriority(b) - this.effectivePriority(a) || a.createdAt.localeCompare(b.createdAt));
     // A heavy task that has waited long blocks lower-priority heavy work from overtaking it again.
     const oldestHeavy = waiting.find(task => this.waitedMinutes(task) >= STARVATION_MINUTES && this.isHeavy(task) && (task.resourceOrigin === "owner" || !waiting.some(item => item.resourceOrigin === "owner" && this.isHeavy(item))));
@@ -1238,7 +1423,7 @@ export class AgentTaskService {
       }
       const probe = this.probes.get(candidate.executorId);
       if (!probe?.installed) { notes.push(`${candidate.label}: ${probe?.detail ?? "не обнаружен"}`); continue; }
-      if (probe.authenticated === false) { loginNeeded = true; notes.push(`${candidate.label}: ${probe.detail ?? "нет входа по подписке"}`); continue; }
+      if (probe.authenticated === false) { if (candidate.executorId !== "chatgpt_shift") loginNeeded = true; notes.push(`${candidate.label}: ${probe.detail ?? "исполнитель недоступен"}`); continue; }
       if (candidate.tier === "subscription" && budget.subscriptionRunsLeft <= 0) { notes.push(`${candidate.label}: бюджет подписочных запусков цепочки исчерпан`); continue; }
       const availability = this.deps.ledger.availability(candidate.executorId, candidate.tier);
       if (!availability.usable) { notes.push(`${candidate.label}: ${availability.reason}`); if (!availability.permanent) permanent = false; continue; }
@@ -1265,7 +1450,7 @@ export class AgentTaskService {
         await this.setState(task, "queued", `Новая ограниченная попытка через ${stranded[0]} с другим подходом.`, "routing_retry");
         return;
       }
-      const loginExcluded = Object.values(task.excludedExecutors).some(reason => /вход|авториз/i.test(reason));
+      const loginExcluded = Object.entries(task.excludedExecutors).some(([id, reason]) => id !== "chatgpt_shift" && /вход|авториз/i.test(reason));
       if (permanent && (loginNeeded || loginExcluded)) {
         // Missing CLI authentication is executor availability, not an owner decision; retry routing later.
         await this.waitForExecutor(task, `Исполнители требуют повторной авторизации: ${notes.join("; ")}. Проверю доступность снова без обращения к владельцу.`);
@@ -1349,7 +1534,7 @@ export class AgentTaskService {
     const end = adapter.profile.gatewayManaged ? () => {} : this.deps.ledger.begin(adapter.id);
     const heartbeat = setInterval(() => { this.deps.dispatcher.heartbeat(lease.id); }, 30_000);
     heartbeat.unref?.();
-    this.running.set(task.id, { controller, heartbeat, adapter });
+    this.running.set(task.id, { controller, heartbeat });
     await this.setState(task, "running", `Выполняет ${adapter.label}.`, "started", { executor: adapter.id, leaseId: lease.id, attempt: attempt.n });
     await this.recordShadowRecommendation(task, adapter.id);
 
@@ -1365,7 +1550,7 @@ export class AgentTaskService {
     const interrupted = new Promise<ExecutorOutcome>(resolve => {
       timeout = setTimeout(() => { controller.abort(); resolve({ ok: false, failureClass: "timeout", message: "Истёк лимит времени этапа исполнителя." }); }, wallMinutes * 60000);
       this.running.get(task.id)!.timeout = timeout;
-      controller.signal.addEventListener("abort", () => { if (attempt.pid) killProcessTree(attempt.pid); const stopped = this.stopRequested.delete(task.id); resolve({ ok: false, failureClass: task.cancelRequestedAt || stopped ? "cancelled" : "timeout", message: task.cancelRequestedAt ? "Отменено поручителем." : stopped ? "Попытка остановлена владельцем; задача сохранена и может быть отправлена снова." : "Истёк лимит времени этапа." }); }, { once: true });
+      controller.signal.addEventListener("abort", () => { if (attempt.pid && !adapter.profile.settlesAbort) killProcessTree(attempt.pid); const stopped = this.stopRequested.delete(task.id); resolve({ ok: false, failureClass: task.cancelRequestedAt || stopped ? "cancelled" : "timeout", message: task.cancelRequestedAt ? "Отменено поручителем." : stopped ? "Попытка остановлена владельцем; задача сохранена и может быть отправлена снова." : "Истёк лимит времени этапа." }); }, { once: true });
     });
     // F: 2–3 knowledge sections as hints, only for executors whose context is large enough (not 8k local models).
     const hints = (adapter.profile.maxContextTokens ?? 0) >= 32_000 ? await this.deps.knowledgeHints?.(task).catch(() => undefined) : undefined;
@@ -1395,7 +1580,7 @@ export class AgentTaskService {
         void processImage(pid).then(image => { if (image) { attempt.pidImage = image; return this.deps.store.saveTask(task); } });
       }
     }));
-    void Promise.race([outcome, interrupted])
+    void (adapter.profile.settlesAbort ? outcome : Promise.race([outcome, interrupted]))
       .catch(error => ({ ok: false, failureClass: "process" as FailureClass, message: error instanceof Error ? error.message : String(error) }))
       .then(result => { if (timeout) clearTimeout(timeout); end(); return this.complete(task, attempt, result, lease); })
       .catch(error => this.recoverVerificationError(task, error))
@@ -1614,7 +1799,7 @@ export class AgentTaskService {
         const review = makeReview(task, verdicts, "accept", reason || `Все обязательные критерии независимо подтверждены (${verdicts.length}); все проверки прошли.`, "Задача принята.", this.iso()); review.reviewer = reviewer;
         await this.saveReview(task, review); task.reviewPending = false;
         if (task.spec.foreman) task.foreman = { ...task.foreman, status: "current", checkedAt: this.iso(), nextCheckAt: new Date(this.now() + (task.spec.foreman.regressionIntervalMs ?? 60000)).toISOString(), fingerprint: proofFingerprint(proofAfterChecks ?? {}, results), regressions: task.foreman?.regressions ?? 0, acceptedReviewId: review.id };
-        if (task.executor) this.deps.ledger.recordSuccess(task.executor, { verified: true });
+        if (task.executor && !task.callerExecution) this.deps.ledger.recordSuccess(task.executor, { verified: true });
         await this.finish(task, "verified", review.reason);
         void Promise.resolve().then(() => this.deps.onAccepted?.(task)).catch(() => undefined);
         try { await this.adapter(task.executor)?.accepted?.(task); this.probedAt = 0; this.kick(); }
@@ -1653,6 +1838,11 @@ export class AgentTaskService {
       if (!(await this.reconcileEffects(task)) || task.spec.permissions?.network && !task.effects?.length && !provenNoExternalEffects(task)) { review.decision = "blocked"; review.nextStep = "Сначала восстановить исход внешних действий; неизвестный результат запрещает повтор."; await this.saveReview(task, review); await this.setState(task, "unknown_outcome", review.nextStep); return; }
       await this.saveReview(task, review);
       if (ownerReason) { task.reviewPending = false; await this.block(task, ownerReason, `${review.reason} ${review.nextStep}`, "acceptor_blocked"); return; }
+      if (task.callerExecution || isLegacyChatgptBrowserTask(task)) {
+        task.reviewPending = false;
+        await this.finish(task, "failed", `Приёмщик не подтвердил интерактивное поручение: ${review.reason}`);
+        return;
+      }
       if (task.spec.dispatch === "manual") {
         // D-28: the Acceptor judges the result but never starts another run of a manual task by itself.
         task.reviewPending = false;
@@ -1787,7 +1977,8 @@ export class AgentTaskService {
     for (const task of this.tasks.values()) {
       // An unknown outcome whose attempt never ended is a run we were still watching before this restart.
       const unfinished = task.state === "unknown_outcome" && task.attempts.at(-1) && !task.attempts.at(-1)!.endedAt;
-      if (task.state === "running" || unfinished) {
+      const interruptedCaller = task.callerExecution && task.state === "paused" && !task.attempts.at(-1)?.endedAt;
+      if (task.state === "running" || unfinished || interruptedCaller) {
         const attempt = task.attempts.at(-1);
         if (attempt?.pid && await this.alive(attempt.pid, attempt.pidImage)) {
           this.watching.add(task.id);
@@ -1799,7 +1990,9 @@ export class AgentTaskService {
             this.deps.locks.releaseOwner(task.id);
             task.nextAttemptAt = undefined;
             await this.setState(task, task.pauseRequestedAt ? "paused" : "queued", "Продолжу сохранённый маршрут Jabberwock после восстановления резерва. Прерванные записи проверяет прежний журнал маршрута; новый маршрут не создаётся.", "restart");
-          } else await this.evaluateInterrupted(task, "SnarkRoute перезапущен во время выполнения, процесс исполнителя уже завершён");
+          } else await this.evaluateInterrupted(task, task.callerExecution
+            ? "SnarkRoute перезапущен, интерактивный допуск утрачен"
+            : "SnarkRoute перезапущен во время выполнения, процесс исполнителя уже завершён");
         }
       } else if (task.pauseRequestedAt && task.state !== "cancelled") {
         await this.setState(task, "paused", "Пауза восстановлена после перезапуска.");
@@ -1869,13 +2062,9 @@ export class AgentTaskService {
     task.state = state;
     task.reason = reason;
     if (state !== "waiting_resources") this.deps.dispatcher.clearOwnerTurn(task.id);
-    const notify = task.resourceOrigin === "owner" && ["waiting_resources", "waiting_window", "waiting_executor"].includes(state) && !task.ownerWaitNotifiedAt;
-    if (notify) task.ownerWaitNotifiedAt = this.iso();
-    if (!WAITING_STATES.has(state)) task.ownerWaitNotifiedAt = undefined;
+    // Waiting is a technical journal event, never an owner question.
+    task.ownerWaitNotifiedAt = undefined;
     await this.persist(task, eventType, reason, { state, ...(data ?? {}) });
-    if (notify) {
-      try { this.deps.onOwnerWait?.(task); } catch { /* task status remains authoritative */ }
-    }
   }
 
   /**
