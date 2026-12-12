@@ -40,7 +40,7 @@ with sync_playwright() as pw:
     link=page.get_by_role("link",name="Поручение готово к передаче")
     link.wait_for(timeout=15000)
     task_url=link.get_attribute("href")
-    assert task_url.startswith("/agent-ops?task=test-")
+    assert task_url.startswith(("/agent-ops?task=test-", "/agent-ops?task=t-"))
     page.get_by_role("tab",name="Проекты").click()
     page.get_by_text("Демонстрационный проект",exact=True).first.wait_for(timeout=15000)
     page.screenshot(path=str(artifacts / "projects.png"))

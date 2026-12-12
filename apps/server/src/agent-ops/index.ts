@@ -119,9 +119,9 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       if (status?.pid) appPids.set(status.pid, `app:${id}`);
     }
   };
-  void refreshAppPids();
-  const appPidTimer = setInterval(() => void refreshAppPids(), 60_000);
-  appPidTimer.unref?.();
+  if (!options.adapters) void refreshAppPids();
+  const appPidTimer = options.adapters ? undefined : setInterval(() => void refreshAppPids(), 60_000);
+  appPidTimer?.unref?.();
   const callers = new CallerAttribution({ agentRoots: () => {
     const roots = new Map<number, string>([...appPids, ...agentProcesses]);
     for (const task of tasks?.list({ states: ["running", "unknown_outcome"], limit: 200 }) ?? []) {

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createServer as createVite } from "vite";
 
 const launcher = resolve(import.meta.dirname, "..");
@@ -16,6 +17,13 @@ if (registry.host !== host || ui.port === api.port ||
 
 const origin = `http://${host}:${ui.port}`;
 const apiOrigin = `http://${host}:${api.port}`;
+const realTasks = process.argv.includes("--real-tasks");
+if (realTasks) globalThis.fetch = async () => { throw new Error("Исходящая сеть тестового реестра отключена."); };
+const realApi = realTasks ? await (async () => {
+  const { tsImport } = await import(pathToFileURL(join(root, "apps/server/node_modules/tsx/dist/esm/api/index.mjs")).href);
+  const { openPreviewAgentOps } = await tsImport("../../server/scripts/workshop-preview-agent-ops.ts", import.meta.url);
+  return openPreviewAgentOps(apiOrigin);
+})() : undefined;
 const startedAt = new Date().toISOString();
 const ttl = Number(process.env.WORKSHOP_PREVIEW_SESSION_MS) || 8 * 60 * 60_000;
 const sessions = new Map();
@@ -25,7 +33,7 @@ const projects = [{ id: "preview-project", title: "Демонстрационн�
 const mode = { mode: "background", label: "Можно работать в фоне", source: "preview", reason: "Тестовые данные", localTime: "13:00" };
 const memory = { totalMiB: 32768, usedMiB: 10800, freeMiB: 21968 };
 const gpu = { name: "Тестовые данные", totalMiB: 16384, usedMiB: 2048, freeMiB: 14336, utilizationPercent: 3 };
-const health = { service: "snarkroute-workshop-preview", apiVersion: 1, snarkBrowserLiveVersion: 2, backendVersion: "preview", startedAt, preview: true };
+const health = { service: "snarkroute-workshop-preview", apiVersion: 1, snarkBrowserLiveVersion: 2, backendVersion: "preview", startedAt, preview: true, realTasks };
 const apps = [
   ["living-canvas", "SnarkRoute", "Рабочий стол проектов", "/snarkroute-icon.png"],
   ["boojum", "BoojumRoute", "Редактор маршрутов", "/boojumroute-icon.png"],
@@ -42,6 +50,7 @@ const catalog = [
 const reads = new Map([
   ["/health", health],
   ["/api/health", health],
+  ["/api/sentinel", { enabled: false, latest: null }],
   ["/api/system/apps", { apps }],
   ["/api/system/local-runtimes", { capturedAt: startedAt, memory, gpu, runtimes: [], pressure: { level: "idle", summary: "Пример измерения" } }],
   ["/api/system/local-runtimes/logs", { services: [] }],
@@ -75,12 +84,17 @@ async function serve(request, send) {
       request.headers["sec-fetch-site"] === "cross-site") {
     return send(403, { error: "Доступ разрешён из локального тестового интерфейса." });
   }
-  const path = new URL(request.url, apiOrigin).pathname;
+  const url = new URL(request.url, apiOrigin);
+  const path = url.pathname;
   const method = request.method;
   const key = method + " " + path;
   requests.set(key, (requests.get(key) || 0) + 1);
   const session = request.headers["x-snarkroute-owner-session"];
-  const authorized = typeof session === "string" && (sessions.get(session) ?? 0) > Date.now();
+  const authorized = typeof session === "string" && (realApi ? realApi.owner(session) : (sessions.get(session) ?? 0) > Date.now());
+  if (realApi?.handles(method, path)) {
+    const result = await realApi.inject({ method, path: url.pathname + url.search, session, body: method === "POST" ? await bodyOf(request) : undefined });
+    return send(result.status, result.body);
+  }
   if (method === "POST" && path === "/api/agent-ops/owner-session") {
     if ((await bodyOf(request)).code !== "test-workshop") return send(401, { error: "Тестовый код отклонён." });
     for (const [token, expires] of sessions) if (expires <= Date.now()) sessions.delete(token);
@@ -168,11 +182,13 @@ try {
 } catch (error) {
   backend.close();
   await vite.close();
+  await realApi?.close();
   throw error;
 }
 async function close() {
   backend.close();
   await vite.close();
+  await realApi?.close();
 }
 process.once("SIGINT", close);
 process.once("SIGTERM", close);
