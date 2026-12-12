@@ -39,3 +39,8 @@
   .workshopTopMetrics { flex: 0 0 100%; order: 2; padding-bottom: 8px; }
   .workshopModern .workshopPanel { grid-template-columns: minmax(0, 1fr); }
 }
+
+.workshopTaskConditions { width: min(100%, 640px); }
+.workshopTaskConditions > div { display: grid; gap: 10px; margin-top: 8px; }
+.workshopTaskConditions label { display: grid; gap: 4px; min-width: 0; }
+.workshopTaskConditions input, .workshopTaskConditions select { color: #f3f1ff; background: #10101b; border: 1px solid #48415d; border-radius: 8px; padding: 8px; }

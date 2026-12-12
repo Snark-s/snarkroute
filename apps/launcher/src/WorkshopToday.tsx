@@ -5,7 +5,12 @@ import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import type { DataSnapshot } from "./workshopResource";
 
 const draftKey = "snarkroute.workshop.draft";
-type Draft = { text: string; key: string; workspace?: string; project?: string };
+type Priority = "low" | "normal" | "high" | "urgent";
+type Kind = "text" | "analysis" | "code_edit" | "code_review";
+type Draft = {
+  text: string; key: string; workspace?: string; project?: string;
+  kind?: Kind; priority?: Priority; expectedResult?: string; criteria?: string;
+};
 type Preset = { text?: string; workspace?: string; project?: string };
 function readDraft(): Draft {
   try {
@@ -37,6 +42,7 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
     lastPreset.current = preset;
     saveDraft({ ...draft, ...preset, text: preset.text ?? draft.text, key: crypto.randomUUID() });
   }, [draft, preset]);
+  function changeDraft(next: Partial<Draft>) { saveDraft({ ...draft, ...next, key: crypto.randomUUID() }); }
   async function submit(event: FormEvent) {
     event.preventDefault();
     const prompt = draft.text.trim();
@@ -46,7 +52,12 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
     try {
       const response = await workshopRequest<{ taskId: string }>(apiBase, "/api/agent-ops/handoff/prepare", {
         method: "POST",
-        body: JSON.stringify({ title: prompt.split("\n")[0].slice(0, 100), summary: prompt, prompt, source: "Мастерская · Сегодня", idempotencyKey: draft.key, workspace: draft.workspace }),
+        body: JSON.stringify({
+          title: prompt.split("\n")[0].slice(0, 100), summary: prompt, prompt,
+          source: "Мастерская · Сегодня", idempotencyKey: draft.key, workspace: draft.workspace,
+          kind: draft.kind, priority: draft.priority, expectedResult: draft.expectedResult,
+          doneCriteria: draft.criteria?.split("\n").map(line => line.trim()).filter(Boolean),
+        }),
       }, true);
       if (!response.taskId) throw new Error("Сервер не вернул номер поручения.");
       setSaved(response.taskId);
@@ -64,8 +75,25 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
     <form className="workshopDeskCard workshopCompose" onSubmit={event => void submit(event)}>
       <label htmlFor="workshop-task-draft">Новое поручение</label>
       <textarea id="workshop-task-draft" rows={4} maxLength={12000} placeholder="Что нужно сделать?" value={draft.text}
-        disabled={sending} onChange={event => saveDraft({ ...draft, text: event.target.value, key: crypto.randomUUID() })} />
-      {draft.workspace ? <div>Проект · {draft.project ?? draft.workspace} <button className="secretaryButton" type="button" onClick={() => saveDraft({ text: draft.text, key: crypto.randomUUID() })}>Отвязать</button></div> : null}
+        disabled={sending} onChange={event => changeDraft({ text: event.target.value })} />
+      {draft.workspace ? <div>Проект · {draft.project ?? draft.workspace} <button className="secretaryButton" type="button" onClick={() => changeDraft({ workspace: undefined, project: undefined })}>Отвязать</button></div> : null}
+      <details className="workshopTaskConditions">
+        <summary>Условия поручения</summary>
+        <div>
+          <label>Тип работы <select value={draft.kind ?? "code_edit"} disabled={sending}
+            onChange={event => changeDraft({ kind: event.target.value as Kind })}>
+            <option value="code_edit">Изменение проекта</option><option value="code_review">Проверка кода</option><option value="text">Текст</option><option value="analysis">Анализ</option>
+          </select></label>
+          <label>Приоритет <select value={draft.priority ?? "normal"} disabled={sending}
+            onChange={event => changeDraft({ priority: event.target.value as Priority })}>
+            <option value="low">Низкий</option><option value="normal">Обычный</option><option value="high">Высокий</option><option value="urgent">Срочный</option>
+          </select></label>
+          <label>Ожидаемый результат <input value={draft.expectedResult ?? ""} disabled={sending} maxLength={4000}
+            onChange={event => changeDraft({ expectedResult: event.target.value })} /></label>
+          <label>Критерии приёмки, по одному на строку <textarea value={draft.criteria ?? ""} disabled={sending} rows={3} maxLength={6000}
+            onChange={event => changeDraft({ criteria: event.target.value })} /></label>
+        </div>
+      </details>
       <button className="secretaryButton primary" type="submit" disabled={!owner || sending || !draft.text.trim()}>{sending ? "Сохраняю…" : "Подготовить к передаче"}</button>
       {saved ? <p role="status"><a href={taskLink(saved)}>Поручение готово к передаче</a></p> : null}
       {error ? <p className="errorBanner" role="alert">{error}</p> : null}

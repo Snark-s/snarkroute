@@ -96,6 +96,31 @@ function sectionFromUrl(useSaved = false): string {
   }
   return "today";
 }
+function useWorkshopScroll(section: string, item?: string) {
+  const positions = useRef<Record<string, number>>({});
+  useEffect(() => {
+    const key = "snarkroute.workshop.scroll";
+    try { positions.current = JSON.parse(sessionStorage.getItem(key) || "{}") ?? {}; } catch { /* private browsing */ }
+    const previousRestoration = history.scrollRestoration;
+    history.scrollRestoration = "manual";
+    const save = () => {
+      try { sessionStorage.setItem(key, JSON.stringify(positions.current)); } catch { /* private browsing */ }
+    };
+    window.addEventListener("pagehide", save);
+    return () => { window.removeEventListener("pagehide", save); save(); history.scrollRestoration = previousRestoration; };
+  }, []);
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      if (!item && location.hash !== "#bridge-panel") {
+        const previous = positions.current[section];
+        window.scrollTo(0, typeof previous === "number" && Number.isFinite(previous) ? previous : 0);
+      }
+    });
+    const read = () => { positions.current[section] = Math.max(0, window.scrollY); };
+    window.addEventListener("scroll", read, { passive: true });
+    return () => { window.cancelAnimationFrame(frame); window.removeEventListener("scroll", read); };
+  }, [section, item]);
+}
 function taskLink(id: string) { return "/agent-ops?task=" + encodeURIComponent(id); }
 
 function App() {
@@ -126,6 +151,7 @@ function Launcher({ loginError }: { loginError: string }) {
   const [selection, setSelection] = useState(readSelection);
   const [commandOpen, setCommandOpen] = useState(false);
   const [preset, setPreset] = useState<{ text?: string; workspace?: string; project?: string }>();
+  useWorkshopScroll(activeTab, selection.get("id") ?? undefined);
   const [visited, setVisited] = useState(() => new Set([activeTab]));
   const [navCompact, setNavCompact] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
