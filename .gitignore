@@ -126,3 +126,6 @@ research/mirage-tesseract-2026-11-09/
 .worktrees/
 .snarkroute/
 apps/launcher/dist-forma-check/
+
+# Isolated preview task state and test credentials
+/.workshop-preview-data/

@@ -9,13 +9,13 @@ import { OwnerLoginCodes, registerAgentOpsRoutes } from "../src/routes/agent-ops
 
 type RequestInput = { method: string; path: string; session?: string; body?: Record<string, unknown> };
 const prefix = "/api/agent-ops";
-const reads = new Set(["/status", "/goals", "/tasks", "/whoami"]);
+const reads = new Set(["/status", "/goals", "/tasks", "/whoami", "/mode/profiles"]);
 const taskRead = /^\/tasks\/t-\d{8}-[a-f0-9]{8}(?:\/(?:log|result|text-result|handoff))?$/;
 
-export async function openPreviewAgentOps(apiUrl: string) {
-  const directory = await mkdtemp(join(tmpdir(), "workshop-preview-agent-ops-"));
+export async function openPreviewAgentOps(apiUrl: string, testDirectory?: string) {
+  const directory = testDirectory ?? await mkdtemp(join(tmpdir(), "workshop-preview-agent-ops-"));
   const workspaces = join(directory, "projects");
-  await mkdir(workspaces);
+  await mkdir(workspaces, { recursive: true });
   const ops = await createAgentOps({
     directory: join(directory, "agent-ops"), workspaceRoots: [workspaces], apiUrl, adapters: [],
     tickMs: 120_000, ledger: new QuotaLedger(),
@@ -32,8 +32,9 @@ export async function openPreviewAgentOps(apiUrl: string) {
   function handles(method: string, pathname: string) {
     if (!pathname.startsWith(prefix + "/")) return false;
     const path = pathname.slice(prefix.length);
-    return method === "GET" ? reads.has(path) || taskRead.test(path) :
-      method === "POST" && (path === "/handoff/prepare" || path === "/owner-session");
+    if (method === "GET") return reads.has(path) || taskRead.test(path);
+    if (method === "PUT") return path === "/mode/watched-apps" || /^\/mode\/profiles\/[a-z]+$/.test(path);
+    return method === "POST" && (path === "/handoff/prepare" || path === "/owner-session" || /^\/mode\/profiles\/[a-z]+\/apply$/.test(path));
   }
 
   return {
@@ -52,7 +53,7 @@ export async function openPreviewAgentOps(apiUrl: string) {
         body = { ...body, workspace };
       }
       const response = await api.inject({
-        method: method === "POST" ? "POST" : "GET", url: url.pathname + url.search,
+        method: method === "PUT" ? "PUT" : method === "POST" ? "POST" : "GET", url: url.pathname + url.search,
         headers: session ? { "x-snarkroute-owner-session": session } : {},
         ...(body === undefined ? {} : { payload: body }),
       });

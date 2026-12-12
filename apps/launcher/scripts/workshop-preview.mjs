@@ -22,7 +22,7 @@ if (realTasks) globalThis.fetch = async () => { throw new Error("Исходящ�
 const realApi = realTasks ? await (async () => {
   const { tsImport } = await import(pathToFileURL(join(root, "apps/server/node_modules/tsx/dist/esm/api/index.mjs")).href);
   const { openPreviewAgentOps } = await tsImport("../../server/scripts/workshop-preview-agent-ops.ts", import.meta.url);
-  return openPreviewAgentOps(apiOrigin);
+  return openPreviewAgentOps(apiOrigin, join(root, ".workshop-preview-data"));
 })() : undefined;
 const startedAt = new Date().toISOString();
 const ttl = Number(process.env.WORKSHOP_PREVIEW_SESSION_MS) || 8 * 60 * 60_000;
@@ -75,7 +75,7 @@ async function bodyOf(request) {
     text += chunk;
     if (text.length > 32_768) throw new Error("Слишком большой тестовый запрос.");
   }
-  return JSON.parse(text);
+  return text.trim() ? JSON.parse(text) : {};
 }
 
 async function serve(request, send) {
@@ -92,7 +92,7 @@ async function serve(request, send) {
   const session = request.headers["x-snarkroute-owner-session"];
   const authorized = typeof session === "string" && (realApi ? realApi.owner(session) : (sessions.get(session) ?? 0) > Date.now());
   if (realApi?.handles(method, path)) {
-    const result = await realApi.inject({ method, path: url.pathname + url.search, session, body: method === "POST" ? await bodyOf(request) : undefined });
+    const result = await realApi.inject({ method, path: url.pathname + url.search, session, body: method === "POST" || method === "PUT" ? await bodyOf(request) : undefined });
     return send(result.status, result.body);
   }
   if (method === "POST" && path === "/api/agent-ops/owner-session") {
