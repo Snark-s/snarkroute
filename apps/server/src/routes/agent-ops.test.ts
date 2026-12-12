@@ -213,4 +213,26 @@ describe("agent-ops HTTP authorization", () => {
     await ops.goals.close(goalId, ops.registry.owner(), "cancelled");
     await call("POST", "/owner-session/revoke-all", { "x-snarkroute-owner-session": session }, {});
   });
+  it("serves only owner-readable accepted text artifacts from the task store", async () => {
+    const identity = ops.registry.owner("test");
+    const { task } = await ops.tasks.submit(identity, { goal: "Example result route", requirements: { kind: "text" } });
+    task.state = "verified";
+    const artifactPath = await ops.store.writeArtifact(task.id, "result.md", "Готовый текст");
+    task.result = { summary: "Готово", executor: "test", cost: { tier: "local", providerCost: 0, note: "fixture" }, changedFiles: [], checks: [], artifactPath };
+    const token = "workshop-artifact-test-token";
+    const previous = process.env.SNARKROUTE_LAUNCHER_TOKEN;
+    process.env.SNARKROUTE_LAUNCHER_TOKEN = token;
+    try {
+      const url = "/tasks/" + task.id + "/text-result";
+      expect((await call("GET", url, { "x-snarkroute-agent-token": tove })).statusCode).toBe(403);
+      const owner = { authorization: "Bearer " + token };
+      expect((await call("GET", url, owner)).json()).toMatchObject({ ok: true, text: "Готовый текст", truncated: false });
+      task.state = "failed";
+      expect((await call("GET", url, owner)).json()).toMatchObject({ ok: true, text: null });
+    } finally {
+      if (previous === undefined) delete process.env.SNARKROUTE_LAUNCHER_TOKEN;
+      else process.env.SNARKROUTE_LAUNCHER_TOKEN = previous;
+    }
+  });
+
 });

@@ -1,10 +1,40 @@
-import { useWorkshopActive } from "./workshopActivity";
+import { useWorkshopActive, useWorkshopResource } from "./workshopActivity";
+import { readWorkshopJson } from "./workshopResource";
+import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import { useEffect, useState } from "react";
 
 const frontend = import.meta.env.VITE_WORKSHOP_FRONTEND_BUILD ?? (import.meta.env.DEV ? "dev" : "manual");
 const expectedApi = 1;
 export const expectedBrowserApi = 2;
 type Backend = { apiVersion?: number; backendVersion?: string; snarkBrowserLiveVersion?: number; startedAt?: string; launchSource?: { revision: string; sourceHash: string; dirty: boolean } };
+
+type SentinelRun = {
+  checkedAt: string;
+  tiles: Array<{ tileId: string; label: string; status: string; restarted: boolean }>;
+  tickets: Array<{ tileId: string; label: string; detail: string; createdAt: string }>;
+};
+const tileState: Record<string, string> = { ok: "На связи", off: "Остановлено", degraded: "С перебоями", stuck: "Требует проверки" };
+
+function WorkshopSentinel({ apiBase }: { apiBase: string }) {
+  const [open, setOpen] = useState(false);
+  const url = apiBase + "/api/sentinel";
+  const view = useWorkshopResource(url, signal => readWorkshopJson<{ enabled: boolean; latest: SentinelRun | null }>(url, { signal }),
+    { enabled: open, interval: 60_000 });
+  const result = view.value?.latest;
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Смотритель</summary>
+    {open ? <>
+      <WorkshopDataNotice data={view} />
+      {view.value?.enabled === false ? <p>Проверки выключены.</p> : null}
+      {view.value?.enabled === true && result == null ? <p>Ожидается первая проверка.</p> : null}
+      {result ? <>
+        <p>Последняя проверка {new Date(result.checkedAt).toLocaleString("ru-RU")}</p>
+        <ul>{result.tiles.map(tile => <li key={tile.tileId}>{tile.label} · {tileState[tile.status] ?? "Состояние неизвестно"}{tile.restarted ? " · перезапущено Смотрителем" : ""}</li>)}</ul>
+        {result.tickets.map(ticket => <details key={ticket.tileId + ticket.createdAt}><summary>{ticket.label}</summary><p>{ticket.detail}</p></details>)}
+      </> : null}
+    </> : null}
+  </details>;
+}
 
 export function WorkshopVersions({ apiBase, browser = false }: { apiBase: string; browser?: boolean }) {
   const active = useWorkshopActive();
@@ -36,6 +66,7 @@ export function WorkshopVersions({ apiBase, browser = false }: { apiBase: string
       {backend.startedAt ? <span>Сервер запущен {new Date(backend.startedAt).toLocaleString("ru-RU")}</span> : null}
       {backend.launchSource ? <p>Ревизия {backend.launchSource.revision.slice(0, 12)} · отпечаток исходников при запуске {backend.launchSource.sourceHash.slice(0, 12)}{backend.launchSource.dirty ? " · были локальные правки" : ""}</p> : <p>Сведения об исходниках запуска недоступны.</p>}
     </details> : null}
+    {!browser ? <WorkshopSentinel apiBase={apiBase} /> : null}
     {incompatible && !offline && <span role="alert">Версии интерфейса и сервера несовместимы. Для новых функций SnarkBrowser требуется обновить сервер.</span>}
     {published && published !== frontend && <button type="button" onClick={() => location.reload()}>Загрузить новый интерфейс</button>}
   </div>;

@@ -89,7 +89,7 @@ export function useAgentOpsStatus(apiBase: string) {
   const data = useWorkshopResource(
     apiBase + "/api/agent-ops/status?" + revision,
     signal => call<AgentOpsStatus>(apiBase, "/status", { signal }),
-    { interval: status => status?.queue.active ? 3000 : 15_000, changeEvent: "snarkroute:agent-ops-changed" },
+    { interval: status => status?.queue.counts.running || status?.queue.counts.awaiting_verification ? 3000 : 15_000, changeEvent: "snarkroute:agent-ops-changed" },
   );
   return { status: data.value, error: data.detail ?? "", data };
 }

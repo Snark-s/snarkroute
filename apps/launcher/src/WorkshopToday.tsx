@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type { AgentOpsStatus } from "./AgentOpsPanel";
-import { workshopRequest } from "./ownerSession";
+import { workshopRequest, useOwnerSession } from "./ownerSession";
+import { useWorkshopResource } from "./workshopActivity";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import type { DataSnapshot } from "./workshopResource";
 
@@ -20,6 +21,47 @@ function readDraft(): Draft {
   return { text: "", key: crypto.randomUUID() };
 }
 
+const seenResultsKey = "snarkroute.workshop.results-seen";
+
+function readSeenResults(): string[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(seenResultsKey) ?? "[]");
+    return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
+  } catch { return []; }
+}
+
+function ResultCard({ apiBase, task, taskLink, onSeen }: {
+  apiBase: string;
+  task: AgentOpsStatus["tasks"][number];
+  taskLink: (id: string) => string;
+  onSeen: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const { revision, hasToken } = useOwnerSession();
+  const base = "/api/agent-ops/tasks/" + encodeURIComponent(task.id);
+  const path = base + "/result";
+  const result = useWorkshopResource(apiBase + path + "@" + revision,
+    signal => workshopRequest<{ result: { summary?: string; artifactPath?: string; changedFiles?: string[] } | null }>(apiBase, path, { signal }, true),
+    { enabled: open && hasToken, interval: Infinity });
+  const details = result.value?.result;
+  const textPath = base + "/text-result";
+  const body = useWorkshopResource(apiBase + textPath + "@" + revision,
+    signal => workshopRequest<{ text: string | null; truncated: boolean }>(apiBase, textPath, { signal }, true),
+    { enabled: open && hasToken && !!details?.artifactPath, interval: Infinity });
+  useEffect(() => {
+    if (open && result.state === "ready" && details && (!details.artifactPath || body.state === "ready")) onSeen(task.id);
+  }, [open, result.state, details, body.state, task.id, onSeen]);
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{task.title}</summary>
+    <WorkshopDataNotice data={result} />
+    {details?.summary ? <p>{details.summary}</p> : null}
+    {details?.changedFiles?.length ? <p>Изменено файлов {details.changedFiles.length}</p> : null}
+    {details?.artifactPath ? <WorkshopDataNotice data={body} /> : null}
+    {body.value?.text ? <><pre className="opsLog">{body.value.text}</pre>{body.value.truncated ? <p>Показано начало результата.</p> : null}</> : null}
+    <a href={taskLink(task.id)}>Открыть поручение</a>
+  </details>;
+}
+
 export function WorkshopToday({ apiBase, owner, data, taskLink, attention, preset }: {
   apiBase: string;
   owner: boolean;
@@ -29,6 +71,15 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
   preset?: Preset;
 }) {
   const [draft, setDraft] = useState(readDraft);
+  const [seen, setSeen] = useState(readSeenResults);
+  const markSeen = useCallback((id: string) => {
+    setSeen(previous => {
+      if (previous.includes(id)) return previous;
+      const next = [...previous, id].slice(-200);
+      try { localStorage.setItem(seenResultsKey, JSON.stringify(next)); } catch { /* optional persistence */ }
+      return next;
+    });
+  }, []);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<string>();
@@ -112,7 +163,8 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
       <section className="workshopDeskCard">
         <h2>Последние результаты</h2>
         {data.state === "ready" && complete?.length === 0 ? <p>Принятых результатов в списке нет.</p> : null}
-        {complete?.slice(0, 6).map(task => <article key={task.id}><a href={taskLink(task.id)}>{task.title}</a></article>)}
+        {complete ? complete.slice(0, 6).sort((a, b) => Number(seen.includes(a.id)) - Number(seen.includes(b.id)))
+          .map(task => <ResultCard key={task.id} apiBase={apiBase} task={task} taskLink={taskLink} onSeen={markSeen} />) : null}
         {owner ? null : <a href="#goals">Открыть задачи</a>}
       </section>
     </div>

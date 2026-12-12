@@ -539,6 +539,19 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     return { ok: true, id: task.id, state: task.state, reason: task.reason, accepted: task.state === "verified", verified: task.state === "verified", result: task.result ?? null, contract: task.contract, decisions: task.reviews, evidence: task.evidence };
   }));
 
+  app.get(`${ROOT}/tasks/:id/text-result`, handle(async (ops, identity, request, reply) => {
+    ownerOnly(identity, "Текстовый результат");
+    const task = ops.tasks.requireReadable((request.params as { id: string }).id, identity);
+    if (task.state !== "verified" || !task.result?.artifactPath) return { ok: true, text: null, truncated: false };
+    try {
+      const text = await ops.store.readArtifact(task.id, "result.md");
+      return { ok: true, text: text.slice(0, 65_536), truncated: text.length > 65_536 };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return reply.code(404).send({ ok: false, error: "Сохранённый файл результата отсутствует." });
+      throw error;
+    }
+  }));
+
   app.get(`${ROOT}/tasks/:id/log`, handle(async (ops, identity, request) => {
     const task = ops.tasks.requireReadable((request.params as { id: string }).id, identity);
     return { ok: true, log: await ops.tasks.log(task.id) };
