@@ -14,7 +14,7 @@ export type ProjectedItem = {
   progress?: string; goalId?: string; taskId?: string; url?: string; updatedAt: string; source: "pull" | "push";
 };
 export type ProjectionSource = { system: string; label: string; fetch: () => Promise<Array<Omit<ProjectedItem, "system" | "source">>> };
-type SourceStatus = { ok: boolean; at: string; error?: string; count: number };
+type SourceStatus = { ok: boolean; at: string; lastSuccessAt?: string; error?: string; count: number };
 
 const STATES: ProjectionState[] = ["active", "waiting", "needs_owner", "stalled", "done", "failed"];
 const PULL_TTL_MS = 60_000;
@@ -55,10 +55,10 @@ export class WorkRegistry {
       const at = new Date(this.now()).toISOString();
       try {
         const items = (await source.fetch()).map(item => ({ ...item, system: source.system, source: "pull" as const }));
-        this.pulled.set(source.system, { at: this.now(), items, status: { ok: true, at, count: items.length } });
+        this.pulled.set(source.system, { at: this.now(), items, status: { ok: true, at, lastSuccessAt: at, count: items.length } });
       } catch (error) {
         // A source that is down keeps its last known items, marked as stale by its status.
-        this.pulled.set(source.system, { at: this.now(), items: cached?.items ?? [], status: { ok: false, at, error: error instanceof Error ? error.message : String(error), count: cached?.items.length ?? 0 } });
+        this.pulled.set(source.system, { at: this.now(), items: cached?.items ?? [], status: { ok: false, at, lastSuccessAt: cached?.status.lastSuccessAt, error: error instanceof Error ? error.message : String(error), count: cached?.items.length ?? 0 } });
       }
     })().finally(() => this.inflight.delete(source.system));
     this.inflight.set(source.system, run);
@@ -119,7 +119,7 @@ export function toveSource(base = "http://127.0.0.1:4890"): ProjectionSource {
       const status = String(goal.status ?? "");
       const state: ProjectionState = status === "needs_review" ? "needs_owner" : status === "done" || status === "achieved" ? "done" : status === "failed" || status === "abandoned" ? "failed"
         : status === "paused" ? "waiting" : Number(goal.stalled) >= 3 ? "stalled" : "active";
-      const progress = goal.target != null ? `${goal.last_value ?? 0} из ${goal.target}` : goal.verified_units != null ? `подтверждено ${goal.verified_units}` : undefined;
+      const progress = goal.target != null ? (goal.last_value == null ? "Фактическое значение ещё не измерено" : `${goal.last_value} из ${goal.target}`) : goal.verified_units != null ? `подтверждено ${goal.verified_units}` : undefined;
       // needs_review is Tove's own question to the owner: say what is asked, not just the objective.
       const detail = state === "needs_owner"
         ? `Шорёк просит решить судьбу цели: ${goal.stalled ?? "?"} проверок подряд без прогресса. Варианты: продолжить, изменить или закрыть цель в Шорьке. Цель: ${String(goal.objective ?? "").slice(0, 300)}`

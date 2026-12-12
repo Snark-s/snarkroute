@@ -22,6 +22,8 @@ export function goalStateText(goal: Pick<Goal, "progress" | "measures">): string
   return !counted ? "не начата" : `${STATUS[progress.status] ?? progress.status}: принято ${progress.verified} из ${counted}${progress.failed ? `, не вышло ${progress.failed}` : ""}${progress.needsOwner ? `, ждут тебя ${progress.needsOwner}` : ""}`;
 }
 const OWNER_REASON: Record<string, string> = { needs_money: "нужны деньги", owner_decision: "нужно твоё решение", external_barrier: "внешний барьер", unobtainable_info: "нужны сведения" };
+type ProjectionFeed = { label: string; ok: boolean; lastSuccessAt?: string; error?: string };
+type WorkView = { items: Projected[]; sources: Record<string, ProjectionFeed> };
 type Projected = { system: string; externalId: string; title: string; state: string; detail?: string; progress?: string; updatedAt: string };
 const PROJECTED: Record<string, string> = { needs_owner: "нужен ты", stalled: "застряло", active: "в работе", waiting: "ждёт", failed: "не вышло", done: "готово" };
 type Letter = { id: string; from: string; subject: string; body: string; at: string; taskId?: string; goalId?: string };
@@ -76,7 +78,8 @@ export function GoalsPanel({ apiBase, secretaryPending, bridgePending = 0, onOpe
   const handoffRequest = useCallback(<T,>(path: string, init?: RequestInit) => agentOpsRequest<T>(apiBase, path, init), [apiBase]);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
-  const [work, setWork] = useState<{ items: Projected[]; sources: Record<string, { label: string; ok: boolean; error?: string }> }>({ items: [], sources: {} });
+  const [work, setWork] = useState<WorkView>({ items: [], sources: {} });
+  const [workError, setWorkError] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState("");
@@ -95,9 +98,11 @@ export function GoalsPanel({ apiBase, secretaryPending, bridgePending = 0, onOpe
     try {
       const [goalList, taskList, secretary, schedules] = await Promise.all([call<{ goals: Goal[] }>(apiBase, "/goals?limit=200"), call<{ tasks: QueueTask[] }>(apiBase, "/tasks?limit=500"),
         call<{ reports: Report[] }>(apiBase, "/secretary").catch(() => ({ reports: [] as Report[] })), call<{ jobs: Job[] }>(apiBase, "/schedules").catch(() => ({ jobs: [] as Job[] }))]);
-      const registry = await call<{ items: Projected[]; sources: Record<string, { label: string; ok: boolean; error?: string }> }>(apiBase, "/registry").catch(() => ({ items: [] as Projected[], sources: {} }));
+      const registry = await call<WorkView>(apiBase, "/registry").then(
+        data => ({ data }), reason => ({ error: reason instanceof Error ? reason.message : String(reason) }),
+      );
       if (!mounted.current) return;
-      setGoals(goalList.goals); setTasks(taskList.tasks); setReports(secretary.reports); setJobs(schedules.jobs); setWork(registry); setError("");
+      setGoals(goalList.goals); setTasks(taskList.tasks); setReports(secretary.reports); setJobs(schedules.jobs); if ("data" in registry && registry.data) setWork(registry.data); setWorkError("error" in registry ? registry.error ?? "" : ""); setError("");
     } catch (reason) { if (mounted.current) setError(reason instanceof Error ? reason.message : "Не удалось прочитать реестр."); }
   }, [apiBase]);
 
@@ -170,6 +175,8 @@ export function GoalsPanel({ apiBase, secretaryPending, bridgePending = 0, onOpe
     return decision === "accept" ? `Принято: ${task.title}` : `Замечания сохранены в задаче «${task.title}». Выбери исполнителя для доработки.`;
   });
   const pendingOther = work.items.filter(item => item.state === "needs_owner");
+  const offlineSources = Object.values(work.sources).filter(source => !source.ok);
+  const completeAttention = !workError && !offlineSources.length && !!goals;
   return <section ref={pageRef} className="secretaryWorkspace goalsPanel tasksPage">
     <header className="secretaryHeader">
       <div><h2>Задачи</h2><p>Твоё участие · в работе · регулярное · расход · служебное. Каждая колонка листается сама.</p></div>
@@ -183,7 +190,13 @@ export function GoalsPanel({ apiBase, secretaryPending, bridgePending = 0, onOpe
     {/* 30.11.2026, owner: «страница по-прежнему бесконечная… разбей по колонкам». Four columns, each scrolls inside itself. */}
     <div className="taskColumns">
     <section className="taskBlock" aria-labelledby="tasks-mine">
-      <h3 id="tasks-mine">Требует моего участия <small>{questionCount !== undefined ? questionCount + handoffReady.length + reviewReady.length + pendingOther.length : "…"}</small></h3>
+      <h3 id="tasks-mine">Требует моего участия <small>{completeAttention && questionCount !== undefined ? questionCount + handoffReady.length + reviewReady.length + pendingOther.length : "—"}</small></h3>
+      {workError ? <details role="status"><summary>Внешний реестр задач временно недоступен</summary>{workError}</details> : null}
+      {offlineSources.map(source => <details key={source.label} role="status">
+        <summary>{source.label} · {source.lastSuccessAt ? "данные устарели" : "источник недоступен"}</summary>
+        {source.lastSuccessAt ? <p>Последнее обновление {new Date(source.lastSuccessAt).toLocaleString("ru-RU")}</p> : null}
+        {source.error ? <p>{source.error}</p> : null}
+      </details>)}
       {reviewReady.length ? <><h4>Ожидают твоей приёмки ({reviewReady.length})</h4>{reviewReady.map(task => <OwnerReviewCard key={task.id + ":" + task.reviews?.at(-1)?.id} task={task} note={reviewNotes[task.id] ?? ""} onNote={note => setReviewNotes(current => ({...current, [task.id]: note}))} busy={Boolean(busy)} owner={opsStatus?.identity?.kind === "owner"} onDecision={decision => void reviewTask(task, decision)} />)}</> : null}
       <OwnerQuestionsPanel apiBase={apiBase} actionableOnly onPendingChange={setQuestionCount} />
       {((secretaryPending ?? 0) > 0 || bridgePending > 0) && onOpenSecretary ? <button type="button" className="secretaryButton primary" onClick={onOpenSecretary}>Вопросы и разрешения Секретаря ({(secretaryPending ?? 0) + bridgePending})</button> : null}
@@ -192,7 +205,7 @@ export function GoalsPanel({ apiBase, secretaryPending, bridgePending = 0, onOpe
         <strong>{work.sources[item.system]?.label ?? item.system}: {item.title}</strong><p className="secretaryContext">{item.detail}</p>
         {item.system === "tove" && item.externalId.startsWith("obstacle:") ? <form className="secretaryForm obstacleAnswer" onSubmit={event => { event.preventDefault(); void answer(item, false); }}><input placeholder="Ответ Шорьку" value={answers[item.externalId] ?? ""} maxLength={2000} disabled={Boolean(busy)} onChange={event => setAnswers(current => ({ ...current, [item.externalId]: event.target.value }))} /><button type="submit" className="secretaryButton primary" disabled={Boolean(busy) || !(answers[item.externalId] ?? "").trim()}>Ответить</button><button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void answer(item, true)}>Снять</button></form> : <p className="secretaryContext">Подробности в разделе «Секретарь» или у соответствующего агента.</p>}
       </article>)}
-      {goals && !error && secretaryPending != null && questionCount === 0 && !handoffReady.length && !reviewReady.length && !pendingOther.length && !(secretaryPending ?? 0) && !bridgePending ? <p className="secretaryContext">Нет действий, которые требуют твоего участия.</p> : null}
+      {completeAttention && !error && secretaryPending != null && questionCount === 0 && !handoffReady.length && !reviewReady.length && !pendingOther.length && !(secretaryPending ?? 0) && !bridgePending ? <p className="secretaryContext">Нет действий, которые требуют твоего участия.</p> : null}
     </section>
 
     <section className="taskBlock" aria-labelledby="tasks-working">
