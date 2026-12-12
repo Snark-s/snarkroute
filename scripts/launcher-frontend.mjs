@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 
 async function filesIn(root) {
@@ -21,22 +21,55 @@ export async function launcherSourceVersion(root, env) {
   return hash.digest("hex");
 }
 
-async function copyAtomically(source, destination) {
+async function writeAtomically(destination, write) {
   const temp = destination + "." + randomUUID() + ".tmp";
   await mkdir(dirname(destination), { recursive: true });
-  try { await copyFile(source, temp); await rename(temp, destination); }
+  try { await write(temp); await rename(temp, destination); }
   finally { await rm(temp, { force: true }); }
 }
 
+function copyAtomically(source, destination) {
+  return writeAtomically(destination, temp => copyFile(source, temp));
+}
+
 export async function publishLauncherBuild(staging, destination) {
-  for (const file of await filesIn(staging)) {
-    const path = relative(staging, file);
-    if (path === "index.html" || path === "workshop-version.json") continue;
-    await copyAtomically(file, join(destination, path));
+  const entryName = "index.html";
+  const versionName = "workshop-version.json";
+  const entry = join(destination, entryName);
+  const version = join(destination, versionName);
+  const nextIndex = await readFile(join(staging, entryName));
+  const nextVersion = await readFile(join(staging, versionName));
+  if (typeof JSON.parse(nextVersion.toString("utf8")).build !== "string") {
+    throw new Error("Сборка лаунчера не содержит версии.");
   }
-  // Existing tabs can still load the hashed assets of the previous version.
-  await copyAtomically(join(staging, "index.html"), join(destination, "index.html"));
-  await copyAtomically(join(staging, "workshop-version.json"), join(destination, "workshop-version.json"));
+  await mkdir(destination, { recursive: true });
+  const lock = join(destination, ".publish-lock");
+  await mkdir(lock);
+  try {
+    const previousIndex = await readFile(entry).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    for (const file of await filesIn(staging)) {
+      const path = relative(staging, file);
+      if (path === entryName || path === versionName) continue;
+      await copyAtomically(file, join(destination, path));
+    }
+    // Open tabs can continue to load the hashed assets of the previous version.
+    await writeAtomically(entry, temp => writeFile(temp, nextIndex));
+    try {
+      await writeAtomically(version, temp => writeFile(temp, nextVersion));
+    } catch (commitError) {
+      try {
+        if (previousIndex) await writeAtomically(entry, temp => writeFile(temp, previousIndex));
+        else await rm(entry, { force: true });
+      } catch (rollbackError) {
+        throw new AggregateError([commitError, rollbackError], "Не удалось опубликовать сборку и восстановить предыдущий index.html.");
+      }
+      throw commitError;
+    }
+  } finally {
+    await rmdir(lock);
+  }
 }
 
 function runNode(cwd, args, env) {

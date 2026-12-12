@@ -27,6 +27,23 @@ test("publishes the next launcher document while keeping assets for open launche
   }
 });
 
+test("restores the previous index if publishing the version marker fails", async () => {
+  const root = await mkdtemp(join(resolve(tmpdir()), "workshop-rollback-test-"));
+  const staging = join(root, "staging");
+  const dist = join(root, "dist");
+  try {
+    await mkdir(staging);
+    await mkdir(join(dist, "workshop-version.json"), { recursive: true });
+    await writeFile(join(dist, "index.html"), "old index");
+    await writeFile(join(staging, "index.html"), "new index");
+    await writeFile(join(staging, "workshop-version.json"), '{"build":"new"}');
+    await assert.rejects(publishLauncherBuild(staging, dist));
+    assert.equal(await readFile(join(dist, "index.html"), "utf8"), "old index");
+  } finally {
+    if (dirname(root) === resolve(tmpdir())) await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("the running launcher serves separate Workshop and SnarkBrowser tab metadata", {
   skip: !process.env.SNARKROUTE_TEST_LIVE_LAUNCHER,
 }, async () => {
