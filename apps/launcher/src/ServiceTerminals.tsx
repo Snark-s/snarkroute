@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { ChevronDown, ChevronUp, Copy, Eraser, ExternalLink, Pause, Play, Search, SquareTerminal, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
@@ -75,18 +76,20 @@ async function pollSummary() {
   }
 }
 
-export function useServiceLogs(apiBase: string) {
+export function useServiceLogs(apiBase: string, enabled = true) {
+  const active = useWorkshopActive() && enabled;
   const [, setTick] = useState(0);
   useEffect(() => {
+    if (!active) return;
     storeApiBase = apiBase;
     const listener = () => setTick(value => value + 1);
     listeners.add(listener);
-    if (poller === undefined) { void pollSummary(); poller = window.setInterval(() => void pollSummary(), 3000); }
+    if (poller === undefined) { void pollSummary(); poller = window.setInterval(() => void pollSummary(), 15_000); }
     return () => {
       listeners.delete(listener);
       if (!listeners.size && poller !== undefined) { window.clearInterval(poller); poller = undefined; }
     };
-  }, [apiBase]);
+  }, [apiBase, active]);
   const alerts = useMemo(() => {
     const result = new Set<string>();
     for (const service of store.services) {
@@ -123,9 +126,9 @@ export function TerminalsButton({ apiBase }: { apiBase: string }) {
 /* ---------- panel under the deck ---------- */
 
 export function TerminalPanel({ apiBase }: { apiBase: string }) {
-  const { services } = useServiceLogs(apiBase);
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const { services } = useServiceLogs(apiBase, open && !collapsed);
   const [active, setActive] = useState<string>();
   const [height, setHeight] = useState(() => readJson<number>(HEIGHT_KEY) ?? 300);
 

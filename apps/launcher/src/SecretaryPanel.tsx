@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, LoaderCircle, RefreshCw } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -39,14 +40,16 @@ export function SecretaryPanel({ apiBase, onPendingChange, bridgePending = 0 }: 
     }
   }, [apiBase, accept]);
 
+  const viewActive = useWorkshopActive();
   useEffect(() => {
+    if (!viewActive) return;
     mounted.current = true;
     void refresh();
     const poll = () => { if (!document.hidden) void refresh(); };
     const timer = window.setInterval(poll, 30_000);
     window.addEventListener("snarkroute:apps-changed", poll);
     return () => { mounted.current = false; window.clearInterval(timer); window.removeEventListener("snarkroute:apps-changed", poll); };
-  }, [refresh]);
+  }, [refresh, viewActive]);
 
   const pending = inbox?.questions.filter(question => !question.answer && !question.closed) ?? [];
   const archived = inbox?.questions.filter(question => question.answer || question.closed) ?? [];

@@ -1,0 +1,41 @@
+.workshopHome.workshopModern { --sidebar-width: 208px; width: min(1760px, calc(100% - 42px)); padding-top: 12px; }
+.workshopModern .workshopHeader { margin-bottom: 18px; }
+.workshopTop { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; min-height: 64px; border-bottom: 1px solid #303248; padding: 5px 0; }
+.workshopTop .launcherBrand { font-weight: 800; font-size: 16px; flex: 0 0 auto; gap: 8px; }
+.workshopTop .launcherBrand img { width: 37px; height: 37px; object-fit: contain; }
+.workshopTopMetrics { display: flex; flex: 1; gap: 7px 13px; align-items: center; flex-wrap: wrap; font-size: 13px; color: #d7d9eb; }
+.workshopTopActions { display: flex; gap: 6px; flex-wrap: wrap; }
+.workshopTop button { white-space: nowrap; }
+.workshopStatusDot { width: 8px; height: 8px; background: #858b9a; border-radius: 100%; display: inline-block; margin-right: 6px; }
+.workshopStatusDot[data-state="ready"] { background: #81cbad; }
+.workshopStatusDot[data-state="stale"], .workshopStatusDot[data-state="unavailable"] { background: #e0aa66; }
+.workshopPreviewFlag { color: #ffdc98; font-size: 12px; }
+.workshopLayout { display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); align-items: start; gap: 20px; }
+.workshopLayout.navCompact { --sidebar-width: 62px; }
+.workshopModern .workshopTabs { flex-direction: column; border: 0; min-width: 0; position: sticky; top: 15px; gap: 5px; }
+.workshopModern .workshopTabs button { display: flex; align-items: center; gap: 10px; padding: 11px 12px; text-align: left; text-transform: none; letter-spacing: 0; min-height: 40px; }
+.workshopModern .workshopTabs svg { width: 17px; height: 17px; flex: 0 0 17px; }
+.workshopLayout.navCompact .workshopTabText { display: none; }
+.workshopPane { min-width: 0; }
+.workshopDesk, .workshopDataNotice { grid-column: 1 / -1; min-width: 0; }
+.workshopDesk h1 { margin: 0 0 16px; }
+.workshopDeskCard { background: #151726e8; border: 1px solid #303248; border-radius: 14px; padding: 16px; min-width: 0; overflow-wrap: anywhere; }
+.workshopDeskCard h2 { margin: 0 0 11px; font-size: 16px; }
+.workshopDeskCard p { color: #c0c5db; font-size: 13px; }
+.workshopCompose { display: grid; justify-items: start; gap: 10px; }
+.workshopCompose label { font-weight: 700; }
+.workshopCompose textarea { width: 100%; color: #f3f1ff; background: #10101b; border: 1px solid #48415d; border-radius: 8px; padding: 12px; resize: vertical; }
+.workshopDeskGrid { margin-top: 14px; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr)); gap: 12px; }
+.workshopDataNotice { color: #ddd5f3; padding: 9px 0; overflow-wrap: anywhere; }
+.workshopDataNotice details { margin-top: 4px; }
+.workshopDiagnostics[hidden] { display: none; }
+.workshopDiagnostics { padding: 10px 0; }
+@media (max-width: 760px) {
+  .workshopHome.workshopModern { width: calc(100% - 24px); }
+  .workshopLayout, .workshopLayout.navCompact { display: block; }
+  .workshopModern .workshopTabs { position: static; display: none; margin: 0 0 12px; }
+  .workshopModern .workshopTabs.navOpen { display: flex; }
+  .workshopLayout.navCompact .workshopTabText { display: inline; }
+  .workshopTopMetrics { flex: 0 0 100%; order: 2; padding-bottom: 8px; }
+  .workshopModern .workshopPanel { grid-template-columns: minmax(0, 1fr); }
+}

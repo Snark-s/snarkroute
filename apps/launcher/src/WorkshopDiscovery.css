@@ -1,0 +1,57 @@
+.workshopDiscovery { grid-column: 1 / -1; width: 100%; min-width: 0; }
+.workshopDiscovery, .workshopCommand { --discovery-border: #30384b; --discovery-surface: #141a28; --discovery-muted: #aab5cb; --discovery-accent: #b4a6ff; }
+.workshopDiscovery h2 { margin: 0 0 14px; }
+.workshopDiscovery h3 { margin: 0; overflow-wrap: anywhere; }
+.workshopDiscoveryToolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; margin-bottom: 10px; }
+.workshopDiscoveryToolbar h3 { flex: 1; }
+.workshopDiscovery button, .workshopDiscovery select, .workshopDiscoveryField > input, .workshopCommand button {
+  border: 1px solid var(--discovery-border); border-radius: 9px; min-height: 37px; padding: 7px 10px; background: var(--discovery-surface); color: inherit;
+}
+.workshopDiscovery button, .workshopCommand button { cursor: pointer; }
+.workshopDiscovery button:disabled { cursor: default; opacity: .55; }
+.workshopDiscovery button:hover:not(:disabled), .workshopDiscovery button[aria-pressed="true"], .workshopDiscovery [aria-current="true"], .workshopCommand button[data-highlighted="true"] {
+  border-color: var(--discovery-accent); background: #282245; color: #f4f5fb;
+}
+.workshopDiscovery :is(button, input, select, summary):focus-visible, .workshopCommand :is(input, button):focus-visible { outline: 2px solid var(--discovery-accent); outline-offset: 2px; }
+.workshopDiscoverySearch { display: flex; flex: 1 1 220px; align-items: center; gap: 9px; min-width: 0; min-height: 40px; padding: 0 10px; background: #101522; border: 1px solid var(--discovery-border); border-radius: 9px; }
+.workshopDiscoverySearch svg { flex: none; color: var(--discovery-muted); }
+.workshopDiscoverySearch input { width: 100%; min-width: 0; min-height: 37px; padding: 5px 0; background: transparent; color: inherit; border: 0; }
+.workshopDiscoverySearch:focus-within { border-color: var(--discovery-accent); }
+.workshopDiscoverySearch input:focus-visible { outline: 0; }
+.workshopDiscoveryField { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; color: var(--discovery-muted); }
+.workshopDiscoveryField > input { flex: 1 1 240px; min-width: 0; }
+.workshopDiscoveryFilters { row-gap: 5px; }
+.workshopDiscoveryFilters :is(button, label) { display: inline-flex; align-items: center; gap: 6px; }
+.workshopDiscoveryFilters label { min-height: 36px; padding: 0 4px; color: var(--discovery-muted); }
+.workshopDiscoveryGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr)); gap: 12px; padding: 0; list-style: none; }
+.workshopDiscoveryCard { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: start; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--discovery-border); border-radius: 12px; background: #101522; overflow-wrap: anywhere; }
+.workshopDiscoveryCard > :is(p, img, .workshopDiscoveryMeta, a, .projectCardButton) { grid-column: 1 / -1; }
+.workshopDiscovery button.workshopDiscoveryCardTitle { text-align: start; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
+.workshopDiscovery button.workshopDiscoveryIcon, .workshopCommand button.workshopDiscoveryIcon { display: grid; flex: 0 0 auto; place-items: center; width: 37px; padding: 0; }
+.workshopDiscoveryIcon[aria-pressed="true"] svg { fill: #ffc85d; color: #ffc85d; }
+.workshopDiscoveryCard p { margin: 0; color: var(--discovery-muted); }
+.workshopDiscoveryMeta { display: flex; gap: 8px 14px; flex-wrap: wrap; font-size: .84rem; color: #c8bfff; }
+.workshopDiscoveryInspector { min-width: 0; margin: 12px 0; padding: 14px; border-radius: 12px; border: 1px solid #5c5086; background: #111522; overflow-wrap: anywhere; }
+.workshopDiscoveryInspector p { margin: 8px 0; }
+.workshopDiscoveryFacts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 8px 14px; }
+.workshopDiscoveryFacts dt, .workshopDiscoveryMuted { color: var(--discovery-muted); font-size: .9rem; }
+.workshopDiscoveryFacts dd { margin: 3px 0 0; }
+.workshopDiscoveryNotice { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin: 8px 0; color: #ffd187; overflow-wrap: anywhere; }
+.workshopDiscoveryNotice details[open] { flex-basis: 100%; }
+.workshopDiscovery details > summary { cursor: pointer; min-height: 32px; align-content: center; }
+.workshopDiscoveryCover { width: 100%; height: auto; max-height: 170px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 7px; background: #191e2b; }
+.workshopDiscoveryImageLink { display: block; min-width: 0; color: var(--discovery-accent); overflow-wrap: anywhere; }
+.workshopDiscoveryPath { color: var(--discovery-muted); overflow-wrap: anywhere; }
+.workshopDiscoveryList { margin: 8px 0; padding-inline-start: 20px; }
+.workshopDiscoveryList button { text-align: start; margin-bottom: 4px; }
+.workshopCommand { width: min(600px, calc(100% - 24px)); max-height: min(680px, 86dvh); padding: 14px; border: 1px solid #5c5086; border-radius: 15px; background: #111522; color: #f4f5fb; overflow: auto; }
+.workshopCommand::backdrop { background: #05070cbd; }
+.workshopCommandHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.workshopCommandHead h2 { margin: 0; font-size: 1.15rem; }
+.workshopCommandRows { padding: 0; margin: 10px 0 0; list-style: none; display: grid; gap: 5px; }
+.workshopCommandRows button { width: 100%; text-align: start; overflow-wrap: anywhere; }
+.workshopCommandRows small { display: block; color: var(--discovery-muted); margin-top: 3px; }
+@media (max-width: 460px) {
+  .workshopDiscoveryToolbar > .workshopDiscoverySearch { flex-basis: 100%; }
+  .workshopDiscoveryToolbar > .workshopDiscoveryField :is(input, select) { max-width: 100%; }
+}

@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { LoaderCircle, Play, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -20,7 +21,8 @@ export function BeamishControl({ apiBase, logAlert = false }: { apiBase: string;
   const [action, setAction] = useState<"start" | "stop" | "">("");
   const [error, setError] = useState("");
 
-  useEffect(() => {
+  const pollingActive = useWorkshopActive();
+  useEffect(() => { if (!pollingActive) return;
     let disposed = false;
     const poll = async () => {
       try {
@@ -31,9 +33,9 @@ export function BeamishControl({ apiBase, logAlert = false }: { apiBase: string;
       }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 2000);
+    const timer = window.setInterval(() => void poll(), 15_000);
     return () => { disposed = true; window.clearInterval(timer); };
-  }, [apiBase]);
+  }, [apiBase, pollingActive]);
 
   async function change(next: "start" | "stop") {
     setAction(next);

@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { useSyncExternalStore } from "react";
 import { changeProjectPublisher, readProjectPublisherStatus, waitForProjectPublisherHealth, type ProjectPublisherStatus } from "./projectPublisherClient";
 
@@ -79,6 +80,8 @@ export function createProjectPublisherStore(base: string, {
 }
 
 const publisher = createProjectPublisherStore(`http://127.0.0.1:${import.meta.env.VITE_LAUNCHER_CONTROL_PORT || 5176}`);
+const inactiveSubscribe = () => () => {};
 export function useProjectPublisher() {
-  return { ...useSyncExternalStore(publisher.subscribe, publisher.getSnapshot, publisher.getSnapshot), start: publisher.start, stop: publisher.stop };
+  const active = useWorkshopActive();
+  return { ...useSyncExternalStore(active ? publisher.subscribe : inactiveSubscribe, publisher.getSnapshot, publisher.getSnapshot), start: publisher.start, stop: publisher.stop };
 }

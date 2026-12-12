@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { useEffect, useState } from "react";
 
 const frontend = import.meta.env.VITE_WORKSHOP_FRONTEND_BUILD ?? (import.meta.env.DEV ? "dev" : "manual");
@@ -6,10 +7,12 @@ export const expectedBrowserApi = 2;
 type Backend = { apiVersion?: number; backendVersion?: string; snarkBrowserLiveVersion?: number };
 
 export function WorkshopVersions({ apiBase, browser = false }: { apiBase: string; browser?: boolean }) {
+  const active = useWorkshopActive();
   const [backend, setBackend] = useState<Backend>();
   const [published, setPublished] = useState<string>();
   const [offline, setOffline] = useState(false);
   useEffect(() => {
+    if (!active) return;
     let stopped = false;
     const read = (url: string) => fetch(url, { cache: "no-store", signal: AbortSignal.timeout(4000) })
       .then(response => response.ok ? response.json() : Promise.reject());
@@ -23,7 +26,7 @@ export function WorkshopVersions({ apiBase, browser = false }: { apiBase: string
     void check();
     const timer = window.setInterval(check, 15_000);
     return () => { stopped = true; window.clearInterval(timer); };
-  }, [apiBase]);
+  }, [apiBase, active]);
   const incompatible = backend && (backend.apiVersion !== expectedApi || browser && backend.snarkBrowserLiveVersion !== expectedBrowserApi);
   const backendApi = backend ? `${backend.backendVersion ?? "без версии"} / API ${backend.apiVersion}` : "…";
   const browserApi = browser && backend?.snarkBrowserLiveVersion ? ` · API браузера ${backend.snarkBrowserLiveVersion}` : "";

@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { ArrowUpRight, LoaderCircle, Play, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -25,7 +26,8 @@ export function AutonomousAppCard({ app, apiBase, index, openPath }: { app: Card
   const [action, setAction] = useState<"start" | "stop" | "open" | "">("");
   const [error, setError] = useState("");
 
-  useEffect(() => {
+  const pollingActive = useWorkshopActive();
+  useEffect(() => { if (!pollingActive) return;
     let disposed = false;
     const poll = async () => {
       try {
@@ -36,9 +38,9 @@ export function AutonomousAppCard({ app, apiBase, index, openPath }: { app: Card
       }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 2500);
+    const timer = window.setInterval(() => void poll(), 15_000);
     return () => { disposed = true; window.clearInterval(timer); };
-  }, [apiBase, app.id]);
+  }, [apiBase, app.id, pollingActive]);
 
   async function change(next: "start" | "stop") {
     if (action) return; // one operation at a time; the server also refuses duplicate starts

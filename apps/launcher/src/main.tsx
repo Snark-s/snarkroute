@@ -1,3 +1,14 @@
+import { WorkshopCommand } from "./WorkshopCommand";
+import { WorkshopProjects, type WorkshopProject } from "./WorkshopProjects";
+import { WorkshopToolsCatalog, type CatalogEntry } from "./WorkshopToolsCatalog";
+import { WorkshopPerformance } from "./WorkshopPerformance";
+import { BookOpen, ChevronDown, FolderOpen, Home, ListTodo, Menu, Search, Settings, Wrench } from "lucide-react";
+import { useOwnerSession, redeemOwnerCode, requestOwnerLogin, workshopRequest } from "./ownerSession";
+import { usePanelPolling, WorkshopPanelActivity, useWorkshopResource } from "./workshopActivity";
+import { readWorkshopJson } from "./workshopResource";
+import { WorkshopToday } from "./WorkshopToday";
+import { WorkshopDataNotice } from "./WorkshopDataNotice";
+import "./workshopDesk.css";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Brain, CheckCircle2, Circle, Clock3, Hexagon, LoaderCircle, Music, Paperclip, Pause, Play, Plus, RotateCcw, Route, Send, Sparkles, Square, SquareTerminal, Trash2, Wand2, X } from "lucide-react";
@@ -61,14 +72,34 @@ type RuntimeCatalogSummary = { total: number; available: number };
 const iconMap = { sparkles: Sparkles, route: Route, wand: Wand2, hexagon: Hexagon, brain: Brain, music: Music };
 
 const workshopTabs = [
-  { id: "secretary", label: "Секретарь", appIds: [] },
-  { id: "goals", label: "Задачи", appIds: [] },
-  { id: "agents", label: "Агенты", appIds: ["tove", "factory", "buzha", "persona"] },
-  { id: "tools", label: "Инструменты", appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "stable_diffusion", "beamish", "cozyclay", "snarksculpt", "dance2music"] },
-  { id: "system", label: "Система", appIds: ["snarkroute"] }
+  { id: "today", label: "Сегодня", icon: Home, appIds: [] },
+  { id: "projects", label: "Проекты", icon: FolderOpen, appIds: [] },
+  { id: "goals", label: "Задачи", icon: ListTodo, appIds: [] },
+  { id: "secretary", label: "Секретарь", icon: BookOpen, appIds: [] },
+  { id: "tools", label: "Инструменты", icon: Wrench, appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "stable_diffusion", "beamish", "cozyclay", "snarksculpt", "dance2music"] },
+  { id: "agents", label: "Агенты", icon: Brain, appIds: ["tove", "factory", "buzha", "persona"] },
+  { id: "research", label: "Исследования", icon: Search, appIds: [] },
+  { id: "system", label: "Система", icon: Settings, appIds: ["snarkroute"] }
 ];
 
+const previewMode = import.meta.env.VITE_WORKSHOP_PREVIEW === "1";
+const tabStorageKey = "snarkroute.workshop.section";
+function sectionFromUrl(useSaved = false): string {
+  const section = location.hash.slice(1).split(/[?&]/, 1)[0];
+  if (workshopTabs.some(tab => tab.id === section)) return section;
+  if (useSaved) {
+    try {
+      const saved = localStorage.getItem(tabStorageKey);
+      if (saved && workshopTabs.some(tab => tab.id === saved)) return saved;
+    } catch { /* private browsing */ }
+  }
+  return "today";
+}
+function taskLink(id: string) { return "/agent-ops?task=" + encodeURIComponent(id); }
+
 function App() {
+  const [loginError, setLoginError] = useState("");
+  useEffect(() => { void redeemOwnerCode(apiBase).catch(reason => setLoginError(message(reason))); }, []);
   if (location.pathname === "/image-lab") return <ImageLabPage apiBase={apiBase} />;
   if (location.pathname === "/snarksculpt" || location.pathname.startsWith("/snarksculpt/")) return <SnarkSculptPage apiBase={apiBase} />;
   if (location.pathname.startsWith("/logs")) return <TerminalPage apiBase={apiBase} />;
@@ -85,36 +116,90 @@ function App() {
   if (location.pathname === "/wvy" || location.pathname.startsWith("/wvy/")) return <WvyPage apiBase={apiBase} />;
   if (location.pathname === "/anymove" || location.pathname.startsWith("/anymove/")) return <AnymovePage apiBase={apiBase} />;
   if (location.pathname === "/ember" || location.pathname.startsWith("/ember/")) return <EmberWorkshopPage apiBase={apiBase} />;
-  return location.pathname.startsWith("/persona") ? <PersonaAgent /> : <Launcher />;
+  return location.pathname.startsWith("/persona") ? <PersonaAgent /> : <Launcher loginError={loginError} />;
 }
 
-function Launcher() {
-  const [apps, setApps] = useState<AppCard[]>([]);
-  const [activeTab, setActiveTab] = useState(location.hash === "#system" ? "system" : "agents");
+function Launcher({ loginError }: { loginError: string }) {
+  const [activeTab, setActiveTab] = useState(() => sectionFromUrl(true));
+  const readSelection = () => new URLSearchParams(location.hash.split("?")[1] ?? "");
+  const [selection, setSelection] = useState(readSelection);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [preset, setPreset] = useState<{ text?: string; workspace?: string; project?: string }>();
+  const [visited, setVisited] = useState(() => new Set([activeTab]));
+  const [navCompact, setNavCompact] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
+  const [diagnostics, setDiagnostics] = useState(false);
+  const [diagnosticsVisited, setDiagnosticsVisited] = useState(false);
+  const [localLoginError, setLocalLoginError] = useState("");
+  const { hasToken, revision } = useOwnerSession();
+  const { status, data: statusData } = useAgentOpsStatus(apiBase);
+  const owner = hasToken && status?.identity?.kind === "owner";
+  const appsData = useWorkshopResource(apiBase + "/api/system/apps", signal => readWorkshopJson<{ apps: AppCard[] }>(apiBase + "/api/system/apps", { signal }),
+    { interval: 60_000, changeEvent: "snarkroute:apps-changed", empty: data => data.apps.length === 0 });
+  const apps = appsData.value?.apps ?? [];
+  const projectPath = "/api/libraries/projects";
+  const catalogPath = "/api/agent-ops/catalog";
+  const projects = useWorkshopResource(apiBase + projectPath + "@" + revision,
+    signal => workshopRequest<{ projects: WorkshopProject[] }>(apiBase, projectPath, { signal }, true),
+    { enabled: owner && (activeTab === "projects" || commandOpen), interval: 120_000, empty: data => !data.projects.length });
+  const catalog = useWorkshopResource(apiBase + catalogPath + "@" + revision,
+    signal => workshopRequest<{ entries: CatalogEntry[] }>(apiBase, catalogPath, { signal }),
+    { enabled: activeTab === "tools" || commandOpen, interval: 120_000, empty: data => !data.entries.length });
+  const readRequest = useCallback(<T,>(path: string, init?: RequestInit) => workshopRequest<T>(apiBase, path, init), []);
+  const ownerRequest = useCallback(<T,>(path: string, init?: RequestInit) => workshopRequest<T>(apiBase, path, init, true), []);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [secretaryCount, setSecretaryCount] = useState<number>();
+  const [bridgePending, setBridgePending] = useState<number>();
+  const [agentQuestions, setAgentQuestions] = useState<number>();
   const livingCanvas = apps.find(app => app.id === "living-canvas");
-  const secretary = apps.find(app => app.id === "secretary");
-  const [bridgePending, setBridgePending] = useState(0);
-  const [agentQuestions, setAgentQuestions] = useState(0);
-  const updateSecretaryPending = useCallback((pending: number) => setApps(current => current.map(app => app.id === "secretary" ? { ...app, pending } : app)), []);
-  const refresh = async () => setApps((await api<{ apps: AppCard[] }>("/api/system/apps")).apps);
+  const attention = owner && secretaryCount != null && bridgePending != null && agentQuestions != null
+    ? secretaryCount + bridgePending + agentQuestions : undefined;
+  async function refresh() { appsData.refresh(); }
+
+  function navigate(section: string, id?: string, query?: string) {
+    if (section === "tasks" && id) { location.href = taskLink(id); return; }
+    const target = section === "tasks" ? "goals" : section;
+    const parameters = new URLSearchParams();
+    if (id) parameters.set("id", id);
+    if (query) parameters.set("q", query);
+    const address = "#" + target + (parameters.size ? "?" + parameters.toString() : "");
+    if (location.hash !== address) history.pushState(null, "", address);
+    setSelection(parameters);
+    setActiveTab(target);
+    setNavOpen(false);
+  }
+
   useEffect(() => {
     document.title = "Мастерская";
     const link = ensureFavicon();
     link.type = "image/png";
     link.href = "/launcher-icon.png";
+    const changed = () => { setActiveTab(sectionFromUrl()); setSelection(readSelection()); };
+    window.addEventListener("popstate", changed);
+    window.addEventListener("hashchange", changed);
+    return () => {
+      window.removeEventListener("popstate", changed);
+      window.removeEventListener("hashchange", changed);
+    };
   }, []);
-  useEffect(() => { void refresh().catch((reason) => setError(message(reason))); }, []);
   useEffect(() => {
-    const changed = () => void refresh().catch((reason) => setError(message(reason)));
-    window.addEventListener("snarkroute:apps-changed", changed);
-    // Keeps live card data (e.g. the Секретарь's open-question count) current without a page reload.
-    const timer = window.setInterval(() => { if (!document.hidden) changed(); }, 60_000);
-    return () => { window.removeEventListener("snarkroute:apps-changed", changed); window.clearInterval(timer); };
-  }, []);
+    setVisited(previous => previous.has(activeTab) ? previous : new Set([...previous, activeTab]));
+    try { localStorage.setItem(tabStorageKey, activeTab); } catch { /* private browsing */ }
+  }, [activeTab]);
+  useEffect(() => {
+    if (!owner) { setSecretaryCount(undefined); setBridgePending(undefined); setAgentQuestions(undefined); }
+    else setLocalLoginError("");
+  }, [owner]);
+
+  async function login() {
+    setLocalLoginError("");
+    try { await requestOwnerLogin(); }
+    catch (reason) { setLocalLoginError(message(reason)); }
+  }
 
   async function openApp(app: AppCard, section?: "/tech-radar") {
+    if (previewMode) { setError("Запуск приложений недоступен в тестовой Мастерской."); return; }
     // A page outside this computer (Секретарь on claude.ai): just open it, nothing to start.
     if (app.external) { window.open(app.url, `snarkroute-${app.id}`, "noopener"); return; }
     const cardId = section ? "tech-radar" : app.id;
@@ -139,41 +224,84 @@ function Launcher() {
   }
 
 
-  return <main className="launcherPage workshopHome">
+  const resources = status?.resources;
+  const memory = (reading?: { usedMiB: number; totalMiB: number }) => reading ? `${(reading.usedMiB / 1024).toFixed(1)}/${(reading.totalMiB / 1024).toFixed(1)} ГБ` : "—";
+  const quota = (id: string) => {
+    const reading = status?.executors.find(executor => executor.id === id)?.ledger.quota as { state?: string; usedPercent?: number; observedAt?: string; resetsAt?: string } | undefined;
+    if (reading?.state !== "reported" || typeof reading.usedPercent !== "number" || !reading.observedAt ||
+      Date.now() - Date.parse(reading.observedAt) > 30 * 60_000 || reading.resetsAt && Date.parse(reading.resetsAt) <= Date.now()) return "—";
+    return `${Math.max(0, Math.min(100, 100 - reading.usedPercent))}%`;
+  };
+  const panelClass = `workshopTabs${navOpen ? " navOpen" : ""}`;
+
+  return <main className="launcherPage workshopHome workshopModern">
     <header className="workshopHeader">
-      <div className="workshopMasthead">
-        <div className="launcherBrand"><img src="/launcher-icon.png" alt="" /><h1>Локальная мастерская</h1></div>
-        <div className="workshopServer"><div className="runtimePill"><span className="pulse" /> SnarkRoute работает</div><RestartSnarkRoute apiPort={Number(new URL(apiBase).port||80)} onHealthy={()=>void refresh().catch(reason=>setError(message(reason)))}/></div>
+      <div className="workshopTop">
+        <div className="launcherBrand"><img src="/launcher-icon.png" alt="" /><span>Мастерская</span></div>
+        {previewMode ? <div className="workshopPreviewFlag">Тестовый контур</div> : null}
+        <div className="workshopTopMetrics">
+          <span><i className="workshopStatusDot" data-state={statusData.state} />{statusData.state === "ready" ? "SnarkRoute на связи" : statusData.state === "stale" ? "Связь прервана" : statusData.state === "unavailable" ? "SnarkRoute недоступен" : "Проверяю связь"}</span>
+          <span>RAM {memory(resources?.memory)}</span><span>VRAM {memory(resources?.gpu)}</span>
+          <span>GPU {resources?.gpu?.utilizationPercent == null ? "—" : resources.gpu.utilizationPercent + "%"}</span>
+          <span>{status?.mode.label ?? "Режим неизвестен"}</span>
+          <span title="Известный остаток квоты">Codex {quota("codex_cli")} · Claude {quota("claude_code")}</span>
+          {attention != null ? <button className="secretaryButton" type="button" onClick={() => navigate("secretary")}>Требуют решения {attention}</button> : null}
+        </div>
+        <div className="workshopTopActions">
+          {owner ? <span className="secretaryContext">Владелец</span> : <button className="secretaryButton" type="button" onClick={() => void login()}>{hasToken && statusData.state === "loading" ? "Проверяю вход…" : "Войти как владелец"}</button>}
+          <button className="secretaryButton" type="button" aria-label="Командная палитра" title="Ctrl+K" onClick={() => setCommandOpen(true)}><Search size={16} /></button>
+          <button className="secretaryButton" type="button" aria-label="Меню разделов" aria-controls="workshop-navigation" aria-expanded={navOpen} onClick={() => { setNavOpen(value => !value); setNavCompact(value => !value); }}><Menu size={16} /></button>
+          <button className="secretaryButton" type="button" aria-label="Диагностика" aria-controls="workshop-diagnostics" aria-expanded={diagnostics} onClick={() => { setDiagnosticsVisited(true); setDiagnostics(value => !value); }}><ChevronDown size={16} /></button>
+        </div>
       </div>
-      <div className="workshopConsole">
-        <ComputerResources apiBase={apiBase} />
-        <div className="heroRuntimes"><AgentOpsStatusBar apiBase={apiBase} showResources={false} /><LocalRuntimeControl /></div>
-      </div>
-      <WorkshopVersions apiBase={apiBase} />
+      {loginError || localLoginError ? <p className="errorBanner" role="alert">{localLoginError || loginError}</p> : null}
+      {diagnosticsVisited ? <WorkshopPanelActivity.Provider value={diagnostics}><div className="workshopDiagnostics" id="workshop-diagnostics" hidden={!diagnostics}>
+        <WorkshopDataNotice data={statusData} />
+        {!previewMode ? <RestartSnarkRoute apiPort={Number(new URL(apiBase).port || 80)} onHealthy={() => statusData.refresh()} /> : null}
+        <div className="workshopConsole"><ComputerResources apiBase={apiBase} /><div className="heroRuntimes"><AgentOpsStatusBar apiBase={apiBase} showResources={false} /><LocalRuntimeControl /></div></div>
+        <WorkshopVersions apiBase={apiBase} />
+      </div></WorkshopPanelActivity.Provider> : null}
     </header>
     <TerminalPanel apiBase={apiBase} />
-    {error ? <div className="errorBanner">{error}</div> : null}
-    <div className="workshopTabs" role="tablist" aria-label="Разделы мастерской">
+    <WorkshopCommand open={commandOpen} onOpenChange={setCommandOpen} apps={apps} projects={projects.value?.projects}
+      tools={catalog.value?.entries} tasks={owner ? status?.tasks : undefined} onNavigate={navigate}
+      onDraftTask={text => { setPreset({ text }); navigate("today"); }}
+      onOpenApp={id => { const app = apps.find(item => item.id === id); if (app) void openApp(app); }} />
+    {error ? <div className="errorBanner" role="alert">{error}</div> : null}
+    <div className={`workshopLayout${navCompact ? " navCompact" : ""}`}>
+    <div id="workshop-navigation" className={panelClass} role="tablist" aria-orientation="vertical" aria-label="Разделы мастерской">
       {workshopTabs.map((tab, index) => <button type="button" key={tab.id} id={`workshop-tab-${tab.id}`}
         role="tab" aria-selected={activeTab === tab.id} aria-controls={`workshop-panel-${tab.id}`}
-        aria-label={tab.id === "secretary" ? `Секретарь, ждут ответа: ${secretary?.pending ?? "загрузка"}` : undefined}
-        tabIndex={activeTab === tab.id ? 0 : -1} onClick={() => setActiveTab(tab.id)}
+        title={tab.label} aria-label={tab.label}
+        tabIndex={activeTab === tab.id ? 0 : -1} onClick={() => navigate(tab.id)}
         onKeyDown={event => {
-          const nextIndex = event.key === "ArrowRight" ? (index + 1) % workshopTabs.length
-            : event.key === "ArrowLeft" ? (index + workshopTabs.length - 1) % workshopTabs.length
+          const nextIndex = ["ArrowRight", "ArrowDown"].includes(event.key) ? (index + 1) % workshopTabs.length
+            : ["ArrowLeft", "ArrowUp"].includes(event.key) ? (index + workshopTabs.length - 1) % workshopTabs.length
             : event.key === "Home" ? 0 : event.key === "End" ? workshopTabs.length - 1 : undefined;
           if (nextIndex === undefined) return;
           event.preventDefault();
-          setActiveTab(workshopTabs[nextIndex].id);
+          navigate(workshopTabs[nextIndex].id);
           document.getElementById(`workshop-tab-${workshopTabs[nextIndex].id}`)?.focus();
-        }}>{tab.label}{tab.id === "secretary" ? <span className={`secretaryTabCount ${secretary?.pending === 0 && bridgePending === 0 && agentQuestions === 0 ? "empty" : ""}`} aria-hidden="true" title={secretary?.error}>{secretary?.pending == null ? "…" : secretary.pending + bridgePending + agentQuestions}</span> : null}</button>)}
+        }}><tab.icon /><span className="workshopTabText">{tab.label}</span>{tab.id === "secretary" && attention != null && attention > 0 ? <span className="secretaryTabCount">{attention}</span> : null}</button>)}
     </div>
-    {/* Keep panels mounted so card state and status polling survive tab changes. */}
-    {workshopTabs.map(tab => <section key={tab.id} className="appGrid workshopPanel"
-      id={`workshop-panel-${tab.id}`} role="tabpanel" aria-labelledby={`workshop-tab-${tab.id}`}
-      hidden={activeTab !== tab.id}>
-      {tab.id === "secretary" ? <><OwnerQuestionsPanel apiBase={apiBase} onPendingChange={setAgentQuestions} /><SecretaryPanel apiBase={apiBase} onPendingChange={updateSecretaryPending} bridgePending={bridgePending} /><BridgePanel apiBase={apiBase} onPendingChange={setBridgePending} /><SmsGatewayPanel apiBase={apiBase} /><OwnerMailPanel apiBase={apiBase} /></> : null}
-      {tab.id === "goals" ? <GoalsPanel apiBase={apiBase} secretaryPending={secretary?.pending ?? undefined} bridgePending={bridgePending} onOpenSecretary={() => setActiveTab("secretary")} /> : null}
+    <div className="workshopPane">
+    {workshopTabs.filter(tab => visited.has(tab.id) || tab.id === activeTab).map(tab => <WorkshopPanelActivity.Provider key={tab.id} value={activeTab === tab.id}>
+      <section className="appGrid workshopPanel" id={`workshop-panel-${tab.id}`} role="tabpanel" aria-labelledby={`workshop-tab-${tab.id}`} hidden={activeTab !== tab.id}>
+      {tab.id === "today" ? <WorkshopToday apiBase={apiBase} data={statusData} owner={owner} taskLink={taskLink} attention={attention} preset={preset} /> : null}
+      {tab.id === "projects" ? <WorkshopProjects apiBase={apiBase} data={owner ? { ...projects, value: projects.value?.projects } : { state: "unauthorized" }}
+        selectedId={activeTab === "projects" ? selection.get("id") ?? undefined : undefined} onSelect={id => navigate("projects", id)}
+        onRefresh={projects.refresh} request={ownerRequest} canEdit={owner} active={activeTab === "projects"} tasks={owner ? status?.tasks : undefined}
+        onOpenTask={id => { location.href = taskLink(id); }}
+        onDraftTask={project => { setPreset({ workspace: project.path, project: project.title ?? project.name }); navigate("today"); }}
+        onOpenCanvas={livingCanvas ? () => void openApp(livingCanvas) : undefined} /> : null}
+      {tab.id === "secretary" && owner ? <><OwnerQuestionsPanel apiBase={apiBase} onPendingChange={setAgentQuestions} /><SecretaryPanel apiBase={apiBase} onPendingChange={setSecretaryCount} bridgePending={bridgePending} /><BridgePanel apiBase={apiBase} onPendingChange={setBridgePending} /><SmsGatewayPanel apiBase={apiBase} /><OwnerMailPanel apiBase={apiBase} /></> : null}
+      {tab.id === "secretary" && !owner ? <div className="workshopDeskCard"><h2>Секретарь</h2><p>Войдите как владелец, чтобы увидеть вопросы.</p></div> : null}
+      {tab.id === "goals" && owner ? <GoalsPanel apiBase={apiBase} secretaryPending={secretaryCount} bridgePending={bridgePending} onOpenSecretary={() => navigate("secretary")} /> : null}
+      {tab.id === "goals" && !owner ? <div className="workshopDeskCard"><h2>Задачи</h2><p>Войдите как владелец, чтобы увидеть поручения.</p></div> : null}
+      {tab.id === "tools" ? <WorkshopToolsCatalog data={{ ...catalog, value: catalog.value?.entries }}
+        selectedId={activeTab === "tools" ? selection.get("id") ?? undefined : undefined}
+        onSelect={id => navigate("tools", id, selection.get("q") ?? undefined)} request={readRequest} onRefresh={catalog.refresh}
+        active={activeTab === "tools"} search={activeTab === "tools" ? selection.get("q") ?? undefined : undefined} /> : null}
       {tab.id === "tools" ? <EmberWorkshopTile /> : null}
       {tab.id === "tools" ? <FreehandCard /> : null}
       {tab.id === "tools" ? <DkNeuroCard apiBase={apiBase} /> : null}
@@ -185,11 +313,13 @@ function Launcher() {
       {tab.id === "tools" ? <UnrealCard /> : null}
       {tab.id === "tools" ? <DesignosCard /> : null}
       {tab.id === "tools" ? <UnlimitedSVGCard apiBase={apiBase} /> : null}
+      {tab.id === "system" ? <WorkshopPerformance apiBase={apiBase} owner={owner} /> : null}
       {tab.id === "system" ? <BackupCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <DesktopMemoryCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <AgentOpsCard apiBase={apiBase} /> : null}
       {tab.id === "agents" ? <WhiteRabbitCard /> : null}
-      {tab.id === "agents" && livingCanvas ? <TechRadarCard apiBase={apiBase} running={livingCanvas.running} busy={busy === "tech-radar"} index={0} onOpen={() => void openApp(livingCanvas, "/tech-radar")} /> : null}
+      {tab.id === "research" && livingCanvas ? <TechRadarCard apiBase={apiBase} running={livingCanvas.running} busy={busy === "tech-radar"} index={0} onOpen={() => void openApp(livingCanvas, "/tech-radar")} /> : null}
+      {tab.id === "research" && !livingCanvas ? <WorkshopDataNotice data={appsData} /> : null}
       {tab.appIds.flatMap(id => apps.filter(app => app.id === id)).map((app, appIndex) => {
         const index = appIndex + (tab.id === "agents" ? 1 : 0);
         if (app.controllable) return <AutonomousAppCard key={app.id} app={app.id === "buzha" ? { ...app, description: "Поручения, постоянная память, инструменты и Приёмщик" } : app} apiBase={apiBase} index={index} openPath={app.id === "buzha" ? "/buzha" : undefined} />;
@@ -210,8 +340,9 @@ function Launcher() {
       {tab.id === "system" ? <ModelCatalogCard apiBase={apiBase} index={tab.appIds.length} /> : null}
       {tab.id === "system" ? <SnarkBridgeCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <SnarkBrowserCard apiBase={apiBase} /> : null}
-      {tab.id === "system" ? <ProviderMoneyCard apiBase={apiBase} /> : null}
-    </section>)}
+      {tab.id === "system" && owner ? <ProviderMoneyCard apiBase={apiBase} /> : null}
+    </section></WorkshopPanelActivity.Provider>)}
+    </div></div>
   </main>;
 }
 
@@ -246,19 +377,15 @@ function LocalRuntimeControl() {
     setCozyClayError("");
   }
 
-  // CozyClay is a local Studio, not a GPU model. Poll its separate service status.
-  useEffect(() => {
-    let disposed = false;
-    const poll = async () => {
-      try {
-        const next = await api<CozyClayControl>("/api/system/apps/cozyclay/status");
-        if (!disposed) { setCozyClay(next); setCozyClayError(""); }
-      } catch (reason) { if (!disposed) setCozyClayError(message(reason)); }
-    };
-    void poll();
-    const timer = window.setInterval(() => { if (!document.hidden) void poll(); }, 3_000);
-    return () => { disposed = true; window.clearInterval(timer); };
-  }, []);
+  usePanelPolling(async signal => {
+    try {
+      const next = await api<CozyClayControl>("/api/system/apps/cozyclay/status", { signal });
+      if (!signal.aborted) { setCozyClay(next); setCozyClayError(""); }
+    } catch (reason) {
+      if (!signal.aborted) setCozyClayError(message(reason));
+      throw reason;
+    }
+  }, cozyClay?.status === "starting" ? 3000 : 30_000, true, "snarkroute:apps-changed");
 
   async function changeCozyClay() {
     if (!cozyClay || cozyClayBusy) return;
@@ -282,11 +409,15 @@ function LocalRuntimeControl() {
     } finally { setCozyClayBusy(false); }
   }
 
-  async function refresh() {
-    const next = await api<LocalRuntimeSnapshot & { ok: boolean }>("/api/system/local-runtimes");
+  async function refresh(signal?: AbortSignal) {
+    const [next, park] = await Promise.all([
+      api<LocalRuntimeSnapshot>("/api/system/local-runtimes", { signal }),
+      api<{ parked: boolean; runtimes: string[]; tasks: string[] }>("/api/system/park", { signal }),
+    ]);
+    if (signal?.aborted) return;
     setSnapshot(next);
+    setParkState(park);
     setLocalError("");
-    api<{ parked: boolean; runtimes: string[]; tasks: string[] }>("/api/system/park").then(setParkState).catch(() => undefined);
   }
 
   async function togglePark() {
@@ -304,39 +435,20 @@ function LocalRuntimeControl() {
     finally { setAction(""); }
   }
 
-  useEffect(() => {
-    let disposed = false;
-    const poll = async () => {
-      try { if (!disposed) await refresh(); }
-      catch (reason) { if (!disposed) setLocalError(message(reason)); }
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 2_000);
-    return () => { disposed = true; window.clearInterval(timer); };
-  }, []);
-
-  useEffect(() => {
-    let disposed = false;
-    const pollCatalogs = async () => {
-      try {
-        const videoUpscale = await api<{ modelCount?: number; models?: Array<{ availability?: { status?: string } }> }>("/api/models/for-node/local_video_upscale");
-        if (disposed) return;
-        const models = videoUpscale.models ?? [];
-        setCatalogs(current => ({
-          ...current,
-          upscale: {
-            total: videoUpscale.modelCount ?? models.length,
-            available: models.filter(model => model.availability?.status === "available").length
-          }
-        }));
-      } catch {
-        if (!disposed) setCatalogs(current => ({ ...current, upscale: { total: 0, available: 0 } }));
-      }
-    };
-    void pollCatalogs();
-    const timer = window.setInterval(() => void pollCatalogs(), 30_000);
-    return () => { disposed = true; window.clearInterval(timer); };
-  }, []);
+  const runtimeActive = Boolean(action || snapshot?.runtimes.some(runtime => runtime.busy || runtime.state === "starting" || runtime.state === "loading"));
+  usePanelPolling(async signal => {
+    try { await refresh(signal); }
+    catch (reason) { if (!signal.aborted) setLocalError(message(reason)); throw reason; }
+  }, runtimeActive ? 3000 : 30_000, true, "snarkroute:apps-changed");
+  usePanelPolling(async signal => {
+    const videoUpscale = await api<{ modelCount?: number; models?: Array<{ availability?: { status?: string } }> }>("/api/models/for-node/local_video_upscale", { signal });
+    if (signal.aborted) return;
+    const models = videoUpscale.models ?? [];
+    setCatalogs({ upscale: {
+      total: videoUpscale.modelCount ?? models.length,
+      available: models.filter(model => model.availability?.status === "available").length,
+    } });
+  }, 120_000);
 
   async function change(runtime: LocalRuntime, nextAction: "start" | "stop") {
     setAction(`${runtime.id}:${nextAction}`); setLocalError("");

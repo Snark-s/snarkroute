@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { ArrowUpRight, LoaderCircle, RefreshCw, Wallet, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -58,7 +59,8 @@ export function ProviderMoneyCard({ apiBase }: { apiBase: string }) {
     catch (reason) { setError(reason instanceof Error ? reason.message : "Остатки недоступны"); }
     finally { setLoading(false); }
   }
-  useEffect(() => { void load(); const poll = window.setInterval(() => { if (!document.hidden) void load(); }, 5 * 60_000); return () => window.clearInterval(poll); }, [apiBase]);
+  const pollingActive = useWorkshopActive();
+  useEffect(() => { if (!pollingActive) return; void load(); const poll = window.setInterval(() => { if (!document.hidden) void load(); }, 5 * 60_000); return () => window.clearInterval(poll); }, [apiBase, pollingActive]);
 
   async function save(provider: Provider) {
     const draft = drafts[provider.id]; if (!draft) return;

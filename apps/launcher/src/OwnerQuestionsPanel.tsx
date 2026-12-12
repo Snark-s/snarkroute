@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, KeyRound, LoaderCircle, Plus, Square, X } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -43,7 +44,8 @@ export function OwnerQuestionsPanel({ apiBase, onPendingChange, actionableOnly =
     try { const data = await call<{ questions: Question[]; goalQuestions?: GoalQuestion[]; grantRequests?: GrantRequest[]; activeGrants?: ActiveGrant[] }>(apiBase, ""); if (version !== requestVersion.current || actionPending.current) return; setQuestions(data.questions); setGoalQuestions(data.goalQuestions ?? []); setGrantRequests(data.grantRequests ?? []); setActiveGrants(data.activeGrants ?? []); onPendingChange?.(data.questions.length + (data.goalQuestions?.length ?? 0) + (data.grantRequests?.length ?? 0)); setError(""); }
     catch (reason) { if (version === requestVersion.current && !actionPending.current) setError(reason instanceof Error ? reason.message : String(reason)); }
   }, [apiBase, onPendingChange]);
-  useEffect(() => { void load(); const timer = window.setInterval(() => { if (!document.hidden) void load(); }, 30_000); return () => window.clearInterval(timer); }, [load]);
+  const viewActive = useWorkshopActive();
+  useEffect(() => { if (!viewActive) return; void load(); const timer = window.setInterval(() => void load(), 60_000); return () => window.clearInterval(timer); }, [load, viewActive]);
   async function act(question: Question, action: "extend" | "answer" | "stop") {
     actionPending.current = true; requestVersion.current++;
     setBusy(`${question.id}:${action}`); setError(""); setNotice("");

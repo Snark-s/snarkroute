@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { useEffect, useState } from "react";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, Circle, Clock, LoaderCircle } from "lucide-react";
 
@@ -37,7 +38,8 @@ export function TechRadarCard({ apiBase, running, busy, index, onOpen }: {
 }) {
   const [health, setHealth] = useState<TechRadarHealth>();
   const [error, setError] = useState("");
-  useEffect(() => {
+  const pollingActive = useWorkshopActive();
+  useEffect(() => { if (!pollingActive) return;
     let alive = true;
     const load = () => fetch(`${apiBase}/api/tech-radar/health`, { signal: AbortSignal.timeout(10_000) })
       .then(async response => { const body = await response.json(); if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`); return body as TechRadarHealth; })
@@ -45,7 +47,7 @@ export function TechRadarCard({ apiBase, running, busy, index, onOpen }: {
     void load();
     const timer = setInterval(load, 30_000);
     return () => { alive = false; clearInterval(timer); };
-  }, [apiBase]);
+  }, [apiBase, pollingActive]);
   const status = techRadarStatus(health, error);
   const Icon = status.tone === "on" ? (health?.active ? LoaderCircle : CheckCircle2) : status.tone === "wait" ? Clock : status.tone === "bad" ? AlertTriangle : Circle;
   return <div className="appCard cyan" style={{ animationDelay: `${index * 55}ms` }}>

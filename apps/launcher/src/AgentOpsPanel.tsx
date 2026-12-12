@@ -1,3 +1,7 @@
+import { useWorkshopActive, useWorkshopResource } from "./workshopActivity";
+import { useOwnerSession, workshopRequest } from "./ownerSession";
+export { OwnerLoginRequired, ownerHeaders, redeemOwnerCode, requestOwnerLogin } from "./ownerSession";
+import { requestOwnerLogin } from "./ownerSession";
 import { useCallback, useEffect, useState } from "react";
 import { AutomationPolicyPanel, type AutomationPolicy } from "./AutomationPolicyPanel";
 import { DesktopMemoryPanel } from "./DesktopMemoryPanel";
@@ -11,9 +15,9 @@ type Criterion = { id: string; description: string; required?: boolean; review: 
 type Review = { at: string; attempt: number; decision: string; reason: string; nextStep: string; criteria: Array<{ criterionId: string; status: string; reason: string; evidenceIds: string[] }>; reviewer?: { executor: string; model?: string; level: string } };
 type ChainBudget = { subscriptionRunsUsed: number; subscriptionRunsLeft: number; wallMinutesUsed: number; wallMinutesLeft: number };
 type TaskBudget = { wallMinutesUsed: number; wallMinutesLeft: number; wallMinutesLimit: number; subscriptionRunsUsed: number; subscriptionRunsLimit: number; attemptsUsed: number; attemptsLimit: number; providerCost: number };
-type TaskSummary = { id: string; title: string; state: string; reason: string; executor?: string; agentId: string; priority: number; resourceOrigin?: "owner" | "agent"; depth: number; createdAt: string; updatedAt: string; workdir?: string; attempts: number; nextStep?: string; nextAttemptAt?: string; lastDecision?: Review; criteria?: Criterion[]; chainBudget?: ChainBudget; taskBudget?: TaskBudget; actualModel?: string; actualProvider?: string; launchMethod?: string; handoff?: { status: { code: string; label: string }; manual: boolean; last: { executor: string; model: string; state: string } | null }; routing?: { checkedAt: string; preference: string; resourceReason?: string; candidates: Array<{ executorId: string; label: string; suitable: boolean; available?: boolean; reasons: string[]; availabilityReason?: string; model?: string; runtimeId?: string }> } };
+type TaskSummary = { id: string; title: string; state: string; reason: string; executor?: string; agentId: string; priority: number; resourceOrigin?: "owner" | "agent"; depth: number; createdAt: string; updatedAt: string; lastProgress?: { at: string; kind: string }; archivedAt?: string; workdir?: string; attempts: number; nextStep?: string; nextAttemptAt?: string; lastDecision?: Review; criteria?: Criterion[]; chainBudget?: ChainBudget; taskBudget?: TaskBudget; actualModel?: string; actualProvider?: string; launchMethod?: string; handoff?: { status: { code: string; label: string }; manual: boolean; last: { executor: string; model: string; state: string } | null }; routing?: { checkedAt: string; preference: string; resourceReason?: string; candidates: Array<{ executorId: string; label: string; suitable: boolean; available?: boolean; reasons: string[]; availabilityReason?: string; model?: string; runtimeId?: string }> } };
 type Lease = { id: string; purpose: string; class: "heavy" | "light"; vramMiB: number; agentId: string; state: string; estimateSource: string };
-type LockRecord = { key: string; ownerTaskId: string; ownerAgentId: string; state: "held" | "suspect" };
+type LockRecord = { key: string; ownerTaskId: string; ownerAgentId: string; state: "held" | "suspect"; acquiredAt?: string; heartbeatAt?: string; reconciliation?: { checkedAt: string; reason: string } };
 type Coverage = {
   measuredBySnarkRoute: { delegatedRuns: number; chatTurns: number; inputTokens: number; outputTokens: number; lastAt?: string; scope: string };
   providerReport: { state: string; usedPercent?: number; resetsAt?: string; source?: string; observedAt?: string; stale: boolean; scope: string } | null;
@@ -57,78 +61,9 @@ const VERDICTS: Record<string, string> = { confirmed: "подтверждён", 
 const DAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const TERMINAL = new Set(["verified", "failed", "cancelled"]);
 
-/**
- * Owner session of the Workshop. It is obtained only by redeeming a one-time code that the launcher
- * (the owner's own process, holding the launcher token) puts into the URL fragment; browser headers
- * grant nothing. The code is removed from the address bar right after the exchange.
- */
-const SESSION_KEY = "snarkroute.ownerSession";
-const controlBase = `http://127.0.0.1:${import.meta.env.VITE_LAUNCHER_CONTROL_PORT || 5176}`;
-let ownerSession: Promise<string> | undefined;
-
-function storedSession(): string | undefined {
-  try { return localStorage.getItem(SESSION_KEY) ?? undefined; } catch { return undefined; }
-}
-function storeSession(value: string | undefined): void {
-  try { if (value) localStorage.setItem(SESSION_KEY, value); else localStorage.removeItem(SESSION_KEY); } catch { /* private mode: session lives in memory only */ }
-}
-
-/** Runs once on load: exchange `#owner-code=` for a session and drop the code from the URL and history. */
-export async function redeemOwnerCode(apiBase: string): Promise<void> {
-  const match = /(?:^#|&)owner-code=([^&]+)/.exec(location.hash);
-  if (!match) return;
-  history.replaceState(null, "", location.pathname + location.search);
-  const response = await fetch(`${apiBase}/api/agent-ops/owner-session`, { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: decodeURIComponent(match[1]) }), signal: AbortSignal.timeout(10_000) });
-  const body = await response.json().catch(() => ({})) as { session?: string; error?: string };
-  if (!response.ok || !body.session) throw new Error(body.error || "Код входа не принят");
-  storeSession(body.session);
-  ownerSession = Promise.resolve(body.session);
-  window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
-}
-
-/** Asks the launcher to open a signed-in Workshop tab; this tab picks the session up through localStorage. */
-export async function requestOwnerLogin(): Promise<void> {
-  const response = await fetch(`${controlBase}/owner-login`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(10_000) });
-  if (!response.ok) throw new Error("Лаунчер не открыл вход: перезапустите его ярлыком Мастерской");
-}
-
-if (typeof window !== "undefined") {
-  window.addEventListener("storage", event => {
-    if (event.key !== SESSION_KEY) return;
-    ownerSession = event.newValue ? Promise.resolve(event.newValue) : undefined;
-    window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
-  });
-}
-
-function session(_apiBase: string, renew = false): Promise<string> {
-  if (renew) { ownerSession = undefined; storeSession(undefined); }
-  const stored = storedSession();
-  ownerSession ??= stored ? Promise.resolve(stored) : Promise.reject(new OwnerLoginRequired());
-  return ownerSession.catch(error => { ownerSession = undefined; throw error; });
-}
-
-/** Owner session header for other Workshop pages (Бужа); empty when not signed in. */
-export async function ownerHeaders(): Promise<Record<string, string>> {
-  return session("").then(value => ({ "x-snarkroute-owner-session": value }), () => ({}));
-}
-
-export class OwnerLoginRequired extends Error {
-  constructor() { super("Нужен вход владельца: нажмите «Войти как владелец»."); this.name = "OwnerLoginRequired"; }
-}
-
-export async function call<T>(apiBase: string, path: string, init?: RequestInit, retry = true): Promise<T> {
-  const headers: Record<string, string> = {};
-  const signedIn = await session(apiBase).then(value => { headers["x-snarkroute-owner-session"] = value; return true; }, () => false);
-  // Without a session the Workshop still reads the public status; actions answer 401 and ask for login.
-  if (!signedIn && (init?.method ?? "GET") !== "GET") throw new OwnerLoginRequired();
-  if (init?.body) headers["content-type"] = "application/json";
+export async function call<T>(apiBase: string, path: string, init?: RequestInit): Promise<T> {
   const modeTransition = ["/mode", "/desktop-memory/release", "/desktop-memory/restore"].includes(path);
-  const response = await fetch(`${apiBase}/api/agent-ops${path}`, { ...init, headers, signal: AbortSignal.timeout(modeTransition ? 90_000 : 20_000) });
-  const body = await response.json().catch(() => ({})) as T & { ok?: boolean; error?: string; code?: string };
-  if (response.status === 401 && signedIn && retry) { storeSession(undefined); ownerSession = undefined; throw new OwnerLoginRequired(); }
-  if (!response.ok || body.ok === false) throw new Error(body.error || `HTTP ${response.status}`);
-  return body;
+  return workshopRequest<T>(apiBase, "/api/agent-ops" + path, init, (init?.method ?? "GET") !== "GET", modeTransition ? 90_000 : 20_000);
 }
 
 export function AdditionalAttemptControl({apiBase,task,onDone}:{apiBase:string;task:{id:string;state:string;executor?:string;taskBudget?:{attemptsUsed:number;attemptsLimit:number;subscriptionRunsUsed:number;subscriptionRunsLimit:number}};onDone:()=>void}) {
@@ -147,31 +82,15 @@ export function AdditionalAttemptControl({apiBase,task,onDone}:{apiBase:string;t
   </details>;
 }
 
-/** One poller shared by the top bar and the Agents panel. */
-const listeners = new Set<(status: AgentOpsStatus | undefined, error: string) => void>();
-let pollTimer: number | undefined;
-let lastStatus: AgentOpsStatus | undefined;
-function startPolling(apiBase: string) {
-  if (pollTimer) return;
-  void redeemOwnerCode(apiBase).catch(reason => listeners.forEach(listener => listener(lastStatus, reason instanceof Error ? reason.message : String(reason))));
-  const poll = async () => {
-    if (document.hidden && lastStatus) return;
-    try { lastStatus = await call<AgentOpsStatus>(apiBase, "/status"); listeners.forEach(listener => listener(lastStatus, "")); }
-    catch (reason) { listeners.forEach(listener => listener(lastStatus, reason instanceof Error ? reason.message : String(reason))); }
-  };
-  void poll();
-  pollTimer = window.setInterval(poll, 3000);
-  window.addEventListener("snarkroute:agent-ops-changed", () => void poll());
-}
+/** Shared by the header, resources and task views, with cache isolation per owner session. */
 export function useAgentOpsStatus(apiBase: string) {
-  const [state, setState] = useState<{ status?: AgentOpsStatus; error: string }>({ status: lastStatus, error: "" });
-  useEffect(() => {
-    const listener = (status: AgentOpsStatus | undefined, error: string) => setState({ status, error });
-    listeners.add(listener);
-    startPolling(apiBase);
-    return () => { listeners.delete(listener); };
-  }, [apiBase]);
-  return state;
+  const { revision } = useOwnerSession();
+  const data = useWorkshopResource(
+    apiBase + "/api/agent-ops/status?" + revision,
+    signal => call<AgentOpsStatus>(apiBase, "/status", { signal }),
+    { interval: status => status?.queue.active ? 3000 : 15_000, changeEvent: "snarkroute:agent-ops-changed" },
+  );
+  return { status: data.value, error: data.detail ?? "", data };
 }
 const changed = () => window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
 
@@ -202,13 +121,14 @@ const QUOTA_FRESH_MS = 30 * 60_000;
 /** The plan's windows (5 h and week) as the header shows them: what is left, and whether the data is fresh. */
 function gaugeWindows(executor: ExecutorStatus, now = Date.now()): GaugeWindow[] {
   const quota = executor.ledger.quota as { state?: string; usedPercent?: number; observedAt?: string; resetsAt?: string; windows?: QuotaWindowView[] };
+  if (quota.state !== "reported") return [];
   const windows: QuotaWindowView[] = quota.windows?.length ? quota.windows
     : typeof quota.usedPercent === "number" ? [{ id: "plan", label: "квота", usedPercent: quota.usedPercent, resetsAt: quota.resetsAt, observedAt: quota.observedAt }] : [];
   return windows.map(window => {
     // A window whose reset time has passed is back to full — but that is our inference, not a fresh report.
     const resetSince = Boolean(window.resetsAt && Date.parse(window.resetsAt) <= now);
     const stale = resetSince || !window.observedAt || now - Date.parse(window.observedAt) > QUOTA_FRESH_MS;
-    return { ...window, left: resetSince ? 100 : Math.max(0, Math.min(100, 100 - window.usedPercent)), stale, resetSince };
+    return { ...window, left: Math.max(0, Math.min(100, 100 - window.usedPercent)), stale, resetSince };
   });
 }
 
@@ -332,7 +252,8 @@ export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: 
 
 export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
   const { status, error } = useAgentOpsStatus(apiBase);
-  const [open, setOpen] = useState<string>();
+  const directTask = new URLSearchParams(location.search).get("task") ?? undefined;
+  const [open, setOpen] = useState(directTask);
   const [handoffOpen, setHandoffOpen] = useState<string>();
   const request = useCallback(<T,>(path: string, init?: RequestInit) => call<T>(apiBase, path, init), [apiBase]);
   const [detail, setDetail] = useState<TaskDetail>();
@@ -345,12 +266,13 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
     const [next, logs] = await Promise.all([call<TaskDetail>(apiBase, `/tasks/${encodeURIComponent(id)}`), call<{ log: string }>(apiBase, `/tasks/${encodeURIComponent(id)}/log`)]);
     setDetail(next); setLog(logs.log);
   }, [apiBase]);
+  const viewActive = useWorkshopActive();
   useEffect(() => {
-    if (!open) return;
+    if (!viewActive || !open) return;
     void loadDetail(open).catch(reason => setNotice(String(reason)));
     const timer = window.setInterval(() => void loadDetail(open).catch(() => undefined), 4000);
     return () => window.clearInterval(timer);
-  }, [open, loadDetail]);
+  }, [open, loadDetail, viewActive]);
 
   async function act(key: string, run: () => Promise<unknown>, done?: string) {
     setAction(key); setNotice("");
@@ -363,7 +285,8 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
 
   if (!status) return <div className="opsWorkspace"><p className="secretarySummary">{error ? `Диспетчер задач недоступен: ${error}` : <><LoaderCircle className="spin" /> Загружаю диспетчер задач…</>}</p></div>;
   const active = status.tasks.filter(task => !TERMINAL.has(task.state)).sort((a,b) => Number(b.resourceOrigin === "owner") - Number(a.resourceOrigin === "owner"));
-  const finished = status.tasks.filter(task => TERMINAL.has(task.state));
+  const finished = status.tasks.filter(task => TERMINAL.has(task.state) && !task.archivedAt);
+  const archived = status.tasks.filter(task => TERMINAL.has(task.state) && task.archivedAt);
 
   const taskRow = (task: TaskSummary) => <article key={task.id} className={`opsTask state-${task.state}`}>
     <div className="opsTaskHead">
@@ -371,6 +294,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
       <span className="opsState">{task.handoff?.manual ? task.handoff.status.label : STATE_LABELS[task.state] ?? task.state}</span>
     </div>
     <p className="opsReason">{task.reason}</p>
+    {task.lastProgress ? <p className="secretaryContext">Последнее продвижение {new Date(task.lastProgress.at).toLocaleString("ru-RU")}</p> : null}
     {task.lastDecision ? <p className="secretaryContext"><strong>Приёмщик: {DECISIONS[task.lastDecision.decision] ?? task.lastDecision.decision}</strong> · попытка {task.lastDecision.attempt} · {task.lastDecision.criteria.filter(c => c.status === "confirmed").length}/{task.criteria?.length ?? task.lastDecision.criteria.length} критериев подтверждено</p> : null}
     {task.nextStep ? <p className="secretaryContext">Следующий шаг: {task.nextStep}</p> : null}
     <p className="secretaryContext">{task.taskBudget ? `Попыток исполнения: ${task.taskBudget.attemptsUsed}/${task.taskBudget.attemptsLimit} · подписочные запуски: ${task.taskBudget.subscriptionRunsUsed}/${task.taskBudget.subscriptionRunsLimit} · время: ${task.taskBudget.wallMinutesUsed}/${task.taskBudget.wallMinutesLimit} мин · расходы API: ${task.taskBudget.providerCost}` : `Попыток: ${task.attempts}`}{task.nextAttemptAt && !TERMINAL.has(task.state) ? ` · повтор не раньше ${new Date(task.nextAttemptAt).toLocaleTimeString("ru-RU")}` : ""}</p>
@@ -384,6 +308,9 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
       {status.identity?.kind === "owner" && !TERMINAL.has(task.state) && task.resourceOrigin !== "owner" ? <button type="button" className="secretaryButton" disabled={Boolean(action)} onClick={() => void act("owner-priority:" + task.id, () => call(apiBase, "/tasks/" + task.id + "/owner-priority", { method: "POST", body: "{}" }))}>Приоритет владельца</button> : null}
       <button type="button" className="secretaryButton" onClick={() => setOpen(open === task.id ? undefined : task.id)}><FileText /> {open === task.id ? "Скрыть" : "Результат и журнал"}</button>
       {!["verified", "cancelled"].includes(task.state) || task.handoff?.manual ? <button type="button" className={`secretaryButton ${task.handoff?.manual && task.state === "paused" ? "primary" : ""}`} aria-expanded={handoffOpen === task.id} onClick={() => setHandoffOpen(handoffOpen === task.id ? undefined : task.id)}><ArrowUpRight /> {handoffOpen === task.id ? "Скрыть передачу" : "Передать исполнителю"}</button> : null}
+      {status.identity?.kind === "owner" && TERMINAL.has(task.state) ? <button type="button" className="secretaryButton" disabled={Boolean(action)}
+        onClick={() => void act("archive:" + task.id, () => call(apiBase, "/tasks/" + encodeURIComponent(task.id) + "/archive", { method: "PUT", body: JSON.stringify({ archived: !task.archivedAt }) }))}>
+        {task.archivedAt ? "Вернуть из архива" : "Архивировать"}</button> : null}
       {!TERMINAL.has(task.state) ? <button type="button" className="secretaryButton" disabled={action === `cancel:${task.id}`} onClick={() => void act(`cancel:${task.id}`, () => call(apiBase, `/tasks/${task.id}/cancel`, { method: "POST", body: "{}" }))}><Ban /> Отменить</button> : null}
       {!TERMINAL.has(task.state) ? <button type="button" className="secretaryButton" disabled={Boolean(action)} onClick={() => void act(`pause:${task.id}`, () => call(apiBase, `/tasks/${task.id}/${task.state === "paused" ? "resume" : "pause"}`, { method: "POST", body: "{}" }))}>{task.state === "paused" ? "Возобновить" : "Приостановить"}</button> : null}
       {["blocked", "unknown_outcome"].includes(task.state) ? <>
@@ -438,6 +365,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
         <h3>Активные ({active.length})</h3>
         {!active.length ? <div className="secretaryEmpty">Активных поручений нет.</div> : active.map(taskRow)}
         <details className="secretaryArchive"><summary>Завершённые ({finished.length})</summary><div className="secretaryArchiveList">{finished.map(taskRow)}</div></details>
+        {archived.length ? <details className="secretaryArchive"><summary>Последние архивные ({archived.length})</summary><div className="secretaryArchiveList">{archived.map(taskRow)}</div></details> : null}
       </div>
       <div className="opsColumn">
         <h3>Продвинутые исполнители</h3>
@@ -465,7 +393,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
         <h3>Резервы и блокировки</h3>
         {!status.leases.length && !status.locks.length ? <p className="secretaryContext">Нет активных резервов ресурсов и блокировок.</p> : null}
         {status.leases.map(lease => <p key={lease.id} className="secretaryContext"><Cpu /> {lease.class === "heavy" ? "тяжёлая" : "лёгкая"} · {lease.purpose}{lease.vramMiB ? ` · ${gb(lease.vramMiB)} ГБ VRAM (${lease.estimateSource})` : ""}{lease.state !== "active" ? " · сверяется" : ""}</p>)}
-        {status.locks.map(lock => <p key={lock.key} className="secretaryContext"><Lock /> {lock.key} → {lock.ownerTaskId}{lock.state === "suspect" ? " · ждёт сверки после сбоя" : ""}</p>)}
+        {status.locks.map(lock => <p key={lock.key} className="secretaryContext" title={lock.acquiredAt ? "Установлена " + new Date(lock.acquiredAt).toLocaleString("ru-RU") : undefined}><Lock /> {lock.key} → {lock.ownerTaskId}{lock.state === "suspect" ? " · ждёт сверки после сбоя" : ""}{lock.reconciliation ? <><br />{lock.reconciliation.reason} · {new Date(lock.reconciliation.checkedAt).toLocaleString("ru-RU")}</> : null}{lock.heartbeatAt ? <><br />Последний сигнал {new Date(lock.heartbeatAt).toLocaleString("ru-RU")}</> : null}</p>)}
 
         <h3>Расписание (Europe/Moscow)</h3>
         <p className="secretaryContext">Ручной режим важнее расписания. Без подходящего окна действует «Можно работать в фоне».</p>

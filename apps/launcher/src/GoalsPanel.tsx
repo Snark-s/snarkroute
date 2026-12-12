@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, LoaderCircle, Plus, RefreshCw, X } from "lucide-react";
 import { ownerHeaders, call as agentOpsRequest, useAgentOpsStatus, requestOwnerLogin } from "./AgentOpsPanel";
@@ -100,11 +101,12 @@ export function GoalsPanel({ apiBase, secretaryPending, bridgePending = 0, onOpe
     } catch (reason) { if (mounted.current) setError(reason instanceof Error ? reason.message : "Не удалось прочитать реестр."); }
   }, [apiBase]);
 
-  useEffect(() => {
+  const pollingActive = useWorkshopActive();
+  useEffect(() => { if (!pollingActive) return;
     mounted.current = true; void refresh();
     const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 30_000);
     return () => { mounted.current = false; window.clearInterval(timer); };
-  }, [refresh]);
+  }, [refresh, pollingActive]);
 
   const handoffChanged = useCallback(() => { void refresh(); window.dispatchEvent(new Event("snarkroute:agent-ops-changed")); }, [refresh]);
   const openHandoff = (task: { id: string; title: string }) => setHandoffTask({ id: task.id, title: task.title });
@@ -190,7 +192,7 @@ export function GoalsPanel({ apiBase, secretaryPending, bridgePending = 0, onOpe
         <strong>{work.sources[item.system]?.label ?? item.system}: {item.title}</strong><p className="secretaryContext">{item.detail}</p>
         {item.system === "tove" && item.externalId.startsWith("obstacle:") ? <form className="secretaryForm obstacleAnswer" onSubmit={event => { event.preventDefault(); void answer(item, false); }}><input placeholder="Ответ Шорьку" value={answers[item.externalId] ?? ""} maxLength={2000} disabled={Boolean(busy)} onChange={event => setAnswers(current => ({ ...current, [item.externalId]: event.target.value }))} /><button type="submit" className="secretaryButton primary" disabled={Boolean(busy) || !(answers[item.externalId] ?? "").trim()}>Ответить</button><button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void answer(item, true)}>Снять</button></form> : <p className="secretaryContext">Подробности в разделе «Секретарь» или у соответствующего агента.</p>}
       </article>)}
-      {goals && questionCount === 0 && !handoffReady.length && !reviewReady.length && !pendingOther.length && !(secretaryPending ?? 0) && !bridgePending ? <p className="secretaryContext">Нет действий, которые требуют твоего участия.</p> : null}
+      {goals && !error && secretaryPending != null && questionCount === 0 && !handoffReady.length && !reviewReady.length && !pendingOther.length && !(secretaryPending ?? 0) && !bridgePending ? <p className="secretaryContext">Нет действий, которые требуют твоего участия.</p> : null}
     </section>
 
     <section className="taskBlock" aria-labelledby="tasks-working">

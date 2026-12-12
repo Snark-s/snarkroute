@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { LoaderCircle, Send } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -28,7 +29,8 @@ export function DecisionDialogue({ apiBase, questionKey, question, why = "", opt
     try { const d = await call(); if (alive.current && current === version.current && !mutation.current) { setDiscussion(d); setError(""); } }
     catch (reason) { if (alive.current && current === version.current) setError(reason instanceof Error ? reason.message : String(reason)); }
   }, [call]);
-  useEffect(() => { alive.current = true; void load(); const timer = window.setInterval(() => { if (!document.hidden) void load(); }, unfinished(discussion) ? 3000 : 20_000); return () => { alive.current = false; window.clearInterval(timer); }; }, [load, unfinished(discussion)]);
+  const pollingActive = useWorkshopActive();
+  useEffect(() => { if (!pollingActive) return; alive.current = true; void load(); const timer = window.setInterval(() => { if (!document.hidden) void load(); }, unfinished(discussion) ? 3000 : 20_000); return () => { alive.current = false; window.clearInterval(timer); }; }, [load, unfinished(discussion), pollingActive]);
   useEffect(() => { if (!readOnly && discussion?.decision && discussion.decision.id !== notified.current) { notified.current = discussion.decision.id; onDecision?.(); } }, [discussion?.decision, onDecision, readOnly]);
   async function act(path: string, body: unknown, sent?: { requestKey: string }) {
     if (mutation.current) return;
