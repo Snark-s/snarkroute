@@ -122,6 +122,18 @@
                                       "healthPath":  "/index.html",
                                       "watch":  "always"
                                   },
+                     "workshop_preview":  {
+                                              "port":  4518,
+                                              "protocol":  "http",
+                                              "healthPath":  "/",
+                                              "watch":  "never"
+                                          },
+                     "workshop_preview_api":  {
+                                                  "port":  4517,
+                                                  "protocol":  "http",
+                                                  "healthPath":  "/health",
+                                                  "watch":  "never"
+                                              },
                      "launcher_control":  {
                                               "port":  5176,
                                               "protocol":  "http",
