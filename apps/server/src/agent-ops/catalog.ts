@@ -2,6 +2,7 @@ import { executorPermitted, type ExecutorAdapter, type ExecutorProbe } from "./e
 import type { QuotaLedger } from "./quota-ledger";
 import type { ResourceProfile } from "./resources";
 import type { AgentIdentity } from "./types";
+import { createStatusProbe } from "../services/status-probe-cache";
 
 /**
  * One catalog of what exists and what works right now. Every entry separates
@@ -11,6 +12,9 @@ import type { AgentIdentity } from "./types";
  */
 
 export type CatalogKind = "executor" | "model_group" | "tool_group" | "service" | "agent";
+const kindByIdPrefix = new Map<string, CatalogKind>([
+  ["executor", "executor"], ["models", "model_group"], ["tools", "tool_group"], ["service", "service"], ["agent", "agent"]
+]);
 
 export type CatalogStatus = {
   registered: boolean;
@@ -53,26 +57,34 @@ export type CatalogDeps = {
 };
 
 export class CapabilityCatalog {
-  private modelCache?: { at: number; value: Awaited<ReturnType<ModelGroupSource>> };
+  // Exposure and permissions are projected afresh. Only the concurrent model read is shared here.
+  private readonly modelProbe = createStatusProbe(() => this.deps.models().catch(() => []), 0);
+  private readonly runtimeProbe = createStatusProbe(() => this.deps.runtimes().catch(() => []), 0);
+  private readonly toolsProbe = createStatusProbe(() => this.toolGroups(), 5_000);
+  private readonly agentsProbe = createStatusProbe(() => this.agentApps(), 5_000);
 
   constructor(private readonly deps: CatalogDeps) {}
 
   async list(identity: AgentIdentity, filter: { kind?: CatalogKind; query?: string; availableOnly?: boolean } = {}): Promise<CatalogEntry[]> {
-    const entries = [
-      ...this.executors(identity),
-      ...await this.modelGroups(),
-      ...await this.toolGroups(),
-      ...await this.services(),
-      ...await this.agentApps()
-    ];
+    const loaders = [
+      ["executor", () => this.executors(identity)],
+      ["model_group", async () => this.modelGroups(await this.modelProbe.read())],
+      ["tool_group", this.toolsProbe.read],
+      ["service", () => this.services()],
+      ["agent", this.agentsProbe.read]
+    ] as const;
+    const sections = await Promise.all(loaders.filter(([kind]) => !filter.kind || filter.kind === kind).map(([, load]) => load()));
     const query = filter.query?.trim().toLowerCase();
-    return entries.filter(entry => (!filter.kind || entry.kind === filter.kind)
-      && (!filter.availableOnly || entry.status.available === true)
+    return sections.flat().filter(entry => (!filter.availableOnly || entry.status.available === true)
       && (!query || `${entry.id} ${entry.title} ${entry.summary}`.toLowerCase().includes(query)));
   }
 
   async detail(identity: AgentIdentity, id: string): Promise<CatalogDetail | undefined> {
-    const entry = (await this.list(identity)).find(item => item.id === id);
+    const kind = kindByIdPrefix.get(id.split(":", 1)[0]);
+    if (!kind) return undefined;
+    const models = kind === "model_group" ? await this.modelProbe.read() : undefined;
+    const entries = models ? this.modelGroups(models) : await this.list(identity, { kind });
+    const entry = entries.find(item => item.id === id);
     if (!entry) return undefined;
     const details: Record<string, unknown> = {};
     if (entry.kind === "executor") {
@@ -85,9 +97,8 @@ export class CapabilityCatalog {
       details.limits = { concurrent: this.deps.ledger.limits.maxConcurrentPerExecutor[executorId] ?? 1, dailyRuns: this.deps.ledger.coverage(executorId, adapter?.profile.costTier ?? "subscription").ourLimits.dailyRuns, subscriptionUsageCapPercent: executorId.includes("claude") ? (this.deps.ledger.limits.subscriptionUsageCapPercent?.claude ?? null) : executorId.includes("codex") ? (this.deps.ledger.limits.subscriptionUsageCapPercent?.codex ?? null) : null,
         sharedSubscriptionConcurrency: this.deps.ledger.limits.maxConcurrentSubscriptionRuns };
       details.how = "agent_delegate_submit {goal, acceptance, checks, workspace, executor?: '" + executorId + "', idempotencyKey}";
-    } else if (entry.kind === "model_group") {
-      const groups = await this.loadModels();
-      details.models = groups.find(group => `models:${group.type}` === id)?.models.slice(0, 300) ?? [];
+    } else if (models) {
+      details.models = models.find(group => `models:${group.type}` === id)?.models.slice(0, 300) ?? [];
     } else if (entry.kind === "service") {
       details.measuredProfiles = this.deps.profiles().filter(profile => profile.key.startsWith(`${id.slice("service:".length)}|`));
     } else if (entry.kind === "tool_group") {
@@ -131,15 +142,8 @@ export class CapabilityCatalog {
     });
   }
 
-  private async loadModels() {
-    if (this.modelCache && Date.now() - this.modelCache.at < 60_000) return this.modelCache.value;
-    const value = await this.deps.models().catch(() => []);
-    this.modelCache = { at: Date.now(), value };
-    return value;
-  }
-
-  private async modelGroups(): Promise<CatalogEntry[]> {
-    return (await this.loadModels()).map(group => {
+  private modelGroups(groups: Awaited<ReturnType<ModelGroupSource>>): CatalogEntry[] {
+    return groups.map(group => {
       const available = group.models.filter(model => model.available);
       const local = available.filter(model => model.local).length;
       return {
@@ -169,7 +173,7 @@ export class CapabilityCatalog {
   }
 
   private async services(): Promise<CatalogEntry[]> {
-    const runtimes = await this.deps.runtimes().catch(() => []);
+    const runtimes = await this.runtimeProbe.read();
     const profiles = this.deps.profiles();
     return runtimes.map(runtime => {
       const measured = profiles.filter(profile => profile.key.startsWith(`${runtime.id}|`)).sort((a, b) => b.peakVramMiB - a.peakVramMiB)[0];

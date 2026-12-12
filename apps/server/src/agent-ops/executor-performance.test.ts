@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { executorPerformanceReport, shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
+import { executorPerformanceReport, shadowRoutingRecommendation, summarizeExecutorPerformance, taskProgress, workshopPerformanceReport } from "./executor-performance";
 import type { AgentTask, Attempt, TaskState } from "./types";
 import type { RouteCandidate } from "./router";
 
@@ -126,5 +126,55 @@ describe("shadowRoutingRecommendation (shadow mode: predicts, never selects)", (
   it("reports no recommendation when nothing is suitable", () => {
     const recommendation = shadowRoutingRecommendation([candidate("nemotron", { suitable: false })], [], "text");
     expect(recommendation).toMatchObject({ recommendedExecutorId: undefined, agreesWithActual: false });
+  });
+});
+
+describe("workshopPerformanceReport", () => {
+  const now = Date.parse("2026-11-18T00:00:00.000Z");
+
+  it("counts completed tasks separately from retries, returns, smoke tests and cancellations", () => {
+    const accepted = task("verified", [
+      attempt("first", { n: 1, outcome: "failed", failureClass: "process", endedAt: "2026-11-17T00:05:00.000Z" }),
+      attempt("second", { n: 2, model: "selected-model", startedAt: "2026-11-17T00:10:00.000Z", outcome: "succeeded", endedAt: "2026-11-17T00:15:00.000Z" }),
+    ]);
+    const failed = task("failed", [attempt("first", { outcome: "failed", failureClass: "timeout", endedAt: "2026-11-17T00:06:00.000Z" })], "code_edit");
+    const smoke = { ...failed, id: "smoke-task", spec: { ...failed.spec, idempotencyKey: "smoke-auto-42" } };
+    const cancelled = { ...failed, id: "cancelled-task", state: "cancelled" as const };
+    const old = { ...failed, id: "old-task", finishedAt: "2026-10-17T00:00:00.000Z" };
+    const report = workshopPerformanceReport([accepted, failed, smoke, cancelled, old], { period: "day", now, projectFor: task => task.id === accepted.id ? "Demo project" : undefined });
+    expect(report.overall).toMatchObject({ tasks: 2, verified: 1, failed: 1, attempts: 3, retries: 1, successRate: 0.5, firstAttemptSuccessRate: 0, averageWorkMinutes: 8 });
+    expect(report).toMatchObject({ cancelledTasks: 1, testTasks: 1, failureCauses: { timeout: 1 } });
+    expect(report.byExecutor).toContainEqual(expect.objectContaining({ key: "second", stats: expect.objectContaining({ verified: 1 }) }));
+    expect(report.byProject).toContainEqual(expect.objectContaining({ key: "Demo project", stats: expect.objectContaining({ verified: 1 }) }));
+    expect(report.byModel).toContainEqual(expect.objectContaining({ key: "selected-model", stats: expect.objectContaining({ verified: 1 }) }));
+    expect(report.overall.averageQuotaWaitMinutes).toBeUndefined();
+    expect(report.overall.acceptedCostUsd).toBeUndefined();
+  });
+
+  it("uses recorded waiting intervals and costs, leaving missing history out of averages", () => {
+    const item = task("verified", [attempt("runner", {
+      endedAt: "2026-11-17T01:20:00.000Z", startedAt: "2026-11-17T01:00:00.000Z",
+      modelCalls: [{ at: "2026-11-17T01:10:00.000Z", provider: "recorded", model: "recorded", ok: true, tier: "paid", costUsd: 0.12 }]
+    })]);
+    const eventsByTaskId = new Map([[item.id, [
+      { type: "submitted", at: item.createdAt, message: "" },
+      { type: "waiting", at: "2026-11-17T00:10:00.000Z", message: "Исчерпана квота", data: { state: "waiting_executor" } },
+      { type: "acceptor_blocked", at: "2026-11-17T00:35:00.000Z", message: "", data: { state: "blocked", ownerReason: "owner_decision" } },
+      { type: "started", at: "2026-11-17T01:00:00.000Z", message: "", data: { state: "running" } },
+      { type: "finished", at: "2026-11-17T01:20:00.000Z", message: "", data: { state: "verified" } },
+    ]]]);
+    const { overall } = workshopPerformanceReport([item], { period: "week", now, eventsByTaskId });
+    expect(overall).toMatchObject({ averageWorkMinutes: 20, quotaWaitSamples: 1, averageQuotaWaitMinutes: 25, averageOwnerWaitMinutes: 25, acceptedCostUsd: 0.12, acceptedCostSamples: 1, firstAttemptSuccessRate: 1 });
+  });
+});
+
+describe("taskProgress", () => {
+  it("ignores mutable timestamps, failed calls and mere process existence, then uses verified tool evidence", () => {
+    const running = task("running", [attempt("runner", { pid: 40 })]);
+    running.updatedAt = "2026-11-17T01:10:00.000Z";
+    running.attempts[0]!.toolCalls = [{ id: "receipt", attempt: 1, at: "2026-11-17T00:00:10.000Z", tool: "fixture", arguments: {}, ok: false, result: {} }];
+    expect(taskProgress(running)).toBeUndefined();
+    running.attempts[0]!.toolCalls[0]!.ok = true;
+    expect(taskProgress(running)).toEqual({ kind: "tool_result", at: "2026-11-17T00:00:10.000Z" });
   });
 });

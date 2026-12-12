@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { repoRoot } from "../server-paths";
 import { snarksculptStatus } from "../services/snarksculpt-workshop";
 import { errorMessage } from "../services/errors";
@@ -14,8 +14,8 @@ import { isLoopbackAddress, isLoopbackHost } from "./after-effects";
 import { timingSafeEqual } from "node:crypto";
 import { appMode } from "../services/env";
 import { localServiceHome, localServicePort, localServiceUrl } from "../services/local-service-endpoints";
-import { autonomousApps, isAutonomousAppId, readAutonomousAppStatus, registerAutonomousApps, startAutonomousApp, stopAutonomousApp } from "../services/autonomous-apps";
-import { admissionForLocalRuntime, isLocalRuntimeId, LocalRuntimeAdmissionError, readLocalRuntimeSnapshot, startLocalRuntime, stopLocalRuntime } from "../services/local-runtime-supervisor";
+import { autonomousApps, isAutonomousAppId, readAutonomousAppStatus, registerAutonomousApps, startAutonomousApp, stopAutonomousApp, type AutonomousAppId } from "../services/autonomous-apps";
+import { admissionForLocalRuntime, invalidateLocalRuntimeStatus, isLocalRuntimeId, LocalRuntimeAdmissionError, readLocalRuntimeSnapshot, readLocalRuntimeStatusSnapshot, readSnarkBridgeDisplayStatus, startLocalRuntime, stopLocalRuntime } from "../services/local-runtime-supervisor";
 import { readSnarkBridgeLogs, readSnarkBridgeStatus, restartSnarkBridge } from "../services/snarkbridge-local";
 import { readYAccess, requestYAccessApproval, revokeYAccess } from "../services/snarkbridge-y-access";
 import { decideBridgePending, listBridgePending, readBridgePolicy, setBridgeClientLevel } from "../services/snarkbridge-policy";
@@ -23,7 +23,7 @@ import { deleteBridgeSecret, listBridgeSecrets, setBridgeSecret } from "../servi
 import { launchBackgroundService } from "../services/background-process";
 import { cozyClayUrl, cozyClayManagedLog, cozyClayManualLog, readCozyClayStatus, startCozyClay, stopCozyClay } from "../services/cozyclay-workshop";
 import { listServiceLogs, managedLogPath, readServiceLogChunk, registerServiceLogProvider, startServiceLogMaintenance, type ServiceLogSourceDef } from "../services/service-logs";
-import { recentLocalRuntimeSnapshot } from "../services/local-runtime-supervisor";
+import { createStatusProbe } from "../services/status-probe-cache";
 import { readSecretaryInbox } from "../services/secretary-inbox";
 import { registerSecretaryRoutes } from "./secretary";
 import { registerBuzhaModelGateway } from "./buzha-model-gateway";
@@ -88,6 +88,30 @@ export async function registerSystemRoutes(app: FastifyInstance) {
   registerAutonomousApps();
   registerSystemLogProviders();
   startServiceLogMaintenance();
+  const ports = new Map([...new Set(systemAppCatalog.map(app => app.port))].map(port =>
+    [port, createStatusProbe(() => isPortListening(port), listening => listening ? 4_000 : 1_000)] as const));
+  const autonomous = new Map(Object.values(autonomousApps).map(app =>
+    [app.id, createStatusProbe(() => readAutonomousAppStatus(app.id), state =>
+      ["working", "starting", "stopping"].includes(state.state) ? 1_500 : 5_000)] as const));
+  const readAutonomousStatus = (id: AutonomousAppId) => autonomous.get(id)!.read();
+  const cozyClay = createStatusProbe(readCozyClayStatus, state => state.status === "starting" ? 1_500 : 5_000);
+  const beamish = createStatusProbe(readImaginariumStatus, state => state.status === "starting" ? 1_500 : 5_000);
+  const stableDiffusion = createStatusProbe(readStableDiffusionStatus, 4_000);
+  const yue2Studio = createStatusProbe(readYue2StudioStatus, 4_000);
+  const yue2 = createStatusProbe(readYue2Status, 4_000);
+  const bonsai = createStatusProbe(readBonsaiStatus, 2_000);
+  const updateStatus = createStatusProbe(readSystemUpdateStatus, 5_000);
+  const parking = createStatusProbe(() => parkStatus({ load: loadParkState }), 2_000);
+  const statusAfterAppAction = {
+    onSend: async (_request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
+      if (reply.statusCode !== 401 && reply.statusCode !== 403 && reply.statusCode !== 404) {
+        for (const probe of [...ports.values(), ...autonomous.values(), cozyClay, beamish, stableDiffusion, yue2Studio, yue2, bonsai]) probe.invalidate();
+        invalidateLocalRuntimeStatus();
+      }
+      return payload;
+    }
+  };
+
   const local = (request: { ip: string; hostname: string; headers: { origin?: string } }) => {
     if (appMode() !== "local" || !isLoopbackAddress(request.ip) || !isLoopbackHost(request.hostname)) return false;
     if (!request.headers.origin) return true;
@@ -301,11 +325,11 @@ export async function registerSystemRoutes(app: FastifyInstance) {
     } catch (error) { return reply.code(503).send({ ok: false, error: errorMessage(error) }); }
   });
   app.get("/api/system/bonsai", async (_request, reply) => {
-    const state = await readBonsaiStatus();
+    const state = await bonsai.read();
     return reply.send({ ok: state.status !== "error", ...state });
   });
 
-  app.post("/api/system/bonsai/start", async (_request, reply) => {
+  app.post("/api/system/bonsai/start", statusAfterAppAction, async (_request, reply) => {
     try {
       await startLocalRuntime('bonsai');
       return reply.code(202).send({ ok: true, ...await readBonsaiStatus() });
@@ -314,7 +338,7 @@ export async function registerSystemRoutes(app: FastifyInstance) {
     }
   });
 
-  app.post("/api/system/bonsai/stop", async (_request, reply) => {
+  app.post("/api/system/bonsai/stop", statusAfterAppAction, async (_request, reply) => {
     try {
       return await stopBonsai();
     } catch (error) {
@@ -324,10 +348,10 @@ export async function registerSystemRoutes(app: FastifyInstance) {
 
   app.get("/api/system/local-runtimes", async (request, reply) => {
     if (!local(request)) return reply.code(403).send({ ok: false, error: "Local SnarkRoute client required." });
-    return { ok: true, ...await readLocalRuntimeSnapshot() };
+    return { ok: true, ...await readLocalRuntimeStatusSnapshot() };
   });
 
-  app.post("/api/system/local-runtimes/stop-all", async (request, reply) => {
+  app.post("/api/system/local-runtimes/stop-all", statusAfterAppAction, async (request, reply) => {
     if (!local(request)) return reply.code(403).send({ ok: false, error: "Local launcher client required." });
     // Managed delegated tasks stop through their own executors; the owner's unrelated processes are never touched.
     const ops = await agentOpsInstance()?.catch(() => undefined);
@@ -357,10 +381,10 @@ export async function registerSystemRoutes(app: FastifyInstance) {
   };
   app.get("/api/system/park", async (request, reply) => {
     if (!local(request)) return reply.code(403).send({ ok: false, error: "Local launcher client required." });
-    return { ok: true, ...parkStatus({ load: () => loadParkState() }) };
+    return { ok: true, ...await parking.read() };
   });
   for (const action of ["park", "unpark"] as const) {
-    app.post(`/api/system/${action}`, async (request, reply) => {
+    app.post(`/api/system/${action}`, statusAfterAppAction, async (request, reply) => {
       if (!local(request)) return reply.code(403).send({ ok: false, error: "Local launcher client required." });
       if (parkBusy) return reply.code(409).send({ ok: false, error: "Парковка уже выполняется." });
       parkBusy = true;
@@ -368,7 +392,7 @@ export async function registerSystemRoutes(app: FastifyInstance) {
         const deps = await buildParkDeps();
         return action === "park" ? await parkWorkshop(deps) : await unparkWorkshop(deps);
       } catch (error) { return reply.code(503).send({ ok: false, error: errorMessage(error) }); }
-      finally { parkBusy = false; }
+      finally { parkBusy = false; parking.invalidate(); }
     });
   }
 
@@ -376,15 +400,15 @@ export async function registerSystemRoutes(app: FastifyInstance) {
   // Polled every second, so the requests themselves stay out of the server log.
   app.get("/api/system/local-runtimes/logs", { logLevel: "warn" }, async (request, reply) => {
     if (!local(request)) return reply.code(403).send({ ok: false, error: "Local SnarkRoute client required." });
-    const snapshot = recentLocalRuntimeSnapshot(6_000) ?? await readLocalRuntimeSnapshot();
-    const [beamish, cozyClay] = await Promise.all([
-      readImaginariumStatus().catch(() => undefined),
-      readCozyClayStatus().catch(() => undefined)
+    const [snapshot, beamishStatus, cozyClayStatus] = await Promise.all([
+      readLocalRuntimeStatusSnapshot(),
+      beamish.read().catch(() => undefined),
+      cozyClay.read().catch(() => undefined)
     ]);
     const extras = [
       { id: "snarkroute", label: "SnarkRoute", online: true },
-      { id: "beamish", label: "Beamish", ...(beamish ? { online: beamish.running } : {}) },
-      { id: "cozyclay", label: "CozyClay", ...(cozyClay ? { online: cozyClay.running } : {}) }
+      { id: "beamish", label: "Beamish", ...(beamishStatus ? { online: beamishStatus.running } : {}) },
+      { id: "cozyclay", label: "CozyClay", ...(cozyClayStatus ? { online: cozyClayStatus.running } : {}) }
     ];
     return { ok: true, services: listServiceLogs([...extras, ...snapshot.runtimes]) };
   });
@@ -406,7 +430,7 @@ export async function registerSystemRoutes(app: FastifyInstance) {
     return { ok: true, ...await admissionForLocalRuntime(request.params.runtimeId, intent) };
   });
 
-  app.post<{ Params: { runtimeId: string }; Body: { force?: boolean } }>("/api/system/local-runtimes/:runtimeId/start", async (request, reply) => {
+  app.post<{ Params: { runtimeId: string }; Body: { force?: boolean } }>("/api/system/local-runtimes/:runtimeId/start", statusAfterAppAction, async (request, reply) => {
     if (!local(request)) return reply.code(403).send({ ok: false, error: "Local SnarkRoute client required." });
     if (!isLocalRuntimeId(request.params.runtimeId)) return reply.code(404).send({ ok: false, error: "Unknown local runtime." });
     try {
@@ -419,7 +443,7 @@ export async function registerSystemRoutes(app: FastifyInstance) {
     }
   });
 
-  app.post<{ Params: { runtimeId: string } }>("/api/system/local-runtimes/:runtimeId/stop", async (request, reply) => {
+  app.post<{ Params: { runtimeId: string } }>("/api/system/local-runtimes/:runtimeId/stop", statusAfterAppAction, async (request, reply) => {
     if (!local(request)) return reply.code(403).send({ ok: false, error: "Local SnarkRoute client required." });
     if (!isLocalRuntimeId(request.params.runtimeId)) return reply.code(404).send({ ok: false, error: "Unknown local runtime." });
     try {
@@ -479,11 +503,11 @@ export async function registerSystemRoutes(app: FastifyInstance) {
 
   app.get("/api/system/snarkbridge", async (request, reply) => {
     if (!local(request)) return reply.code(403).send({ ok: false, error: "Local SnarkRoute client required." });
-    try { return { ok: true, ...await readSnarkBridgeStatus() }; }
+    try { return { ok: true, ...await readSnarkBridgeDisplayStatus() }; }
     catch (error) { return reply.code(503).send({ ok: false, error: errorMessage(error) }); }
   });
 
-  app.post("/api/system/snarkbridge/restart", async (request, reply) => {
+  app.post("/api/system/snarkbridge/restart", statusAfterAppAction, async (request, reply) => {
     if (!local(request)) return reply.code(403).send({ ok: false, error: "Local SnarkRoute client required." });
     try { return { ok: true, ...await restartSnarkBridge() }; }
     catch (error) { return reply.code(503).send({ ok: false, error: errorMessage(error), status: await readSnarkBridgeStatus().catch(() => undefined) }); }
@@ -497,7 +521,7 @@ export async function registerSystemRoutes(app: FastifyInstance) {
 
   app.get("/api/system/update/status", async (request, reply) => {
     try {
-      return await readSystemUpdateStatus();
+      return await updateStatus.read();
     } catch (error) {
       return reply.code(500).send({ ok: false, error: errorMessage(error) });
     }
@@ -508,6 +532,8 @@ export async function registerSystemRoutes(app: FastifyInstance) {
       return await updateFromGitHub();
     } catch (error) {
       return reply.code(400).send({ ok: false, error: errorMessage(error) });
+    } finally {
+      updateStatus.invalidate();
     }
   });
 
@@ -519,7 +545,7 @@ export async function registerSystemRoutes(app: FastifyInstance) {
     return { ok: true, message: "Shutdown requested." };
   });
 
-  app.post<{ Body: { studioPort?: number | string } }>("/api/system/open-boojum", async (request) => {
+  app.post<{ Body: { studioPort?: number | string } }>("/api/system/open-boojum", statusAfterAppAction, async (request) => {
     const studioPort = stringPort(request.body?.studioPort) ?? process.env.STUDIO_PORT ?? "5173";
     const url = `http://127.0.0.1:${studioPort}`;
     const open = await isPortListening(Number(studioPort));
@@ -527,7 +553,7 @@ export async function registerSystemRoutes(app: FastifyInstance) {
     return { ok: true, url, started: !open };
   });
 
-  app.post<{ Body: { brandeshmygPort?: number | string } }>("/api/system/open-brandeshmyg", async (request) => {
+  app.post<{ Body: { brandeshmygPort?: number | string } }>("/api/system/open-brandeshmyg", statusAfterAppAction, async (request) => {
     const brandeshmygPort = stringPort(request.body?.brandeshmygPort) ?? process.env.BRANDESHMYG_PORT ?? "5175";
     const url = `http://127.0.0.1:${brandeshmygPort}`;
     const open = await isPortListening(Number(brandeshmygPort));
@@ -545,31 +571,32 @@ export async function registerSystemRoutes(app: FastifyInstance) {
           ...(inbox ? { pending: inbox.pending, ...(inbox.error ? { error: inbox.error } : {}) } : {}) };
       }
       if (service === "autonomous" && isAutonomousAppId(entry.id)) {
-        const state = await readAutonomousAppStatus(entry.id);
+        const state = await readAutonomousStatus(entry.id);
         return { ...entry, running: state.running, status: state.state, mode: state.mode, current: state.current, generating: state.state === "working", error: state.error, controllable: true, ...(entry.id === "buzha" ? { automation: false } : {}) };
       }
       if (service === "stable_diffusion") {
-        const state = await readStableDiffusionStatus();
+        const state = await stableDiffusion.read();
         return { ...entry, running: state.online, status: state.state, error: state.error, generating: false };
       }
       if (service === "cozyclay") {
-        const state = await readCozyClayStatus();
+        const state = await cozyClay.read();
         return { ...entry, running: state.running, status: state.status, error: state.error, managed: state.managed, generating: false };
       }
       if (service === "yue2_studio") {
-        const state = await readYue2StudioStatus();
+        const state = await yue2Studio.read();
         return { ...entry, running: state.running, status: state.status, error: state.error, generating: false, desktop: true };
       }
       if (service === "imaginarium") {
-        const state = await readImaginariumStatus();
+        const state = await beamish.read();
         return { ...entry, running: state.running, status: state.status, generating: false, error: state.error };
       }
-      const state = service === "yue2" ? await readYue2Status() : undefined;
-      return { ...entry, running: state ? state.status !== "stopped" : await isPortListening(port), status: state?.status ?? (await isPortListening(port) ? "ready" : "stopped"), generating: state?.generating ?? false, error: state?.error };
+      const state = service === "yue2" ? await yue2.read() : undefined;
+      const running = state ? state.status !== "stopped" : await ports.get(port)!.read();
+      return { ...entry, running, status: state?.status ?? (running ? "ready" : "stopped"), generating: state?.generating ?? false, error: state?.error };
     }))
   }));
 
-  app.post<{ Params: { appId: string } }>("/api/system/apps/:appId/open", async (request, reply) => {
+  app.post<{ Params: { appId: string } }>("/api/system/apps/:appId/open", statusAfterAppAction, async (request, reply) => {
     const target = request.params.appId === "launcher" ? launcherApp : systemAppCatalog.find((entry) => entry.id === request.params.appId);
     if (!target) return reply.code(404).send({ ok: false, error: "Unknown local application." });
     if (target.id === "snarksculpt") return { ok: true, url: target.url, started: false, status: snarksculptStatus().installed?"ready":"unavailable" };
@@ -647,19 +674,19 @@ export async function registerSystemRoutes(app: FastifyInstance) {
 
   app.get("/api/system/apps/cozyclay/status", async (request, reply) => {
     if (!local(request)) return reply.code(403).send({ ok: false, error: "Local workshop client required" });
-    return { ok: true, ...await readCozyClayStatus() };
+    return { ok: true, ...await cozyClay.read() };
   });
-  app.post<{ Body: { confirmExternalStop?: boolean } }>("/api/system/apps/cozyclay/stop", async (request, reply) => {
+  app.post<{ Body: { confirmExternalStop?: boolean } }>("/api/system/apps/cozyclay/stop", statusAfterAppAction, async (request, reply) => {
     if (!local(request)) return reply.code(403).send({ ok: false, error: "Local workshop client required" });
     try { return { ok: true, ...await stopCozyClay(request.body?.confirmExternalStop === true) }; }
     catch (error) { return reply.code(409).send({ ok: false, error: errorMessage(error) }); }
   });
   app.get("/api/system/apps/beamish/status", async (request, reply) => {
     if (!local(request)) return reply.code(403).send({ ok: false, error: "Local launcher client required" });
-    return { ok: true, url: `http://127.0.0.1:${imaginariumPort}`, ...await readImaginariumStatus() };
+    return { ok: true, url: `http://127.0.0.1:${imaginariumPort}`, ...await beamish.read() };
   });
 
-  app.post("/api/system/apps/beamish/stop", async (request, reply) => {
+  app.post("/api/system/apps/beamish/stop", statusAfterAppAction, async (request, reply) => {
     if (!local(request)) return reply.code(403).send({ ok: false, error: "Local launcher client required" });
     try {
       const before = await readImaginariumStatus();
@@ -679,24 +706,24 @@ export async function registerSystemRoutes(app: FastifyInstance) {
   app.get<{ Params: { appId: string } }>("/api/system/apps/:appId/status", async (request, reply) => {
     if (!isAutonomousAppId(request.params.appId)) return reply.code(404).send({ ok: false, error: "Unknown autonomous application." });
     if (!local(request)) return reply.code(403).send({ ok: false, error: "Local launcher client required" });
-    return { ok: true, ...await readAutonomousAppStatus(request.params.appId) };
+    return { ok: true, ...await readAutonomousStatus(request.params.appId) };
   });
 
-  app.post<{ Params: { appId: string } }>("/api/system/apps/:appId/start", async (request, reply) => {
+  app.post<{ Params: { appId: string } }>("/api/system/apps/:appId/start", statusAfterAppAction, async (request, reply) => {
     if (!isAutonomousAppId(request.params.appId)) return reply.code(404).send({ ok: false, error: "Unknown autonomous application." });
     if (!local(request)) return reply.code(403).send({ ok: false, error: "Local launcher client required" });
     try { return { ok: true, ...await startAutonomousApp(request.params.appId) }; }
     catch (error) { return reply.code(503).send({ ok: false, error: errorMessage(error), ...await readAutonomousAppStatus(request.params.appId) }); }
   });
 
-  app.post<{ Params: { appId: string } }>("/api/system/apps/:appId/stop", async (request, reply) => {
+  app.post<{ Params: { appId: string } }>("/api/system/apps/:appId/stop", statusAfterAppAction, async (request, reply) => {
     if (!isAutonomousAppId(request.params.appId)) return reply.code(404).send({ ok: false, error: "Unknown autonomous application." });
     if (!local(request)) return reply.code(403).send({ ok: false, error: "Local launcher client required" });
     try { return { ok: true, ...await stopAutonomousApp(request.params.appId) }; }
     catch (error) { return reply.code(503).send({ ok: false, error: errorMessage(error), ...await readAutonomousAppStatus(request.params.appId) }); }
   });
 
-  app.post("/api/system/apps/yue2/stop", async (_request, reply) => {
+  app.post("/api/system/apps/yue2/stop", statusAfterAppAction, async (_request, reply) => {
     try { return await stopYue2(); }
     catch (error) { return reply.code(503).send({ ok: false, error: errorMessage(error) }); }
   });

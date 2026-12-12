@@ -1,14 +1,14 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { agentOpsInstance, setAgentOpsTextRunner, startAgentOps, type AgentOps } from "../agent-ops";
-import { agentBrief } from "../agent-ops/agents";
+import { agentBrief, workspaceAllowed } from "../agent-ops/agents";
 import { opsContext } from "../agent-ops/context";
 import { isModelWorkRequest } from "../agent-ops/caller-process";
 import { AgentOpsError, normalizeSpec } from "../agent-ops/tasks";
-import { executorEconomyLines, executorEconomyReport, executorPerformanceReport, modelPerformanceReport, shadowRoutingAccuracyReport, summarizeExecutorPerformance } from "../agent-ops/executor-performance";
+import { executorEconomyLines, executorEconomyReport, executorPerformanceReport, modelPerformanceReport, shadowRoutingAccuracyReport, summarizeExecutorPerformance, taskProgress, WORKSHOP_PERFORMANCE_PERIODS, workshopPerformanceReport, workshopPerformanceTasks, type WorkshopPerformancePeriod } from "../agent-ops/executor-performance";
 import { readProviderBalances } from "../services/provider-balances";
 import type { GoalState } from "../agent-ops/goals";
-import type { AgentIdentity, FailureClass, TaskSpec, TaskState } from "../agent-ops/types";
+import type { AgentIdentity, FailureClass, TaskEvent, TaskSpec, TaskState } from "../agent-ops/types";
 import { SUBSCRIPTION_PROVIDERS } from "../services/model-routing-policy";
 import { errorMessage } from "../services/errors";
 import { registerBuzhaAgentRoutes } from "./buzha-agent";
@@ -252,9 +252,9 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
       // Other agents' leases and locks are visible as occupancy, not as their task details.
       leases: identity.kind === "owner" ? status.leases : status.leases.map(lease => ({ ...lease, purpose: lease.agentId === identity.id ? lease.purpose : "занято другим агентом" })),
       locks: identity.kind === "owner" ? status.locks : status.locks.map(lock => ({ ...lock, ownerTaskId: tasks.some(task => task.id === lock.ownerTaskId) ? lock.ownerTaskId : "другая задача" })),
-      tasks: tasks.map(task => ({ id: task.id, title: task.title, state: task.state, reason: task.reason, executor: task.executor, agentId: task.agentId,
+      tasks: tasks.map(task => ({ id: task.id, title: task.title, state: task.state, reason: task.reason, executor: task.executor, agentId: task.agentId, archivedAt: task.archivedAt,
         priority: task.priority, resourceOrigin: ops.tasks.resourceOriginForTask(task.id), depth: task.chain.depth, createdAt: task.createdAt, updatedAt: task.updatedAt, workdir: task.workdir, attempts: task.attempts.length,
-        nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, lastDecision: task.reviews?.at(-1), criteria: task.contract?.criteria,
+        nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, lastProgress: taskProgress(task), lastDecision: task.reviews?.at(-1), criteria: task.contract?.criteria,
         routing: task.routing, actualModel: task.attempts.at(-1)?.model, actualProvider: task.attempts.at(-1)?.provider,
         launchMethod: task.executor === "jabberwock" ? "Jabberwock · scoped workspace tools · Model Gateway" : task.executor,
         // D-28: the owner-facing dispatch status and the last dispatch (executor, model, effort, receipt).
@@ -338,8 +338,9 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   }));
 
   app.get(`${ROOT}/tasks`, handle(async (ops, identity, request) => {
-    const query = request.query as { state?: string; limit?: string; mine?: string };
-    return { ok: true, tasks: ops.tasks.list({ agentId: query.mine === "1" ? identity.id : undefined, states: query.state ? query.state.split(",") as TaskState[] : undefined, limit: 1000 })
+    const query = request.query as { state?: string; limit?: string; mine?: string; archive?: string };
+    const archive = query.archive === "archived" || query.archive === "unarchived" ? query.archive : undefined;
+    return { ok: true, tasks: ops.tasks.list({ agentId: query.mine === "1" ? identity.id : undefined, states: query.state ? query.state.split(",") as TaskState[] : undefined, archive, limit: 1000 })
       .filter(task => ops.tasks.canRead(task, identity)).slice(0, Math.min(500, Number(query.limit) || 100)) };
   }));
 
@@ -397,6 +398,36 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     const eventsByTaskId = new Map(await Promise.all(terminal.map(async task => [task.id, await ops.tasks.events(task.id)] as const)));
     // byModel: one executor (e.g. local_route) can run several local models; the executor rows alone cannot compare them.
     return { ok: true, rows, economy, economyLines: executorEconomyLines(economy), shadowAccuracy: shadowRoutingAccuracyReport(tasks, eventsByTaskId), stats: summarizeExecutorPerformance(tasks), report: rows, byModel: modelPerformanceReport(tasks, minSample) };
+  }));
+
+  app.get(`${ROOT}/workshop-performance`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Эффективность Мастерской");
+    const value = (request.query as { period?: string }).period ?? "week";
+    if (typeof value !== "string" || !Object.hasOwn(WORKSHOP_PERFORMANCE_PERIODS, value)) {
+      throw new AgentOpsError("BAD_PERIOD", "Выберите период отчёта: день, неделя или месяц.", {}, 400);
+    }
+    const period = value as WorkshopPerformancePeriod;
+    const now = Date.now();
+    const tasks = ops.tasks.list({ limit: Number.POSITIVE_INFINITY });
+    const { decided } = workshopPerformanceTasks(tasks, period, now);
+    const eventsByTaskId = new Map<string, TaskEvent[]>();
+    const projectList = decided.some(task => task.worktree?.repo || task.spec.workspace || task.workdir)
+      ? await (await import("../libraries/service")).listLibraryProjects().catch(() => undefined)
+      : undefined;
+    const projects = projectList?.projects.sort((a, b) => b.path.length - a.path.length) ?? [];
+    // This report is loaded on demand. Bound concurrent journal reads even with a long history.
+    for (let start = 0; start < decided.length; start += 12) {
+      const batch = await Promise.all(decided.slice(start, start + 12).map(async task => [task.id, await ops.tasks.events(task.id)] as const));
+      for (const entry of batch) eventsByTaskId.set(...entry);
+    }
+    const report = workshopPerformanceReport(tasks, {
+      now, period, eventsByTaskId,
+      projectFor(task) {
+        const workspace = task.worktree?.repo ?? task.spec.workspace ?? task.workdir;
+        return workspace ? projects.find(project => workspaceAllowed(workspace, [project.path]))?.title : undefined;
+      },
+    });
+    return { ok: true, report };
   }));
 
   // D3: mail between agents; GET /mail/wait is a long poll that returns as soon as a letter arrives.
@@ -512,6 +543,12 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   app.post<{ Params: { id: string } }>(`${ROOT}/tasks/:id/owner-priority`, handle(async (ops, identity, request) => ({ ok: true, task: await ops.tasks.prioritizeOwnerOrder((request.params as { id: string }).id, identity) })));
   app.post<{ Params: { id: string } }>(`${ROOT}/tasks/:id/cancel`, handle(async (ops, identity, request) => ({ ok: true, task: await ops.tasks.cancel((request.params as { id: string }).id, identity) })));
   app.post<{ Params: { id: string } }>(`${ROOT}/tasks/:id/budget`, handle(async (ops, identity, request) => { const body=request.body as { budget: { wallMinutes?: number; activeMinutes?: number; subscriptionRuns?: number; maxAttempts?:number }; reason: string }; return {ok:true,task:await ops.tasks.reviseBudget((request.params as {id:string}).id,identity,body.budget,body.reason)}; }));
+
+  app.put(`${ROOT}/tasks/:id/archive`, handle(async (ops, identity, request) => {
+    const archived = (request.body as { archived?: boolean } | undefined)?.archived;
+    if (typeof archived !== "boolean") throw new AgentOpsError("BAD_REQUEST", "Укажите archived: true или false.", {}, 400);
+    return { ok: true, task: await ops.tasks.archive((request.params as { id: string }).id, identity, archived) };
+  }));
 
   app.post(`${ROOT}/tasks/:id/owner-review`, handle(async (ops, identity, request) => {
     ownerOnly(identity, "Личная приёмка");

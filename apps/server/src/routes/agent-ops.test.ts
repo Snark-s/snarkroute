@@ -60,6 +60,8 @@ describe("agent-ops HTTP authorization", () => {
     expect((await call("POST", "/leases", {}, { class: "heavy", vramMiB: 1024 })).statusCode).toBe(401);
     expect((await call("POST", "/simulate", {}, { executor: "codex_cli" })).statusCode).toBe(401);
     expect((await call("GET", "/agents")).statusCode).toBe(401);
+    expect((await call("GET", "/workshop-performance")).statusCode).toBe(401);
+    expect((await call("GET", "/workshop-performance", { "x-snarkroute-agent-token": tove })).statusCode).toBe(403);
     const status = await call("GET", "/status");
     expect(status.statusCode).toBe(200);
     expect(status.json().identity).toEqual({ id: "anonymous", kind: "anonymous" });
@@ -93,6 +95,10 @@ describe("agent-ops HTTP authorization", () => {
     expect(granted.statusCode).toBe(200);
     expect((await call("POST", "/owner-session", {}, { code })).statusCode).toBe(401);
     const session = granted.json().session as string;
+    const performance = await call("GET", "/workshop-performance?period=day", { "x-snarkroute-owner-session": session });
+    expect(performance.statusCode).toBe(200);
+    expect(performance.json()).toMatchObject({ ok: true, report: { period: "day", overall: { tasks: 0 } } });
+    expect((await call("GET", "/workshop-performance?period=invalid", { "x-snarkroute-owner-session": session })).statusCode).toBe(400);
     expect((await call("PUT", "/mode", { "x-snarkroute-owner-session": session }, { mode: "owner_busy", minutes: 5 })).statusCode).toBe(200);
     const preferences = { enabled: false, profile: "custom" as const, selected: [], excluded: [], backgroundSelected: [], highSelected: [], labels: {} };
     const release = vi.spyOn(DesktopMemoryProfile.prototype, "release");

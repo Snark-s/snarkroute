@@ -11,7 +11,7 @@ import { opsContext } from "./context";
 import type { ExecutorAdapter, ExecutorOutcome, ExecutorProbe } from "./executors";
 import { CHATGPT_BROWSER_KEY_PREFIX, isLegacyChatgptBrowserTask } from "./chatgpt-shift";
 import { FREEHAND_ID, freehandPermissionProblem } from "./freehand-executor";
-import { lockKeysOverlap, normalizeLockKey, workspaceLockKey, type LockManager } from "./locks";
+import { lockKeysOverlap, normalizeLockKey, workspaceLockKey, type LockManager, type LockRecord } from "./locks";
 import { BUZHA_BROWSER_LOCK } from "../buzha/channel-tools";
 import type { QuotaLedger } from "./quota-ledger";
 import type { Lease, ResourceDispatcher } from "./resources";
@@ -140,6 +140,7 @@ export type TaskServiceDeps = {
 };
 
 const PROBE_TTL_MS = 60_000;
+const SUSPECT_WORKSPACE_RECHECK_MS = 60_000;
 /** Strong (subscription) reviews a task may still get after its chain's step ceiling is reached. */
 const REVIEW_RESERVE = 3;
 const DEFAULT_WALL_MINUTES = 30;
@@ -163,6 +164,7 @@ export class AgentTaskService {
   private verifying = new Map<string, AbortController>();
   private probes = new Map<string, ExecutorProbe>();
   private probedAt = 0;
+  private nextSuspectWorkspaceCheck = 0;
   private ticking?: Promise<void>;
   private again = false;
   private timer?: NodeJS.Timeout;
@@ -499,9 +501,10 @@ export class AgentTaskService {
     await this.setState(task, "paused", `Готова к передаче. ${reason}`.slice(0, 3000), "handoff_ready");
   }
 
-  list(filter: { agentId?: string; states?: TaskState[]; limit?: number } = {}): AgentTask[] {
+  list(filter: { agentId?: string; states?: TaskState[]; limit?: number; archive?: "archived" | "unarchived" } = {}): AgentTask[] {
     return [...this.tasks.values()]
       .filter(task => (!filter.agentId || task.agentId === filter.agentId) && (!filter.states || filter.states.includes(task.state)))
+      .filter(task => !filter.archive || Boolean(task.archivedAt && TERMINAL_STATES.has(task.state)) === (filter.archive === "archived"))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       .slice(0, filter.limit ?? 100);
   }
@@ -873,6 +876,23 @@ export class AgentTaskService {
     return task;
   }
 
+  async archive(id: string, identity: AgentIdentity, archived: boolean): Promise<AgentTask> {
+    if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Архив поручений доступен владельцу.", {}, 403);
+    const task = this.require(id);
+    if (archived && !TERMINAL_STATES.has(task.state)) throw new AgentOpsError("TASK_NOT_TERMINAL", "Архивировать можно завершённое поручение.", {}, 409);
+    const previous = task.archivedAt;
+    if (Boolean(previous) === archived) return task;
+    const next = archived ? this.iso() : undefined;
+    task.archivedAt = next;
+    try { await this.deps.store.saveTask(task); }
+    catch (error) {
+      if (task.archivedAt === next) task.archivedAt = previous;
+      throw error;
+    }
+    await this.event(task, archived ? "task_archived" : "task_unarchived", archived ? "Владелец перенёс завершённое поручение в архив." : "Владелец вернул поручение из архива.");
+    return task;
+  }
+
   async cancel(id: string, identity: AgentIdentity, reason = "Отмена"): Promise<AgentTask> {
     const task = this.require(id);
     this.assertControl(task, identity, "tasks.control_any", "cancel");
@@ -1234,6 +1254,7 @@ export class AgentTaskService {
   private async tick(): Promise<void> {
     await this.refreshProbes();
     await this.deps.dispatcher.expireStale();
+    await this.reconcilePausedWorkspaceLocks();
     const mode = await this.deps.mode();
     if (this.lastMode && this.lastMode !== mode.mode) {
       for (const id of this.running.keys()) {
@@ -2005,12 +2026,83 @@ export class AgentTaskService {
       } else if (TERMINAL_STATES.has(task.state) || WAITING_STATES.has(task.state)) {
         this.deps.locks.releaseOwner(task.id);
       }
-      if (task.leaseId && task.state !== "unknown_outcome") { this.deps.dispatcher.release(task.leaseId); task.leaseId = undefined; }
+      if (task.leaseId && task.state !== "unknown_outcome" && !this.pausedWithSuspectLock(task)) {
+        this.deps.dispatcher.release(task.leaseId); task.leaseId = undefined;
+      }
     }
-    // Locks and leases whose owner task is gone entirely are released.
-    for (const lock of this.deps.locks.list()) if (!this.tasks.has(lock.ownerTaskId)) this.deps.locks.releaseOwner(lock.ownerTaskId);
-    for (const lease of this.deps.dispatcher.list()) if (this.tasks.has(lease.holder) && this.tasks.get(lease.holder)!.state !== "unknown_outcome"
-      && !this.tasks.get(lease.holder)!.reviewRuns?.some(run => !run.endedAt && run.leaseId === lease.id)) this.deps.dispatcher.release(lease.id, { measured: false });
+    await this.reconcilePausedWorkspaceLocks();
+    for (const lease of this.deps.dispatcher.list()) {
+      const task = this.tasks.get(lease.holder);
+      if (task && task.state !== "unknown_outcome" && !this.pausedWithSuspectLock(task)
+        && !task.reviewRuns?.some(run => !run.endedAt && run.leaseId === lease.id)) this.deps.dispatcher.release(lease.id, { measured: false });
+    }
+  }
+
+  private pausedWithSuspectLock(task: AgentTask): boolean {
+    return task.state === "paused" && this.deps.locks.heldBy(task.id).some(lock => lock.state === "suspect");
+  }
+
+  private async reconcilePausedWorkspaceLocks(): Promise<void> {
+    if (this.closed || this.now() < this.nextSuspectWorkspaceCheck) return;
+    this.nextSuspectWorkspaceCheck = this.now() + SUSPECT_WORKSPACE_RECHECK_MS;
+    for (const lock of this.deps.locks.list()) {
+      if (lock.state !== "suspect") continue;
+      const task = this.tasks.get(lock.ownerTaskId);
+      if (!task) {
+        this.deps.locks.recordSuspectCheck(lock, "Поручение-владелец не найдено. Нужна сверка записи поручения и возможного процесса.");
+        continue;
+      }
+      if (task.state !== "paused") continue;
+      const attempt = task.attempts.at(-1);
+      const reason = this.pausedLockRetentionReason(task, lock, attempt);
+      if (reason) { this.deps.locks.recordSuspectCheck(lock, reason); continue; }
+      if (attempt?.pid && await this.pausedProcessMayBeActive(attempt.pid)) {
+        this.deps.locks.recordSuspectCheck(lock, `Процесс ${attempt.pid} ещё существует или его состояние неизвестно. Проверю снова.`);
+        continue;
+      }
+      // A dispatch can re-acquire the lock during the process probe. Recheck the task and release only the old fence.
+      if (this.closed || task.state !== "paused" || task.attempts.at(-1) !== attempt
+        || this.pausedLockRetentionReason(task, lock, attempt) || !this.deps.locks.releaseSuspect(lock)) continue;
+      task.lockKeys = task.lockKeys.filter(key => key !== lock.key && key !== workspaceLockKey(task.workdir!));
+      await this.persist(task, "suspect_workspace_lock_released",
+        "Блокировка папки снята после сверки завершённой попытки, процесса, резерва и журнала действий. Поручение осталось на паузе.",
+        { key: lock.key, fencing: lock.fencing, attempt: attempt!.n, ...(attempt!.pid ? { pid: attempt!.pid } : {}) });
+    }
+  }
+
+  private pausedLockRetentionReason(task: AgentTask, lock: LockRecord, attempt: Attempt | undefined): string | undefined {
+    if (!task.workdir || lock.key !== normalizeLockKey(workspaceLockKey(task.workdir)) || lock.ownerAgentId !== task.agentId) {
+      return "Блокировка не совпадает с папкой и владельцем попытки. Нужна сверка соответствующей операции.";
+    }
+    const endedAt = Date.parse(attempt?.endedAt ?? "");
+    const acquiredAt = Date.parse(lock.acquiredAt);
+    if (!attempt?.outcome || attempt.outcome === "unknown" || !Number.isFinite(endedAt) || !Number.isFinite(acquiredAt) || acquiredAt > endedAt) {
+      return "Завершение попытки для этого захвата не подтверждено. Проверьте журнал поручения.";
+    }
+    if (this.running.has(task.id) || this.watching.has(task.id) || this.verifying.has(task.id) || activeDispatch(task)
+      || task.reviewRuns?.some(run => !run.endedAt) || this.deps.dispatcher.list().some(lease => lease.holder === task.id || lease.id === task.leaseId)) {
+      return "У поручения осталась активная отправка, проверка или резерв. Дождитесь завершения операции.";
+    }
+    if (task.effects?.some(effect => effect.state === "started" || effect.state === "unknown")) {
+      return "Исход внешнего действия ещё требует сверки. Сначала проверьте журнал действий.";
+    }
+    // These browser runs use the server's task-bound ticket. A finished paused ticket cannot write via the gateway.
+    if (!attempt.pid && !task.callerExecution && !isLegacyChatgptBrowserTask(task)) {
+      return "В записи нет PID или управляемого билета. Нельзя исключить оставшийся процесс.";
+    }
+    return undefined;
+  }
+
+  private async pausedProcessMayBeActive(pid: number): Promise<boolean> {
+    try {
+      if (this.deps.workspace?.alive) return await this.deps.workspace.alive(pid);
+      if (!Number.isSafeInteger(pid) || pid <= 0) return true;
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      // Only a definitive absence is evidence. Access denied, a reused PID or a failed probe keep the lock.
+      return (error as NodeJS.ErrnoException).code !== "ESRCH";
+    }
   }
 
   private async checkWatched(id: string): Promise<void> {

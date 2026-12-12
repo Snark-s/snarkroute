@@ -220,6 +220,7 @@ export type TaskResult = {
 };
 
 export type AgentTask = {
+  archivedAt?: string;
   /** Server-recorded lifetime of an already-running caller. This is not a dispatch option. */
   callerExecution?: { expiresAt: string };
   /** D-28: prompt versions and owner dispatches to advanced executors. */

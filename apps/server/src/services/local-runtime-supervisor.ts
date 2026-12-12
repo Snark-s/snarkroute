@@ -13,6 +13,7 @@ import { ollamaLogSources, readOllamaStatus, startOllama, stopOllama } from "./o
 import { readYue2Status, startYue2, stopYue2, yue2Config, yue2LogSources } from "./yue2-local";
 import { readSnarkBridgeStatus, snarkBridgeConfig, snarkBridgeLogSources, startSnarkBridge, stopSnarkBridge, type SnarkBridgeStatus } from "./snarkbridge-local";
 import { registerServiceLogProvider } from "./service-logs";
+import { createStatusProbe } from "./status-probe-cache";
 import { writeEnvValue } from "./env";
 import { localOpenAiConfigs } from "../providers/local-openai";
 import { QWEN4_MODEL_ID, QWEN4_RUNTIME_ID, qwen4Enabled, qwen4Config, qwen4InferenceVerified, qwen4ResourceProfileRevision, readQwen4Status, startQwen4, stopQwen4 } from "./qwen4-local";
@@ -34,7 +35,30 @@ import {
 const execFileAsync = promisify(execFile);
 const builtinRuntimeIds = new Set(["bonsai", "ollama", "h3", "yue2", "upscale", "snarkbridge"]);
 let pendingStart: Promise<unknown> = Promise.resolve();
-let lastSnapshot: { at: number; snapshot: LocalRuntimeSnapshot } | undefined;
+let lastSnapshot: { at: number; observation: number; snapshot: LocalRuntimeSnapshot } | undefined;
+let observationSequence = 0;
+let snapshotGeneration = 0;
+const displaySnapshot = createStatusProbe(() => collectLocalRuntimeSnapshot(true), 0);
+const bridgeStatus = createStatusProbe(readSnarkBridgeStatus, value => value.status === "starting" || value.status === "stopping" ? 1_500 : 5_000);
+const gpuStatus = createStatusProbe(readGpuTelemetry, 2_000);
+
+/** Shared observational reads for UI and catalog. Admission always takes a fresh snapshot. */
+export const readSnarkBridgeDisplayStatus = bridgeStatus.read;
+export const readGpuDisplayTelemetry = gpuStatus.read;
+
+export function readLocalRuntimeStatusSnapshot(): Promise<LocalRuntimeSnapshot> {
+  const updating = lastSnapshot?.snapshot.runtimes.some(runtime => runtime.busy || runtime.state === "starting" || runtime.state === "loading");
+  const recent = recentLocalRuntimeSnapshot(updating ? 1_500 : 5_000);
+  return recent ? Promise.resolve(recent) : displaySnapshot.read();
+}
+
+export function invalidateLocalRuntimeStatus(): void {
+  snapshotGeneration += 1;
+  lastSnapshot = undefined;
+  displaySnapshot.invalidate();
+  bridgeStatus.invalidate();
+  gpuStatus.invalidate();
+}
 
 export type LocalRuntimeId = string;
 export type RuntimeDemand = RegisteredRuntimeDemand;
@@ -99,7 +123,13 @@ export class LocalRuntimeAdmissionError extends Error {
   }
 }
 
-export async function readLocalRuntimeSnapshot(): Promise<LocalRuntimeSnapshot> {
+export function readLocalRuntimeSnapshot(): Promise<LocalRuntimeSnapshot> {
+  return collectLocalRuntimeSnapshot(false);
+}
+
+async function collectLocalRuntimeSnapshot(display: boolean): Promise<LocalRuntimeSnapshot> {
+  const generation = snapshotGeneration;
+  const observation = ++observationSequence;
   ensureRuntimeRegistrations();
   const [bonsai, ollama, h3, yue2, upscale, bridge, gpu] = await Promise.all([
     readBonsaiStatus(),
@@ -107,8 +137,8 @@ export async function readLocalRuntimeSnapshot(): Promise<LocalRuntimeSnapshot> 
     inspectH3Connection(),
     readYue2Status(),
     readLocalUpscaleStatus(),
-    readSnarkBridgeStatus().catch(() => undefined),
-    readGpuTelemetry()
+    (display ? readSnarkBridgeDisplayStatus() : readSnarkBridgeStatus()).catch(() => undefined),
+    display ? readGpuDisplayTelemetry() : readGpuTelemetry()
   ]);
   const h3Local = h3LocalWslStatus(h3);
   const memory = memoryTelemetry();
@@ -191,7 +221,9 @@ export async function readLocalRuntimeSnapshot(): Promise<LocalRuntimeSnapshot> 
     runtimes,
     pressure: pressure(runtimes, gpu, memory)
   };
-  lastSnapshot = { at: Date.now(), snapshot };
+  if (generation === snapshotGeneration && (!lastSnapshot || lastSnapshot.observation < observation)) {
+    lastSnapshot = { at: Date.now(), observation, snapshot };
+  }
   return snapshot;
 }
 
@@ -320,7 +352,8 @@ async function startLocalRuntimeAdmitted(target: LocalRuntimeId, options: { forc
   if (!decision.allowed || decision.requiresConfirmation && !options.force) throw new LocalRuntimeAdmissionError(decision);
   const controller = localRuntimeController(target);
   if (!controller?.start) throw new Error(`${runtimeLabel(target)} обнаружен автоматически, но его адаптер не объявил безопасный способ запуска.`);
-  await controller.start();
+  try { await controller.start(); }
+  finally { invalidateLocalRuntimeStatus(); }
   return { decision, snapshot: await readLocalRuntimeSnapshot() };
 }
 
@@ -352,7 +385,8 @@ export async function stopLocalRuntime(target: LocalRuntimeId) {
   ensureRuntimeRegistrations();
   const controller = localRuntimeController(target);
   if (!controller?.stop) throw new Error(`${runtimeLabel(target)} обнаружен автоматически, но его адаптер не объявил безопасный способ остановки.`);
-  await controller.stop();
+  try { await controller.stop(); }
+  finally { invalidateLocalRuntimeStatus(); }
   return { snapshot: await readLocalRuntimeSnapshot() };
 }
 

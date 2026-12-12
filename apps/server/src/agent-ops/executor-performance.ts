@@ -358,3 +358,192 @@ export function shadowRoutingAccuracyReport(tasks: AgentTask[], eventsByTaskId: 
   }
   return [...byKind.values()].sort((a, b) => a.kind.localeCompare(b.kind));
 }
+
+export type TaskProgress = {
+  at: string;
+  kind: "tool_result" | "model_result" | "work_saved" | "attempt_finished" | "criterion_confirmed" | "effect_confirmed" | "accepted";
+};
+
+/** Positive receipts distinguish observed work from a state change, heartbeat or active process. */
+export function taskProgress(task: AgentTask): TaskProgress | undefined {
+  let latest: TaskProgress | undefined;
+  let lastTime = -Infinity;
+  const note = (kind: TaskProgress["kind"], at: string | undefined) => {
+    const time = Date.parse(at ?? "");
+    if (at && time >= lastTime) {
+      lastTime = time;
+      latest = { at, kind };
+    }
+  };
+  for (const attempt of task.attempts) {
+    for (const call of attempt.toolCalls ?? []) if (call.ok) note("tool_result", call.at);
+    for (const call of attempt.modelCalls ?? []) if (call.ok) note("model_result", call.at);
+    if (attempt.changedFiles?.length) note("work_saved", attempt.endedAt);
+    else if (attempt.outcome === "succeeded") note("attempt_finished", attempt.endedAt);
+  }
+  for (const evidence of task.evidence ?? []) if (evidence.independent && evidence.ok) note("criterion_confirmed", evidence.observedAt);
+  for (const effect of task.effects ?? []) if (effect.state === "confirmed") note("effect_confirmed", effect.checkedAt);
+  if (task.state === "verified") note("accepted", task.finishedAt);
+  return latest;
+}
+
+export const WORKSHOP_PERFORMANCE_PERIODS = { day: 1, week: 7, month: 30 } as const;
+export type WorkshopPerformancePeriod = keyof typeof WORKSHOP_PERFORMANCE_PERIODS;
+
+function taskCompletionTime(task: AgentTask): number {
+  return Date.parse(task.finishedAt ?? task.attempts.at(-1)?.endedAt ?? "");
+}
+
+function isSmokeTask(task: AgentTask): boolean {
+  return /^(?:local-)?smoke-/i.test(task.spec.idempotencyKey ?? "");
+}
+
+export function workshopPerformanceTasks(tasks: AgentTask[], period: WorkshopPerformancePeriod, now: number) {
+  const from = now - WORKSHOP_PERFORMANCE_PERIODS[period] * 86_400_000;
+  const terminal = tasks.filter(task => ["verified", "failed", "cancelled"].includes(task.state));
+  const inPeriod = terminal.filter(task => taskCompletionTime(task) >= from && taskCompletionTime(task) <= now);
+  return {
+    from: new Date(from).toISOString(),
+    to: new Date(now).toISOString(),
+    undatedTasks: terminal.filter(task => !Number.isFinite(taskCompletionTime(task))).length,
+    testTasks: inPeriod.filter(isSmokeTask).length,
+    cancelledTasks: inPeriod.filter(task => task.state === "cancelled" && !isSmokeTask(task)).length,
+    decided: inPeriod.filter(task => task.state !== "cancelled" && !isSmokeTask(task)),
+  };
+}
+
+type FailureCause = "executor" | "routing" | "quota" | "resources" | "authorization" | "timeout" |
+  "service_unavailable" | "input" | "verification" | "infrastructure" | "budget" | "no_attempt" | "unknown";
+
+const FAILURE_CAUSE: Partial<Record<NonNullable<Attempt["failureClass"]>, FailureCause>> = {
+  process: "executor", network: "infrastructure", quota_exhausted: "quota", rate_limited: "quota",
+  auth: "authorization", timeout: "timeout", verification: "verification", model_unavailable: "service_unavailable",
+  budget: "budget",
+};
+
+function failureCause(task: AgentTask): FailureCause {
+  const attempt = task.attempts.at(-1);
+  if (attempt?.resourceWait) return "resources";
+  if (attempt?.failureClass && FAILURE_CAUSE[attempt.failureClass]) return FAILURE_CAUSE[attempt.failureClass]!;
+  if (task.reviews?.at(-1)?.criteria.some(criterion => criterion.status === "missing" && criterion.criterionId !== "executor")) return "verification";
+  // Old tasks may have no failureClass. Use explicit evidence only and keep the rest unknown.
+  const explanation = attempt?.error || task.reason;
+  if (/\b(?:ENOSPC|EACCES|EIO)\b/i.test(explanation)) return "infrastructure";
+  if (/\b(?:INVALID_INPUT|WORKSPACE_NOT_FOUND|BAD_SPEC)\b/i.test(explanation)) return "input";
+  if (/нет подходящих исполнителей|не найден подходящий исполнитель/i.test(explanation)) return "routing";
+  if (/не хватает (?:RAM|VRAM|памяти)|out of memory/i.test(explanation)) return "resources";
+  return attempt ? "unknown" : "no_attempt";
+}
+
+function recordedWaiting(events: TaskEvent[] | undefined) {
+  // The store returns at most its latest 200 entries. A missing start or finish is not a measurement.
+  if (!events?.length || events[0]?.type !== "submitted") return undefined;
+  const transitions = events.filter(event => typeof event.data?.state === "string");
+  if (!["verified", "failed"].includes(String(transitions.at(-1)?.data?.state))) return undefined;
+  let ownerMinutes = 0;
+  let quotaMinutes = 0;
+  for (let i = 0; i < transitions.length - 1; i += 1) {
+    const event = transitions[i]!;
+    const minutes = (Date.parse(transitions[i + 1]!.at) - Date.parse(event.at)) / 60_000;
+    if (!Number.isFinite(minutes) || minutes < 0) return undefined;
+    if (event.data?.state === "blocked" && event.data.ownerReason) ownerMinutes += minutes;
+    if (event.data?.state === "waiting_executor" && /квот|лимит подписки|резерв владельца|\bquota\b/i.test(event.message)) quotaMinutes += minutes;
+  }
+  return { ownerMinutes, quotaMinutes };
+}
+
+function performanceSample(task: AgentTask, events: TaskEvent[] | undefined) {
+  const performed = task.attempts.filter(attempt => attempt.executor !== "external" && !attempt.resourceWait);
+  const attempts = performed.filter(attempt => !attempt.budgetContinued).length;
+  const workDurations = performed.map(attemptDurationMs);
+  const workMinutes = workDurations.length && workDurations.every((duration): duration is number => duration !== undefined)
+    ? workDurations.reduce((sum, duration) => sum + duration, 0) / 60_000 : undefined;
+  const verified = task.state === "verified";
+  const rejectedReviews = (task.reviews ?? []).filter(review => ["continue", "change_approach"].includes(review.decision));
+  const returns = rejectedReviews.filter(review => review.criteria.some(criterion => criterion.criterionId !== "executor")).length;
+  const failureSignatures = rejectedReviews.filter(review => review.failureSignature && review.resultFingerprint)
+    .map(review => JSON.stringify([review.failureSignature, review.resultFingerprint]));
+  const costs = verified ? task.attempts.flatMap(attempt => attempt.modelCalls ?? [])
+    .map(call => call.costUsd).filter((cost): cost is number => typeof cost === "number" && Number.isFinite(cost) && cost >= 0) : [];
+  const ownerAt = [
+    ...(task.ownerDecisions ?? []).map(item => item.at),
+    ...(task.ownerReviewHistory ?? []).map(item => item.at),
+    ...(task.budgetHistory ?? []).map(item => item.at),
+  ];
+  const recovery = events?.find(event => event.type === "restart" && event.data?.state === "awaiting_verification");
+  return {
+    verified, attempts, workMinutes, returns, retries: Math.max(0, attempts - 1),
+    firstAttemptSuccess: attempts > 0 ? verified && attempts === 1 && returns === 0 : undefined,
+    resourceMinutes: task.waiting?.resourceMinutes, waits: recordedWaiting(events),
+    acceptedCostUsd: costs.length ? costs.reduce((sum, cost) => sum + cost, 0) : undefined,
+    ownerInterventions: ownerAt.length,
+    automaticRecovery: !!(verified && recovery && !ownerAt.some(at => at >= recovery.at)),
+    repeatedFailures: failureSignatures.length - new Set(failureSignatures).size,
+  };
+}
+
+function numericSummary(values: Array<number | undefined>) {
+  const measured = values.filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  const total = measured.reduce((sum, value) => sum + value, 0);
+  return { total, samples: measured.length, average: measured.length ? total / measured.length : undefined };
+}
+
+function workshopOutcomeSummary(rows: ReturnType<typeof performanceSample>[]) {
+  const verified = rows.filter(row => row.verified).length;
+  const first = rows.filter(row => row.firstAttemptSuccess !== undefined);
+  const work = numericSummary(rows.map(row => row.workMinutes));
+  const resources = numericSummary(rows.map(row => row.resourceMinutes));
+  const quota = numericSummary(rows.map(row => row.waits?.quotaMinutes));
+  const owner = numericSummary(rows.map(row => row.waits?.ownerMinutes));
+  const cost = numericSummary(rows.map(row => row.acceptedCostUsd));
+  return {
+    tasks: rows.length, verified, failed: rows.length - verified, successRate: rows.length ? verified / rows.length : undefined,
+    firstAttemptSuccessRate: first.length ? first.filter(row => row.firstAttemptSuccess).length / first.length : undefined,
+    firstAttemptSamples: first.length,
+    attempts: rows.reduce((n, row) => n + row.attempts, 0), retries: rows.reduce((n, row) => n + row.retries, 0),
+    acceptanceReturns: rows.reduce((n, row) => n + row.returns, 0),
+    averageWorkMinutes: work.average, workSamples: work.samples,
+    averageResourceWaitMinutes: resources.average, resourceWaitSamples: resources.samples,
+    averageQuotaWaitMinutes: quota.average, quotaWaitSamples: quota.samples,
+    averageOwnerWaitMinutes: owner.average, ownerWaitSamples: owner.samples,
+    acceptedCostUsd: cost.samples ? cost.total : undefined, acceptedCostSamples: cost.samples,
+    ownerInterventions: rows.reduce((n, row) => n + row.ownerInterventions, 0),
+    observedAutomaticRecoveries: rows.filter(row => row.automaticRecovery).length,
+    repeatedFailures: rows.reduce((n, row) => n + row.repeatedFailures, 0),
+  };
+}
+
+/** Terminal task report. Dimensions refer to a task's deciding attempt rather than crediting each retry with a task. */
+export function workshopPerformanceReport(tasks: AgentTask[], options: {
+  period: WorkshopPerformancePeriod; now: number;
+  eventsByTaskId?: Map<string, TaskEvent[]>; projectFor?: (task: AgentTask) => string | undefined;
+}) {
+  const { decided, ...coverage } = workshopPerformanceTasks(tasks, options.period, options.now);
+  const failureCauses: Partial<Record<FailureCause, number>> = {};
+  const rows = decided.map(task => {
+    if (task.state === "failed") {
+      const cause = failureCause(task);
+      failureCauses[cause] = (failureCauses[cause] ?? 0) + 1;
+    }
+    const attempt = task.attempts.filter(attempt => attempt.executor !== "external" && !attempt.resourceWait).at(-1);
+    return {
+      executor: attempt?.executor, model: attempt?.model, kind: inferTaskKind(task.spec), project: options.projectFor?.(task),
+      metrics: performanceSample(task, options.eventsByTaskId?.get(task.id)),
+    };
+  });
+  const by = (field: "executor" | "model" | "kind" | "project") => {
+    const groups = new Map<string | undefined, ReturnType<typeof performanceSample>[]>();
+    for (const row of rows) {
+      const key = row[field];
+      const members = groups.get(key) ?? [];
+      members.push(row.metrics);
+      groups.set(key, members);
+    }
+    return [...groups].map(([key, samples]) => ({ key, stats: workshopOutcomeSummary(samples) }))
+      .sort((a, b) => b.stats.tasks - a.stats.tasks || (a.key ?? "").localeCompare(b.key ?? ""));
+  };
+  return {
+    period: options.period, ...coverage, overall: workshopOutcomeSummary(rows.map(row => row.metrics)), failureCauses,
+    byExecutor: by("executor"), byModel: by("model"), byKind: by("kind"), byProject: by("project"),
+  };
+}

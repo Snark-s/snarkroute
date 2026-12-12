@@ -1,0 +1,138 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { AgentRegistry } from "./agents";
+import { CHATGPT_SHIFT_CLIENT, CHATGPT_SHIFT_ID } from "./chatgpt-shift";
+import { LockManager, workspaceLockKey } from "./locks";
+import { defaultComputerModeState, effectiveComputerMode } from "./computer-mode";
+import { QuotaLedger } from "./quota-ledger";
+import { ResourceDispatcher } from "./resources";
+import { AgentOpsStore } from "./store";
+import { AgentTaskService } from "./tasks";
+import type { AgentTask } from "./types";
+
+const original = "2026-12-10T17:22:09.737Z";
+const endedAt = "2026-12-10T17:52:09.775Z";
+
+async function withRestartedLock(
+  configure: (task: AgentTask) => AgentTask | undefined,
+  check: (fixture: {
+    service: AgentTaskService; task: AgentTask; store: AgentOpsStore; locks: LockManager;
+    setAlive: (active: boolean) => void; advance: (ms: number) => void;
+  }) => Promise<void>
+) {
+  const directory = await mkdtemp(join(tmpdir(), "paused-lock-"));
+  const store = new AgentOpsStore(directory);
+  const workdir = join(directory, "project");
+  const key = workspaceLockKey(workdir);
+  const task: AgentTask = {
+    id: "t-20261210-5154e040",
+    spec: { goal: "A paused legacy browser request", executor: CHATGPT_SHIFT_ID, idempotencyKey: "chatgpt-browser:fixture", permissions: { network: true } },
+    title: "Paused browser request", state: "paused", reason: "Paused",
+    agentId: CHATGPT_SHIFT_CLIENT, executor: CHATGPT_SHIFT_ID, workdir,
+    chain: { rootTaskId: "t-20261210-5154e040", depth: 1, agents: [CHATGPT_SHIFT_CLIENT], fingerprints: [] },
+    fingerprint: "fixture", priority: 50, createdAt: original, updatedAt: endedAt, pauseRequestedAt: endedAt,
+    excludedExecutors: {}, lockKeys: [key], reviewPending: true,
+    attempts: [{ n: 1, executor: CHATGPT_SHIFT_ID, startedAt: original, endedAt, outcome: "failed" }],
+  };
+  const persisted = configure(task);
+  const originalLocks = new LockManager({ now: () => Date.parse(original) });
+  originalLocks.tryAcquire([key], { taskId: task.id, agentId: task.agentId });
+  let now = Date.parse("2026-12-12T09:43:24.065Z");
+  let active = true;
+  const locks = new LockManager({ now: () => now, persist: state => store.writeState("locks", state) });
+  locks.restore({ locks: originalLocks.list() });
+  const mode = async () => effectiveComputerMode({ ...defaultComputerModeState(), manual: { mode: "free", by: "test", setAt: original } }, new Date(now));
+  const dispatcher = new ResourceDispatcher({
+    mode, ownerActivity: async () => ({ busy: false, confidence: "measured", reasons: [], signals: [] }),
+    telemetry: async () => ({ memory: { totalMiB: 1000, freeMiB: 1000, usedMiB: 0 }, cpuCount: 2, capturedAt: original }),
+  });
+  const service = new AgentTaskService({
+    store, locks, dispatcher, registry: new AgentRegistry([directory], { secret: Buffer.alloc(32, 7) }),
+    ledger: new QuotaLedger(), adapters: [], mode, apiUrl: "http://127.0.0.1:1", worktreeRoot: directory,
+    tickMs: 60_000, now: () => now, workspace: { alive: async () => active },
+  });
+  try {
+    if (persisted) await store.saveTask(persisted);
+    await service.init();
+    await service.settle();
+    await check({ service, task, store, locks, setAlive: value => { active = value; }, advance: ms => { now += ms; } });
+  } finally {
+    service.close();
+    await service.drain();
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+}
+
+describe("completed task archive", () => {
+  const identities = new AgentRegistry([], { secret: Buffer.alloc(32, 8) });
+  it("keeps the task, progress timestamp and history while toggling its archive view", async () => {
+    await withRestartedLock(task => ({ ...task, state: "failed", finishedAt: endedAt, pauseRequestedAt: undefined, reviewPending: false }), async ({ task, service, store }) => {
+      const owner = identities.owner("test");
+      const before = service.requireReadable(task.id, owner).updatedAt;
+      await service.archive(task.id, owner, true);
+      expect(service.list({ archive: "unarchived" })).toHaveLength(0);
+      expect(service.list({ archive: "archived" })).toHaveLength(1);
+      expect(service.list()).toHaveLength(1);
+      expect((await store.loadTasks()).find(item => item.id === task.id)?.archivedAt).toBeDefined();
+      expect(service.requireReadable(task.id, owner).updatedAt).toBe(before);
+      await service.archive(task.id, owner, false);
+      expect(service.list({ archive: "archived" })).toHaveLength(0);
+      expect((await store.loadTasks()).find(item => item.id === task.id)?.archivedAt).toBeUndefined();
+      expect((await service.events(task.id)).map(event => event.type)).toContain("task_unarchived");
+    });
+  });
+  it("protects the operation and rejects archiving paused tasks", async () => {
+    await withRestartedLock(task => task, async ({ task, service }) => {
+      await expect(service.archive(task.id, identities.anonymous(), true)).rejects.toMatchObject({ code: "OWNER_ONLY" });
+      await expect(service.archive(task.id, identities.owner("test"), true)).rejects.toMatchObject({ code: "TASK_NOT_TERMINAL" });
+    });
+  });
+});
+
+describe("paused workspace lock recovery", () => {
+  it("releases the observed fence for an ended legacy chat ticket without resuming or restarting the task", async () => {
+    await withRestartedLock(task => task, async ({ service, locks, task, store }) => {
+      expect(locks.list()).toEqual([]);
+      expect(service.get(task.id)).toMatchObject({ state: "paused", pauseRequestedAt: endedAt, attempts: task.attempts, lockKeys: [], reviewPending: true });
+      expect((await store.readEvents(task.id)).map(event => event.type)).toContain("suspect_workspace_lock_released");
+    });
+  });
+
+  it("checks a known live PID again on the existing dispatcher tick", async () => {
+    await withRestartedLock(task => { task.attempts[0]!.pid = 47; return task; }, async ({ service, locks, setAlive, advance }) => {
+      expect(locks.list()[0]).toMatchObject({ state: "suspect", reconciliation: { reason: expect.stringContaining("47") } });
+      setAlive(false);
+      advance(61_000);
+      service.kick();
+      await vi.waitFor(() => expect(locks.list()).toHaveLength(0));
+    });
+  });
+
+  it("keeps the workspace locked when an external effect was never reconciled", async () => {
+    await withRestartedLock(task => {
+      task.effects = [{ key: "send", description: "Send once", check: { type: "file_exists", path: "proof.txt" }, state: "unknown" }];
+      return task;
+    }, async ({ locks }) => {
+      expect(locks.list()[0]).toMatchObject({ state: "suspect", reconciliation: { reason: expect.stringContaining("внешнего действия") } });
+    });
+  });
+
+  it("keeps a lock when the owner record is missing", async () => {
+    await withRestartedLock(() => undefined, async ({ locks }) => {
+      expect(locks.list()[0]).toMatchObject({ state: "suspect", reconciliation: { reason: expect.stringContaining("не найдено") } });
+    });
+  });
+
+  it("cannot release a previous fence after the same owner acquires it again", () => {
+    const locks = new LockManager();
+    const owner = { taskId: "a", agentId: "agent" };
+    locks.tryAcquire(["workspace:project"], owner);
+    locks.restore({ locks: locks.list() });
+    const previous = locks.list()[0]!;
+    locks.tryAcquire(["workspace:project"], owner);
+    expect(locks.releaseSuspect(previous)).toBe(false);
+    expect(locks.list()[0]!.fencing).toBeGreaterThan(previous.fencing);
+  });
+});

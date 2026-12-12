@@ -7,6 +7,7 @@ import { AgentRegistry, agentBrief, type AgentRecord } from "./agents";
 import { ActivityMonitor, assessOwnerActivity, type OwnerActivity } from "./activity";
 import { CallerAttribution } from "./caller-process";
 import { CapabilityCatalog, type ToolGroup } from "./catalog";
+import { createStatusProbe } from "../services/status-probe-cache";
 import { registerTesseractRuntime, tesseractService } from "../services/tesseract-local";
 import { defaultComputerModeState, effectiveComputerMode, validateScheduleRule, type ComputerModeState, type ManualMode, type ModeLimits, type ScheduleRule } from "./computer-mode";
 import { currentOpsContext, opsContext } from "./context";
@@ -100,11 +101,13 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   const saveMode = () => store.writeState("computer-mode", modeState);
   const mode = async () => effectiveComputerMode(modeState);
 
-  const telemetry = options.telemetry ?? (async (): Promise<Telemetry> => {
-    const gpu = await supervisor.readGpuTelemetry();
+  const readTelemetry = async (readGpu = supervisor.readGpuTelemetry): Promise<Telemetry> => {
+    const gpu = await readGpu();
     const total = Math.round(totalmem() / 1024 ** 2), free = Math.round(freemem() / 1024 ** 2);
     return { ...(gpu ? { gpu } : {}), memory: { totalMiB: total, usedMiB: total - free, freeMiB: free }, cpuCount: defaultCpuCount(), capturedAt: new Date().toISOString() };
-  });
+  };
+  const telemetry = options.telemetry ?? readTelemetry;
+  const statusTelemetry = options.telemetry ?? (() => readTelemetry(supervisor.readGpuDisplayTelemetry));
 
   // Processes SnarkRoute started for agents: tokenless requests from their trees are still that agent's work.
   const appPids = new Map<number, string>();
@@ -488,7 +491,9 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     profiles: () => dispatcher.listProfiles(),
     models: loadModelGroups,
     runtimes: async () => {
-      const snapshot = supervisor.recentLocalRuntimeSnapshot(15_000) ?? await supervisor.readLocalRuntimeSnapshot();
+      // Model discovery registers local endpoints in the existing runtime registry.
+      await modelCatalogProbe.read().catch(() => undefined);
+      const snapshot = await supervisor.readLocalRuntimeStatusSnapshot();
       return snapshot.runtimes.map(runtime => ({ ...runtime, recommendedFreeVramMiB: registryModule.getRegisteredLocalRuntime(runtime.id)?.recommendedFreeVramMiB }));
     },
     agents: loadAgentApps,
@@ -540,7 +545,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   async function status() {
     // The header must not show quota from hours ago: someone looking is a reason to re-read it (TTL 60 s, background).
     void taskService.refreshExecutorProbes(false).catch(() => undefined);
-    const [effective, resources, activity] = await Promise.all([mode(), telemetry().catch(() => undefined),
+    const [effective, resources, activity] = await Promise.all([mode(), statusTelemetry().catch(() => undefined),
       ownerActivity({ heavyLeaseActive: dispatcher.list().some(lease => lease.class === "heavy") })]);
     const all = taskService.list({ limit: 10_000 });
     const counts = all.reduce<Record<string, number>>((sum, task) => { sum[task.state] = (sum[task.state] ?? 0) + 1; return sum; }, {});
@@ -860,9 +865,14 @@ async function pickBuzhaTextModel(tier: BuzhaTier, prompt: string): Promise<Loca
   return chosen ? { provider, providerModelId: chosen.providerModelId, displayName: chosen.name, runtimeId: "subscription", contextTokens: 100000 } : undefined;
 }
 
+const modelCatalogProbe = createStatusProbe(async () => {
+  const { loadLiveModelCatalogV1 } = await import("../routes/models");
+  return loadLiveModelCatalogV1();
+}, 60_000);
+
 async function loadModelGroups() {
-  const [{ loadLiveModelCatalogV1 }, exposure] = await Promise.all([import("../routes/models"), import("../services/model-exposure")]);
-  const [catalog, policy] = await Promise.all([loadLiveModelCatalogV1(), exposure.readModelExposurePolicy()]);
+  const [catalog, exposure] = await Promise.all([modelCatalogProbe.read(), import("../services/model-exposure")]);
+  const policy = await exposure.readModelExposurePolicy();
   const entries = exposure.modelExposureEntries(catalog, policy).filter(entry => entry.exposed);
   return exposure.groupModelExposure(entries, policy).map(group => ({
     type: group.type, label: group.label,
