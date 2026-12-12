@@ -1,6 +1,6 @@
 ﻿import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createLauncherRestartControl,allowedControlOrigin,serverLaunchSpec,trackOwnedChildExit,exitWithin} from './launcher-control.mjs';
+import {createLauncherRestartControl,allowedControlOrigin,serverLaunchSpec,serverLaunchSource,trackOwnedChildExit,exitWithin} from './launcher-control.mjs';
 import { EventEmitter } from 'node:events';
 
 test('owned child exit clears ownership without waiting for inherited IPC/stdio close',async()=>{
@@ -107,4 +107,32 @@ test('watchdog backs off after a failed start and reports the cause',async()=>{
   f.tick(61_000);assert.equal(await f.control.watchdogTick({log:f.log}),'backoff');
   f.tick(120_000);assert.equal(await f.control.watchdogTick({log:f.log}),'recovered');
   assert.equal(f.control.status().watchdog.failures,0);
+});
+
+import { execFileSync } from "node:child_process";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, dirname, resolve } from "node:path";
+
+test("server launch stamp distinguishes dirty code at the same Git revision", async () => {
+  const temporary = resolve(tmpdir());
+  const root = await mkdtemp(join(temporary, "workshop-version-test-"));
+  const git = (...argv) => execFileSync("git", argv, { cwd: root, windowsHide: true, stdio: "pipe" });
+  try {
+    git("init", "-q");
+    const source = join(root, "apps/server/src", "entry.ts");
+    await mkdir(dirname(source), { recursive: true });
+    await writeFile(source, "export const version = 1;\\n");
+    git("add", "--", "apps/server/src/entry.ts");
+    git("-c", "user.name=Workshop Test", "-c", "user.email=workshop-test@example.invalid", "commit", "-qm", "version fixture");
+    const clean = await serverLaunchSource(root);
+    assert.equal(clean?.dirty, false);
+    await writeFile(source, "export const version = 2;\\n");
+    const dirty = await serverLaunchSource(root);
+    assert.equal(dirty?.revision, clean?.revision);
+    assert.equal(dirty?.dirty, true);
+    assert.notEqual(dirty?.sourceHash, clean?.sourceHash);
+  } finally {
+    if (dirname(root) === temporary) await rm(root, { recursive: true, force: true });
+  }
 });

@@ -1,8 +1,10 @@
 ﻿import { createServer } from 'node:http';
 import { createConnection } from 'node:net';
-import { spawn } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { execFile, spawn } from 'node:child_process';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { parseEnv } from 'node:util';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -48,6 +50,33 @@ export function allowedControlOrigin(origin) {
     );
   } catch {
     return false;
+  }
+}
+
+const gitAsync = promisify(execFile);
+const runtimeInputs = ["apps/server/src", "apps/server/package.json", "packages", "pnpm-lock.yaml", "service-endpoints.json"];
+
+export async function serverLaunchSource(root) {
+  const git = (...args) => gitAsync("git", ["--no-optional-locks", ...args], {
+    cwd: root, windowsHide: true, timeout: 6000, maxBuffer: 4 * 1024 * 1024,
+  }).then(result => result.stdout);
+  try {
+    const [revision, status, files] = await Promise.all([
+      git("rev-parse", "HEAD"),
+      git("status", "--porcelain", "--untracked-files=all", "--", ...runtimeInputs),
+      git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...runtimeInputs),
+    ]);
+    const sources = files.split("\0").filter(path => path && (path.includes("/src/") || path.endsWith("/package.json") || !path.startsWith("packages/")));
+    const hash = createHash("sha256");
+    for (const path of [...new Set(sources)].sort()) {
+      hash.update(path + "\0");
+      try { hash.update(await readFile(join(root, path))); }
+      catch (error) { if (error.code !== "ENOENT") throw error; hash.update("absent"); }
+      hash.update("\0");
+    }
+    return { revision: revision.trim(), dirty: Boolean(status), sourceHash: hash.digest("hex") };
+  } catch {
+    return undefined;
   }
 }
 
@@ -425,6 +454,7 @@ export async function startLauncherControl({
     },
 
     start: async () => {
+      const source = await serverLaunchSource(root);
       if (child) {
         throw new Error(
           'Server process is already running; refusing duplicate start'
@@ -455,6 +485,7 @@ export async function startLauncherControl({
             env: {
               ...launch.env,
               ...refreshedEnvFileValues(envFilePath, launch.env, envFileAtStart),
+              SNARKROUTE_LAUNCH_SOURCE: source ? JSON.stringify(source) : "",
               API_PORT: launch.env.API_PORT,
               PERSONA_BRIDGE_AUTO_START: launch.env.PERSONA_BRIDGE_AUTO_START,
               SNARKROUTE_LAUNCHER_TOKEN: launch.env.SNARKROUTE_LAUNCHER_TOKEN,

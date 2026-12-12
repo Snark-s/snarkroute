@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 const frontend = import.meta.env.VITE_WORKSHOP_FRONTEND_BUILD ?? (import.meta.env.DEV ? "dev" : "manual");
 const expectedApi = 1;
 export const expectedBrowserApi = 2;
-type Backend = { apiVersion?: number; backendVersion?: string; snarkBrowserLiveVersion?: number };
+type Backend = { apiVersion?: number; backendVersion?: string; snarkBrowserLiveVersion?: number; startedAt?: string; launchSource?: { revision: string; sourceHash: string; dirty: boolean } };
 
 export function WorkshopVersions({ apiBase, browser = false }: { apiBase: string; browser?: boolean }) {
   const active = useWorkshopActive();
@@ -32,6 +32,10 @@ export function WorkshopVersions({ apiBase, browser = false }: { apiBase: string
   const browserApi = browser && backend?.snarkBrowserLiveVersion ? ` · API браузера ${backend.snarkBrowserLiveVersion}` : "";
   return <div className="workshopVersions">
     <span>Интерфейс {frontend.slice(0, 12)} · Сервер {offline ? "недоступен" : backendApi + browserApi}</span>
+    {backend ? <details><summary>О запущенной сборке</summary>
+      {backend.startedAt ? <span>Сервер запущен {new Date(backend.startedAt).toLocaleString("ru-RU")}</span> : null}
+      {backend.launchSource ? <p>Ревизия {backend.launchSource.revision.slice(0, 12)} · отпечаток исходников при запуске {backend.launchSource.sourceHash.slice(0, 12)}{backend.launchSource.dirty ? " · были локальные правки" : ""}</p> : <p>Сведения об исходниках запуска недоступны.</p>}
+    </details> : null}
     {incompatible && !offline && <span role="alert">Версии интерфейса и сервера несовместимы. Для новых функций SnarkBrowser требуется обновить сервер.</span>}
     {published && published !== frontend && <button type="button" onClick={() => location.reload()}>Загрузить новый интерфейс</button>}
   </div>;
