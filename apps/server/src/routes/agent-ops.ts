@@ -98,6 +98,17 @@ function hashCode(code: string): string { return createHash("sha256").update(cod
 const ownerEpochs = new WeakMap<object, number>();
 export function ownerEpoch(ops: AgentOps): number { return ownerEpochs.get(ops) ?? 0; }
 
+function taskSummary(ops: AgentOps, task: ReturnType<AgentOps["tasks"]["requireReadable"]>) {
+  return { id: task.id, title: task.title, state: task.state, reason: task.reason, executor: task.executor, agentId: task.agentId, archivedAt: task.archivedAt,
+        priority: task.priority, resourceOrigin: ops.tasks.resourceOriginForTask(task.id), depth: task.chain.depth, createdAt: task.createdAt, updatedAt: task.updatedAt, workdir: task.workdir, attempts: task.attempts.length,
+        nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, lastProgress: taskProgress(task), lastDecision: task.reviews?.at(-1), criteria: task.contract?.criteria,
+        routing: task.routing, actualModel: task.attempts.at(-1)?.model, actualProvider: task.attempts.at(-1)?.provider,
+        launchMethod: task.executor === "jabberwock" ? "Jabberwock · scoped workspace tools · Model Gateway" : task.executor,
+        // D-28: the owner-facing dispatch status and the last dispatch (executor, model, effort, receipt).
+        handoff: { status: handoffStatus(task), manual: task.spec.dispatch === "manual", last: task.handoff?.dispatches.at(-1) ?? null },
+        chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task) };
+}
+
 export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Promise<AgentOps>; codes?: OwnerLoginCodes } = {}): void {
   const ready = options.ops ?? startAgentOps({ apiUrl: `http://127.0.0.1:${process.env.SNARKROUTE_API_PORT_FOR_AGENTS ?? "4317"}` });
   ready.catch(error => app.log.error({ err: error }, "agent-ops failed to start"));
@@ -252,14 +263,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
       // Other agents' leases and locks are visible as occupancy, not as their task details.
       leases: identity.kind === "owner" ? status.leases : status.leases.map(lease => ({ ...lease, purpose: lease.agentId === identity.id ? lease.purpose : "занято другим агентом" })),
       locks: identity.kind === "owner" ? status.locks : status.locks.map(lock => ({ ...lock, ownerTaskId: tasks.some(task => task.id === lock.ownerTaskId) ? lock.ownerTaskId : "другая задача" })),
-      tasks: tasks.map(task => ({ id: task.id, title: task.title, state: task.state, reason: task.reason, executor: task.executor, agentId: task.agentId, archivedAt: task.archivedAt,
-        priority: task.priority, resourceOrigin: ops.tasks.resourceOriginForTask(task.id), depth: task.chain.depth, createdAt: task.createdAt, updatedAt: task.updatedAt, workdir: task.workdir, attempts: task.attempts.length,
-        nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, lastProgress: taskProgress(task), lastDecision: task.reviews?.at(-1), criteria: task.contract?.criteria,
-        routing: task.routing, actualModel: task.attempts.at(-1)?.model, actualProvider: task.attempts.at(-1)?.provider,
-        launchMethod: task.executor === "jabberwock" ? "Jabberwock · scoped workspace tools · Model Gateway" : task.executor,
-        // D-28: the owner-facing dispatch status and the last dispatch (executor, model, effort, receipt).
-        handoff: { status: handoffStatus(task), manual: task.spec.dispatch === "manual", last: task.handoff?.dispatches.at(-1) ?? null },
-        chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task) })) };
+      tasks: tasks.map(task => taskSummary(ops, task)) };
   }));
 
   app.get(`${ROOT}/whoami`, handle(async (ops, identity) => ({ ok: true, identity: { id: identity.id, kind: identity.kind, policy: identity.policy, taskId: identity.taskId },
@@ -527,7 +531,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
 
   app.get(`${ROOT}/tasks/:id`, handle(async (ops, identity, request) => {
     const task = ops.tasks.requireReadable((request.params as { id: string }).id, identity);
-    return { ok: true, task, chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task), events: await ops.tasks.events(task.id) };
+    return { ok: true, task, summary: taskSummary(ops, task), chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task), events: await ops.tasks.events(task.id) };
   }));
 
   app.get(`${ROOT}/tasks/:id/result`, handle(async (ops, identity, request) => {

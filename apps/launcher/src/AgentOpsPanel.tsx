@@ -1,4 +1,5 @@
-import { useWorkshopActive, useWorkshopResource } from "./workshopActivity";
+import { WorkshopDataNotice } from "./WorkshopDataNotice";
+import { useWorkshopResource } from "./workshopActivity";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
 export { OwnerLoginRequired, ownerHeaders, redeemOwnerCode, requestOwnerLogin } from "./ownerSession";
 import { requestOwnerLogin } from "./ownerSession";
@@ -49,7 +50,7 @@ type TaskDetail = { task: TaskSummary & { contract?: { originalGoal: string; exp
   effects?: Array<{ key: string; state: string; detail?: string }>; reviewRuns?: Array<{ executor: string; model?: string; level: string; outcome?: string; error?: string }>;
   result?: { summary: string; changedFiles: string[]; checks: Array<{ ok: boolean; detail: string; check: { type: string; command?: string; path?: string } }>; branch?: string; artifactPath?: string } };
   chainBudget?: ChainBudget;
-  events: Array<{ at: string; type: string; message: string }> };
+  events: Array<{ at: string; type: string; message: string }>; summary?: TaskSummary };
 
 export const MODE_LABELS: Record<Mode, string> = { owner_busy: "Компьютер нужен мне", background: "Можно работать в фоне", free: "Компьютер свободен" };
 const STATE_LABELS: Record<string, string> = {
@@ -256,27 +257,26 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
   const [open, setOpen] = useState(directTask);
   const [handoffOpen, setHandoffOpen] = useState<string>();
   const request = useCallback(<T,>(path: string, init?: RequestInit) => call<T>(apiBase, path, init), [apiBase]);
-  const [detail, setDetail] = useState<TaskDetail>();
-  const [log, setLog] = useState("");
+  const [openLog, setOpenLog] = useState<string>();
   const [action, setAction] = useState("");
   const [notice, setNotice] = useState("");
   const [rule, setRule] = useState<ScheduleRule>({ id: "", days: [1, 2, 3, 4, 5], from: "10:00", to: "19:00", mode: "owner_busy", label: "" });
 
-  const loadDetail = useCallback(async (id: string) => {
-    const [next, logs] = await Promise.all([call<TaskDetail>(apiBase, `/tasks/${encodeURIComponent(id)}`), call<{ log: string }>(apiBase, `/tasks/${encodeURIComponent(id)}/log`)]);
-    setDetail(next); setLog(logs.log);
-  }, [apiBase]);
-  const viewActive = useWorkshopActive();
-  useEffect(() => {
-    if (!viewActive || !open) return;
-    void loadDetail(open).catch(reason => setNotice(String(reason)));
-    const timer = window.setInterval(() => void loadDetail(open).catch(() => undefined), 4000);
-    return () => window.clearInterval(timer);
-  }, [open, loadDetail, viewActive]);
+  const { revision, hasToken } = useOwnerSession();
+  const taskPath = "/tasks/" + encodeURIComponent(open ?? "");
+  const activeTask = status?.tasks.find(task => task.id === open);
+  const detailSource = useWorkshopResource(apiBase + taskPath + "@" + revision,
+    signal => call<TaskDetail>(apiBase, taskPath, { signal }),
+    { enabled: Boolean(hasToken && open), interval: activeTask?.state === "running" ? 4000 : 30_000, changeEvent: "snarkroute:agent-ops-changed" });
+  const detail = detailSource.value;
+  const logPath = taskPath + "/log";
+  const logSource = useWorkshopResource(apiBase + logPath + "@" + revision,
+    signal => call<{ log: string }>(apiBase, logPath, { signal }),
+    { enabled: Boolean(hasToken && open && openLog === open), interval: activeTask?.state === "running" ? 4000 : 60_000 });
 
   async function act(key: string, run: () => Promise<unknown>, done?: string) {
     setAction(key); setNotice("");
-    try { await run(); if (done) setNotice(done); changed(); if (open) await loadDetail(open).catch(() => undefined); }
+    try { await run(); if (done) setNotice(done); changed(); }
     catch (reason) { setNotice(reason instanceof Error ? reason.message : String(reason)); }
     finally { setAction(""); }
   }
@@ -320,7 +320,8 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
       {["awaiting_verification", "unknown_outcome"].includes(task.state) ? <button type="button" className="secretaryButton" onClick={() => void act(`resolve:${task.id}`, () => call(apiBase, `/tasks/${task.id}/resolve`, { method: "POST", body: JSON.stringify({ action: "mark_verified", note: "проверено владельцем в Мастерской" }) }))}>Я проверил: принять</button> : null}
     </div>
     {handoffOpen === task.id ? <AdvancedDispatchPanel taskId={task.id} request={request} owner={status.identity?.kind === "owner"} onChanged={changed} /> : null}
-    <AdditionalAttemptControl apiBase={apiBase} task={task} onDone={()=>{changed();if(open===task.id)void loadDetail(task.id).catch(reason=>setNotice(String(reason)));}} />
+    <AdditionalAttemptControl apiBase={apiBase} task={task} onDone={changed} />
+    {open === task.id && hasToken ? <WorkshopDataNotice data={detailSource} /> : null}
     {open === task.id && detail?.task.id === task.id ? <div className="opsDetail">
       {detail.task.contract ? <>
         <p className="secretaryContext"><strong>Ожидаемый результат:</strong> {detail.task.contract.expectedResult} · версия {detail.task.contract.revision}</p>
@@ -343,7 +344,11 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
         {detail.task.result.branch ? <p className="secretaryContext">Ветка: {detail.task.result.branch}</p> : null}
       </> : null}
       <details><summary><ScrollText /> События ({detail.events.length})</summary><ol className="opsEvents">{detail.events.slice(-40).map((event, index) => <li key={index}><time>{new Date(event.at).toLocaleTimeString("ru-RU")}</time> {event.message}</li>)}</ol></details>
-      <details><summary><ScrollText /> Журнал исполнителя</summary><pre className="opsLog">{log || "пусто"}</pre></details>
+      <details onToggle={event => setOpenLog(event.currentTarget.open ? task.id : undefined)}>
+        <summary><ScrollText /> Журнал исполнителя</summary>
+        <WorkshopDataNotice data={logSource} />
+        {logSource.value ? <pre className="opsLog">{logSource.value.log || (logSource.state === "ready" ? "пусто" : "")}</pre> : null}
+      </details>
     </div> : null}
   </article>;
 
@@ -358,14 +363,15 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
     <p className="secretarySummary">Сейчас: <strong className="opsModeNow">{status.mode.label}</strong> · {status.mode.reason} · {status.mode.localTime} МСК
       {status.manual ? <> · <button type="button" className="secretaryButton" onClick={() => void setManual(status.manual!.mode, 60)}>на 1 час</button><button type="button" className="secretaryButton" onClick={() => void setManual(status.manual!.mode, 240)}>на 4 часа</button></> : null}</p>
     {notice ? <div className="errorBanner" role="status">{notice}</div> : null}
+    {open && !activeTask ? (detail?.summary ? taskRow(detail.summary) : <WorkshopDataNotice data={hasToken ? detailSource : { state: "unauthorized" }} />) : null}
 
     <AutomationPolicyPanel apiBase={apiBase} owner={status.identity?.kind === "owner"} initialPolicy={status.automationPolicy} />
     <section className="opsColumns">
       <div className="opsColumn">
         <h3>Активные ({active.length})</h3>
         {!active.length ? <div className="secretaryEmpty">Активных поручений нет.</div> : active.map(taskRow)}
-        <details className="secretaryArchive"><summary>Завершённые ({finished.length})</summary><div className="secretaryArchiveList">{finished.map(taskRow)}</div></details>
-        {archived.length ? <details className="secretaryArchive"><summary>Последние архивные ({archived.length})</summary><div className="secretaryArchiveList">{archived.map(taskRow)}</div></details> : null}
+        <details className="secretaryArchive" open={finished.some(task => task.id === open) || undefined}><summary>Завершённые ({finished.length})</summary><div className="secretaryArchiveList">{finished.map(taskRow)}</div></details>
+        {archived.length ? <details className="secretaryArchive" open={archived.some(task => task.id === open) || undefined}><summary>Последние архивные ({archived.length})</summary><div className="secretaryArchiveList">{archived.map(taskRow)}</div></details> : null}
       </div>
       <div className="opsColumn">
         <h3>Продвинутые исполнители</h3>

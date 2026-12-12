@@ -20,7 +20,7 @@ import { RestartSnarkRoute } from "./RestartSnarkRoute";
 import { ComputerResources } from "./ComputerResources";
 import { ProjectPublisherCard, ProjectPublisherControl } from "./ProjectPublisherControl";
 import { SmsGatewayPanel } from "./SmsGatewayPanel";
-import { OwnerQuestionsPanel } from "./OwnerQuestionsPanel";
+import { OwnerQuestionsPanel, useOwnerQuestionsInbox } from "./OwnerQuestionsPanel";
 import { BeamishControl } from "./BeamishControl";
 import { AutonomousAppCard } from "./AutonomousAppCard";
 import { SnarkBridgeCard } from "./SnarkBridgeCard";
@@ -42,8 +42,8 @@ import { EmberWorkshopTile, EmberWorkshopPage } from "./EmberWorkshopCard";
 import { ModelCatalogCard } from "./ModelCatalogCard";
 import { ProviderMoneyCard } from "./ProviderMoneyCard";
 import { TechRadarCard } from "./TechRadarCard";
-import { SecretaryPanel } from "./SecretaryPanel";
-import { BridgePanel } from "./BridgePanel";
+import { SecretaryPanel, useSecretaryInbox } from "./SecretaryPanel";
+import { BridgePanel, useBridgeInbox } from "./BridgePanel";
 import { GoalsPanel, OwnerMailPanel } from "./GoalsPanel";
 import { AgentOpsCard, AgentOpsPage, AgentOpsStatusBar, DesktopMemoryCard, DesktopMemoryPage, ownerHeaders, useAgentOpsStatus } from "./AgentOpsPanel";
 import { BuzhaPage } from "./BuzhaPanel";
@@ -86,6 +86,7 @@ const previewMode = import.meta.env.VITE_WORKSHOP_PREVIEW === "1";
 const tabStorageKey = "snarkroute.workshop.section";
 function sectionFromUrl(useSaved = false): string {
   const section = location.hash.slice(1).split(/[?&]/, 1)[0];
+  if (section === "bridge-panel") return "secretary";
   if (workshopTabs.some(tab => tab.id === section)) return section;
   if (useSaved) {
     try {
@@ -149,9 +150,14 @@ function Launcher({ loginError }: { loginError: string }) {
   const ownerRequest = useCallback(<T,>(path: string, init?: RequestInit) => workshopRequest<T>(apiBase, path, init, true), []);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  const [secretaryCount, setSecretaryCount] = useState<number>();
-  const [bridgePending, setBridgePending] = useState<number>();
-  const [agentQuestions, setAgentQuestions] = useState<number>();
+  const secretaryInbox = useSecretaryInbox(apiBase, owner);
+  const bridgeInbox = useBridgeInbox(apiBase, owner);
+  const agentInbox = useOwnerQuestionsInbox(apiBase, owner);
+  const current = (data: { state: string }) => data.state === "ready" || data.state === "empty";
+  const secretaryCount = current(secretaryInbox) ? secretaryInbox.value?.pending : undefined;
+  const bridgePending = current(bridgeInbox) ? bridgeInbox.value?.pending.length : undefined;
+  const questions = current(agentInbox) && agentInbox.value;
+  const agentQuestions = questions ? questions.questions.length + (questions.goalQuestions?.length ?? 0) + (questions.grantRequests?.length ?? 0) : undefined;
   const livingCanvas = apps.find(app => app.id === "living-canvas");
   const attention = owner && secretaryCount != null && bridgePending != null && agentQuestions != null
     ? secretaryCount + bridgePending + agentQuestions : undefined;
@@ -188,8 +194,7 @@ function Launcher({ loginError }: { loginError: string }) {
     try { localStorage.setItem(tabStorageKey, activeTab); } catch { /* private browsing */ }
   }, [activeTab]);
   useEffect(() => {
-    if (!owner) { setSecretaryCount(undefined); setBridgePending(undefined); setAgentQuestions(undefined); }
-    else setLocalLoginError("");
+    if (owner) setLocalLoginError("");
   }, [owner]);
 
   async function login() {
@@ -245,7 +250,7 @@ function Launcher({ loginError }: { loginError: string }) {
           <span>GPU {resources?.gpu?.utilizationPercent == null ? "—" : resources.gpu.utilizationPercent + "%"}</span>
           <span>{status?.mode.label ?? "Режим неизвестен"}</span>
           <span title="Известный остаток квоты">Codex {quota("codex_cli")} · Claude {quota("claude_code")}</span>
-          {attention != null ? <button className="secretaryButton" type="button" onClick={() => navigate("secretary")}>Требуют решения {attention}</button> : null}
+          {owner ? <button className="secretaryButton" type="button" onClick={() => navigate("secretary")}>Требуют решения {attention ?? "—"}</button> : null}
         </div>
         <div className="workshopTopActions">
           {owner ? <span className="secretaryContext">Владелец</span> : <button className="secretaryButton" type="button" onClick={() => void login()}>{hasToken && statusData.state === "loading" ? "Проверяю вход…" : "Войти как владелец"}</button>}
@@ -294,7 +299,7 @@ function Launcher({ loginError }: { loginError: string }) {
         onOpenTask={id => { location.href = taskLink(id); }}
         onDraftTask={project => { setPreset({ workspace: project.path, project: project.title ?? project.name }); navigate("today"); }}
         onOpenCanvas={livingCanvas ? () => void openApp(livingCanvas) : undefined} /> : null}
-      {tab.id === "secretary" && owner ? <><OwnerQuestionsPanel apiBase={apiBase} onPendingChange={setAgentQuestions} /><SecretaryPanel apiBase={apiBase} onPendingChange={setSecretaryCount} bridgePending={bridgePending} /><BridgePanel apiBase={apiBase} onPendingChange={setBridgePending} /><SmsGatewayPanel apiBase={apiBase} /><OwnerMailPanel apiBase={apiBase} /></> : null}
+      {tab.id === "secretary" && owner ? <><OwnerQuestionsPanel apiBase={apiBase} /><SecretaryPanel apiBase={apiBase} bridgePending={bridgePending} /><BridgePanel apiBase={apiBase} /><SmsGatewayPanel apiBase={apiBase} /><OwnerMailPanel apiBase={apiBase} /></> : null}
       {tab.id === "secretary" && !owner ? <div className="workshopDeskCard"><h2>Секретарь</h2><p>Войдите как владелец, чтобы увидеть вопросы.</p></div> : null}
       {tab.id === "goals" && owner ? <GoalsPanel apiBase={apiBase} secretaryPending={secretaryCount} bridgePending={bridgePending} onOpenSecretary={() => navigate("secretary")} /> : null}
       {tab.id === "goals" && !owner ? <div className="workshopDeskCard"><h2>Задачи</h2><p>Войдите как владелец, чтобы увидеть поручения.</p></div> : null}

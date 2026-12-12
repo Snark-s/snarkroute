@@ -13,13 +13,19 @@ async function call<T>(apiBase: string, path: string, method = "GET", body?: unk
   return workshopRequest<T>(apiBase, "/api/system/snarkbridge" + path, { method, body: body ? JSON.stringify(body) : method === "POST" ? "{}" : undefined }, true);
 }
 
+export function useBridgeInbox(apiBase: string, enabled: boolean) {
+  const { revision } = useOwnerSession();
+  const path = "/api/system/snarkbridge/pending";
+  return useWorkshopResource(apiBase + path + "@" + revision,
+    signal => workshopRequest<{ pending: Pending[] }>(apiBase, path, { signal }, true),
+    { enabled, interval: 60_000, empty: data => !data.pending.length });
+}
+
 /** B3: what SnarkBridge refused without the owner, and the access level of each bridge client. */
-export function BridgePanel({ apiBase, onPendingChange }: { apiBase: string; onPendingChange?: (pending: number | undefined) => void }) {
+export function BridgePanel({ apiBase }: { apiBase: string }) {
   const { revision, hasToken } = useOwnerSession();
   const [policyOpen, setPolicyOpen] = useState(false);
-  const queue = useWorkshopResource(apiBase + "/api/system/snarkbridge/pending@" + revision,
-    signal => workshopRequest<{ pending: Pending[] }>(apiBase, "/api/system/snarkbridge/pending", { signal }, true),
-    { enabled: hasToken, interval: 60_000, empty: data => !data.pending.length });
+  const queue = useBridgeInbox(apiBase, hasToken);
   const policy = useWorkshopResource(apiBase + "/api/system/snarkbridge/policy@" + revision,
     signal => workshopRequest<{ clients: Client[] }>(apiBase, "/api/system/snarkbridge/policy", { signal }, true),
     { enabled: hasToken && policyOpen, interval: 120_000 });
@@ -31,7 +37,6 @@ export function BridgePanel({ apiBase, onPendingChange }: { apiBase: string; onP
   const [notice, setNotice] = useState("");
   const mounted = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useEffect(() => onPendingChange?.(fresh ? pending.length : undefined), [fresh, pending.length, onPendingChange]);
   function refresh() { queue.refresh(); if (policyOpen) policy.refresh(); }
 
   async function act(key: string, run: () => Promise<string>) {
