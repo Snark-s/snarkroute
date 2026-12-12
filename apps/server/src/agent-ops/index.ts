@@ -9,7 +9,7 @@ import { CallerAttribution } from "./caller-process";
 import { CapabilityCatalog, type ToolGroup } from "./catalog";
 import { createStatusProbe } from "../services/status-probe-cache";
 import { registerTesseractRuntime, tesseractService } from "../services/tesseract-local";
-import { defaultComputerModeState, effectiveComputerMode, validateScheduleRule, type ComputerModeState, type ManualMode, type ModeLimits, type ScheduleRule } from "./computer-mode";
+import { defaultComputerModeState, effectiveComputerMode, computeProfiles, validateScheduleRule, type ComputerProfileId, type ProfileSettings, type ComputerModeState, type ManualMode, type ModeLimits, type ScheduleRule } from "./computer-mode";
 import { currentOpsContext, opsContext } from "./context";
 import { GoldfishReviewService } from "./goldfish";
 import { WorkshopScheduler, type ScheduleSource } from "./schedules";
@@ -570,16 +570,39 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     };
   }
 
-  async function setManualMode(identity: AgentIdentity, next: { mode: ComputerMode | null; until?: string | null }): Promise<void> {
+  async function setManualMode(identity: AgentIdentity, next: { mode: ComputerMode | null; until?: string | null; profileId?: ComputerProfileId }): Promise<void> {
     if (!identity.policy.canSetComputerMode) throw new Error("Режим компьютера переключает только владелец.");
     if (next.mode === null) modeState.manual = undefined;
     else {
       if (!["owner_busy", "background", "free"].includes(next.mode)) throw new Error("Неизвестный режим.");
       if (next.until && !Number.isFinite(Date.parse(next.until))) throw new Error("until должен быть датой ISO.");
-      modeState.manual = { mode: next.mode, setAt: new Date().toISOString(), by: identity.id, until: next.until ?? null } satisfies ManualMode;
+      modeState.manual = { mode: next.mode, setAt: new Date().toISOString(), by: identity.id, until: next.until ?? null, ...(next.profileId ? { profileId: next.profileId } : {}) } satisfies ManualMode;
     }
     await saveMode();
     taskService.kick();
+  }
+
+  async function setWatchedApps(identity: AgentIdentity, apps: string[] | null) {
+    if (!identity.policy.canSetComputerMode) throw new Error("Список приложений меняет только владелец.");
+    modeState.ownerApps = apps ?? defaultComputerModeState().ownerApps;
+    modeState.ownerAppsCustomized = apps !== null;
+    await saveMode();
+    taskService.kick();
+  }
+
+  async function setComputerProfile(identity: AgentIdentity, id: ComputerProfileId, input: ProfileSettings) {
+    if (!identity.policy.canSetComputerMode) throw new Error("Настройки профиля меняет только владелец.");
+    modeState.profiles = { ...modeState.profiles, [id]: { minutes: input.minutes, ...sanitizeLimits(input) } };
+    await saveMode();
+    taskService.kick();
+  }
+
+  async function applyComputerProfile(identity: AgentIdentity, id: ComputerProfileId) {
+    const profile = computeProfiles(modeState).find(item => item.id === id);
+    if (!profile) throw new Error("Неизвестный профиль.");
+    const until = profile.settings.minutes ? new Date(Date.now() + profile.settings.minutes * 60_000).toISOString() : null;
+    // Profile changes take effect through resource admission without a desktop action.
+    await setManualMode(identity, { mode: profile.mode, until, profileId: profile.id });
   }
 
   async function setSchedule(identity: AgentIdentity, rules: ScheduleRule[]): Promise<void> {
@@ -604,7 +627,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   function close(): void { scheduler.close(); clearInterval(sampler); clearInterval(appPidTimer); activityMonitor.stop(); secretary.close(); telegram.stop(); taskService.close(); buzha.close(); void buzhaTools.close(); }
 
   toolCatalog = catalog;
-  return { apiUrl, callers, scheduler, ownerGrants, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, advanced, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
+  return { apiUrl, callers, scheduler, ownerGrants, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, advanced, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setWatchedApps, setComputerProfile, applyComputerProfile, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
     modeState: () => modeState };
 }
 

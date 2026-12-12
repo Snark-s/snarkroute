@@ -1,3 +1,4 @@
+import { COMPUTER_PROFILES, computeProfiles, type ComputerProfileId } from "../agent-ops/computer-mode";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { agentOpsInstance, setAgentOpsTextRunner, startAgentOps, type AgentOps } from "../agent-ops";
@@ -642,6 +643,46 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
       return { ok: true, results: await desktopFor(ops).leave() };
     });
   }));
+  function profileId(request: FastifyRequest): ComputerProfileId {
+    const { id } = request.params as { id: string };
+    if (!Object.hasOwn(COMPUTER_PROFILES, id)) throw new AgentOpsError("BAD_REQUEST", "Неизвестный профиль.", {}, 400);
+    return id as ComputerProfileId;
+  }
+  app.get(`${ROOT}/mode/profiles`, handle(async (ops, identity) => {
+    ownerOnly(identity, "Профили ресурсов");
+    return { ok: true, profiles: computeProfiles(ops.modeState()), active: (await ops.mode()).profileId, watchedApps: ops.modeState().ownerApps };
+  }));
+  app.put(`${ROOT}/mode/watched-apps`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Приложения владельца");
+    const apps = (request.body as { apps?: unknown } | undefined)?.apps;
+    if (apps === null) { await ops.setWatchedApps(identity, null); return { ok: true, watchedApps: ops.modeState().ownerApps }; }
+    if (!Array.isArray(apps) || apps.length > 50 ||
+        apps.some(app => typeof app !== "string" || !/^[\p{L}\p{N} ._-]{1,64}$/u.test(app.trim()))) {
+      throw new AgentOpsError("BAD_REQUEST", "Нужны имена процессов без путей.", {}, 400);
+    }
+    await ops.setWatchedApps(identity, [...new Set(apps.map(app => app.trim().toLowerCase().replace(/\.exe$/, "")))]);
+    return { ok: true, watchedApps: ops.modeState().ownerApps };
+  }));
+
+  app.put(`${ROOT}/mode/profiles/:id`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Профили ресурсов");
+    const body = (request.body ?? {}) as { minutes?: number; reserveRamMiB?: number; reserveVramMiB?: number; maxLight?: number };
+    const range = (val: unknown, max: number) => val === undefined || (typeof val === "number" && Number.isInteger(val) && val >= 0 && val <= max);
+    if (body.minutes === undefined || !range(body.minutes, 10080) || !range(body.reserveRamMiB, 1048576) ||
+        !range(body.reserveVramMiB, 1048576) || !range(body.maxLight, 64)) {
+      throw new AgentOpsError("BAD_REQUEST", "Профиль требует целых неотрицательных значений в пределах шкалы.", {}, 400);
+    }
+    await ops.setComputerProfile(identity, profileId(request), {
+      minutes: body.minutes, reserveRamMiB: body.reserveRamMiB, reserveVramMiB: body.reserveVramMiB, maxLight: body.maxLight,
+    });
+    return { ok: true, profiles: computeProfiles(ops.modeState()), active: (await ops.mode()).profileId };
+  }));
+  app.post(`${ROOT}/mode/profiles/:id/apply`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Профили ресурсов");
+    await ops.applyComputerProfile(identity, profileId(request));
+    return { ok: true, mode: await ops.mode() };
+  }));
+
   app.put(`${ROOT}/mode`, handle(async (ops, identity, request) => {
     ownerOnly(identity, "Режим компьютера");
     const body = (request.body ?? {}) as { mode?: "owner_busy" | "background" | "free" | null; until?: string | null; minutes?: number };

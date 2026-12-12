@@ -235,4 +235,25 @@ describe("agent-ops HTTP authorization", () => {
     }
   });
 
+  it("applies named mode presets without desktop actions and keeps settings separate", async () => {
+    const token = "workshop-profile-test-token";
+    const previous = process.env.SNARKROUTE_LAUNCHER_TOKEN;
+    process.env.SNARKROUTE_LAUNCHER_TOKEN = token;
+    const owner = { authorization: "Bearer " + token };
+    try {
+      expect((await call("GET", "/mode/profiles", {})).statusCode).toBe(401);
+      expect((await call("PUT", "/mode/profiles/render", owner, { minutes: 90, reserveRamMiB: 15000 })).statusCode).toBe(200);
+      expect((await call("PUT", "/mode/profiles/constructor", owner, { minutes: 90 })).statusCode).toBe(400);
+      const applied = await call("POST", "/mode/profiles/render/apply", owner);
+      expect(applied.json()).toMatchObject({ ok: true, mode: { mode: "owner_busy", profileId: "render", limits: { reserveRamMiB: 15000, heavy: false, maxLight: 0 } } });
+      const profiles = (await call("GET", "/mode/profiles", owner)).json();
+      expect(profiles.profiles).toHaveLength(6);
+      expect(profiles.profiles.find((profile: { id: string }) => profile.id === "graphics").settings.reserveRamMiB).not.toBe(15000);
+    } finally {
+      await ops.setManualMode(ops.registry.owner("test"), { mode: null });
+      if (previous === undefined) delete process.env.SNARKROUTE_LAUNCHER_TOKEN;
+      else process.env.SNARKROUTE_LAUNCHER_TOKEN = previous;
+    }
+  });
+
 });

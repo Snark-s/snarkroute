@@ -1,3 +1,4 @@
+import { ComputerProfiles } from "./ComputerProfiles";
 import { WorkshopCommand } from "./WorkshopCommand";
 import { WorkshopProjects, type WorkshopProject } from "./WorkshopProjects";
 import { WorkshopToolsCatalog, type CatalogEntry } from "./WorkshopToolsCatalog";
@@ -344,6 +345,7 @@ function Launcher({ loginError }: { loginError: string }) {
       {tab.id === "tools" ? <UnrealCard /> : null}
       {tab.id === "tools" ? <DesignosCard /> : null}
       {tab.id === "tools" ? <UnlimitedSVGCard apiBase={apiBase} /> : null}
+      {tab.id === "system" ? <ComputerProfiles apiBase={apiBase} owner={owner} /> : null}
       {tab.id === "system" ? <WorkshopPerformance apiBase={apiBase} owner={owner} /> : null}
       {tab.id === "system" ? <BackupCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <DesktopMemoryCard apiBase={apiBase} /> : null}

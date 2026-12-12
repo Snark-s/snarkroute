@@ -14,10 +14,11 @@ export type ModeLimits = {
   reserveCpuPercent: number;
 };
 
-export type ManualMode = { mode: ComputerMode; setAt: string; by: string; until?: string | null };
+export type ManualMode = { mode: ComputerMode; profileId?: ComputerProfileId; setAt: string; by: string; until?: string | null };
 
 export type ComputerModeState = {
   manual?: ManualMode;
+  profiles?: Partial<Record<ComputerProfileId, ProfileSettings>>;
   schedule: ScheduleRule[];
   limits: Record<ComputerMode, ModeLimits>;
   /** Process names (lower case, without .exe) of the owner's own heavy applications. */
@@ -31,12 +32,37 @@ export type EffectiveMode = {
   label: string;
   source: "manual" | "schedule" | "default";
   ruleId?: string;
+  profileId?: ComputerProfileId;
   until?: string;
   reason: string;
   limits: ModeLimits;
   timezone: string;
   localTime: string;
 };
+
+export const COMPUTER_PROFILES = {
+  graphics: { label: "Работаю с графикой", mode: "owner_busy", minutes: 0 },
+  regular: { label: "Обычная работа", mode: "background", minutes: 0 },
+  render: { label: "Рендер", mode: "owner_busy", minutes: 0 },
+  away: { label: "Отошёл", mode: "free", minutes: 60 },
+  night: { label: "Ночь", mode: "free", minutes: 480 },
+  free: { label: "Компьютер свободен", mode: "free", minutes: 0 },
+} as const satisfies Record<string, { label: string; mode: ComputerMode; minutes: number }>;
+export type ComputerProfileId = keyof typeof COMPUTER_PROFILES;
+export type ProfileSettings = { minutes: number; reserveRamMiB?: number; reserveVramMiB?: number; maxLight?: number };
+
+export function computeProfiles(state: ComputerModeState) {
+  return (Object.keys(COMPUTER_PROFILES) as ComputerProfileId[]).map(id => {
+    const preset = COMPUTER_PROFILES[id];
+    const saved = state.profiles?.[id];
+    const limits = state.limits[preset.mode];
+    return { id, label: preset.label, mode: preset.mode, settings: {
+      minutes: saved?.minutes ?? preset.minutes, reserveRamMiB: saved?.reserveRamMiB ?? limits.reserveRamMiB,
+      reserveVramMiB: saved?.reserveVramMiB ?? limits.reserveVramMiB,
+      maxLight: saved?.maxLight ?? (id === "render" ? 0 : limits.maxLight),
+    } };
+  });
+}
 
 export const DEFAULT_MODE_LIMITS: Record<ComputerMode, ModeLimits> = {
   owner_busy: { heavy: false, maxHeavy: 0, maxLight: 1, reserveVramMiB: 1_000_000, reserveRamMiB: 12_288, reserveCpuPercent: 60 },
@@ -94,6 +120,12 @@ export function effectiveComputerMode(state: ComputerModeState, now = new Date()
   const base = { timezone: OWNER_TIMEZONE, localTime: clock.text };
   const manual = state.manual;
   if (manual && (!manual.until || Date.parse(manual.until) > now.getTime())) {
+    const profile = manual.profileId ? computeProfiles(state).find(item => item.id === manual.profileId && item.mode === manual.mode) : undefined;
+    if (profile) {
+      const { reserveRamMiB, reserveVramMiB, maxLight } = profile.settings;
+      return { ...base, mode: manual.mode, label: profile.label, profileId: profile.id, source: "manual",
+        until: manual.until ?? undefined, reason: profile.label, limits: { ...state.limits[manual.mode], reserveRamMiB, reserveVramMiB, maxLight } };
+    }
     return { ...base, mode: manual.mode, label: COMPUTER_MODE_LABELS[manual.mode], source: "manual", until: manual.until ?? undefined,
       reason: `Ручной режим${manual.until ? ` до ${formatOwnerTime(manual.until)}` : " до следующего переключения"}`, limits: state.limits[manual.mode] };
   }
