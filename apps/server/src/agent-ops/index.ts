@@ -156,6 +156,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
         return Boolean(snapshot?.runtimes.find(runtime => runtime.id === lease.runtimeId)?.busy);
       }
       if (lease.holder.startsWith("agent-lease:")) return false;
+      if (tasks?.hasUnconfirmedLeaseHolder(lease.holder)) return true;
       const task = tasks?.get(lease.holder);
       const review = task?.reviewRuns?.find(run => !run.endedAt && run.leaseId === lease.id);
       if (review?.pid) return processAlive(review.pid, review.pidImage);

@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { AgentRegistry } from "./agents";
 import { CHATGPT_SHIFT_CLIENT, CHATGPT_SHIFT_ID } from "./chatgpt-shift";
 import { LockManager, workspaceLockKey } from "./locks";
@@ -18,8 +18,8 @@ const endedAt = "2026-12-10T17:52:09.775Z";
 async function withRestartedLock(
   configure: (task: AgentTask) => AgentTask | undefined,
   check: (fixture: {
-    service: AgentTaskService; task: AgentTask; store: AgentOpsStore; locks: LockManager;
-    setAlive: (active: boolean) => void; advance: (ms: number) => void;
+    service: AgentTaskService; task: AgentTask; store: AgentOpsStore; locks: LockManager; dispatcher: ResourceDispatcher;
+    advance: (ms: number) => void;
   }) => Promise<void>
 ) {
   const directory = await mkdtemp(join(tmpdir(), "paused-lock-"));
@@ -40,24 +40,28 @@ async function withRestartedLock(
   const originalLocks = new LockManager({ now: () => Date.parse(original) });
   originalLocks.tryAcquire([key], { taskId: task.id, agentId: task.agentId });
   let now = Date.parse("2026-12-12T09:43:24.065Z");
-  let active = true;
   const locks = new LockManager({ now: () => now, persist: state => store.writeState("locks", state) });
   locks.restore({ locks: originalLocks.list() });
   const mode = async () => effectiveComputerMode({ ...defaultComputerModeState(), manual: { mode: "free", by: "test", setAt: original } }, new Date(now));
-  const dispatcher = new ResourceDispatcher({
-    mode, ownerActivity: async () => ({ busy: false, confidence: "measured", reasons: [], signals: [] }),
+  const dispatcher: ResourceDispatcher = new ResourceDispatcher({
+    mode, now: () => now, stillActive: async lease => service.hasUnconfirmedLeaseHolder(lease.holder), ownerActivity: async () => ({ busy: false, confidence: "measured", reasons: [], signals: [] }),
     telemetry: async () => ({ memory: { totalMiB: 1000, freeMiB: 1000, usedMiB: 0 }, cpuCount: 2, capturedAt: original }),
   });
-  const service = new AgentTaskService({
+  const service: AgentTaskService = new AgentTaskService({
     store, locks, dispatcher, registry: new AgentRegistry([directory], { secret: Buffer.alloc(32, 7) }),
     ledger: new QuotaLedger(), adapters: [], mode, apiUrl: "http://127.0.0.1:1", worktreeRoot: directory,
-    tickMs: 60_000, now: () => now, workspace: { alive: async () => active },
+    tickMs: 60_000, now: () => now, workspace: { alive: async () => false },
   });
+  if (persisted?.leaseId) dispatcher.restore({ leases: [{
+    id: persisted.leaseId, holder: persisted.id, agentId: persisted.agentId, purpose: "Former operation", class: "heavy", origin: "agent",
+    ramMiB: 400, vramMiB: 400, cpuSlots: 1, diskHeavy: false, estimateSource: "default",
+    ttlMs: 1000, state: "active", grantedAt: original, heartbeatAt: original, peakVramDeltaMiB: 0, peakRamDeltaMiB: 0,
+  }] });
   try {
     if (persisted) await store.saveTask(persisted);
     await service.init();
     await service.settle();
-    await check({ service, task, store, locks, setAlive: value => { active = value; }, advance: ms => { now += ms; } });
+    await check({ service, task, store, locks, dispatcher, advance: ms => { now += ms; } });
   } finally {
     service.close();
     await service.drain();
@@ -100,13 +104,31 @@ describe("paused workspace lock recovery", () => {
     });
   });
 
-  it("checks a known live PID again on the existing dispatcher tick", async () => {
-    await withRestartedLock(task => { task.attempts[0]!.pid = 47; return task; }, async ({ service, locks, setAlive, advance }) => {
-      expect(locks.list()[0]).toMatchObject({ state: "suspect", reconciliation: { reason: expect.stringContaining("47") } });
-      setAlive(false);
+  it("keeps a PID-bearing attempt locked after its root process disappears", async () => {
+    await withRestartedLock(task => { task.attempts[0]!.pid = 47; return task; }, async ({ service, locks, advance }) => {
+      expect(locks.list()[0]).toMatchObject({ state: "suspect", reconciliation: { reason: expect.stringContaining("всех процессов") } });
       advance(61_000);
       service.kick();
-      await vi.waitFor(() => expect(locks.list()).toHaveLength(0));
+      await service.settle();
+      expect(locks.list()).toHaveLength(1);
+    });
+  });
+
+  it("keeps an ended local attempt locked when no scoped browser ticket exists", async () => {
+    await withRestartedLock(task => {
+      task.spec.executor = "codex_cli";
+      return task;
+    }, async ({ locks }) => {
+      expect(locks.list()[0]).toMatchObject({ state: "suspect", reconciliation: { reason: expect.stringContaining("всех процессов") } });
+    });
+  });
+
+  it("keeps an expired resource lease while a paused lock has an unconfirmed writer", async () => {
+    await withRestartedLock(task => ({ ...task, leaseId: "previous-lease" }), async ({ locks, dispatcher, service, task }) => {
+      await dispatcher.expireStale();
+      expect(service.hasUnconfirmedLeaseHolder(task.id)).toBe(true);
+      expect(locks.list()).toHaveLength(1);
+      expect(dispatcher.list()).toEqual([expect.objectContaining({ id: "previous-lease", state: "expired_unverified" })]);
     });
   });
 

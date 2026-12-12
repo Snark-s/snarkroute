@@ -9,7 +9,7 @@ import { goldfishCheckProblem, modelFamily } from "./goldfish";
 import type { AcceptanceReviewer } from "./acceptor-reviewer";
 import { opsContext } from "./context";
 import type { ExecutorAdapter, ExecutorOutcome, ExecutorProbe } from "./executors";
-import { CHATGPT_BROWSER_KEY_PREFIX, isLegacyChatgptBrowserTask } from "./chatgpt-shift";
+import { CHATGPT_BROWSER_KEY_PREFIX, isChatgptBrowserTask, isLegacyChatgptBrowserTask } from "./chatgpt-shift";
 import { FREEHAND_ID, freehandPermissionProblem } from "./freehand-executor";
 import { lockKeysOverlap, normalizeLockKey, workspaceLockKey, type LockManager, type LockRecord } from "./locks";
 import { BUZHA_BROWSER_LOCK } from "../buzha/channel-tools";
@@ -2038,6 +2038,11 @@ export class AgentTaskService {
     }
   }
 
+  hasUnconfirmedLeaseHolder(taskId: string): boolean {
+    const task = this.tasks.get(taskId);
+    return Boolean(task && this.pausedWithSuspectLock(task));
+  }
+
   private pausedWithSuspectLock(task: AgentTask): boolean {
     return task.state === "paused" && this.deps.locks.heldBy(task.id).some(lock => lock.state === "suspect");
   }
@@ -2056,17 +2061,11 @@ export class AgentTaskService {
       const attempt = task.attempts.at(-1);
       const reason = this.pausedLockRetentionReason(task, lock, attempt);
       if (reason) { this.deps.locks.recordSuspectCheck(lock, reason); continue; }
-      if (attempt?.pid && await this.pausedProcessMayBeActive(attempt.pid)) {
-        this.deps.locks.recordSuspectCheck(lock, `Процесс ${attempt.pid} ещё существует или его состояние неизвестно. Проверю снова.`);
-        continue;
-      }
-      // A dispatch can re-acquire the lock during the process probe. Recheck the task and release only the old fence.
-      if (this.closed || task.state !== "paused" || task.attempts.at(-1) !== attempt
-        || this.pausedLockRetentionReason(task, lock, attempt) || !this.deps.locks.releaseSuspect(lock)) continue;
+      if (!this.deps.locks.releaseSuspect(lock)) continue;
       task.lockKeys = task.lockKeys.filter(key => key !== lock.key && key !== workspaceLockKey(task.workdir!));
       await this.persist(task, "suspect_workspace_lock_released",
-        "Блокировка папки снята после сверки завершённой попытки, процесса, резерва и журнала действий. Поручение осталось на паузе.",
-        { key: lock.key, fencing: lock.fencing, attempt: attempt!.n, ...(attempt!.pid ? { pid: attempt!.pid } : {}) });
+        "Блокировка папки снята после сверки завершённой попытки, браузерного билета, резерва и журнала действий. Поручение осталось на паузе.",
+        { key: lock.key, fencing: lock.fencing, attempt: attempt!.n });
     }
   }
 
@@ -2086,23 +2085,12 @@ export class AgentTaskService {
     if (task.effects?.some(effect => effect.state === "started" || effect.state === "unknown")) {
       return "Исход внешнего действия ещё требует сверки. Сначала проверьте журнал действий.";
     }
-    // These browser runs use the server's task-bound ticket. A finished paused ticket cannot write via the gateway.
-    if (!attempt.pid && !task.callerExecution && !isLegacyChatgptBrowserTask(task)) {
-      return "В записи нет PID или управляемого билета. Нельзя исключить оставшийся процесс.";
+    // A root PID can disappear before its subprocesses. Only these ticket-scoped
+    // browser tasks prove an ended attempt cannot continue writing via the gateway.
+    if (attempt.pid || !isChatgptBrowserTask(task)) {
+      return "Нужно подтвердить остановку всех процессов исполнителя. Статус одного PID недостаточен для освобождения папки.";
     }
     return undefined;
-  }
-
-  private async pausedProcessMayBeActive(pid: number): Promise<boolean> {
-    try {
-      if (this.deps.workspace?.alive) return await this.deps.workspace.alive(pid);
-      if (!Number.isSafeInteger(pid) || pid <= 0) return true;
-      process.kill(pid, 0);
-      return true;
-    } catch (error) {
-      // Only a definitive absence is evidence. Access denied, a reused PID or a failed probe keep the lock.
-      return (error as NodeJS.ErrnoException).code !== "ESRCH";
-    }
   }
 
   private async checkWatched(id: string): Promise<void> {
