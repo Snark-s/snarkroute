@@ -17,10 +17,11 @@ type Goal = { id: string; title: string; description?: string; source: string; c
   measures?: Array<{ id: string; label: string; done: boolean; value?: string; checkedAt: string; source: string }> };
 
 /** Progress line: measured conditions of the criterion first; accepted stages only when nothing was measured. */
-export function goalStateText(goal: Pick<Goal, "progress" | "measures">): string {
+export function goalStateText(goal: Pick<Goal, "progress" | "measures" | "paused">): string {
   const { progress, measures } = goal;
   if (measures?.length) return `выполнено ${measures.filter(m => m.done).length} из ${measures.length}: ${measures.map(m => `${m.done ? "✓" : "✗"} ${m.label}${m.value ? ` (${m.value})` : ""}`).join(" · ")}`;
   const counted = progress.total - progress.cancelled;
+  if (goal.paused && counted) return `Этапов принято ${progress.verified} из ${counted}, незавершённых ${progress.active}`;
   return !counted ? "не начата" : `${STATUS[progress.status] ?? progress.status}: принято ${progress.verified} из ${counted}${progress.failed ? `, не вышло ${progress.failed}` : ""}${progress.needsOwner ? `, ждут тебя ${progress.needsOwner}` : ""}`;
 }
 const OWNER_REASON: Record<string, string> = { needs_money: "нужны деньги", owner_decision: "нужно твоё решение", external_barrier: "внешний барьер", unobtainable_info: "нужны сведения" };
