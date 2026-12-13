@@ -110,7 +110,7 @@ function boardTask(task: AgentTask) {
     ownerReason, resourceOrigin, nextStep, workdir, pauseRequestedAt: task.pauseRequestedAt, lastProgress: taskProgress(task),
     handoffStatus: spec.dispatch === "manual" ? handoffStatus(task) : undefined,
     clientBound: Boolean(task.callerExecution || isLegacyChatgptBrowserTask(task)),
-    source: spec.handoff?.card?.source,
+    scheduleJobId: task.scheduleJobId, source: spec.handoff?.card?.source,
     spec: { goalId: spec.goalId, dispatch: spec.dispatch,
       inputs: spec.inputs?.filter(input => input === "requested-by:owner") },
     chain: { parentTaskId: task.chain.parentTaskId },

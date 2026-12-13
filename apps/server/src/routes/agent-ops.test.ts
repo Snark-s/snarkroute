@@ -139,7 +139,7 @@ describe("agent-ops HTTP authorization", () => {
   it("keeps open tasks visible ahead of recent history and pages only readable board rows", async () => {
     const agent = ops.registry.owner("board fixture");
     const { task } = await ops.tasks.submit(agent, { goal: "Older task", dispatch: "manual", handoff: { prompt: "private prompt" } });
-    const { task: recent } = await ops.tasks.submit(agent, { goal: "Newer task", dispatch: "manual", handoff: { prompt: "private prompt" } });
+    const { task: recent } = await ops.tasks.submit(agent, { goal: "Newer task", dispatch: "manual", handoff: { prompt: "private prompt" } }, { scheduleJobId: "partner.outreach" });
     try {
       await ops.tasks.cancel(recent.id, agent);
       const issued = await call("POST", "/owner-login/code", { authorization: "Bearer launcher-secret-for-test" });
@@ -158,7 +158,7 @@ describe("agent-ops HTTP authorization", () => {
       recent.spec.goalId = goalId;
       await ops.goals.close(goalId, agent, "done");
       const next = (await call("GET", path + "&offset=1", owner)).json();
-      expect(next.tasks[0]).toMatchObject({ id: recent.id, goalState: "done" });
+      expect(next.tasks[0]).toMatchObject({ id: recent.id, goalState: "done", scheduleJobId: "partner.outreach" });
       expect(next.revision).not.toEqual(first.revision);
       expect((await call("GET", path, { "x-snarkroute-agent-token": factory })).json()).toMatchObject({ tasks: [], total: 0 });
       expect((await call("GET", "/tasks?limit=1", owner)).json().tasks[0].spec.handoff.prompt).toBe("private prompt");

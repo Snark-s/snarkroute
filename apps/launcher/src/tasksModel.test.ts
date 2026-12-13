@@ -22,6 +22,15 @@ describe("Tasks tab, 30.11.2026: mine first, then regular, then service", () => 
     expect(taskBucket(task("t3", { spec: { goalId: "g-agent" } }), goals, all)).toBe("service");
     expect(taskBucket(task("t4", { agentId: "mcp:golden-button-test" }), goals, all)).toBe("service");
   });
+  it("uses schedule identity, limits title fallback to legacy Buzha tasks and keeps owner lookalikes", () => {
+    const inbox = task("inbox", { title: "Новое название", scheduleJobId: "buzha.communications" });
+    const direct = task("direct", { title: "Обработай новое входящее", scheduleJobId: null, agentId: "app:buzha", spec: { inputs: ["requested-by:owner"] } });
+    const other = task("other", { title: "Ежедневная адресная коммерческая рассылка", agentId: "app:tove" });
+    expect(taskBucket(inbox, new Map(), new Map())).toBe("regular");
+    expect(taskBucket(direct, new Map(), new Map())).toBe("mine");
+    expect(taskBucket(other, new Map(), new Map())).toBe("service");
+    expect(taskBucket({ ...direct, scheduleJobId: undefined, spec: {} }, new Map(), new Map())).toBe("regular");
+  });
   it("the owner's regular jobs are the mailing, the digest, Buzha's inbox and his own night jobs", () => {
     expect(["partner.outreach", "secretary.digest", "buzha.communications", "owner.night-jobs.notices"].every(id => OWNER_JOB.test(id))).toBe(true);
     expect(["sentinel", "tove.goal-driver", "partner.outreach.watch", "pricing.provider-prices"].some(id => OWNER_JOB.test(id))).toBe(false);
@@ -102,7 +111,7 @@ describe("Tasks board", () => {
       open, open, task("unlinked", { state: "paused", spec: { goalId: "missing" } }),
       task("old", { state: "failed" }), task("ready", { state: "paused", spec: { dispatch: "manual" } }),
       task("bound", { state: "paused", clientBound: true, spec: { dispatch: "manual" } }),
-      task("inbox", { state: "paused", title: "Обработай новое входящее письмо" }),
+      task("inbox", { state: "paused", agentId: "app:buzha", title: "Обработай новое входящее письмо" }),
     ], new Map([[goal.id, goal]]));
     expect(rows.myOpen.map(t => t.id)).toEqual(["mine", "child"]);
     expect(rows.serviceOpen.map(t => t.id)).toEqual(["unlinked", "bound"]);
@@ -144,7 +153,8 @@ describe("owner delivery review", () => {
     expect(needsOwnerReview({ ...verified, spec: { dispatch: "manual" } }, "service")).toBe(true);
     expect(needsOwnerReview({ ...verified, chain: { parentTaskId: "root" } }, "mine")).toBe(false);
     expect(needsOwnerReview({ ...verified, state: "awaiting_verification" }, "mine")).toBe(false);
-    expect(needsOwnerReview({ ...verified, title: "Ежедневная адресная коммерческая рассылка" }, "mine")).toBe(false);
+    expect(needsOwnerReview({ ...verified, title: "Ежедневная адресная коммерческая рассылка" }, "mine")).toBe(true);
+    expect(needsOwnerReview({ ...verified, scheduleJobId: "partner.outreach" }, "mine")).toBe(false);
   });
   it("acceptance belongs to a specific technical review and does not accept a later result", () => {
     const accepted: QueueTask = { ...verified, ownerReviewHistory: [{ reviewId: "r1", at: "", by: "owner", decision: "accept", note: "" }] };

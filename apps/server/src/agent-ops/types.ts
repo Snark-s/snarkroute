@@ -221,6 +221,8 @@ export type TaskResult = {
 
 export type AgentTask = {
   archivedAt?: string;
+  /** Set by internal submitters only. Null marks a known non-scheduled request. */
+  scheduleJobId?: "buzha.communications" | "partner.outreach" | null;
   /** Server-recorded lifetime of an already-running caller. This is not a dispatch option. */
   callerExecution?: { expiresAt: string };
   /** D-28: prompt versions and owner dispatches to advanced executors. */

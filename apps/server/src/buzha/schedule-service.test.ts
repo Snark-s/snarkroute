@@ -13,7 +13,7 @@ async function fixture(){
   const works:any[]=[],messages:any[]=[], tasks=new Map<string,any>();let schedule=JSON.stringify(BUZHA_EXTERNAL_SCHEDULES), calls=0;
   const service=new BuzhaAgentService({registry,workspace:id=>join(dir,String(id)),tasks:{
     list:()=>[...tasks.values()], get:(id:string)=>tasks.get(id),budgetUsage:()=>({}),chainBudget:()=>({}),probeSnapshot:()=>new Map(),
-    submit:async(identity:any,spec:any)=>{const old=[...tasks.values()].find(t=>t.spec.idempotencyKey===spec.idempotencyKey);if(old)return{task:old,deduplicated:true};const id=`task-${++calls}`,task={id,chain:{rootTaskId:id},agentId:identity.id,spec,state:"queued",reason:"fixture",attempts:[],effects:[]};tasks.set(task.id,task);return{task,deduplicated:false};}
+    submit:async(identity:any,spec:any,options?:{scheduleJobId?:string|null})=>{const old=[...tasks.values()].find(t=>t.spec.idempotencyKey===spec.idempotencyKey);if(old)return{task:old,deduplicated:true};const id=`task-${++calls}`,task={id,chain:{rootTaskId:id},agentId:identity.id,scheduleJobId:options?.scheduleJobId,spec,state:"queued",reason:"fixture",attempts:[],effects:[]};tasks.set(task.id,task);return{task,deduplicated:false};}
   } as any,memory:async(path?:string,body?:any)=>{
     if(!path)return {agent_schedule:schedule,agent_work:works,messages};
     if(path==="/api/agent/schedules"){schedule=JSON.stringify(body);return {ok:true};}
@@ -63,6 +63,17 @@ describe("ChatGPT source handoff uses the shared queue, never a second clock",()
 });
 describe("30.11.2026: a trusted job's prompt never comes back as an ordinary Buzha task",()=>{
   const app={id:"app:buzha",kind:"app"} as any;
+  it("tags trusted scheduled work independently of the title and leaves owner requests untagged", async () => {
+    const f = await fixture();
+    const inbox = { content: "Другой заголовок", requestKey: "buzha:inbound:gmail:fixture" };
+    await f.service.submit(app, inbox);
+    await f.service.submit(app, inbox);
+    await f.service.submitTrusted(app, { content: "Проверка дня", requestKey: "partner-outreach:2026-11-30#2", quality: "high" },
+      { tools: ["workspace_write"], contract: {} });
+    await f.service.submit(f.owner, { content: "Обработай новое входящее", requestKey: "buzha:inbound:gmail:owner" });
+    expect([...f.tasks.values()].map(t => t.scheduleJobId)).toEqual(["buzha.communications", "partner.outreach", null]);
+    expect(f.calls()).toBe(3);
+  });
   it("refuses a contract the queue would refuse before Buzha's memory records the prompt",async()=>{
     const f=await fixture();
     await expect(f.service.submitTrusted(app,{content:"Рассылка",requestKey:"partner-outreach:2026-11-30",quality:"high"},{tools:["workspace_write"],contract:{budget:{wallMinutes:720}}})).rejects.toThrow(/бюджет/);

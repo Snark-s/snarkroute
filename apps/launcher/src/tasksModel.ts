@@ -9,7 +9,7 @@ export type Review = { id?: string; at?: string; decision?: string; reason?: str
 export type QueueTask = { id: string; title: string; state: string; reason: string; agentId: string; createdAt?: string; updatedAt: string;
   spec: { goalId?: string; inputs?: string[]; dispatch?: "manual" | "auto" }; chain?: { parentTaskId?: string }; attempts?: Attempt[]; reviews?: Review[];
   resourceOrigin?: "owner" | "agent"; ownerReason?: string; finishedAt?: string; workdir?: string; executor?: string;
-  clientBound?: boolean; goalState?: string; source?: string; archivedAt?: string; nextStep?: string; pauseRequestedAt?: string;
+  clientBound?: boolean; goalState?: string; scheduleJobId?: string | null; source?: string; archivedAt?: string; nextStep?: string; pauseRequestedAt?: string;
   lastProgress?: { at: string; kind: string }; handoffStatus?: { code: string; label: string };
   handoff?: { dispatches?: Array<{ state: string; acceptedAt?: string }> };
   ownerReviewHistory?: Array<{ reviewId: string; at: string; by: string; decision: "accept" | "rework"; note: string }>;
@@ -30,7 +30,12 @@ const REGULAR_TASKS: Array<{ job: string; title: RegExp }> = [
   { job: "partner.outreach", title: /^(Ежедневная адресная коммерческая рассылка|Выполни ежедневную адресную коммерческую рассылку)/ },
   { job: "buzha.communications", title: /^Обработай новое входящее/ }
 ];
-export const regularJobOf = (task: Pick<QueueTask, "title">) => REGULAR_TASKS.find(rule => rule.title.test(task.title))?.job;
+export function regularJobOf(task: Pick<QueueTask, "title" | "agentId" | "scheduleJobId" | "spec">) {
+  if (task.scheduleJobId !== undefined) return task.scheduleJobId ?? undefined;
+  // Compatibility only for historical Buzha records without a recorded source.
+  if (task.agentId !== "app:buzha" || task.spec.inputs?.includes("requested-by:owner")) return undefined;
+  return REGULAR_TASKS.find(rule => rule.title.test(task.title))?.job;
+}
 
 export function taskBucket(task: QueueTask, goals: Map<string, GoalLike>, tasks: Map<string, QueueTask>, depth = 0): Bucket {
   const goal = task.spec.goalId ? goals.get(task.spec.goalId) : undefined;

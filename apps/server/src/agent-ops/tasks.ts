@@ -572,7 +572,7 @@ export class AgentTaskService {
     return task;
   }
 
-  submit(identity: AgentIdentity, input: TaskSpec, options: { inspectExisting?: boolean } = {}) {
+  submit(identity: AgentIdentity, input: TaskSpec, options: { inspectExisting?: boolean; scheduleJobId?: AgentTask["scheduleJobId"] } = {}) {
     if (typeof input?.idempotencyKey === "string" && input.idempotencyKey.startsWith(CHATGPT_BROWSER_KEY_PREFIX)) {
       return Promise.reject(new AgentOpsError("CALLER_KEY_RESERVED", "Этот ключ принадлежит регистрации действующего исполнителя.", {}, 400));
     }
@@ -609,7 +609,7 @@ export class AgentTaskService {
     return this.running.get(task.id)?.caller?.signal;
   }
 
-  private async saveSubmission(identity: AgentIdentity, input: TaskSpec, options: { inspectExisting?: boolean; caller?: CallerRegistration }): Promise<{ task: AgentTask; deduplicated: boolean }> {
+  private async saveSubmission(identity: AgentIdentity, input: TaskSpec, options: { inspectExisting?: boolean; scheduleJobId?: AgentTask["scheduleJobId"]; caller?: CallerRegistration }): Promise<{ task: AgentTask; deduplicated: boolean }> {
     if (identity.kind === "anonymous") throw new AgentOpsError("IDENTITY_REQUIRED", "Поручения принимаются только от агента с токеном или от владельца.", {}, 401);
     const spec = normalizeSpec(input);
     if (spec.deadline && Date.parse(spec.deadline) <= this.now()) throw new AgentOpsError("BAD_SPEC", "Дедлайн уже прошёл.", {}, 400);
@@ -690,6 +690,7 @@ export class AgentTaskService {
     const id = `t-${this.iso().slice(0, 10).replace(/-/g, "")}-${randomUUID().slice(0, 8)}`;
     const at = this.iso();
     const task: AgentTask = {
+      ...(options.scheduleJobId !== undefined ? { scheduleJobId: options.scheduleJobId } : {}),
       id, spec, title: spec.handoff?.card?.title?.trim() || spec.title?.trim() || spec.goal.split(/\r?\n/)[0].slice(0, 90),
       // D-28: a manual task waits for the owner's choice of an advanced executor; nothing runs it automatically.
       state: spec.dispatch === "manual" ? "paused" : "queued", reason: spec.dispatch === "manual" ? READY_REASON : "Поставлена в очередь",

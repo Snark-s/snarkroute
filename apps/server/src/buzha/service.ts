@@ -162,7 +162,12 @@ export class BuzhaAgentService {
     if (input.contract) { const allowed = new Set(["expectedResult", "checks", "criteria", "budget", "review"]); if (Object.keys(input.contract).some(key => !allowed.has(key))) throw new AgentOpsError("BAD_REQUEST", "Настраиваются только критерии, проверки и бюджет; личность, папка и инструменты остаются фиксированными."); Object.assign(spec, input.contract); if (spec.checks?.some(check => check.type === "http")) spec.permissions = { ...spec.permissions, network: true }; }
     if (internal) { Object.assign(spec, internal.contract); spec.tools = internal.tools; }
     spec.idempotencyKey = `buzha:message:${record.user_message_id}`;
-    const { task, deduplicated } = await this.deps.tasks.submit(this.deps.registry.app("buzha", "Бужа"), spec);
+    // Preserve the trusted job identity independently of the prompt and the
+    // memory idempotency key. Never expose an inbound message key to the board.
+    const fromBuzha = identity.id === "app:buzha" && requester === identity.id;
+    const scheduleJobId = fromBuzha && internal && input.requestKey.startsWith("partner-outreach:") ? "partner.outreach"
+      : fromBuzha && !internal && input.requestKey.startsWith("buzha:inbound:") ? "buzha.communications" : null;
+    const { task, deduplicated } = await this.deps.tasks.submit(this.deps.registry.app("buzha", "Бужа"), spec, { scheduleJobId });
     await this.memory("/api/agent/bind", { requestKey: input.requestKey, taskId: task.id });
     await this.memory("/api/agent/update", { task: this.memoryTask(task) }); return { task: this.view(task), deduplicated };
   }
