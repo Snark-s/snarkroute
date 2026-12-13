@@ -9,7 +9,9 @@ import { AgentOpsError, normalizeSpec } from "../agent-ops/tasks";
 import { executorEconomyLines, executorEconomyReport, executorPerformanceReport, modelPerformanceReport, shadowRoutingAccuracyReport, summarizeExecutorPerformance, taskProgress, WORKSHOP_PERFORMANCE_PERIODS, workshopPerformanceReport, workshopPerformanceTasks, type WorkshopPerformancePeriod } from "../agent-ops/executor-performance";
 import { readProviderBalances } from "../services/provider-balances";
 import type { GoalState } from "../agent-ops/goals";
-import type { AgentIdentity, FailureClass, TaskEvent, TaskSpec, TaskState } from "../agent-ops/types";
+import { TERMINAL_STATES } from "../agent-ops/types";
+import { isLegacyChatgptBrowserTask } from "../agent-ops/chatgpt-shift";
+import type { AgentIdentity, AgentTask, FailureClass, TaskEvent, TaskSpec, TaskState } from "../agent-ops/types";
 import { SUBSCRIPTION_PROVIDERS } from "../services/model-routing-policy";
 import { errorMessage } from "../services/errors";
 import { registerBuzhaAgentRoutes } from "./buzha-agent";
@@ -99,8 +101,34 @@ function hashCode(code: string): string { return createHash("sha256").update(cod
 const ownerEpochs = new WeakMap<object, number>();
 export function ownerEpoch(ops: AgentOps): number { return ownerEpochs.get(ops) ?? 0; }
 
+/** The Tasks page polls this view. Keep prompt bodies, raw tools, evidence and logs on the detail route. */
+function boardTask(task: AgentTask) {
+  const { id, title, agentId, state, reason, createdAt, updatedAt, finishedAt, archivedAt,
+    executor, ownerReason, resourceOrigin, nextStep, workdir, result, spec } = task;
+  return {
+    id, title, agentId, state, reason, createdAt, updatedAt, finishedAt, archivedAt, executor,
+    ownerReason, resourceOrigin, nextStep, workdir, pauseRequestedAt: task.pauseRequestedAt, lastProgress: taskProgress(task),
+    handoffStatus: spec.dispatch === "manual" ? handoffStatus(task) : undefined,
+    clientBound: Boolean(task.callerExecution || isLegacyChatgptBrowserTask(task)),
+    source: spec.handoff?.card?.source,
+    spec: { goalId: spec.goalId, dispatch: spec.dispatch,
+      inputs: spec.inputs?.filter(input => input === "requested-by:owner") },
+    chain: { parentTaskId: task.chain.parentTaskId },
+    attempts: task.attempts.map(({ executor, model, startedAt, outcome, resourceWait, budgetContinued }) =>
+      ({ executor, model, startedAt, outcome, resourceWait, budgetContinued })),
+    reviews: task.reviews?.map(({ id, at, decision, reviewer, reason }, i, rows) =>
+      ({ id, at, decision, reviewer, reason: i === rows.length - 1 ? reason : undefined })),
+    foreman: task.foreman && { ownerAcceptance: task.foreman.ownerAcceptance },
+    ownerReviewHistory: task.ownerReviewHistory,
+    result: result && { summary: result.summary, branch: result.branch, changedFiles: result.changedFiles,
+      checks: result.checks?.map(({ ok, detail, check }) => ({ ok, detail, check: { type: check.type,
+        path: "path" in check ? check.path : undefined, command: "command" in check ? check.command : undefined } })) },
+  };
+}
+
 function taskSummary(ops: AgentOps, task: ReturnType<AgentOps["tasks"]["requireReadable"]>) {
   return { id: task.id, title: task.title, state: task.state, reason: task.reason, executor: task.executor, agentId: task.agentId, archivedAt: task.archivedAt,
+        clientBound: Boolean(task.callerExecution || isLegacyChatgptBrowserTask(task)),
         priority: task.priority, resourceOrigin: ops.tasks.resourceOriginForTask(task.id), depth: task.chain.depth, createdAt: task.createdAt, updatedAt: task.updatedAt, workdir: task.workdir, attempts: task.attempts.length,
         nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, lastProgress: taskProgress(task), lastDecision: task.reviews?.at(-1), criteria: task.contract?.criteria,
         routing: task.routing, actualModel: task.attempts.at(-1)?.model, actualProvider: task.attempts.at(-1)?.provider,
@@ -347,10 +375,18 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
   }));
 
   app.get(`${ROOT}/tasks`, handle(async (ops, identity, request) => {
-    const query = request.query as { state?: string; limit?: string; mine?: string; archive?: string };
+    const query = request.query as { state?: string; limit?: string; mine?: string; archive?: string; view?: string; offset?: string };
     const archive = query.archive === "archived" || query.archive === "unarchived" ? query.archive : undefined;
-    return { ok: true, tasks: ops.tasks.list({ agentId: query.mine === "1" ? identity.id : undefined, states: query.state ? query.state.split(",") as TaskState[] : undefined, archive, limit: 1000 })
-      .filter(task => ops.tasks.canRead(task, identity)).slice(0, Math.min(500, Number(query.limit) || 100)) };
+    const visible = ops.tasks.list({ agentId: query.mine === "1" ? identity.id : undefined,
+      states: query.state ? query.state.split(",") as TaskState[] : undefined, archive, limit: Infinity })
+      .filter(task => ops.tasks.canRead(task, identity));
+    const limit = Math.max(1, Math.min(500, Math.floor(Number(query.limit)) || 100));
+    if (query.view !== "board") return { ok: true, tasks: visible.slice(0, limit) };
+    // Sort only after checking access. Old paused tasks must not be displaced by recent completions.
+    visible.sort((a, b) => Number(TERMINAL_STATES.has(a.state)) - Number(TERMINAL_STATES.has(b.state))
+      || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+    const offset = Math.max(0, Math.floor(Number(query.offset)) || 0);
+    return { ok: true, total: visible.length, tasks: visible.slice(offset, offset + limit).map(boardTask) };
   }));
 
   app.post(`${ROOT}/tasks`, handle(async (ops, identity, request, reply) => {

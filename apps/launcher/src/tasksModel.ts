@@ -4,11 +4,14 @@
  * Pure functions, so the sorting is tested apart from the page.
  */
 export type Bucket = "mine" | "regular" | "service";
-export type Attempt = { executor?: string; model?: string; outcome?: string; resourceWait?: boolean; startedAt?: string };
-export type Review = { id?: string; decision?: string; reason?: string; reviewer?: { executor?: string; model?: string; level?: string } | null };
+export type Attempt = { executor?: string; model?: string; outcome?: string; resourceWait?: boolean; budgetContinued?: boolean; startedAt?: string };
+export type Review = { id?: string; at?: string; decision?: string; reason?: string; reviewer?: { executor?: string; model?: string; level?: string } | null };
 export type QueueTask = { id: string; title: string; state: string; reason: string; agentId: string; createdAt?: string; updatedAt: string;
   spec: { goalId?: string; inputs?: string[]; dispatch?: "manual" | "auto" }; chain?: { parentTaskId?: string }; attempts?: Attempt[]; reviews?: Review[];
   resourceOrigin?: "owner" | "agent"; ownerReason?: string; finishedAt?: string; workdir?: string; executor?: string;
+  clientBound?: boolean; source?: string; archivedAt?: string; nextStep?: string; pauseRequestedAt?: string;
+  lastProgress?: { at: string; kind: string }; handoffStatus?: { code: string; label: string };
+  handoff?: { dispatches?: Array<{ state: string; acceptedAt?: string }> };
   ownerReviewHistory?: Array<{ reviewId: string; at: string; by: string; decision: "accept" | "rework"; note: string }>;
   foreman?: { ownerAcceptance?: { reviewId: string; at: string; quote: string } };
   result?: { summary?: string; changedFiles?: string[]; branch?: string; checks?: Array<{ ok: boolean; detail: string; check: { type: string; path?: string; command?: string; url?: string } }> };
@@ -55,7 +58,7 @@ export type Chip = { label: string; count: number; ok: number; subscription: boo
 export function attemptChips(attempts: Attempt[] = []): Chip[] {
   const out = new Map<string, Chip>();
   for (const a of attempts) {
-    if (a.resourceWait) continue;
+    if (a.resourceWait || a.budgetContinued || a.executor === "external") continue;
     const label = modelLabel(a.executor, a.model), chip = out.get(label) ?? { label, count: 0, ok: 0, subscription: isSubscription(a.executor) };
     chip.count++; if (a.outcome === "succeeded") chip.ok++; out.set(label, chip);
   }
@@ -69,16 +72,22 @@ export function usageByBucket(tasks: QueueTask[], goals: Map<string, GoalLike>, 
   const byId = new Map(tasks.map(t => [t.id, t]));
   const rows = new Map<Bucket, Usage & { chips: Map<string, Chip> }>();
   for (const bucket of ["mine", "regular", "service"] as Bucket[]) rows.set(bucket, { bucket, subscription: 0, cheap: 0, reviews: 0, tasks: 0, models: [], chips: new Map() });
+  const inWindow = (at: string) => {
+    const time = Date.parse(at);
+    return time >= now - days * 86_400_000 && time <= now;
+  };
   for (const task of tasks) {
-    const at = Date.parse(task.createdAt ?? task.updatedAt);
-    if (!(at >= now - days * 86_400_000)) continue;
+    const created = task.createdAt ?? task.updatedAt;
+    const attempts = (task.attempts ?? []).filter(a => !a.resourceWait && !a.budgetContinued && a.executor !== "external" && inWindow(a.startedAt ?? created));
+    const reviews = (task.reviews ?? []).filter(r => inWindow(r.at ?? created));
+    if (!inWindow(created) && !attempts.length && !reviews.length) continue;
     const row = rows.get(taskBucket(task, goals, byId))!;
     row.tasks++;
-    for (const chip of attemptChips(task.attempts)) {
+    for (const chip of attemptChips(attempts)) {
       if (chip.subscription) row.subscription += chip.count; else row.cheap += chip.count;
       const sum = row.chips.get(chip.label) ?? { ...chip, count: 0, ok: 0 }; sum.count += chip.count; sum.ok += chip.ok; row.chips.set(chip.label, sum);
     }
-    row.reviews += (task.reviews ?? []).filter(r => isSubscription(r.reviewer?.executor) || /gpt|claude|sonnet|opus/i.test(r.reviewer?.model ?? "")).length;
+    row.reviews += reviews.filter(r => isSubscription(r.reviewer?.executor) || /gpt|claude|sonnet|opus/i.test(r.reviewer?.model ?? "")).length;
   }
   return [...rows.values()].map(({ chips, ...row }) => ({ ...row, models: [...chips.values()].sort((a, b) => b.count - a.count) }));
 }
@@ -92,4 +101,37 @@ export function needsOwnerReview(task: QueueTask, bucket: Bucket): boolean {
   return task.state === "verified" && task.reviews?.at(-1)?.decision === "accept" && Boolean(task.reviews?.at(-1)?.id)
     && !ownerAccepted(task) && !task.chain?.parentTaskId && !regularJobOf(task)
     && (bucket === "mine" || task.spec.dispatch === "manual");
+}
+
+export function manualStatus(task: QueueTask): string | undefined {
+  if (task.spec.dispatch !== "manual") return undefined;
+  if (task.handoffStatus) return task.handoffStatus.label;
+  // Older APIs returned the complete dispatch record. A process alone does not prove receipt.
+  const last = task.handoff?.dispatches?.at(-1);
+  if (task.state === "running" && !last?.acceptedAt) return "Приём не подтверждён";
+  if (task.state === "paused" && last?.state === "finished" && task.reviews?.at(-1)?.decision !== "accept") return "Требуется доработка";
+  if (task.state === "paused" && !task.pauseRequestedAt && !last) return "Готова к передаче";
+  return undefined;
+}
+
+/** A stage covers its task only if that stage is actually on the screen. Never drop a child
+ * merely because it inherits the bucket of a parent, or a task whose goal was not loaded. */
+export function taskGroups(tasks: QueueTask[], goals: Map<string, GoalLike & { stages?: Array<{ id: string }> }>) {
+  const byId = new Map(tasks.map(task => [task.id, task]));
+  const staged = new Set([...goals.values()].filter(g => g.state === "active").flatMap(g => g.stages?.map(s => s.id) ?? []));
+  const myOpen: QueueTask[] = [], serviceOpen: QueueTask[] = [], regularOpen: QueueTask[] = [];
+  const myDone: QueueTask[] = [], serviceDone: QueueTask[] = [], regularDone: QueueTask[] = [];
+  const handoffReady: QueueTask[] = [], reviewReady: QueueTask[] = [];
+  for (const task of byId.values()) {
+    const bucket = taskBucket(task, goals, byId);
+    const manual = task.spec.dispatch === "manual" && !task.clientBound;
+    const done = ["verified", "failed", "cancelled"].includes(task.state);
+    if (manual && task.state === "paused" && !task.pauseRequestedAt) handoffReady.push(task);
+    else if (needsOwnerReview(task, bucket)) reviewReady.push(task);
+    else if (staged.has(task.id) || (task.state === "blocked" && task.ownerReason)) continue;
+    else if (manual || bucket === "mine") (done ? myDone : myOpen).push(task);
+    else if (bucket === "regular") (done ? regularDone : regularOpen).push(task);
+    else (done ? serviceDone : serviceOpen).push(task);
+  }
+  return { myOpen, myDone, serviceOpen, serviceDone, regularOpen, regularDone, handoffReady, reviewReady };
 }

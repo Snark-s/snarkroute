@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { needsOwnerReview, ownerAccepted, attemptChips, goalBucket, modelLabel, OWNER_JOB, taskBucket, usageByBucket, type GoalLike, type QueueTask } from "./tasksModel";
+import { taskGroups, manualStatus, needsOwnerReview, ownerAccepted, attemptChips, goalBucket, modelLabel, OWNER_JOB, taskBucket, usageByBucket, type GoalLike, type QueueTask } from "./tasksModel";
 
 const NOW = Date.parse("2026-11-30T00:00:00Z");
 const task = (id: string, patch: Partial<QueueTask> = {}): QueueTask => ({ id, title: "Задача", state: "verified", reason: "", agentId: "app:tove", createdAt: "2026-11-29T10:00:00Z", updatedAt: "2026-11-29T10:00:00Z", spec: {}, ...patch });
@@ -36,6 +36,16 @@ describe("Tasks tab: which models worked and how much was spent", () => {
     expect(attemptChips([{ executor: "codex_cli", model: "gpt-5.6-sol", outcome: "succeeded" }, { executor: "codex_cli", model: "gpt-5.6-sol", outcome: "failed" }, { executor: "buzha_local", model: "qwen3:8b", outcome: "succeeded" }, { executor: "codex_cli", resourceWait: true }]))
       .toEqual([{ label: "Codex · gpt-5.6-sol", count: 2, ok: 1, subscription: true }, { label: "локально · qwen3:8b", count: 1, ok: 1, subscription: false }]);
   });
+  it("dates usage by each real attempt and review even when its task is old", () => {
+    const old = "2026-10-01T00:00:00Z", recent = "2026-11-29T00:00:00Z";
+    const row = usageByBucket([task("resumed", {
+      createdAt: old,
+      attempts: [{ executor: "claude_code", startedAt: old }, { executor: "local_route", startedAt: recent },
+        { executor: "external", startedAt: recent }, { executor: "codex_cli", startedAt: recent, resourceWait: true }],
+      reviews: [{ at: old, reviewer: { executor: "claude_code" } }, { at: recent, reviewer: { executor: "codex_cli" } }],
+    })], new Map(), NOW).find(item => item.bucket === "service");
+    expect(row).toMatchObject({ tasks: 1, cheap: 1, subscription: 0, reviews: 1 });
+  });
   it("counts the week's smart and cheap attempts per bucket, older tasks left out", () => {
     const goals = new Map<string, GoalLike>();
     const rows = usageByBucket([
@@ -45,6 +55,33 @@ describe("Tasks tab: which models worked and how much was spent", () => {
     ], goals, NOW);
     expect(rows.find(r => r.bucket === "mine")).toMatchObject({ tasks: 1, subscription: 1, cheap: 0 });
     expect(rows.find(r => r.bucket === "service")).toMatchObject({ tasks: 1, subscription: 1, cheap: 1, reviews: 1 });
+  });
+});
+
+describe("Tasks board", () => {
+  it("keeps linked and unlinked children, old failures and owner handoffs discoverable once", () => {
+    const goal = { id: "g", source: "workshop", createdBy: "owner", state: "active", stages: [{ id: "stage" }] };
+    const open = task("child", { state: "waiting_executor", chain: { parentTaskId: "mine" } });
+    const rows = taskGroups([
+      task("mine", { state: "running", agentId: "owner" }), task("stage", { state: "running", spec: { goalId: "g" } }),
+      open, open, task("unlinked", { state: "paused", spec: { goalId: "missing" } }),
+      task("old", { state: "failed" }), task("ready", { state: "paused", spec: { dispatch: "manual" } }),
+      task("bound", { state: "paused", clientBound: true, spec: { dispatch: "manual" } }),
+      task("inbox", { state: "paused", title: "Обработай новое входящее письмо" }),
+    ], new Map([[goal.id, goal]]));
+    expect(rows.myOpen.map(t => t.id)).toEqual(["mine", "child"]);
+    expect(rows.serviceOpen.map(t => t.id)).toEqual(["unlinked", "bound"]);
+    expect(rows.serviceDone.map(t => t.id)).toEqual(["old"]);
+    expect(rows.handoffReady.map(t => t.id)).toEqual(["ready"]);
+    expect(rows.regularOpen.map(t => t.id)).toEqual(["inbox"]);
+  });
+
+  it("does not call a manual dispatch running until the executor confirms receipt", () => {
+    const sending = task("manual", { state: "running", spec: { dispatch: "manual" },
+      handoffStatus: { code: "sending", label: "Отправляется" } });
+    expect(manualStatus(sending)).toBe("Отправляется");
+    expect(manualStatus({ ...sending, handoffStatus: undefined })).toContain("не подтверждён");
+    expect(manualStatus({ ...sending, state: "paused", handoffStatus: { code: "rework", label: "Требуется доработка" } })).toBe("Требуется доработка");
   });
 });
 

@@ -15,7 +15,13 @@
 .tasksPage .goalTitleLine { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; font-size: 14px; }
 .tasksPage .goalMeta { color: #a3a8c6; font-size: 12px; }
 .tasksPage .goalLate { color: #ffb59c; }
-.tasksPage .goalStage { flex: none; grid-template-columns: 6.5rem 1fr; }
+.tasksPage .goalStage { flex: none; }
+.tasksPage .taskEvidence { grid-column: 1 / -1; min-width: 0; display: flex; flex-wrap: wrap; gap: 5px 12px; margin: 4px 0; color: #bdc5e0; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.tasksPage .taskEvidence > :is(small, span, details) { width: 100%; white-space: pre-wrap; }
+.tasksPage .taskEvidence a, .tasksPage .jobLine a { color: #b5c6ff; text-underline-offset: 3px; }
+.tasksPage .jobError { color: #ffb6b6; overflow-wrap: anywhere; }
+.tasksPage .goalStage { grid-template-columns: minmax(0, 6.5rem) minmax(0, 1fr); overflow-wrap: anywhere; }
+.tasksPage .taskBlock { min-width: 0; }
 .tasksPage .chips { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; }
 .tasksPage .chips.muted { color: #7f86a6; }
 .tasksPage .chip { padding: 1px 7px; border-radius: 6px; background: #22263f; color: #c4c8e2; font-size: 11px; white-space: nowrap; }

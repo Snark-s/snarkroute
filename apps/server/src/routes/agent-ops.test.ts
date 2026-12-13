@@ -136,6 +136,29 @@ describe("agent-ops HTTP authorization", () => {
     expect(codes.redeem(next)).toBe(false);
   });
 
+  it("keeps open tasks visible ahead of recent history and pages only readable board rows", async () => {
+    const agent = ops.registry.owner("board fixture");
+    const { task } = await ops.tasks.submit(agent, { goal: "Older task", dispatch: "manual", handoff: { prompt: "private prompt" } });
+    const { task: recent } = await ops.tasks.submit(agent, { goal: "Newer task", dispatch: "manual", handoff: { prompt: "private prompt" } });
+    try {
+      await ops.tasks.cancel(recent.id, agent);
+      const issued = await call("POST", "/owner-login/code", { authorization: "Bearer launcher-secret-for-test" });
+      const login = await call("POST", "/owner-session", {}, { code: issued.json().code });
+      const owner = { "x-snarkroute-owner-session": login.json().session };
+      const path = "/tasks?view=board&limit=1";
+      const first = (await call("GET", path, owner)).json();
+      expect(first).toMatchObject({ total: 2, tasks: [{ id: task.id, state: "paused", handoffStatus: { code: "ready" } }] });
+      expect(first.tasks[0]).not.toHaveProperty("lastProgress");
+      expect(JSON.stringify(first)).not.toContain("private prompt");
+      expect((await call("GET", path + "&offset=1", owner)).json().tasks[0].id).toBe(recent.id);
+      expect((await call("GET", path, { "x-snarkroute-agent-token": factory })).json()).toMatchObject({ tasks: [], total: 0 });
+      expect((await call("GET", "/tasks?limit=1", owner)).json().tasks[0].spec.handoff.prompt).toBe("private prompt");
+    } finally {
+      await ops.tasks.cancel(task.id, agent);
+      await ops.tasks.cancel(recent.id, agent);
+    }
+  });
+
   it("applies the same limits to an agent over HTTP as over MCP", async () => {
     expect((await call("PUT", "/mode", { "x-snarkroute-agent-token": tove }, { mode: "free" })).statusCode).toBe(403);
     expect((await call("PUT", "/limits", { "x-snarkroute-agent-token": tove }, { background: { reserveVramMiB: 0 } })).statusCode).toBe(403);
