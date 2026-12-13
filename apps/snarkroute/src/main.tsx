@@ -651,7 +651,7 @@ interface GenerationFeedback {
   error?: boolean;
 }
 
-type ProviderId = "experiential" | "polza" | "kie" | "rutronix" | "openrouter" | "gemini" | "replicate" | "seedance" | "openai";
+type ProviderId = "experiential" | "polza" | "kie" | "rutronix" | "openrouter" | "gemini" | "replicate" | "tripo" | "seedance" | "openai";
 type NodeRepresentationType = "image" | "video" | "audio" | "text";
 
 interface ProviderDefinition {
@@ -681,6 +681,7 @@ const providerDefinitions: ProviderDefinition[] = [
   { id: "openrouter", title: "OpenRouter", capabilityText: "Text and multimodal routed models", settingsEndpoint: "/api/settings/openrouter", keyField: "openRouterApiKey", refreshModels: true },
   { id: "gemini", title: "Gemini", capabilityText: "Image generation / multimodal", settingsEndpoint: "/api/settings/gemini-token", keyField: "geminiApiKey" },
   { id: "replicate", title: "Replicate", capabilityText: "Hosted model endpoints", settingsEndpoint: "/api/settings/replicate-token", keyField: "replicateApiToken" },
+  { id: "tripo", title: "Tripo", capabilityText: "3D generation from text or image, mesh processing and rigging", settingsEndpoint: "/api/settings/tripo-token", keyField: "tripoApiKey" },
   { id: "seedance", title: "Seedance", capabilityText: "Video generation endpoints", settingsEndpoint: "/api/settings/seedance-token", keyField: "seedanceApiKey" },
   { id: "openai", title: "OpenAI", capabilityText: "Model API connection", settingsEndpoint: "/api/settings/openai-token", keyField: "openAiApiKey" }
 ];
