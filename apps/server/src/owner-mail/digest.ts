@@ -6,7 +6,7 @@ import type { AgentOpsStore } from "../agent-ops/store";
  * Owner, 03.12.2026: his Yandex folder «SnarkRouter» is looked through twice a day; what is useful goes into the
  * Secretary's morning digest, the rest is not mentioned. The mailbox is only read, through SnarkBridge's
  * yandex_mail_* tools (the app password stays in Windows Credential Manager on the bridge's side).
- * Letters are private and untrusted: they go to a subscription model without tools, never to free clouds, and the
+ * Private letters go only to tool-free subscriptions or a verified local text model. The
  * model's only output is a verdict per letter. The owner's hard rules on festivals are applied here in code.
  */
 export const OWNER_MAIL_FOLDER = "SnarkRouter";
@@ -25,7 +25,7 @@ export type DigestItem = { uid: number; title: string; summary: string; from: st
 /** PhilPapers news digests (owner, 03.12.2026): a list of what may interest him, each with a short retelling. */
 export const isPhilPapers = (header: Pick<Letter, "from" | "subject">) => /philpapers/i.test(`${header.from} ${header.subject}`);
 const MAX_PICKS = 8;
-export type LogEntry = { uid: number; at: string; subject: string; kept: boolean; reason: string };
+export type LogEntry = { via?: "subscription" | "local"; uid: number; at: string; subject: string; kept: boolean; reason: string };
 type State = { seen: string[]; overflow?: boolean; pending: DigestItem[]; log: LogEntry[]; lastOkAt?: string; lastError?: string };
 
 /** Not the UID: the owner may delete letters or recreate the folder. */
@@ -72,9 +72,14 @@ export function buildPrompt(letters: Letter[], today: string): string {
 export function parseVerdicts(answer: string, letters: Letter[]): Verdict[] {
   const start = answer.indexOf("{"), end = answer.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error("модель ответила не JSON");
-  const rows = (JSON.parse(answer.slice(start, end + 1)) as { letters?: unknown }).letters;
+  let rows: unknown;
+  try { rows = (JSON.parse(answer.slice(start, end + 1)) as { letters?: unknown }).letters; }
+  catch { throw new Error("Модель вернула повреждённый JSON."); }
   if (!Array.isArray(rows)) throw new Error("в ответе модели нет списка letters");
   const line = (value: unknown, max: number) => typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";
+  if (rows.length > letters.length || new Set(rows.map(row => Number(row?.uid))).size !== rows.length) {
+    throw new Error("Модель вернула лишние или повторные решения.");
+  }
   return letters.map(letter => {
     const row = rows.find(item => item && Number((item as { uid?: unknown }).uid) === letter.uid) as Record<string, unknown> | undefined;
     if (!row || typeof row.useful !== "boolean") throw new Error(`модель пропустила письмо ${letter.uid}`);
@@ -119,12 +124,32 @@ export async function bridgeMailReader(): Promise<MailReader> {
   } catch (error) { await client.close().catch(() => undefined); throw error; }
 }
 
+const DEFERRED = {
+  subscriptions: "Обе подписки недоступны. Разбор отложен до следующей проверки.",
+  disabled: "Подписки недоступны, локальная обработка отключена или занята.",
+  local: "Подписки недоступны, проверенная локальная модель недоступна.",
+  resources: "Локальная проверка отложена из-за режима компьютера или нехватки ресурсов.",
+  answer: "Локальная модель не подтвердила корректный разбор. Письмо оставлено на повтор.",
+  capacity: "Часть писем не помещается в контекст локальной модели. Они оставлены для следующей проверки."
+};
+
+export class MailDeferred extends Error {
+  constructor(readonly reason: keyof typeof DEFERRED) { super(DEFERRED[reason]); }
+}
+
+export type LocalMailJudge = {
+  ready: () => Promise<void>;
+  judge: (letter: Letter, today: string) => Promise<Verdict>;
+};
+
 export type OwnerMailDeps = {
   store: Pick<AgentOpsStore, "readState" | "writeState">;
-  /** One text turn of a subscription model, no tools. */
-  ask: (system: string, prompt: string) => Promise<string>;
-  /** Check the existing subscription ledger before downloading private message bodies. */
-  beforeBatch?: () => void;
+  subscriptions: Array<{
+    id: string;
+    available: () => boolean;
+    chat: (system: string, prompt: string) => Promise<{ text: string }>;
+  }>;
+  local?: () => Promise<LocalMailJudge>;
   open?: () => Promise<MailReader>;
   enabled?: () => boolean;
   now?: () => number;
@@ -152,19 +177,20 @@ export class OwnerMailDigest {
       const oldest = this.now().getTime() - FIRST_DAYS * 24 * 3_600_000;
       const fresh = headers.filter(header => !seen.has(letterKey(header)) && !(Date.parse(header.date) < oldest)).reverse();
       const overflow = before.seen.length > 0 && fresh.length >= WINDOW;
-      for (let at = 0; at < fresh.length; at += BATCH) {
-        this.deps.beforeBatch?.();
-        const letters: Letter[] = [];
-        for (const header of fresh.slice(at, at + BATCH)) {
-          // One unreadable letter (over 10 MB, just moved) must not stop the folder: it is judged by its header.
-          // A dropped connection is different: the pass fails and the letters wait for the next one.
-          const body = await mail.read(header.uid).catch(error => {
-            if (/message not found|larger than/i.test(String(error))) return "(текст письма недоступен)";
-            throw error;
-          });
-          letters.push({ uid: header.uid, from: header.from, subject: header.subject, date: header.date, ...markLinks(body, isPhilPapers(header) ? { chars: 24000, links: 150 } : undefined) });
+      const failed = new Set<string>();
+      let local: LocalMailJudge | undefined, tooLong = false;
+      const readyLocal = async () => {
+        if (!this.deps.local) throw new MailDeferred("subscriptions");
+        try {
+          local ??= await this.deps.local();
+          await local.ready();
+          return local;
+        } catch (error) {
+          throw error instanceof MailDeferred ? error : new MailDeferred("local");
         }
-        const verdicts = parseVerdicts(await this.deps.ask(SYSTEM_PROMPT, buildPrompt(letters, this.now().toISOString().slice(0, 10))), letters);
+      };
+      // Commit each local decision separately. A later failure must not replay earlier letters.
+      const record = async (letters: Letter[], verdicts: Verdict[], via: "subscription" | "local") => {
         // Read again: the morning digest may have taken the pending items while the model was thinking.
         const next = await this.state();
         for (const verdict of verdicts) {
@@ -177,11 +203,52 @@ export class OwnerMailDigest {
               ...(verdict.picks.length ? { picks: verdict.picks.map(pick => { const link = pick.link ? letter.links[pick.link - 1] : undefined; return { title: pick.title, summary: pick.summary, ...(link && link.length <= 300 ? { url: link } : {}) }; }) } : {}) });
             kept++;
           }
-          next.log.push({ uid: verdict.uid, at: this.now().toISOString(), subject: letter.subject, kept: keep, reason: rejected ?? verdict.reason });
+          next.log.push({ via, uid: verdict.uid, at: this.now().toISOString(), subject: letter.subject, kept: keep, reason: rejected ?? verdict.reason });
         }
         // Letters count as seen only together with their verdicts.
         await this.deps.store.writeState(STATE, { ...next, seen: [...next.seen, ...letters.map(letterKey)].slice(-KEEP_SEEN), log: next.log.slice(-KEEP_LOG) });
+      };
+      for (let at = 0; at < fresh.length;) {
+        const routes = this.deps.subscriptions.filter(route => !failed.has(route.id) && route.available());
+        const admitted = routes.length ? undefined : await readyLocal();
+        const letters: Letter[] = [];
+        for (const header of fresh.slice(at, at + (admitted ? 1 : BATCH))) {
+          // One unreadable letter (over 10 MB, just moved) must not stop the folder: it is judged by its header.
+          // A dropped connection is different: the pass fails and the letters wait for the next one.
+          const body = await mail.read(header.uid).catch(error => {
+            if (/message not found|larger than/i.test(String(error))) return "(текст письма недоступен)";
+            throw error;
+          });
+          letters.push({ uid: header.uid, from: header.from, subject: header.subject, date: header.date, ...markLinks(body, isPhilPapers(header) ? { chars: 24000, links: 150 } : undefined) });
+        }
+        const today = this.now().toISOString().slice(0, 10);
+        let decisions: Verdict[] | undefined;
+        for (const route of routes) {
+          if (!route.available()) continue;
+          let answer: string;
+          try { answer = (await route.chat(SYSTEM_PROMPT, buildPrompt(letters, today))).text; }
+          catch { failed.add(route.id); continue; } // Provider errors may echo private input.
+          decisions = parseVerdicts(answer, letters);
+          break;
+        }
+        if (decisions) await record(letters, decisions, "subscription");
+        else {
+          // Quotas may have closed since the read. Reuse the bodies in memory, one at a time.
+          for (const letter of letters) {
+            const judge = admitted ?? await readyLocal();
+            let verdict: Verdict;
+            try { verdict = await judge.judge(letter, today); }
+            catch (error) {
+              if (error instanceof MailDeferred && error.reason === "capacity") { tooLong = true; continue; }
+              throw error instanceof MailDeferred ? error : new MailDeferred("answer");
+            }
+            if (verdict.uid !== letter.uid) throw new MailDeferred("answer");
+            await record([letter], [verdict], "local");
+          }
+        }
+        at += letters.length;
       }
+      if (tooLong) throw new MailDeferred("capacity");
       const done = await this.state();
       await this.deps.store.writeState(STATE, { ...done, overflow: overflow || done.overflow, lastOkAt: this.now().toISOString(), lastError: undefined });
       return { read: fresh.length, kept };
@@ -220,7 +287,7 @@ export class OwnerMailDigest {
   jobs(): ScheduleJob[] {
     return (["08:30", "18:00"] as const).map((dailyAt, index) => ({
       id: index ? "owner.mail.evening" : "owner.mail.morning", title: `Яндекс-почта владельца, папка ${OWNER_MAIL_FOLDER}: полезное — в утреннюю сводку`, owner: "app:secretary", cadence: { dailyAt }, class: "light" as const,
-      note: "Только чтение; письма судит модель по подписке без инструментов. Доступ — yandex_mail_* SnarkBridge; выключается OWNER_MAIL_DIGEST_ENABLED=0.",
+      note: "Только чтение через SnarkBridge. Сначала подписки, при недоступности — проверенная локальная модель. Без инструментов. Отключение через OWNER_MAIL_DIGEST_ENABLED=0.",
       enabled: () => this.enabled(), run: () => this.run()
     }));
   }

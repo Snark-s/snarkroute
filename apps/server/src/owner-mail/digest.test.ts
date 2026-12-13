@@ -1,21 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { hardReject, OwnerMailDigest, parseVerdicts, markLinks, retryRead, type Letter, type Verdict } from "./digest";
+import { hardReject, OwnerMailDigest, MailDeferred, type OwnerMailDeps, parseVerdicts, markLinks, retryRead, type Letter, type Verdict } from "./digest";
 
 const letter = (uid: number, over: Partial<Letter> = {}): Letter => ({ uid, from: "a@b.c", subject: `Тема ${uid}`, date: "Thu, 03 Dec 2026 10:00:00 +0300", text: "текст [L1]", links: [`https://example.org/${uid}`], ...over });
 const verdict = (uid: number, over: Partial<Verdict> = {}): Verdict => ({ uid, kind: "festival", useful: true, title: `Фестиваль ${uid}`, summary: "Подать фильм.", reason: "подходит", filmfreeway: false, country: "Japan", feeUsd: 0, deadline: "2027-01-10", link: 1, picks: [], ...over });
 
-function setup(letters: Letter[], answer: (letters: Letter[]) => string, beforeBatch?: () => void) {
+function setup(letters: Letter[], answer: (letters: Letter[]) => string, beforeBatch?: () => void, routes?: Pick<OwnerMailDeps, "subscriptions" | "local">) {
   const saved: Record<string, unknown> = {};
   const reads: number[] = [];
   const digest = new OwnerMailDigest({
-    beforeBatch,
     store: { readState: async <T>(name: string, fallback: T) => structuredClone((saved[name] ?? fallback) as T), writeState: async (name, value) => { saved[name] = structuredClone(value); } },
     enabled: () => true, now: () => Date.UTC(2026, 11, 4),
     open: async () => ({ list: async () => [...letters].reverse().slice(0, 50), close: async () => undefined,
       read: async uid => { reads.push(uid); return `текст https://example.org/${uid}`; } }),
-    ask: async (_system, prompt) => answer(JSON.parse(prompt.slice(prompt.indexOf("["))) as Letter[])
+    subscriptions: [{ id: "test", available: () => { beforeBatch?.(); return true; },
+      chat: async (_system, prompt) => ({ text: answer(JSON.parse(prompt.slice(prompt.indexOf("["))) as Letter[]) }) }],
+    ...routes
   });
-  return { digest, saved, reads, state: () => saved["owner-mail-digest"] as { seen?: string[]; pending: Array<{ uid: number }>; log: Array<{ uid: number; kept: boolean; reason: string }>; lastError?: string } };
+  return { digest, saved, reads, state: () => saved["owner-mail-digest"] as { seen?: string[]; pending: Array<{ uid: number }>; log: Array<{ uid: number; kept: boolean; reason: string; via?: string }>; lastError?: string } };
 }
 const reply = (rows: Verdict[]) => JSON.stringify({ letters: rows });
 
@@ -92,6 +93,92 @@ describe("owner mail digest (owner's rules of 03.12.2026)", () => {
     expect(await digest.run()).toEqual({ read: 0, kept: 0 });
     all.push(letter(3, { subject: "Новое в пересозданной папке" }));
     expect(await digest.run()).toEqual({ read: 1, kept: 0 });
+  });
+
+  it("uses a qualified local judge one letter at a time and returns to subscriptions when available", async () => {
+    let open = false;
+    const judged: number[] = [], primary: number[][] = [];
+    const routes = [{
+      id: "primary", available: () => open, chat: async (_system: string, prompt: string) => {
+        const ids = (JSON.parse(prompt.slice(prompt.indexOf("["))) as Letter[]).map(row => row.uid);
+        primary.push(ids);
+        return { text: reply(ids.map(id => verdict(id))) };
+      }
+    }];
+    const f = setup([letter(1), letter(2), letter(3)], () => "", undefined, {
+      subscriptions: routes,
+      local: async () => ({
+        ready: async () => { expect(f.reads).toEqual([]); },
+        judge: async item => { judged.push(item.uid); open = true; return verdict(item.uid, { country: "India" }); }
+      })
+    });
+    expect(await f.digest.run()).toEqual({ read: 3, kept: 2 });
+    expect(judged).toEqual([1]);
+    expect(primary).toEqual([[2, 3]]);
+    expect(f.state().pending.map(p => p.uid)).toEqual([2, 3]);
+    expect(f.state().log.map(row => row.via)).toEqual(["local", "subscription", "subscription"]);
+  });
+
+  it("closes before reading a body without local admission, then resumes only the unfinished mail", async () => {
+    let limit = 0;
+    const f = setup([letter(1), letter(2)], () => "", undefined, {
+      subscriptions: [],
+      local: async () => ({
+        ready: async () => { if (f.reads.length >= limit) throw new Error("PRIVATE model detail"); },
+        judge: async item => verdict(item.uid),
+      })
+    });
+    await expect(f.digest.run()).rejects.toThrow(/локальн/i);
+    expect(f.reads).toEqual([]);
+    limit = 1;
+    await expect(f.digest.run()).rejects.toThrow(/локальн/i);
+    expect(f.state().seen).toHaveLength(1);
+    expect(f.reads).toEqual([1]);
+    expect(JSON.stringify(f.saved)).not.toContain("PRIVATE");
+    limit = 2;
+    await f.digest.run();
+    expect(f.reads).toEqual([1, 2]);
+    expect(f.state().pending).toHaveLength(2);
+    expect(f.state().lastError).toBeUndefined();
+  });
+
+  it("rechecks subscriptions after reading and uses the same bodies if both become unavailable", async () => {
+    let subscribed = true;
+    const called: number[] = [];
+    const f = setup([letter(1), letter(2)], () => "", undefined, {
+      subscriptions: [
+        { id: "first", available: () => true, chat: async () => { subscribed = false; throw new Error("PRIVATE"); } },
+        { id: "second", available: () => subscribed, chat: async () => { throw new Error("not expected"); } }
+      ],
+      local: async () => ({
+        ready: async () => undefined,
+        judge: async item => { called.push(item.uid); return verdict(item.uid); }
+      })
+    });
+    expect(await f.digest.run()).toEqual({ read: 2, kept: 2 });
+    expect(f.reads).toEqual([1, 2]);
+    expect(called).toEqual([1, 2]);
+    expect(JSON.stringify(f.saved)).not.toContain("PRIVATE");
+  });
+
+  it("postpones a too-long local message without hiding later mail or silently truncating it", async () => {
+    const f = setup([letter(1), letter(2)], () => "", undefined, {
+      subscriptions: [],
+      local: async () => ({
+        ready: async () => undefined,
+        judge: async item => { if (item.uid === 1) throw new MailDeferred("capacity"); return verdict(item.uid); }
+      })
+    });
+    await expect(f.digest.run()).rejects.toThrow(/контекст/i);
+    expect(f.state().seen).toHaveLength(1);
+    expect(f.state().pending[0].uid).toBe(2);
+    expect((await f.digest.morning()).lines.join(" ")).toContain("Фестиваль 2");
+  });
+
+  it("rejects duplicate decisions and never includes a model response in the error", () => {
+    expect(() => parseVerdicts(reply([verdict(1), verdict(1)]), [letter(1)])).toThrow();
+    expect(() => parseVerdicts('{"letters": [PRIVATE]}', [letter(1)])).toThrow(/JSON/);
+    try { parseVerdicts('{"letters": [PRIVATE]}', [letter(1)]); } catch (error) { expect(String(error)).not.toContain("PRIVATE"); }
   });
 
   it("numbers links instead of passing them to the model", () => {
