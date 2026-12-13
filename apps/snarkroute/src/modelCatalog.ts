@@ -107,6 +107,7 @@ type ServerModelCatalogEntry = {
 export interface ProviderSettings {
   experiential?: { configured?: boolean };
   replicate?: { configured?: boolean };
+  tripo?: { configured?: boolean };
   gemini?: { configured?: boolean };
   polza?: { configured?: boolean };
   kie?: { configured?: boolean };
@@ -242,6 +243,7 @@ export function providerDisplayName(providerId: string): string {
     openrouter: "OpenRouter",
     gemini: "Gemini",
     replicate: "Replicate",
+    tripo: "Tripo",
     openai: "OpenAI",
     seedance: "Seedance"
   };

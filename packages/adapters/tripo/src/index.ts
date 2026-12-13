@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import type { NodeRunner, ProviderUsageEvent } from "@snarkroute/executor";
 
@@ -44,6 +44,9 @@ function delay(ms: number, signal?: AbortSignal) {
 }
 function mimeFromPath(path: string) {
   const ext = extname(path).toLowerCase();
+  if (ext === ".png") return "image/png";
+  if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+  if (ext === ".webp") return "image/webp";
   if (ext === ".glb") return "model/gltf-binary";
   if (ext === ".gltf") return "model/gltf+json";
   if (ext === ".fbx") return "application/octet-stream";
@@ -215,15 +218,65 @@ function modelUrl(output: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
-export function createTripoProcessingNodeRunner(operation: TripoOperation, options: TripoClientOptions = {}): NodeRunner {
+export const TRIPO_H35 = "v3.5-20261108";
+
+async function generationRequest(
+  client: ReturnType<typeof createTripoClient>,
+  params: Record<string, unknown>,
+  inputs: Record<string, unknown>
+) {
+  const model = text(params.providerModelId) ?? text(params.model) ?? TRIPO_H35;
+  if (model !== TRIPO_H35 && model !== "tripo/" + TRIPO_H35) throw new Error("Unsupported Tripo generation model.");
+  const texture = params.texture !== false;
+  const body: Record<string, unknown> = {
+    model: TRIPO_H35, texture, pbr: texture && (params.pbr ?? params.enable_pbr) !== false
+  };
+  if (texture) {
+    const quality = text(params.texture_quality) ?? "standard";
+    if (!["standard", "detailed"].includes(quality)) throw new Error("Unsupported Tripo texture quality.");
+    body.texture_quality = quality;
+  }
+  const faces = numberValue(params.face_limit ?? params.face_count);
+  if (faces !== undefined) {
+    if (!Number.isInteger(faces) || faces < 1000 || faces > 150000) throw new Error("Expected a face count from 1000 to 150000.");
+    body.face_limit = faces;
+  }
+  const images = Array.isArray(params.images) && params.images.length ? params.images : inputs.image ?? params.image;
+  if (Array.isArray(images) && images.length > 1) throw new Error("Tripo H3.5 accepts only one image.");
+  const image = Array.isArray(images) ? images[0] : images;
+  if (image != null) {
+    const source = modelPathFrom(image);
+    if (!source || !/\.(png|jpe?g|webp)$/i.test(source)) throw new Error("Expected a local PNG, JPEG or WebP image.");
+    if ((await stat(source)).size > 20 * 1024 * 1024) throw new Error("Tripo image exceeds 20 MB.");
+    body.input = await client.uploadFile(source);
+    return { endpoint: "/generation/image-to-model", body };
+  }
+  const prompt = text(Array.isArray(inputs.prompt) ? inputs.prompt[0] : inputs.prompt) ?? text(params.prompt);
+  if (!prompt || [...prompt].length > 1024) throw new Error("Tripo needs a prompt of 1–1024 characters or one image.");
+  body.prompt = prompt;
+  return { endpoint: "/generation/text-to-model", body };
+}
+
+export function createTripoGenerationNodeRunner(options: TripoClientOptions = {}): NodeRunner {
+  return createTripoProcessingNodeRunner("generate", options);
+}
+
+export function createTripoProcessingNodeRunner(operation: TripoOperation | "generate", options: TripoClientOptions = {}): NodeRunner {
   return async ({ node, params, inputs, context }) => {
     const client = createTripoClient(options);
-    const modelInputs = Array.isArray(inputs.models) ? inputs.models : [];
-    const source = modelPathFrom(params.modelPath ?? params.inputPath ?? params.modelFile ?? inputs.model ?? modelInputs[0] ?? inputs.file ?? inputs.input);
-    if (!source) throw new Error(`Tripo ${operation} requires a local 3D model file.`);
-    const fileToken = await client.uploadFile(source);
-    await context.reportProgress?.(0.03, "upload_complete");
-    const request = buildTripoOperationRequest(operation, fileToken, params);
+    context.signal?.throwIfAborted();
+    let request: { endpoint: string; body: Record<string, unknown> };
+    if (operation === "generate") {
+      request = await generationRequest(client, params, inputs);
+    } else {
+      const models = Array.isArray(params.models) && params.models.length ? params.models : inputs.models;
+      const source = modelPathFrom(params.modelPath ?? params.inputPath ?? params.modelFile ?? inputs.model ?? (Array.isArray(models) ? models[0] : undefined) ?? inputs.file ?? inputs.input);
+      if (!source) throw new Error(`Tripo ${operation} requires a local 3D model file.`);
+      const fileToken = await client.uploadFile(source);
+      await context.reportProgress?.(0.03, "upload_complete");
+      request = buildTripoOperationRequest(operation, fileToken, params);
+    }
+    context.signal?.throwIfAborted();
     const task = await client.runTask(request.endpoint, request.body, context.signal, context.reportProgress);
     const url = modelUrl(task.output);
     if (!url) throw new Error(`Tripo ${operation} succeeded but returned no model_url.`);
@@ -231,7 +284,7 @@ export function createTripoProcessingNodeRunner(operation: TripoOperation, optio
     const partNames = Array.isArray(task.output.part_names) ? task.output.part_names.map(String) : [];
     const providerUsage: ProviderUsageEvent = {
       provider: "tripo",
-      model: String(params.providerModelId ?? params.model ?? operation),
+      model: operation === "generate" ? TRIPO_H35 : String(params.providerModelId ?? params.model ?? operation),
       nodeId: node.id,
       nodeType: node.type,
       externalId: task.taskId,

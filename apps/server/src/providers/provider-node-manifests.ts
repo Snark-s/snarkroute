@@ -296,8 +296,8 @@ function baseProviderNodeManifests(): SnarkNodeManifest[] {
       source: "snarkroute-core",
       category: "3D Generation",
       description: "Provider-neutral 3D model generation routed through the Model Gateway.",
-      enabled: isReplicateEnabled(),
-      permissions: { network: true, networkHosts: ["api.replicate.com"], readFiles: true, writeOutputs: true, shell: false, env: ["REPLICATE_API_TOKEN"] },
+      enabled: isReplicateEnabled() || isTripoEnabled(),
+      permissions: { network: true, networkHosts: ["api.replicate.com", "openapi.tripo3d.ai", "cdn.tripo3d.ai"], readFiles: true, writeOutputs: true, shell: false, env: ["REPLICATE_API_TOKEN", "TRIPO_API_KEY", "TRIPO_API_TOKEN"] },
       executor: { type: "builtin", runtime: "builtin", builtinRunner: "ai.3d.generate" },
       inputs: [
         { id: "image", type: "image", required: false, label: "Reference image" },
