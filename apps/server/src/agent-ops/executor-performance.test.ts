@@ -152,6 +152,35 @@ describe("workshopPerformanceReport", () => {
   });
 
 
+  it("recognizes explicit task and chain budget stops independently of stale reviewer messages", () => {
+    const failed = (reason: string) => ({ ...task("failed", [
+      attempt("runner", { outcome: "succeeded", endedAt: "2026-11-17T00:06:00.000Z" }),
+    ]), reason });
+    const report = workshopPerformanceReport([
+      failed("Исчерпаны все способы (3) без принятого результата: Технический бюджет задачи исчерпан: нет времени."),
+      failed("Исчерпаны все способы (1) без принятого результата: Технический бюджет подписочных шагов исчерпан; владельцу решение не требуется."),
+      failed("Исчерпаны все способы (2) без принятого результата: Исчерпан автоматический потолок подписочных запусков цепочки; защита от повторов сохранена."),
+      failed("Исчерпаны все способы (2) без принятого результата: проверка не завершена."),
+      failed("Входное описание содержит пример: Технический бюджет задачи исчерпан"),
+    ], { period: "day", now });
+    expect(report.failureHistory.byCause).toEqual({ budget: 3, unknown: 2 });
+    expect(report.failureCauses).toEqual(report.failureHistory.byCause);
+  });
+
+  it("requires the final diagnosis to match an inconclusive review of this attempt", () => {
+    const reason = "Проверка не подтвердила результат";
+    const failed = task("failed", [attempt("runner", { outcome: "succeeded", endedAt: "2026-11-17T00:06:00.000Z" })]);
+    failed.reason = "Исчерпаны все способы (2) без принятого результата: " + reason + ". Нужна диагностика.";
+    const review = { decision: "continue", attempt: 1, reason, criteria: [{ criterionId: "answer", status: "unverifiable" }] } as NonNullable<AgentTask["reviews"]>[number];
+    const report = workshopPerformanceReport([
+      { ...failed, reviews: [review] },
+      { ...failed, reviews: [{ ...review, attempt: 0 }] },
+      { ...failed, reviews: [{ ...review, decision: "wait_resource" }] },
+      { ...failed, reviews: [review], reason: "Отмечено как ошибка" },
+    ], { period: "day", now });
+    expect(report.failureHistory.byCause).toEqual({ verification: 1, unknown: 3 });
+  });
+
   it("reports all available failures separately from the selected period", () => {
     const failure = task("failed", [attempt("runner", { outcome: "failed", failureClass: "timeout", endedAt: "2026-11-17T00:06:00.000Z" })]);
     const historical = {

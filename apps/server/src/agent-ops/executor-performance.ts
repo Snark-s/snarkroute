@@ -425,7 +425,16 @@ function failureCause(task: AgentTask): FailureCause {
   const attempt = task.attempts.at(-1);
   if (attempt?.resourceWait) return "resources";
   if (attempt?.failureClass && FAILURE_CAUSE[attempt.failureClass]) return FAILURE_CAUSE[attempt.failureClass]!;
-  if (task.reviews?.at(-1)?.criteria.some(criterion => criterion.status === "missing" && criterion.criterionId !== "executor")) return "verification";
+  // giveUp() wraps the terminal diagnosis. A previous reviewer wait is not evidence of a
+  // provider quota failure, and the task's own ceiling is independent of the provider.
+  const diagnosis = (task.reason ?? "").replace(/^Исчерпаны все способы \(\d+\) без принятого результата:\s*/, "");
+  if (/^(?:Технический бюджет (?:задачи|подписочных шагов) исчерпан|Исчерпан автоматический потолок подписочных запусков цепочки)(?:[.:;,\s]|$)/.test(diagnosis)) return "budget";
+  const review = task.reviews?.at(-1);
+  if (review?.criteria.some(criterion => criterion.status === "missing" && criterion.criterionId !== "executor")) return "verification";
+  // On the final approach the Acceptor passes its own verdict to giveUp (limited to 1500 characters).
+  if (review && review.attempt === attempt?.n && (review.decision === "continue" || review.decision === "change_approach")
+    && review.reason && diagnosis.startsWith(review.reason.slice(0, 1500) + ".")
+    && review.criteria.some(c => c.status === "unverifiable" && c.criterionId !== "executor")) return "verification";
   // Old tasks may have no failureClass. Use explicit evidence only and keep the rest unknown.
   const explanation = attempt?.error || task.reason;
   if (/\b(?:ENOSPC|EACCES|EIO)\b/i.test(explanation)) return "infrastructure";
