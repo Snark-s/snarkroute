@@ -1,4 +1,5 @@
-﻿import {
+﻿import { TRIPO_H35 } from "@snarkroute/tripo";
+import {
   listCuratedModelMetadataV1,
   groupCanonicalModelOptionsV1,
   mergeProviderModelsWithCuratedMetadata,
@@ -410,6 +411,31 @@ function baseFallbackProviderModelsForCatalogV1(): ProviderModelInfoV1[] {
     }),
     normalizeProviderModelToV1Input({
       provider: "tripo",
+      providerModelId: TRIPO_H35,
+      canonicalModelId: "tripo/" + TRIPO_H35,
+      displayName: "Tripo H3.5",
+      inputTypes: ["text", "image"],
+      outputTypes: ["model"],
+      capabilities: ["model.generate"],
+      roles: ["generator"],
+      availability: {
+        status: (process.env.TRIPO_API_KEY?.trim() || process.env.TRIPO_API_TOKEN?.trim()) ? "available" : "unavailable",
+        source: "fallback",
+        configured: Boolean(process.env.TRIPO_API_KEY?.trim() || process.env.TRIPO_API_TOKEN?.trim()),
+        reason: (process.env.TRIPO_API_KEY?.trim() || process.env.TRIPO_API_TOKEN?.trim()) ? undefined : "TRIPO_API_KEY is not configured."
+      },
+      metadata: {
+        fallback: "tripo-h35", family: "tripo", outputFormat: "glb", maxImageInputs: 1,
+        providerParameterDefinitions: [
+          { id: "face_count", label: "Face count", type: "number", default: 40000, min: 1000, max: 150000, step: 1000 },
+          { id: "texture", label: "Textures", type: "boolean", default: true },
+          { id: "enable_pbr", label: "PBR materials", type: "boolean", default: true },
+          { id: "texture_quality", label: "Texture quality", type: "select", default: "standard", options: [{ value: "standard" }, { value: "detailed" }] }
+        ]
+      }
+    }),
+    normalizeProviderModelToV1Input({
+      provider: "tripo",
       providerModelId: "retopology-v2",
       canonicalModelId: "tripo/retopology-v2",
       displayName: "Tripo Retopology v2",
@@ -635,7 +661,7 @@ function isModelStructurallyCompatibleWithNodeV1(nodeType: string, entry: ModelC
       && !isUpscaleOnlyModel(entry, "video");
   }
   if (nodeType === "ai.3d.generate") {
-    return entry.provider === "replicate"
+    return (entry.provider === "replicate" || entry.provider === "tripo")
       && hasOutputType(entry, "model")
       && entry.capabilities.includes("model.generate");
   }

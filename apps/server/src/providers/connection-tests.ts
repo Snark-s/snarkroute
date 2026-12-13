@@ -10,6 +10,7 @@ import { createKieClient, listDocumentedKieModels } from "@snarkroute/kie";
 
 import { createOpenRouterProviderAdapter } from "@snarkroute/openrouter";
 import { createPolzaClient } from "@snarkroute/polza";
+import { createTripoClient } from "@snarkroute/tripo";
 import { createReplicateProviderAdapter } from "@snarkroute/replicate";
 import { createExperientialClient } from "./experiential";
 import { NVIDIA_NEMOTRON_MODEL, NVIDIA_NIM_BASE_URL } from "./nvidia-nim";
@@ -19,6 +20,12 @@ export async function testProviderConnection(provider: string): Promise<Provider
   switch (provider.trim().toLowerCase()) {
     case "gemini":
       return testAdapter(createGeminiProviderAdapter());
+    case "tripo":
+      return runLiveTest("Tripo", async () => {
+        const { data } = await createTripoClient().testConnection();
+        if (typeof data.balance !== "number") throw new Error("Unexpected Tripo balance response.");
+        return verifiedProviderConnection("Tripo API credentials verified without generation.");
+      });
     case "replicate":
       return testAdapter(createReplicateProviderAdapter());
     case "openrouter":

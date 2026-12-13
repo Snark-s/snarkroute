@@ -11,7 +11,7 @@ import { createModelResolver, createOpenRouterVideoNodeRunner } from "@snarkrout
 import { createPolzaImageNodeRunner, createPolzaTextNodeRunner, createPolzaVideoNodeRunner } from "@snarkroute/polza";
 import { createKieNodeRunner } from "@snarkroute/kie";
 import { createSegmindNodeRunner } from "@snarkroute/segmind";
-import { createTripoRetopologyNodeRunner, createTripoSegmentNodeRunner, createTripoTextureNodeRunner, createTripoRigNodeRunner } from "@snarkroute/tripo";
+import { TRIPO_H35, createTripoGenerationNodeRunner, createTripoRetopologyNodeRunner, createTripoSegmentNodeRunner, createTripoTextureNodeRunner, createTripoRigNodeRunner } from "@snarkroute/tripo";
 import { createRemoteImageNodeRunner, createRemoteTextNodeRunner, guardProviderRunner, loadModelRouteMappings } from "./model-gateway-runners";
 import { getCanvasActionsDirectory } from "../canvas-actions/service";
 import { withLocalRuntimeLease } from "../agent-ops";
@@ -30,7 +30,16 @@ export async function createRouteExecutor() {
   const modelResolver = createModelResolver(await loadModelRouteMappings());
   executor.registerNodeRunner("replicate.model", guardProviderRunner("replicate", createReplicateNodeRunner()));
   executor.registerNodeRunner("replicate.clarity-upscaler", guardProviderRunner("replicate", createClarityUpscalerNodeRunner()));
-  executor.registerNodeRunner("ai.3d.generate", guardProviderRunner("replicate", createReplicate3DNodeRunner()));
+  const replicate3D = guardProviderRunner("replicate", createReplicate3DNodeRunner());
+  const tripo3D = guardProviderRunner("tripo", createTripoGenerationNodeRunner());
+  executor.registerNodeRunner("ai.3d.generate", (input) => {
+    const model = input.params.providerModelId ?? input.params.model;
+    const provider = input.params.executionProvider ?? input.params.provider
+      ?? (model === TRIPO_H35 || model === "tripo/" + TRIPO_H35 ? "tripo" : "replicate");
+    if (provider === "tripo") return tripo3D(input);
+    if (provider === "replicate") return replicate3D(input);
+    throw new Error("Unsupported 3D generation provider: " + provider);
+  });
   executor.registerNodeRunner("ai.model.retopology", guardProviderRunner("tripo", createTripoRetopologyNodeRunner()));
   executor.registerNodeRunner("ai.model.segment", guardProviderRunner("tripo", createTripoSegmentNodeRunner()));
   executor.registerNodeRunner("ai.model.texture", guardProviderRunner("tripo", createTripoTextureNodeRunner()));
