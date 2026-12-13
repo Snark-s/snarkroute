@@ -301,7 +301,7 @@ export class AgentTaskService {
     if (task.effects?.some(e => ["started", "unknown"].includes(e.state)) || task.spec.permissions?.network && !task.effects?.length && !provenNoExternalEffects(task)) throw new AgentOpsError("UNKNOWN_EFFECT", "Нельзя автоматически повторять задачу с непроверенным исходом внешних действий. Сначала нужна сверка.", {}, 409);
     const base = currentHandoffPrompt(task, () => buildHandoffPrompt(task, { describeCheck })).text;
     const feedback = "Замечания владельца к результату:\n" + note + "\nПродолжи существующую работу, не повторяй уже совершённые внешние действия. Проверь все исходные критерии и замечания.";
-    const next = buildContinuationPrompt({ ...task, nextStep: feedback }, base) + "\n\n" + feedback;
+    const next = buildContinuationPrompt({ ...task, nextStep: feedback }, base);
     if (next.length > HANDOFF_PROMPT_MAX) throw new AgentOpsError("BAD_REQUEST", "Промпт продолжения слишком длинный.", {}, 400);
     // The transition and the review receipt are saved together. No automatic replay or budget reset.
     (task.ownerReviewHistory ??= []).push({ reviewId: review.id, at: this.iso(), by: identity.id, decision: "rework", note });

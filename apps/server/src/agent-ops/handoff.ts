@@ -126,19 +126,41 @@ export function buildHandoffPrompt(task: AgentTask, options: { workspace?: strin
  */
 export function buildContinuationPrompt(task: AgentTask, base: string): string {
   const lastDispatch = task.handoff?.dispatches.at(-1);
-  const changed = [...new Set(task.attempts.flatMap(attempt => attempt.changedFiles ?? []))];
+  const changed = [...new Set([
+    ...task.attempts.flatMap(attempt => attempt.changedFiles ?? []),
+    ...(task.result?.changedFiles ?? []),
+  ])];
   const checks = task.result?.checks?.length ? task.result.checks.map(check => `- ${check.ok ? "✓" : "✗"} ${check.check.type}${"command" in check.check ? ` ${check.check.command}` : "path" in check.check ? ` ${String((check.check as { path?: string }).path)}` : ""}: ${check.detail.split("\n")[0].slice(0, 300)}`).join("\n") : "";
   const review = reviewSection(task);
+  // Replace our own delimited section only. A matching heading in the owner's text is ordinary content.
+  const begin = `<!-- snarkroute:continuation:${task.id} -->`;
+  const end = `<!-- /snarkroute:continuation:${task.id} -->`;
+  const start = base.lastIndexOf(begin);
+  const finish = start < 0 ? -1 : base.indexOf(end, start + begin.length);
+  const original = finish < 0 ? base : base.slice(0, start).trimEnd() + base.slice(finish + end.length);
+  const constraints = (task.spec?.constraints ?? []).filter(rule => !original.includes(rule));
+  const effects = task.effects?.map(effect => `- ${effect.key} · ${effect.state}`);
+  const attempt = lastDispatch?.attemptN === undefined ? undefined
+    : task.attempts.find(item => item.n === lastDispatch.attemptN && item.dispatchId === lastDispatch.id);
+  const dispatchNote = lastDispatch && [
+    `Последняя отправка · ${lastDispatch.executor} · ${lastDispatch.model}${lastDispatch.effort ? ` · ${lastDispatch.effort}` : ""} · ${lastDispatch.state === "withdrawn" ? "отозвана" : lastDispatch.state}.`,
+    attempt ? `Попытка ${attempt.n} · ${attempt.executor}${attempt.model ? ` · ${attempt.model}` : ""} · ${OUTCOME[attempt.outcome ?? ""] ?? "итог не зафиксирован"}.` : "Запуск по этой отправке не подтверждён.",
+    lastDispatch.reason,
+  ].filter(Boolean).join(" ");
   return [
-    base.replace(/\n## Продолжение работы[\s\S]*$/, "").trimEnd(),
-    "\n## Продолжение работы",
-    lastDispatch ? `Задачу уже выполнял ${lastDispatch.executor} (${lastDispatch.actualModel ?? lastDispatch.model}${lastDispatch.effort ? `, усилие ${lastDispatch.effort}` : ""}); итог отправки: ${lastDispatch.state}${lastDispatch.reason ? ` — ${lastDispatch.reason}` : ""}.` : "Задачу уже пытались выполнить; продолжай с текущего состояния.",
+    original.trimEnd(),
+    "\n" + begin,
+    "## Продолжение работы",
+    dispatchNote,
+    constraints.length ? "Ограничения задачи\n" + constraints.map(rule => "- " + rule).join("\n") : "",
+    effects?.length ? "Внешние действия на момент подготовки. Не повторяй начатые, подтверждённые и действия с неизвестным исходом. Перед действием проверь актуальный журнал и получи разрешение на выполнение.\n" + effects.join("\n") : "",
     task.result?.summary ? `Что сделано по отчёту исполнителя (проверь по файлам):\n${task.result.summary.slice(0, 6000)}` : "",
     changed.length ? `Изменённые файлы:\n${changed.slice(0, 60).map(file => `- ${file}`).join("\n")}` : "Изменённых файлов не зафиксировано.",
     checks ? `Результаты проверок SnarkRoute:\n${checks}` : "",
     review,
-    task.nextStep ? `Оставшиеся действия: ${task.nextStep.slice(0, 3000)}` : "Оставшиеся действия: доведи до выполнения всех критериев завершения выше.",
-    "Не начинай с нуля и не переделывай уже принятое; другой исполнитель сейчас эти файлы не меняет."
+    task.nextStep ? `Оставшиеся действия: ${task.nextStep}` : "Проверь оставшиеся критерии завершения.",
+    "Сначала сверь текущее состояние и уже принятые результаты.",
+    end,
   ].filter(Boolean).join("\n");
 }
 
@@ -182,6 +204,8 @@ export function handoffStatus(task: AgentTask): { code: HandoffStatusCode; label
     if (task.spec.dispatch === "manual") {
       if (last && (last.state === "failed" || last.state === "refused")) return "error";
       if (task.state === "paused" && task.pauseRequestedAt) return "paused";
+      if (task.state === "paused" && task.ownerReviewHistory?.at(-1)?.decision === "rework"
+        && task.ownerReviewHistory.at(-1)?.reviewId === task.reviews?.at(-1)?.id) return "rework";
       if (task.state === "paused" && last?.state === "finished" && task.reviews?.at(-1)?.decision !== "accept") return "rework";
       const card = handoffCardView(task);
       return !task.spec.handoff?.prompt && !task.handoff?.prompts.length && card.missing.length >= 4 ? "preparing" : "ready";

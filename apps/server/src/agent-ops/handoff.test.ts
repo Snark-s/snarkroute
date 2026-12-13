@@ -258,6 +258,26 @@ describe("CLI arguments carry the chosen model and effort", () => {
 });
 
 describe("continuation prompt", () => {
+  it("retains owner text and constraints, separates withdrawal from execution and records effect states", () => {
+    const task = {
+      id: "t-1", attempts: [], spec: { constraints: ["Только тестовая папка"] },
+      handoff: { prompts: [], dispatches: [{ executor: "codex_cli", model: "gpt-x", state: "withdrawn" }] },
+      effects: [{ key: "mail", state: "confirmed" }, { key: "publish", state: "unknown" }],
+      result: { summary: "Переданный результат", changedFiles: ["output.txt"], checks: [] },
+    } as never;
+    const original = "Текст владельца\n## Продолжение работы\nСохрани эту часть и ограничения.";
+    const once = buildContinuationPrompt(task, original);
+    const twice = buildContinuationPrompt(task, once);
+    expect(twice).toBe(once);
+    expect(twice.startsWith(original)).toBe(true);
+    expect(twice).toContain("Только тестовая папка");
+    expect(twice).toContain("output.txt");
+    expect(twice).toContain("mail · confirmed");
+    expect(twice).toContain("publish · unknown");
+    expect(twice).not.toContain("уже выполнял");
+    expect(twice).toContain("отозвана");
+  });
+
   it("keeps the original assignment once and lists what was done and what is left", () => {
     const task = { id: "t-1", title: "X", attempts: [{ n: 1, executor: "codex_cli", startedAt: "", changedFiles: ["a.ts"] }], handoff: { prompts: [], dispatches: [{ executor: "codex_cli", model: "gpt-x", state: "failed", reason: "сбой" }] }, nextStep: "дописать тесты" } as never;
     const once = buildContinuationPrompt(task, "БАЗА");
