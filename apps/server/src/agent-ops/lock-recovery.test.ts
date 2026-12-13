@@ -72,6 +72,36 @@ async function withRestartedLock(
 
 describe("completed task archive", () => {
   const identities = new AgentRegistry([], { secret: Buffer.alloc(32, 8) });
+  it("restores paused Foreman monitoring without reopening the accepted task", async () => {
+    await withRestartedLock(task => ({
+      ...task, state: "verified", finishedAt: endedAt, reason: "Accepted", reviewPending: false,
+      spec: { goal: "Monitor an accepted task", foreman: { regressionIntervalMs: 60_000 } },
+      attempts: [{ ...task.attempts[0], outcome: "succeeded" }],
+    }), async ({ task, service, locks }) => {
+      const saved = service.get(task.id)!;
+      expect(saved.state).toBe("verified");
+      expect(saved.pauseRequestedAt).toBe(endedAt);
+      expect(saved.reason).toBe("Accepted");
+      expect(locks.heldBy(task.id)).toHaveLength(0);
+      await service.resume(task.id, identities.owner("test"));
+      expect(saved.state).toBe("verified");
+      expect(saved.pauseRequestedAt).toBeUndefined();
+      expect(saved.attempts).toHaveLength(1);
+    });
+  });
+
+  it("keeps a legacy ChatGPT ticket pinned to its original client after restart", async () => {
+    await withRestartedLock(task => task, async ({ task, service }) => {
+      const saved = service.get(task.id)!;
+      expect(service.handoffView(saved).blocked).toContain("исходным клиентом");
+      await expect(service.startDispatch(task.id, identities.owner("test"), {
+        executor: "codex_cli", model: "default", requestKey: "do-not-reassign",
+      })).rejects.toMatchObject({ code: "DISPATCH_BLOCKED" });
+      expect(saved.state).toBe("paused");
+      expect(saved.spec.executor).toBe(CHATGPT_SHIFT_ID);
+    });
+  });
+
   it("keeps the task, progress timestamp and history while toggling its archive view", async () => {
     await withRestartedLock(task => ({ ...task, state: "failed", finishedAt: endedAt, pauseRequestedAt: undefined, reviewPending: false }), async ({ task, service, store }) => {
       const owner = identities.owner("test");

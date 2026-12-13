@@ -50,13 +50,68 @@ async function harness(options: { fail?: boolean; holdRun?: boolean } = {}) {
     transports: (["codex_cli", "claude_code"] as const).map(id => ({ executorId: id, transport: "test", models: async () => models[id] })) });
   const owner = registry.owner("workshop"), agent = registry.mcpClient("chatgpt-test");
   const close = async () => { release(); service.close(); await service.drain(); await store.flush(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); };
-  return { dir, work, service, advanced, ledger, owner, agent, codex, claude, local, calls, release: () => release(), close };
+  return { dir, work, service, advanced, dispatcher, ledger, owner, agent, codex, claude, local, calls, release: () => release(), close };
 }
 
 const spec = (work: string) => ({ ...preparedTaskSpec({ title: "Подключить X", summary: "Нужно подключить X", why: "чтобы было", prompt: "ПРОМПТ v1", doneCriteria: ["есть result.txt"] }), workspace: work,
   checks: [{ type: "file_exists" as const, path: "result.txt" }], criteria: [{ id: "result", description: "есть result.txt", review: "machine" as const, checkIndexes: [0] }] });
 
 describe("D-28 owner dispatch to advanced executors", () => {
+  it("does not accept a manual dispatch for a ticket bound to its original client", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      task.callerExecution = { expiresAt: new Date(Date.now() - 1000).toISOString() };
+      const request = { executor: "codex_cli", model: "gpt-x", requestKey: "bound-ticket" };
+      await expect(h.service.startDispatch(task.id, h.owner, request)).rejects.toMatchObject({ code: "DISPATCH_BLOCKED" });
+      expect(task.state).toBe("paused");
+      expect(task.handoff?.dispatches).toHaveLength(0);
+      expect(h.calls).toHaveLength(0);
+    } finally { await h.close(); }
+  });
+
+  it("deduplicates simultaneous clicks while the requested workspace is being checked", async () => {
+    const h = await harness({ holdRun: true });
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      const workspace = join(h.dir, "other");
+      await mkdir(workspace);
+      const send = () => h.service.startDispatch(task.id, h.owner, { workspace, executor: "codex_cli", model: "gpt-x", requestKey: "same-click" });
+      const results = await Promise.all([send(), send()]);
+      expect(new Set(results.map(r => r.dispatch.id)).size).toBe(1);
+      expect(results.filter(r => r.deduplicated)).toHaveLength(1);
+      expect(task.handoff!.dispatches).toHaveLength(1);
+      await vi.waitFor(() => expect(h.calls).toHaveLength(1));
+      expect(h.calls[0].workdir).toBe(workspace);
+    } finally { await h.close(); }
+  });
+
+  it("withdrawal while waiting for admission prevents execution and frees the workspace", async () => {
+    const h = await harness();
+    let unblock!: () => void;
+    const gate = new Promise<void>(resolve => { unblock = resolve; });
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      const acquire = h.dispatcher.acquire.bind(h.dispatcher);
+      const admission = vi.spyOn(h.dispatcher, "acquire").mockImplementationOnce(async request => {
+        await gate;
+        return acquire(request);
+      });
+      await h.service.startDispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "withdraw-me" });
+      await vi.waitFor(() => expect(admission).toHaveBeenCalled());
+      await h.service.withdrawDispatch(task.id, h.owner);
+      unblock();
+      await h.service.settle();
+      expect(task.attempts).toHaveLength(0);
+      expect(h.calls).toHaveLength(0);
+      expect(task.lockKeys).toHaveLength(0);
+      expect(task.state).toBe("paused");
+      expect(task.handoff!.dispatches[0].state).toBe("withdrawn");
+      expect(h.dispatcher.list()).toHaveLength(0);
+      expect(h.service.dispatchPrecheck(task, "codex_cli")).toBeUndefined();
+    } finally { unblock(); await h.close(); }
+  });
+
   it("a prepared task waits «Готова к передаче» and no executor runs it by itself", async () => {
     const h = await harness();
     try {

@@ -316,6 +316,7 @@ export class AgentTaskService {
   dispatchBlocker(task: AgentTask): string | undefined {
     if (task.state === "cancelled" || task.cancelRequestedAt) return "Задача отменена; отменённую не возобновить — поставьте новую.";
     if (task.state === "verified") return "Задача уже выполнена и принята.";
+    if (task.callerExecution || isLegacyChatgptBrowserTask(task)) return "Поручение закреплено за исходным клиентом. Продолжить его можно только там с прежним ключом запроса.";
     if (this.running.has(task.id)) return "Задача сейчас выполняется; дождитесь окончания попытки или остановите её.";
     if (this.watching.has(task.id)) return "Процесс прошлой попытки ещё жив; повтор запрещён до его завершения.";
     if (this.verifying.has(task.id)) return "Приёмщик сейчас проверяет результат; дождитесь решения.";
@@ -392,16 +393,24 @@ export class AgentTaskService {
     if (!/^[A-Za-z0-9:_.-]{8,120}$/.test(request.requestKey ?? "")) throw new AgentOpsError("BAD_REQUEST", "Нужен requestKey (8–120 символов) для защиты от повторной отправки.", {}, 400);
     const task = this.require(id);
     task.handoff ??= { prompts: [], dispatches: [] };
-    const same = task.handoff.dispatches.find(item => item.requestKey === request.requestKey);
+    const previousDispatch = () => {
+      const same = task.handoff!.dispatches.find(item => item.requestKey === request.requestKey);
+      if (same) return same;
+      const blocker = this.dispatchBlocker(task);
+      if (blocker) throw new AgentOpsError("DISPATCH_BLOCKED", blocker, { status: handoffStatus(task) }, 409);
+    };
+    const same = previousDispatch();
     if (same) return { task, dispatch: same, deduplicated: true };
-    const blocker = this.dispatchBlocker(task);
-    if (blocker) throw new AgentOpsError("DISPATCH_BLOCKED", blocker, { status: handoffStatus(task) }, 409);
     let workdir = task.workdir;
     if (request.workspace !== undefined && request.workspace.trim() && resolve(request.workspace) !== task.workdir) {
       workdir = resolve(request.workspace);
       const roots = this.deps.registry.policyForAgent(identity.id).workspaceRoots;
       if (!workspaceAllowed(workdir, roots)) throw new AgentOpsError("WORKSPACE_NOT_ALLOWED", `Папка ${workdir} вне разрешённых рабочих корней.`, { roots }, 403);
       if (!(await stat(workdir).then(info => info.isDirectory(), () => false))) throw new AgentOpsError("WORKSPACE_MISSING", `Папки ${workdir} нет.`, {}, 400);
+      // stat() yielded to cancellation and other clicks. From here to setState the
+      // successful path must expose both the dispatch key and state without yielding.
+      const recorded = previousDispatch();
+      if (recorded) return { task, dispatch: recorded, deduplicated: true };
     }
     const permissionProblem = request.executor === FREEHAND_ID ? freehandPermissionProblem({ spec: { ...task.spec, permissions: { ...task.spec.permissions, ...request.permissions } } }, workdir) : undefined;
     const refused = permissionProblem ?? this.dispatchPrecheck(task, request.executor, workdir);
@@ -409,20 +418,21 @@ export class AgentTaskService {
       await this.event(task, "handoff_refused", `Отправка не начата: ${refused}`, { executor: request.executor, model: request.model, effort: request.effort });
       throw new AgentOpsError("DISPATCH_REFUSED", refused, { executor: request.executor }, 409);
     }
+    const text = request.prompt?.trim() ? request.prompt : currentHandoffPrompt(task, () => buildHandoffPrompt(task, { describeCheck, workspace: workdir })).text;
+    if (text.length > HANDOFF_PROMPT_MAX) throw new AgentOpsError("BAD_REQUEST", `Промпт длиннее ${HANDOFF_PROMPT_MAX} символов.`, {}, 400);
+    const changes: Array<[string, string]> = [];
     const stale = task.handoff.dispatches.at(-1);
     if (stale && ["sending", "accepted", "running"].includes(stale.state)) { stale.state = "failed"; stale.endedAt ??= this.iso(); stale.reason ??= "Исход попытки сверен владельцем; отправка закрыта."; }
     if (workdir !== task.workdir) {
-      await this.event(task, "handoff_workspace", `Рабочая папка изменена владельцем: ${task.workdir ?? "нет"} → ${workdir}.`);
+      changes.push(["handoff_workspace", `Рабочая папка изменена владельцем: ${task.workdir ?? "нет"} → ${workdir}.`]);
       task.workdir = workdir; if (task.worktree) task.worktree = undefined;
     }
     if (request.isolation) task.spec.isolation = request.isolation;
     if (request.permissions) {
       const previous = task.spec.permissions ?? {};
       task.spec.permissions = { ...previous, ...(request.permissions.shell ? { shell: request.permissions.shell } : {}), ...(request.permissions.network !== undefined ? { network: request.permissions.network } : {}) };
-      if (JSON.stringify(previous) !== JSON.stringify(task.spec.permissions)) await this.event(task, "handoff_permissions", `Права исполнителя заданы владельцем: ${JSON.stringify(task.spec.permissions)} (было ${JSON.stringify(previous)}).`);
+      if (JSON.stringify(previous) !== JSON.stringify(task.spec.permissions)) changes.push(["handoff_permissions", `Права исполнителя заданы владельцем: ${JSON.stringify(task.spec.permissions)} (было ${JSON.stringify(previous)}).`]);
     }
-    const text = request.prompt?.trim() ? request.prompt : currentHandoffPrompt(task, () => buildHandoffPrompt(task, { describeCheck })).text;
-    if (text.length > HANDOFF_PROMPT_MAX) throw new AgentOpsError("BAD_REQUEST", `Промпт длиннее ${HANDOFF_PROMPT_MAX} символов.`, {}, 400);
     const promptVersion = this.pushPromptVersion(task, text, identity.id, request.prompt?.trim() ? "owner_edit" : task.handoff.prompts.length || task.spec.handoff?.prompt ? "submitted" : "generated");
     const dispatch: HandoffDispatch = { id: randomUUID(), requestKey: request.requestKey, by: identity.id, requestedAt: this.iso(), executor: request.executor, model: request.model,
       ...(request.effort ? { effort: request.effort } : {}), promptVersion, workspace: task.workdir, isolation: task.spec.isolation ?? "shared", permissions: { shell: task.spec.permissions?.shell, network: task.spec.permissions?.network },
@@ -437,6 +447,7 @@ export class AgentTaskService {
     task.finishedAt = undefined; task.pauseRequestedAt = undefined; task.nextAttemptAt = undefined; task.reviewPending = false;
     await this.setState(task, "queued", `Отправляется: ${request.executor} · ${request.model}${request.effort ? ` · усилие ${request.effort}` : ""}. Исполнитель ещё не подтвердил приём.`, "handoff_dispatch",
       { dispatchId: dispatch.id, executor: dispatch.executor, model: dispatch.model, effort: dispatch.effort ?? null, promptVersion, by: identity.id });
+    for (const [type, message] of changes) await this.event(task, type, message);
     this.kick();
     return { task, dispatch, deduplicated: false };
   }
@@ -466,7 +477,11 @@ export class AgentTaskService {
   private async tryStartManual(task: AgentTask): Promise<void> {
     const dispatch = activeDispatch(task);
     if (!dispatch || dispatch.attemptN !== undefined) { await this.holdManual(task, dispatch ? "Попытка этой отправки уже состоялась." : "Выберите продвинутого исполнителя и отправьте."); return; }
+    // An owner may withdraw or replace this exact dispatch during any asynchronous admission step.
+    const current = () => activeDispatch(task) === dispatch && WAITING_STATES.has(task.state)
+      && !task.cancelRequestedAt && !task.pauseRequestedAt && !this.closed;
     const refuse = async (reason: string) => {
+      if (!current()) return;
       dispatch.state = "refused"; dispatch.endedAt = this.iso(); dispatch.reason = reason.slice(0, 2000);
       await this.event(task, "handoff_refused", `Отправка не состоялась: ${reason}`, { dispatchId: dispatch.id });
       await this.holdManual(task, `Отправка не состоялась: ${reason}`);
@@ -474,9 +489,12 @@ export class AgentTaskService {
     const refused = this.dispatchPrecheck(task, dispatch.executor);
     if (refused) { await refuse(refused); return; }
     const adapter = this.adapter(dispatch.executor)!;
-    if (!(await this.reconcileEffects(task))) { await this.setState(task, "unknown_outcome", "Исход внешнего действия неизвестен; сначала восстановить состояние. Повторное исполнение запрещено."); return; }
+    const reconciled = await this.reconcileEffects(task);
+    if (!current()) return;
+    if (!reconciled) { await this.setState(task, "unknown_outcome", "Исход внешнего действия неизвестен; сначала восстановить состояние. Повторное исполнение запрещено."); return; }
     if (task.spec.isolation === "worktree" && task.workdir && !task.worktree) {
       const repo = await gitTopLevel(task.workdir).catch(() => undefined);
+      if (!current()) return;
       if (!repo) { await refuse("Изоляция в worktree требует git-репозитория в рабочей папке."); return; }
       const path = join(this.deps.worktreeRoot, task.id), branch = `agent/${task.id}`;
       const guard = this.deps.locks.tryAcquire([`service:git-worktree:${repo}`], { taskId: task.id, agentId: task.agentId });
@@ -487,12 +505,20 @@ export class AgentTaskService {
       task.worktree = { path, branch, repo }; task.workdir = path; dispatch.workspace = path;
       await this.event(task, "worktree", `Отдельный worktree ${path} на ветке ${branch}.`);
     }
+    if (!current()) return;
     const lockKeys = task.workdir ? [workspaceLockKey(task.workdir)] : [];
     const lock = this.deps.locks.tryAcquire(lockKeys, { taskId: task.id, agentId: task.agentId });
     if (!lock.ok) { await refuse(`Рабочая папка занята: ${lock.conflicts.map(conflict => `${conflict.key} — задача ${conflict.heldBy}`).join("; ")}.`); return; }
     task.lockKeys = lockKeys;
     const request = adapter.resourceRequest(task, this.probes.get(adapter.id));
     const decision = await this.deps.dispatcher.acquire({ ...request, holder: task.id, agentId: task.agentId, purpose: `${task.id} · ${adapter.label} · поручение владельца`, origin: "owner", requiresExplicitRuntimeConfirmation: true, ttlMs: 5 * 60_000 });
+    if (!current()) {
+      if (decision.granted) this.deps.dispatcher.release(decision.lease.id, { measured: false });
+      this.deps.locks.releaseOwner(task.id);
+      task.lockKeys = [];
+      await this.deps.store.saveTask(task);
+      return;
+    }
     if (!decision.granted) { this.deps.locks.releaseOwner(task.id); task.lockKeys = []; await refuse(`Недостаточно системных ресурсов: ${decision.reason}`); return; }
     task.routing = { checkedAt: this.iso(), preference: "subscription", candidates: [], selected: adapter.id };
     await this.launch(task, adapter, decision.lease, dispatch);
@@ -1548,6 +1574,15 @@ export class AgentTaskService {
       ...(dispatch ? { dispatchId: dispatch.id, requestedModel: dispatch.model, promptVersion: dispatch.promptVersion, ...(dispatch.effort ? { effort: dispatch.effort } : {}) } : {}) };
     if (adapter.profile.gatewayManaged) attempt.modelCalls = [];
     if (task.cancelRequestedAt || task.pauseRequestedAt || this.closed) { this.deps.dispatcher.release(lease.id); this.deps.locks.releaseOwner(task.id); task.lockKeys = []; if (task.cancelRequestedAt) await this.finish(task, "cancelled", "Отменена до запуска."); else if (task.pauseRequestedAt) await this.setState(task, "paused", "Приостановлена до запуска."); return; }
+    // Workspace snapshotting also yields. A withdrawn request must never create an attempt,
+    // and a superseded automatic selection must not run after the owner takes the task over.
+    if (dispatch ? activeDispatch(task) !== dispatch : task.spec.dispatch === "manual") {
+      this.deps.dispatcher.release(lease.id, { measured: false });
+      this.deps.locks.releaseOwner(task.id);
+      task.lockKeys = [];
+      await this.deps.store.saveTask(task);
+      return;
+    }
     const partial = task.attempts.at(-1)?.changedFiles?.length && task.spec.onPartial === "continue" ? task.attempts.at(-1) : undefined;
     task.attempts.push(attempt);
     if (dispatch) dispatch.attemptN = attempt.n;
@@ -2018,7 +2053,8 @@ export class AgentTaskService {
             ? "SnarkRoute перезапущен, интерактивный допуск утрачен"
             : "SnarkRoute перезапущен во время выполнения, процесс исполнителя уже завершён");
         }
-      } else if (task.pauseRequestedAt && task.state !== "cancelled") {
+      } else if (task.pauseRequestedAt && !TERMINAL_STATES.has(task.state)) {
+        // For an accepted Foreman task the flag pauses monitoring only. Never reopen its work.
         await this.setState(task, "paused", "Пауза восстановлена после перезапуска.");
       } else if (task.state === "awaiting_verification") {
         task.reviewPending = true;
