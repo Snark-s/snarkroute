@@ -22,7 +22,7 @@ const letter: Letter = { uid: 17, from: "fixture@example.invalid", subject: "TES
 registerLocalRuntimeEndpoint({ id: "ollama", endpoint: origin, source: "builtin", demand: "heavy" });
 
 function fixture() {
-  const state = { allowed: true, capacity: true, remote: false, echoError: false, retag: false, digest, tool: false, truncated: false, probeFailed: false, invalid: false, context: 8192 };
+  const state = { allowed: true, capacity: true, lease: true, remote: false, echoError: false, retag: false, digest, tool: false, truncated: false, probeFailed: false, invalid: false, context: 8192 };
   const calls: { path: string; body?: Record<string, unknown> }[] = [];
   const http: typeof fetch = async (url, init) => {
     const target = new URL(String(url));
@@ -51,7 +51,7 @@ function fixture() {
     const message = { role: "assistant", content, ...(state.tool ? { tool_calls: [{ type: "function" }] } : {}) };
     return json({ model, choices: [{ message, finish_reason: state.truncated ? "length" : "stop" }], usage: { prompt_tokens: 1200, completion_tokens: 120 } });
   };
-  const open = () => prepareLocalMail({ allowed: () => state.allowed,
+  const open = () => prepareLocalMail({ allowed: () => state.allowed, leaseActive: async () => state.lease,
     capacity: async id => { expect(id).toBe(model); return state.capacity; } }, http);
   const posts = () => calls.filter(c => c.path === "/v1/chat/completions");
   return { state, calls, open, posts };
@@ -129,6 +129,15 @@ describe("private local mail classification", () => {
     await morning.run();
     expect((await digest.morning()).lines).toEqual([]);
     expect(reads).toHaveLength(3);
+  });
+
+  it("requires a live Secretary lease at the final POST even when the preview granted access", async () => {
+    const f = fixture(), judge = await f.open();
+    await judge.ready();
+    f.state.lease = false;
+    await expect(judge.judge(letter, today)).rejects.toMatchObject({ reason: "resources" });
+    expect(f.posts()).toHaveLength(1);
+    expect(JSON.stringify(f.calls)).not.toContain(letter.subject);
   });
 
   it("hides a provider error even when the error contains the exact prompt", async () => {

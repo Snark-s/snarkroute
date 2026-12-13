@@ -7,7 +7,11 @@ import { assembleModelCatalogV1, modelOptionsForNodeV1 } from "../services/model
 import { selectSemanticModelOptionV1 } from "../services/semantic-model-selection";
 import { buildPrompt, isPhilPapers, MailDeferred, parseVerdicts, SYSTEM_PROMPT, type Letter, type LocalMailJudge } from "./digest";
 
-type Admission = { allowed: () => boolean; capacity: (model: string) => Promise<boolean> };
+type Admission = {
+  allowed: () => boolean;
+  capacity: (model: string) => Promise<boolean>;
+  leaseActive: () => Promise<boolean>;
+};
 const id = "owner-mail-digest", node = { id, type: "ai.text" };
 const route = { routeVersion: "1", route: { id, title: "Разбор почты", author: {} }, nodes: [node], edges: [] };
 const sample: Letter = { uid: 1, from: "ads@example.invalid", subject: "Скидка на носки",
@@ -88,6 +92,8 @@ export async function prepareLocalMail(admission: Admission, http: typeof fetch 
         if (String(url) === baseUrl + "/chat/completions" && init.method === "POST") {
           const context = await verify(!probe);
           if (!probe && promptBudget + Buffer.byteLength(prompt) + maxTokens + 128 > context) throw new MailDeferred("capacity");
+          // Capacity was only a preview. A private request must own the actual runtime lease.
+          if (!await admission.leaseActive()) throw new MailDeferred("resources");
           checkPolicy();
         } else if (init.method !== "GET" || ![origin + "/api/version", baseUrl + "/models"].includes(String(url))) {
           throw new MailDeferred("local");

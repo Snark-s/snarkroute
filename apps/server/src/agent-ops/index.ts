@@ -315,6 +315,13 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       const { prepareLocalMail } = await import("../owner-mail/local");
       return prepareLocalMail({
         allowed: () => ledger.availability("local_route", "local").usable,
+        leaseActive: async () => {
+          const context = currentOpsContext();
+          if (context.origin !== "agent" || context.agentId !== "app:secretary" || !context.heldRuntimes?.includes("ollama")) return false;
+          const lease = dispatcher.list().find(row => row.agentId === context.agentId && row.runtimeId === "ollama"
+            && row.origin === "agent" && row.class === "heavy" && inlineHolders.has(row.holder));
+          return Boolean(lease && (await dispatcher.continueLease(lease.id)).allowed && dispatcher.get(lease.id)?.state === "active");
+        },
         capacity: async modelId => (await dispatcher.preview({
           class: "heavy", origin: "agent", agentId: "app:secretary", holder: "inline:owner-mail-check",
           purpose: "Проверка допуска локального разбора писем", runtimeId: "ollama", modelId, requiresExplicitRuntimeConfirmation: true
