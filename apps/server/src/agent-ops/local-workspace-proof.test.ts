@@ -55,6 +55,44 @@ describe("ordinary durable capability qualification", () => {
 });
 
 describe("a failed proof is retried (09.12.2026)", () => {
+  it("reuses a persisted retry when the calibration write fails before restart", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "proof-resume-"));
+    const open = () => createAgentOps({
+      directory: dir, workspaceRoots: [dir], adapters: [], automaticTaskProcessing: false, ledger: new QuotaLedger(),
+      activity: new ActivityMonitor(async () => ({ at: new Date().toISOString(), ok: true, totalCpuPercent: 0, processes: [], renders: [] }), 60_000),
+      telemetry: async () => ({ memory: { totalMiB: 32768, usedMiB: 1000, freeMiB: 31768 }, cpuCount: 8, capturedAt: new Date().toISOString() }),
+    });
+    const model = { provider: "local_openai", providerModelId: "local-test", displayName: "Test", runtimeId: "ollama", contextTokens: 8192 };
+    const key = workspaceProofKey(model);
+    let clock = Date.parse("2026-12-09T08:00:00Z");
+    let ops = await open();
+    const close = async () => { ops.close(); await ops.tasks.drain(); await ops.store.flush(); };
+    try {
+      const index = new AgentOpsStore(dir);
+      const proofs = localWorkspaceProofs(index, () => clock);
+      const first = await proofs.prepare(model, ops.tasks, ops.registry, dir);
+      await ops.tasks.cancel(first!.id, ops.registry.owner("test"));
+      clock += PROOF_RETRY_MS;
+      vi.spyOn(index, "updateState").mockRejectedValueOnce(new Error("interrupted index write"));
+      await expect(proofs.prepare(model, ops.tasks, ops.registry, dir)).rejects.toThrow("interrupted index write");
+      const before = await ops.store.loadTasks();
+      expect(before).toHaveLength(2);
+      const pending = before.find(t => t.state === "queued")!;
+      expect(pending.id).not.toBe(first!.id);
+      await close();
+      clock += 10_000;
+      ops = await open();
+      const restarted = localWorkspaceProofs(ops.store, () => clock++);
+      const prepare = () => restarted.prepare(model, ops.tasks, ops.registry, dir);
+      const results = await Promise.all([prepare(), prepare()]);
+      expect(results.map(r => r?.id)).toEqual([pending.id, pending.id]);
+      expect(await restarted.read(key)).toMatchObject({ passed: false, taskId: pending.id });
+      const after = await ops.store.loadTasks();
+      expect(after).toHaveLength(2);
+      expect(after.every(t => !t.attempts.length)).toBe(true);
+    } finally { await close(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+  });
+
   it("keeps a failed proof for a day, then starts a new one in a clean sandbox with its own key", async () => {
     const dir = await mkdtemp(join(tmpdir(), "proof-retry-")), store = new AgentOpsStore(dir);
     let clock = Date.parse("2026-12-09T08:00:00Z");
@@ -67,6 +105,7 @@ describe("a failed proof is retried (09.12.2026)", () => {
     const registry = { app: () => ({ id: "app:secretary" }) };
     try {
       await proofs.prepare(model, tasks as never, registry as never, dir);
+      expect((await proofs.read(workspaceProofKey(model)))?.at).toBe(new Date(clock).toISOString());
       // The first proof fixes calc.cjs; the sandbox keeps it.
       const { writeFile } = await import("node:fs/promises");
       await writeFile(join(submitted[0].workspace, "calc.cjs"), "exports.add = (a, b) => a + b;\n");
@@ -74,7 +113,9 @@ describe("a failed proof is retried (09.12.2026)", () => {
       clock += 60 * 60_000;
       expect(await proofs.prepare(model, tasks as never, registry as never, dir)).toEqual({ id: "t-1", state: "failed" });
       expect(submitted).toHaveLength(1);
-      clock += PROOF_RETRY_MS;
+      clock += PROOF_RETRY_MS - 60 * 60_000 - 1;
+      expect(await proofs.prepare(model, tasks as never, registry as never, dir)).toEqual({ id: "t-1", state: "failed" });
+      clock++;
       expect(await proofs.prepare(model, tasks as never, registry as never, dir)).toEqual({ id: "t-2", state: "queued" });
       expect(submitted[1].key).not.toBe(submitted[0].key);
       expect(submitted[1].workspace).not.toBe(submitted[0].workspace);
