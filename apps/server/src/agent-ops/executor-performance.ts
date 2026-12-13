@@ -1,4 +1,5 @@
-import type { AgentTask, Attempt, TaskEvent, TaskKind } from "./types";
+import type { AgentTask, Attempt, TaskEvent, TaskEvidence, TaskKind } from "./types";
+import { sameObservation } from "./acceptor";
 import type { RouteCandidate } from "./router";
 import { inferTaskKind } from "./router";
 
@@ -381,7 +382,17 @@ export function taskProgress(task: AgentTask): TaskProgress | undefined {
     if (attempt.changedFiles?.length) note("work_saved", attempt.endedAt);
     else if (attempt.outcome === "succeeded") note("attempt_finished", attempt.endedAt);
   }
-  for (const evidence of task.evidence ?? []) if (evidence.independent && evidence.ok) note("criterion_confirmed", evidence.observedAt);
+  // Older manifests contain a full evidence copy on every reviewer poll.
+  // An unchanged successful check is not a new result. A failure resets the comparison.
+  const previous = new Map<string, TaskEvidence>();
+  for (const evidence of task.evidence ?? []) {
+    const key = JSON.stringify([evidence.criterionId, evidence.checkIndex]);
+    const prior = previous.get(key);
+    previous.set(key, evidence);
+    if (evidence.independent && evidence.ok && (!prior || !sameObservation(prior, evidence))) {
+      note("criterion_confirmed", evidence.observedAt);
+    }
+  }
   for (const effect of task.effects ?? []) if (effect.state === "confirmed") note("effect_confirmed", effect.checkedAt);
   if (task.state === "verified") note("accepted", task.finishedAt);
   return latest;

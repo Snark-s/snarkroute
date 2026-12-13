@@ -311,6 +311,8 @@ describe("Приёмщик: durable execution → evidence → acceptance", () =
     const next = await fixture({ ...options, dir: f.dir, connected: () => signal === "policy" || available });
     const waiting = next.service.get(task.id)!;
     expect(waiting.nextAttemptAt).toBe(task.nextAttemptAt);
+    const original = structuredClone(waiting.evidence!);
+    expect(original).toHaveLength(1);
     await next.service.settle();
     expect(probes).toBe(1);
     for (const delay of [60, 120, 240, 300, 300]) {
@@ -322,6 +324,10 @@ describe("Приёмщик: durable execution → evidence → acceptance", () =
     }
     expect(waiting.reviews).toHaveLength(1);
     expect(probes).toBe(6);
+    const stored = (await next.store.loadTasks()).find(row => row.id === task.id)!;
+    expect(stored.evidence).toHaveLength(1);
+    expect(stored.evidence).toEqual(original);
+    expect(stored.reviews?.at(-1)?.evidenceIds).toEqual([original[0]!.id]);
     available = true;
     if (signal === "policy") await next.service.automationPolicyChanged();
     else await next.service.refreshExecutorProbes();
@@ -329,6 +335,42 @@ describe("Приёмщик: durable execution → evidence → acceptance", () =
     expect(waiting.state, waiting.reviews?.at(-1)?.criteria[0]?.reason).toBe("verified");
     expect(waiting.attempts).toHaveLength(1);
     expect(next.calls()).toBe(0);
+    expect(waiting.evidence).toHaveLength(2);
+    const fresh = waiting.evidence!.at(-1)!;
+    expect(fresh.id).not.toBe(original[0]!.id);
+    expect(Date.parse(fresh.observedAt)).toBe(clock);
+    expect(waiting.reviews?.at(-1)?.evidenceIds).toEqual([fresh.id]);
+  });
+
+  it("retains changed evidence and real reviewer snapshots during a long wait without breaking journal citations", async () => {
+    let started = false;
+    const f = await fixture({ review: { review: async ({ save }: { save: () => Promise<void> }) => {
+      if (started) await save();
+      return { status: "waiting", reason: "Доступность уточняется" };
+    } } });
+    const path = join(f.workspace, "profile.json");
+    await writeFile(path, '{"published":true,"version":1}');
+    const { task } = await f.service.submit(f.agent, { ...f.spec, review: { forceStrong: true },
+      criteria: [{ ...f.spec.criteria![0], review: "model" }] }, { inspectExisting: true });
+    await until(f.service, task.id, t => t.waiting?.reason === "executor");
+    await f.service.drain();
+    const initial = structuredClone(task.evidence![0]!);
+    await f.service.verify(task.id, f.owner);
+    expect(task.evidence).toEqual([initial]);
+    await writeFile(path, '{"published":true,"version":2}');
+    await f.service.verify(task.id, f.owner);
+    expect(task.evidence).toHaveLength(2);
+    expect(task.evidence![0]).toEqual(initial);
+    expect(task.evidence![1]!.digest).not.toBe(initial.digest);
+    started = true;
+    await f.service.verify(task.id, f.owner);
+    const [stored] = await f.store.loadTasks();
+    expect(stored!.evidence).toHaveLength(3);
+    const ids = stored!.evidence!.map(item => item.id);
+    const replies = (await f.store.readEvents(task.id)).filter(event => event.type === "acceptor_decision");
+    expect(replies.map(event => (event.data!.review as { evidenceIds: string[] }).evidenceIds))
+      .toEqual([[ids[0]], [ids[0]], [ids[1]], [ids[2]]]);
+    expect(f.calls()).toBe(0);
   });
 
   it("10: unavailable reviewer keeps result pending, including after restart", async () => {

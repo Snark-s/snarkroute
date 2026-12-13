@@ -3,7 +3,7 @@ import { stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { agentBrief, workspaceAllowed, type AgentRegistry } from "./agents";
 import { deadlineLeftMs } from "./time-budget";
-import { contractFor, evidenceFor, machineVerdicts, makeReview, mergeModelVerdicts } from "./acceptor";
+import { contractFor, evidenceFor, machineVerdicts, makeReview, matchingWait, mergeModelVerdicts } from "./acceptor";
 import { proofFingerprint, proofSnapshot, validForemanProbe } from "./foreman";
 import { goldfishCheckProblem, modelFamily } from "./goldfish";
 import type { AcceptanceReviewer } from "./acceptor-reviewer";
@@ -1857,8 +1857,16 @@ export class AgentTaskService {
       if (task.result) task.result.checks = results;
       else task.result = { summary: "Исход восстановлен по независимым проверкам.", executor: task.executor ?? "unknown", changedFiles: task.attempts.at(-1)?.changedFiles ?? [], checks: results, workdir: task.workdir, cost: { tier: this.adapter(task.executor)?.profile.costTier ?? "local", providerCost: 0, note: "" } };
       const evidence = evidenceFor(task, results, this.iso());
-      (task.evidence ??= []).push(...evidence);
       let verdicts = machineVerdicts(task, evidence, this.now());
+      // Keep fresh observations in the review input. Only defer a duplicate batch
+      // until we know whether the reviewer will actually run or keep waiting.
+      let repeated = matchingWait(task, evidence, verdicts);
+      if (!repeated) (task.evidence ??= []).push(...evidence);
+      const retainFresh = () => {
+        if (!repeated) return;
+        (task.evidence ??= []).push(...evidence);
+        repeated = undefined;
+      };
       const required = (id: string) => task.contract!.criteria.find(c => c.id === id)?.required !== false;
       const missing = () => verdicts.filter(v => required(v.criterionId) && v.status === "missing");
       let modelDecision: "accept" | "continue" | "escalate" | "blocked" | "owner_action" | undefined;
@@ -1875,24 +1883,30 @@ export class AgentTaskService {
         const subscriptionRunsLeft = () => { const chain = this.chainBudget(task.chain.rootTaskId).subscriptionRunsLeft; if (chain === Number.POSITIVE_INFINITY) return chain; const budget = this.budgetUsage(task); return Math.max(reviewReserve, Math.min(chain, budget.subscriptionRunsLimit - budget.subscriptionRunsUsed)); };
         // D-20: when every subscription reviewer is closed, API reviewers of another family than the executor's.
         const worker = task.attempts.at(-1), apiReviewers = this.deps.goldfish ? () => this.deps.goldfish!.apiReviewers(worker && worker.executor !== "external" ? modelFamily(worker.executor, worker.model) : undefined) : undefined;
-        let assessment = this.deps.reviewer ? await this.deps.reviewer.review({ task, evidence, verdicts, level, signal: controller.signal, save: () => this.deps.store.saveTask(task), subscriptionRunsLeft, apiReviewers }) : { status: "waiting" as const, reason: "Проверяющая модель не подключена; задача сохранена, требуется доступная модель или независимая проверка владельцем." };
+        const save = () => {
+          retainFresh(); // A real reviewer run must have its own durable evidence IDs.
+          return this.deps.store.saveTask(task);
+        };
+        let assessment = this.deps.reviewer ? await this.deps.reviewer.review({ task, evidence, verdicts, level, signal: controller.signal, save, subscriptionRunsLeft, apiReviewers }) : { status: "waiting" as const, reason: "Проверяющая модель не подключена; задача сохранена, требуется доступная модель или независимая проверка владельцем." };
         if (controller.signal.aborted) return;
         // D-03: no local model at all is not a reason to wait; only a busy GPU (resourceWait) is.
         const noLocalReviewer = assessment.status === "waiting" && !assessment.resourceWait;
         if (level === "local" && (assessment.status === "error" || noLocalReviewer || assessment.status === "reviewed" && assessment.review.decision === "escalate")) {
           await this.event(task, "review_escalation", assessment.status === "reviewed" ? assessment.review.reason : assessment.reason);
-          assessment = this.deps.reviewer ? await this.deps.reviewer.review({ task, evidence, verdicts, level: "strong", signal: controller.signal, save: () => this.deps.store.saveTask(task), subscriptionRunsLeft, apiReviewers }) : assessment;
+          assessment = this.deps.reviewer ? await this.deps.reviewer.review({ task, evidence, verdicts, level: "strong", signal: controller.signal, save, subscriptionRunsLeft, apiReviewers }) : assessment;
         }
         if (controller.signal.aborted) return;
         if (assessment.status !== "reviewed") {
           if(assessment.status==="waiting" && subscriptionRunsLeft()<=0 && /бюджет подписочных/i.test(assessment.reason)) {
+            retainFresh();
             if (await this.reallocateSubscriptionRuns(task, "нужен подписочный шаг для независимой проверки")) {
               task.nextAttemptAt = this.retryAt(task, 1000); await this.setState(task, "awaiting_verification", "Запас подписочных шагов расширен; проверка продолжится.", "review_waiting"); return;
             }
             await this.saveReview(task,makeReview(task,verdicts,"blocked",assessment.reason,"Сохранить результат; повторное исполнение не разрешено.",this.iso()));
             await this.blockBudget(task,"Достигнут потолок подписочных шагов владельца для обязательной независимой проверки; результат не принят.");return;
           }
-          const decision = makeReview(task, verdicts, "wait_resource", assessment.reason, "Дождаться разрешённой проверяющей модели; исполнитель повторно не запускается.", this.iso());
+          if (assessment.status !== "waiting") retainFresh();
+          const decision = makeReview(task, repeated?.criteria ?? verdicts, "wait_resource", assessment.reason, "Дождаться разрешённой проверяющей модели; исполнитель повторно не запускается.", this.iso());
           const waitingFor = "resourceWait" in assessment && assessment.resourceWait ? "resource" : "executor";
           const previous = task.reviews?.at(-1);
           // A reviewer wait makes no new execution attempt, so retryAt alone never backs off.
@@ -1905,12 +1919,14 @@ export class AgentTaskService {
           await this.saveReview(task, count ? { ...decision, executorWaitCount: count } : decision);
           await this.setState(task, "awaiting_verification", assessment.reason, "review_waiting", { waitingFor }); return;
         }
+        retainFresh();
         verdicts = mergeModelVerdicts(task, verdicts, assessment.review, evidence);
         reviewer = assessment.reviewer; modelDecision = assessment.review.decision; reason = assessment.review.reason; nextStep = assessment.review.nextStep;
         const claimed = (assessment.review as { ownerReason?: string }).ownerReason;
         modelOwnerReason = claimed && (OWNER_REASONS as readonly string[]).includes(claimed) ? claimed as OwnerReason : undefined;
       }
       if (controller.signal.aborted || task.cancelRequestedAt) return;
+      retainFresh();
       const unconfirmed = verdicts.filter(v => required(v.criterionId) && v.status !== "confirmed");
       if (!unconfirmed.length && (!modelDecision || modelDecision === "accept")) {
         if (sourcesBefore && (JSON.stringify(sourcesBefore) !== JSON.stringify(await proofSnapshot(task, true)) || JSON.stringify(proofAfterChecks) !== JSON.stringify(await proofSnapshot(task)))) {

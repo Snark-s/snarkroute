@@ -224,6 +224,21 @@ describe("workshopPerformanceReport", () => {
 });
 
 describe("taskProgress", () => {
+  it("does not move progress forward when a waiting review only rechecks the same file", () => {
+    const pending = task("awaiting_verification", [attempt("runner")]);
+    const first = { id: "a", criterionId: "published", attempt: 1, revision: 1, checkIndex: 0,
+      observedAt: "2026-11-17T00:00:10.000Z", ok: true, independent: true as const, source: "file", detail: "ok", digest: "same" };
+    const later = { ...first, id: "b", observedAt: "2026-11-17T00:10:10.000Z" };
+    pending.evidence = [first, later];
+    expect(taskProgress(pending)?.at).toBe(first.observedAt);
+    for (const changed of [{ digest: "new" }, { source: "other" }, { attempt: 2 }, { revision: 2 }, { criterionId: "second" }]) {
+      pending.evidence = [first, { ...later, ...changed }];
+      expect(taskProgress(pending)?.at).toBe(later.observedAt);
+    }
+    pending.evidence = [first, { ...first, ok: false }, later];
+    expect(taskProgress(pending)?.at).toBe(later.observedAt);
+  });
+
   it("ignores mutable timestamps, failed calls and mere process existence, then uses verified tool evidence", () => {
     const running = task("running", [attempt("runner", { pid: 40 })]);
     running.updatedAt = "2026-11-17T01:10:00.000Z";
