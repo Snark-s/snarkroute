@@ -562,6 +562,7 @@ export class AgentTaskService {
   }
 
   events(id: string): Promise<TaskEvent[]> { return this.deps.store.readEvents(id); }
+  eventHistory(id: string) { return this.deps.store.readEventHistory(id); }
   log(id: string): Promise<string> { return this.deps.store.readLog(id); }
 
   // ---------------------------------------------------------------- submission

@@ -583,7 +583,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
 
   app.get(`${ROOT}/tasks/:id`, handle(async (ops, identity, request) => {
     const task = ops.tasks.requireReadable((request.params as { id: string }).id, identity);
-    return { ok: true, task, summary: taskSummary(ops, task), chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task), events: await ops.tasks.events(task.id) };
+    return { ok: true, task, summary: taskSummary(ops, task), chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task), ...await ops.tasks.eventHistory(task.id) };
   }));
 
   app.get(`${ROOT}/tasks/:id/result`, handle(async (ops, identity, request) => {

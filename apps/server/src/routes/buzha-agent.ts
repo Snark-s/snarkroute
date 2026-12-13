@@ -58,7 +58,7 @@ export function registerBuzhaAgentRoutes(app: FastifyInstance, ready: Promise<Ag
   }));
   app.get("/api/agents/buzha/tasks/:id", handle(async (ops, request) => {
     const task = ops.buzha.task(request.params.id, resolveHttpIdentity(ops, request));
-    return { task: ops.buzha.view(task), events: await ops.tasks.events(task.id) };
+    return { task: ops.buzha.view(task), ...await ops.tasks.eventHistory(task.id) };
   }));
   app.get("/api/agents/buzha/tasks/:id/status", handle(async (ops, request) => ops.buzha.observeTask(request.params.id, resolveHttpIdentity(ops, request))));
   app.get("/api/agents/buzha/tasks/:id/conversation",handle(async(ops,request)=>ops.buzha.conversation(request.params.id,resolveHttpIdentity(ops,request))));

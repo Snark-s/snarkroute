@@ -29,6 +29,7 @@ describe("agent-ops HTTP authorization", () => {
   const launcherOrigin = `http://127.0.0.1:${localServicePort("launcher")}`;
 
   beforeAll(async () => {
+    vi.stubEnv("SNARKROUTE_LAUNCHER_TOKEN", "launcher-secret-for-test");
     directory = await mkdtemp(join(tmpdir(), "agent-ops-http-"));
     await mkdir(join(directory, "sandbox", "p"), { recursive: true });
     const broken = join(directory, "data", "tasks", "t-broken-fixture");
@@ -47,6 +48,7 @@ describe("agent-ops HTTP authorization", () => {
   });
 
   afterAll(async () => {
+    vi.unstubAllEnvs();
     await app.close();
     await ops.tasks.drain();
     ops.close();
@@ -191,6 +193,43 @@ describe("agent-ops HTTP authorization", () => {
       await ops.tasks.cancel(task.id, agent);
       await ops.tasks.cancel(recent.id, agent);
     }
+  });
+
+  it("keeps the readable event tail when an interior line and the final write are broken", async () => {
+    const agent = ops.registry.owner("journal fixture");
+    const { task } = await ops.tasks.submit(agent, { goal: "Journal fixture", dispatch: "manual", handoff: { prompt: "test" } });
+    await ops.tasks.cancel(task.id, agent);
+    const issued = await call("POST", "/owner-login/code", { authorization: "Bearer launcher-secret-for-test" });
+    const login = await call("POST", "/owner-session", {}, { code: issued.json().code });
+    const owner = { "x-snarkroute-owner-session": login.json().session };
+    const url = "/tasks/" + task.id;
+    const path = join(directory, "data", "tasks", task.id, "events.jsonl");
+    const entry = (message: string) => JSON.stringify({ at: task.updatedAt, type: "state", message });
+    const rows = Array.from({ length: 240 }, (_, i) => entry(String(i)));
+    const long = "Файл 📄".repeat(12000);
+    const journal = [...rows, entry(long), "null", '{"private-test":', entry("После сбоя"), '{"type":"unfinished'].join("\r\n");
+    await writeFile(path, journal);
+    const reply = await call("GET", url, owner);
+    expect(reply.statusCode).toBe(200);
+    const { events, eventIssues } = reply.json();
+    expect(events).toHaveLength(197);
+    expect(events[0].message).toBe("45");
+    expect(events.at(-2).message).toBe(long);
+    expect(events.at(-1).message).toBe("После сбоя");
+    expect(eventIssues).toEqual({ invalid: 3 });
+    expect(reply.body).not.toContain("private-test");
+    expect(await readFile(path, "utf8")).toBe(journal);
+    const denied = await call("GET", url, { "x-snarkroute-agent-token": factory });
+    expect([403, 404]).toContain(denied.statusCode);
+    expect(denied.json()).not.toHaveProperty("eventIssues");
+    await writeFile(path, [entry("Начало"), "", entry("Конец"), ""].join("\r\n"));
+    const healthy = (await call("GET", url, owner)).json();
+    expect(healthy.events.map((e: { message: string }) => e.message)).toEqual(["Начало", "Конец"]);
+    expect(healthy).not.toHaveProperty("eventIssues");
+    await rm(path);
+    const unavailable = (await call("GET", url, owner)).json();
+    expect(unavailable.events).toEqual([]);
+    expect(unavailable.eventIssues).toEqual({ unreadable: true });
   });
 
   it("applies the same limits to an agent over HTTP as over MCP", async () => {

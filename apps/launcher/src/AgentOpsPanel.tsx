@@ -50,6 +50,7 @@ type TaskDetail = { task: TaskSummary & { contract?: { originalGoal: string; exp
   effects?: Array<{ key: string; state: string; detail?: string }>; reviewRuns?: Array<{ executor: string; model?: string; level: string; outcome?: string; error?: string }>;
   result?: { summary: string; changedFiles: string[]; checks: Array<{ ok: boolean; detail: string; check: { type: string; command?: string; path?: string } }>; branch?: string; artifactPath?: string } };
   chainBudget?: ChainBudget;
+  eventIssues?: { invalid?: number; unreadable?: boolean };
   events: Array<{ at: string; type: string; message: string }>; summary?: TaskSummary };
 
 export const MODE_LABELS: Record<Mode, string> = { owner_busy: "Компьютер нужен мне", background: "Можно работать в фоне", free: "Компьютер свободен" };
@@ -344,7 +345,11 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
         {detail.task.result.changedFiles.length ? <p className="secretaryContext">Изменены: {detail.task.result.changedFiles.slice(0, 30).join(", ")}</p> : null}
         {detail.task.result.branch ? <p className="secretaryContext">Ветка: {detail.task.result.branch}</p> : null}
       </> : null}
-      <details><summary><ScrollText /> События ({detail.events.length})</summary><ol className="opsEvents">{detail.events.slice(-40).map((event, index) => <li key={index}><time>{new Date(event.at).toLocaleTimeString("ru-RU")}</time> {event.message}</li>)}</ol></details>
+      {detail.eventIssues ? <p className="errorBanner" role="status">
+        {detail.eventIssues.unreadable ? "Журнал событий задачи недоступен." :
+          `Журнал событий неполный. Пропущено повреждённых строк — ${detail.eventIssues.invalid}.`}
+      </p> : null}
+      <details><summary><ScrollText /> События ({detail.events.length > 40 ? `последние 40 из ${detail.events.length}` : detail.events.length})</summary><ol className="opsEvents">{detail.events.slice(-40).map((event, index) => <li key={index}><time>{new Date(event.at).toLocaleTimeString("ru-RU")}</time> {event.message}</li>)}</ol></details>
       <details onToggle={event => setOpenLog(event.currentTarget.open ? task.id : undefined)}>
         <summary><ScrollText /> Журнал исполнителя</summary>
         <WorkshopDataNotice data={logSource} />
