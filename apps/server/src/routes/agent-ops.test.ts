@@ -150,7 +150,16 @@ describe("agent-ops HTTP authorization", () => {
       expect(first).toMatchObject({ total: 2, tasks: [{ id: task.id, state: "paused", handoffStatus: { code: "ready" } }] });
       expect(first.tasks[0]).not.toHaveProperty("lastProgress");
       expect(JSON.stringify(first)).not.toContain("private prompt");
-      expect((await call("GET", path + "&offset=1", owner)).json().tasks[0].id).toBe(recent.id);
+      const second = (await call("GET", path + "&offset=1", owner)).json();
+      expect(second.tasks[0].id).toBe(recent.id);
+      expect(second.revision).toMatch(/^[0-9a-f]{64}$/);
+      expect(second.revision).toEqual(first.revision);
+      const { id: goalId } = await ops.goals.create(agent, { title: "Доступная цель" });
+      recent.spec.goalId = goalId;
+      await ops.goals.close(goalId, agent, "done");
+      const next = (await call("GET", path + "&offset=1", owner)).json();
+      expect(next.tasks[0]).toMatchObject({ id: recent.id, goalState: "done" });
+      expect(next.revision).not.toEqual(first.revision);
       expect((await call("GET", path, { "x-snarkroute-agent-token": factory })).json()).toMatchObject({ tasks: [], total: 0 });
       expect((await call("GET", "/tasks?limit=1", owner)).json().tasks[0].spec.handoff.prompt).toBe("private prompt");
     } finally {

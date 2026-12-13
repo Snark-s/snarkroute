@@ -9,7 +9,7 @@ export type Review = { id?: string; at?: string; decision?: string; reason?: str
 export type QueueTask = { id: string; title: string; state: string; reason: string; agentId: string; createdAt?: string; updatedAt: string;
   spec: { goalId?: string; inputs?: string[]; dispatch?: "manual" | "auto" }; chain?: { parentTaskId?: string }; attempts?: Attempt[]; reviews?: Review[];
   resourceOrigin?: "owner" | "agent"; ownerReason?: string; finishedAt?: string; workdir?: string; executor?: string;
-  clientBound?: boolean; source?: string; archivedAt?: string; nextStep?: string; pauseRequestedAt?: string;
+  clientBound?: boolean; goalState?: string; source?: string; archivedAt?: string; nextStep?: string; pauseRequestedAt?: string;
   lastProgress?: { at: string; kind: string }; handoffStatus?: { code: string; label: string };
   handoff?: { dispatches?: Array<{ state: string; acceptedAt?: string }> };
   ownerReviewHistory?: Array<{ reviewId: string; at: string; by: string; decision: "accept" | "rework"; note: string }>;
@@ -114,24 +114,59 @@ export function manualStatus(task: QueueTask): string | undefined {
   return undefined;
 }
 
+type BoardPage = { tasks: QueueTask[]; total?: number; revision?: string };
+
+/** Never merge pages across two orders. With a changing queue refresh once, then
+ * leave the last good view on screen and let normal polling try again. */
+export async function readBoardPages(load: (offset: number, limit: number) => Promise<BoardPage>, pages: number, limit = 500) {
+  for (let pass = 0; pass < 2; pass++) {
+    const rows = new Map<string, QueueTask>();
+    let total = 0, revision: string | undefined;
+    for (let i = 0; i < pages; i++) {
+      const page = await load(i * limit, limit);
+      if (!i) {
+        total = page.total ?? page.tasks.length;
+        revision = page.revision;
+      } else if (revision !== page.revision || total !== page.total) break;
+      const expected = Math.min(limit, total - rows.size);
+      if (page.tasks.length !== expected) break;
+      for (const task of page.tasks) rows.set(task.id, task);
+      if (rows.size !== i * limit + expected) break;
+      if (rows.size === total || i === pages - 1) return { tasks: [...rows.values()], total };
+    }
+  }
+  throw new Error("Список задач изменился во время загрузки. Обнови его ещё раз.");
+}
+
+/** A missing goal is not evidence of closure (a partial read, or different access). */
+export function closedGoal(task: QueueTask, goals: Map<string, GoalLike>): boolean {
+  if (!task.spec.goalId) return false;
+  const state = goals.get(task.spec.goalId)?.state;
+  return state === "done" || state === "cancelled" || task.goalState === "done" || task.goalState === "cancelled";
+}
+
 /** A stage covers its task only if that stage is actually on the screen. Never drop a child
  * merely because it inherits the bucket of a parent, or a task whose goal was not loaded. */
 export function taskGroups(tasks: QueueTask[], goals: Map<string, GoalLike & { stages?: Array<{ id: string }> }>) {
   const byId = new Map(tasks.map(task => [task.id, task]));
   const staged = new Set([...goals.values()].filter(g => g.state === "active").flatMap(g => g.stages?.map(s => s.id) ?? []));
-  const myOpen: QueueTask[] = [], serviceOpen: QueueTask[] = [], regularOpen: QueueTask[] = [];
+  const myOpen: QueueTask[] = [], myPaused: QueueTask[] = [], serviceOpen: QueueTask[] = [], regularOpen: QueueTask[] = [];
   const myDone: QueueTask[] = [], serviceDone: QueueTask[] = [], regularDone: QueueTask[] = [];
   const handoffReady: QueueTask[] = [], reviewReady: QueueTask[] = [];
   for (const task of byId.values()) {
     const bucket = taskBucket(task, goals, byId);
     const manual = task.spec.dispatch === "manual" && !task.clientBound;
     const done = ["verified", "failed", "cancelled"].includes(task.state);
-    if (manual && task.state === "paused" && !task.pauseRequestedAt) handoffReady.push(task);
-    else if (needsOwnerReview(task, bucket)) reviewReady.push(task);
+    const closed = closedGoal(task, goals);
+    if (!closed && manual && task.state === "paused" && !task.pauseRequestedAt) handoffReady.push(task);
+    else if (!closed && needsOwnerReview(task, bucket)) reviewReady.push(task);
     else if (staged.has(task.id) || (task.state === "blocked" && task.ownerReason)) continue;
-    else if (manual || bucket === "mine") (done ? myDone : myOpen).push(task);
+    else if (manual || bucket === "mine") {
+      if (task.state === "paused") myPaused.push(task);
+      else (done ? myDone : myOpen).push(task);
+    }
     else if (bucket === "regular") (done ? regularDone : regularOpen).push(task);
     else (done ? serviceDone : serviceOpen).push(task);
   }
-  return { myOpen, myDone, serviceOpen, serviceDone, regularOpen, regularDone, handoffReady, reviewReady };
+  return { myOpen, myPaused, myDone, serviceOpen, serviceDone, regularOpen, regularDone, handoffReady, reviewReady };
 }

@@ -6,12 +6,13 @@ import { workshopRequest } from "./ownerSession";
 import { AdvancedDispatchPanel } from "./AdvancedDispatch";
 import { SecretaryBotPanel } from "./SecretaryBotPanel";
 import { OwnerQuestionsPanel } from "./OwnerQuestionsPanel";
-import { attemptChips, goalBucket, OWNER_JOB, regularJobOf, reviewerLabels, taskGroups, manualStatus, usageByBucket, ownerAccepted, type Bucket, type Job, type QueueTask } from "./tasksModel";
+import { attemptChips, readBoardPages, closedGoal, goalBucket, needsOwnerReview, OWNER_JOB, regularJobOf, reviewerLabels, taskGroups, manualStatus, usageByBucket, ownerAccepted, type Bucket, type Job, type QueueTask } from "./tasksModel";
 import "./GoalsPanel.css";
 
 type Stage = { id: string; title: string; state: string; reason: string; after: string[]; agentId: string; updatedAt: string };
 type Progress = { total: number; verified: number; failed: number; cancelled: number; active: number; needsOwner: number; percent: number; status: string };
 type Goal = { id: string; title: string; description?: string; source: string; createdBy: string; assignee: string; state: "active" | "done" | "cancelled"; priority: number; deadline?: string; createdAt: string; updatedAt: string; note?: string; progress: Progress; stages: Stage[];
+  paused?: { note?: string }; ownerAdopted?: { at: string };
   ownerQuestion?: { reason: string; text: string; at: string; by: string }; ownerAnswers?: Array<{ question: string; answer: string; at: string }>;
   measures?: Array<{ id: string; label: string; done: boolean; value?: string; checkedAt: string; source: string }> };
 
@@ -64,16 +65,8 @@ const byDeadline = (a: Goal, b: Goal) => (Date.parse(a.deadline ?? "") || Infini
 const when = (iso?: string) => iso ? new Date(iso).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
 const taskUrl = (id: string) => "/agent-ops?task=" + encodeURIComponent(id);
 
-async function readTaskBoard(apiBase: string, pages: number) {
-  const rows = new Map<string, QueueTask>();
-  let total = 0;
-  for (let i = 0; i < pages; i++) {
-    const page = await call<{ tasks: QueueTask[]; total?: number }>(apiBase, "/tasks?view=board&limit=500&offset=" + i * 500);
-    for (const task of page.tasks) rows.set(task.id, task);
-    total = page.total ?? rows.size;
-    if (!page.tasks.length || rows.size >= total) break;
-  }
-  return { tasks: [...rows.values()], total };
+function readTaskBoard(apiBase: string, pages: number) {
+  return readBoardPages((offset, limit) => call(apiBase, `/tasks?view=board&limit=${limit}&offset=${offset}`), pages);
 }
 
 /** Owner, 30.11.2026: mine first, then regular work, then who spends what; everything else is folded as «Служебное». */
@@ -169,14 +162,27 @@ export function GoalsPanel({ apiBase, secretaryPending, bridgePending = 0, onOpe
   const goalMap = new Map((goals ?? []).map(goal => [goal.id, goal]));
   const taskMap = new Map(tasks.map(task => [task.id, task]));
   const active = (goals ?? []).filter(goal => goal.state === "active").sort(byDeadline);
-  const myGoals = active.filter(goal => goalBucket(goal) === "mine"), serviceGoals = active.filter(goal => goalBucket(goal) === "service");
-  const { handoffReady, reviewReady, myOpen, myDone, serviceOpen, serviceDone, regularOpen, regularDone } = taskGroups(tasks, goalMap);
-  const history = (items: QueueTask[], label: string) => items.length ? <details className="secretaryArchive">
+  const personal = active.filter(goal => goalBucket(goal) === "mine");
+  const myGoals = personal.filter(goal => !goal.paused), heldGoals = personal.filter(goal => goal.paused);
+  const serviceGoals = active.filter(goal => goalBucket(goal) === "service");
+  const { handoffReady, reviewReady, myOpen, myPaused, myDone, serviceOpen, serviceDone, regularOpen, regularDone } = taskGroups(tasks, goalMap);
+  const isClosed = (task: QueueTask) => closedGoal(task, goalMap);
+  const goalContext = (task: QueueTask) => {
+    if (!task.spec.goalId) return null;
+    const goal = goalMap.get(task.spec.goalId);
+    const state = goal?.state ?? task.goalState;
+    const label = state === "done" ? "Цель достигнута" : state === "cancelled" ? "Цель отменена" : "Цель";
+    return <small className="goalMeta">{label} · {goal?.title ?? task.spec.goalId}</small>;
+  };
+  const history = (items: QueueTask[], label: string, bucket: Bucket) => items.length ? <details className="secretaryArchive">
     <summary>{label} ({items.length})</summary>
     <div className="secretaryArchiveList">{items.map(task => <details key={task.id} className="goalCardNew">
       <summary><strong>{task.title}</strong><span className="goalMeta">{taskStateText(task.state, task)} · {when(task.finishedAt ?? task.updatedAt)}{task.archivedAt ? " · в архиве" : ""}</span></summary>
+      {goalContext(task)}
       <TaskEvidence task={task} /><TaskResultView task={task} />
-      {canHandoff(task.state, task) ? <HandoffButton onClick={() => openHandoff(task)} /> : null}
+      {isClosed(task) && needsOwnerReview(task, bucket) && opsStatus?.identity?.kind === "owner" ?
+        <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void reviewTask(task, "accept")}>Лично принять результат</button> : null}
+      {!isClosed(task) && canHandoff(task.state, task) ? <HandoffButton onClick={() => openHandoff(task)} /> : null}
     </details>)}</div>
   </details> : null;
   const ownerJobs = jobs.filter(job => OWNER_JOB.test(job.id)), serviceJobs = jobs.filter(job => !OWNER_JOB.test(job.id));
@@ -235,22 +241,25 @@ export function GoalsPanel({ apiBase, secretaryPending, bridgePending = 0, onOpe
     <section className="taskBlock" aria-labelledby="tasks-working">
       <h3 id="tasks-working">В работе <small>{myGoals.length + myOpen.length}</small></h3>
       {myGoals.map(goal => <GoalRow key={goal.id} goal={goal} tasks={taskMap} busy={busy} onClose={state => void close(goal, state)} onHandoff={openHandoff} />)}
-      {myOpen.map(task => <TaskLine key={task.id} task={task} busy={busy} onStop={() => void stop(task)} onHandoff={() => openHandoff(task)} />)}
+      {myOpen.map(task => <TaskLine key={task.id} task={task} busy={busy} onStop={() => void stop(task)} onHandoff={isClosed(task) ? undefined : () => openHandoff(task)} />)}
       {goals && !error && !myGoals.length && !myOpen.length ? <p className="secretaryContext">Нет личных поручений в работе.</p> : null}
+      {myPaused.length || heldGoals.length ? <h4>На паузе ({myPaused.length + heldGoals.length})</h4> : null}
+      {heldGoals.map(goal => <GoalRow key={goal.id} goal={goal} tasks={taskMap} busy={busy} onClose={state => void close(goal, state)} onHandoff={openHandoff} />)}
+      {myPaused.map(task => <TaskLine key={task.id} task={task} busy={busy} onStop={() => void stop(task)} onHandoff={isClosed(task) ? undefined : () => openHandoff(task)} />)}
       <details className="secretaryArchive goalNew"><summary>Поставить цель</summary>
         <form className="secretaryForm goalForm" onSubmit={event => { event.preventDefault(); void create(); }}>
           <input placeholder="Что должно получиться" value={title} maxLength={200} onChange={event => setTitle(event.target.value)} disabled={Boolean(busy)} />
           <textarea placeholder="Подробности и «Критерий: …» (необязательно)" value={description} rows={2} onChange={event => setDescription(event.target.value)} disabled={Boolean(busy)} />
           <button type="submit" className="secretaryButton primary" disabled={Boolean(busy) || !title.trim()}>{busy === "create" ? <LoaderCircle className="spin" /> : <Plus />} Поставить цель</button>
         </form></details>
-      {history(myDone, "Завершённые")}
+      {history(myDone, "Завершённые", "mine")}
     </section>
 
     <section className="taskBlock" aria-labelledby="tasks-regular">
       <h3 id="tasks-regular">Регулярное <small>по расписанию</small></h3>
       {ownerJobs.length ? <div className="jobTable">{ownerJobs.map(job => <JobLine key={job.id} job={job} last={lastOf(job.id)} />)}</div> : <p className="secretaryContext">Расписание не прочитано.</p>}
-      {regularOpen.map(task => <TaskLine key={task.id} task={task} busy={busy} onHandoff={() => openHandoff(task)} />)}
-      {history(regularDone, "Прошлые поручения")}
+      {regularOpen.map(task => <TaskLine key={task.id} task={task} busy={busy} onHandoff={isClosed(task) ? undefined : () => openHandoff(task)} />)}
+      {history(regularDone, "Прошлые поручения", "regular")}
     </section>
 
     <section className="taskBlock" aria-labelledby="tasks-usage">
@@ -265,8 +274,8 @@ export function GoalsPanel({ apiBase, secretaryPending, bridgePending = 0, onOpe
     <section className="taskBlock serviceBlock" aria-labelledby="tasks-service">
       <h3 id="tasks-service">Служебное <small>{serviceGoals.length} целей · {serviceOpen.length} задач агентов</small></h3>
       {serviceGoals.map(goal => <GoalRow key={goal.id} goal={goal} tasks={taskMap} busy={busy} onClose={state => void close(goal, state)} onHandoff={openHandoff} service />)}
-      {serviceOpen.map(task => <TaskLine key={task.id} task={task} busy={busy} onStop={() => void stop(task)} onHandoff={() => openHandoff(task)} />)}
-      {history(serviceDone, "Завершённые поручения агентов")}
+      {serviceOpen.map(task => <TaskLine key={task.id} task={task} busy={busy} onStop={() => void stop(task)} onHandoff={isClosed(task) ? undefined : () => openHandoff(task)} />)}
+      {history(serviceDone, "Завершённые поручения агентов", "service")}
       <details className="secretaryArchive"><summary>Служебные такты ({serviceJobs.length})</summary><div className="jobTable">{serviceJobs.map(job => <JobLine key={job.id} job={job} last={lastOf(job.id)} />)}</div></details>
       {work.items.length > pendingOther.length ? <details className="secretaryArchive"><summary>Работа других агентов ({work.items.length - pendingOther.length})</summary>
         <div className="secretaryArchiveList">{work.items.filter(item => item.state !== "needs_owner").map(item => <div key={`${item.system}/${item.externalId}`} className={`goalStage state-${item.state === "needs_owner" ? "blocked" : item.state}`}>
@@ -306,12 +315,12 @@ function Models({ task }: { task?: QueueTask }) {
 /** A goal: what, where it came from, what is still missing, its steps with the models that worked on them. */
 function GoalRow({ goal, tasks, busy, onClose, service, onHandoff }: { goal: Goal; tasks: Map<string, QueueTask>; busy: string; onClose: (state: "done" | "cancelled") => void; service?: boolean; onHandoff: (task: { id: string; title: string }) => void }) {
   const ask = goal.ownerQuestion, { progress } = goal, { criterion, details } = splitGoalText(goal.description), due = deadlineText(goal.deadline);
-  const missing = goal.measures?.filter(m => !m.done).map(m => m.label) ?? [];
   return <details className={`goalCardNew ${progress.status}`} open={Boolean(ask) || undefined}>
     <summary>
       <span className="goalTitleLine"><strong>{goal.title}</strong>{ask ? <span className="goalNeedsOwner">нужен ты: {OWNER_REASON[ask.reason] ?? ask.reason}</span> : null}</span>
       <span className="goalMeta">{originText(goal)}{due ? <> · <span className={due.late ? "goalLate" : undefined}>срок {due.date}, {due.left}</span></> : null}</span>
-      <span className="goalMeta">{missing.length ? `не хватает: ${missing.join("; ")}` : goalStateText(goal)}</span>
+      {goal.paused ? <span className="goalMeta">На паузе{goal.paused.note ? " · " + goal.paused.note : ""}. Новые этапы автоматически не ставятся.</span> : null}
+      <span className="goalMeta">{goalStateText(goal)}</span>
       {service ? <span className="goalMeta">служебная: поставил агент, а не ты</span> : null}
     </summary>
     <div className="goalRowBody">
@@ -323,7 +332,7 @@ function GoalRow({ goal, tasks, busy, onClose, service, onHandoff }: { goal: Goa
         <span className="goalStageTitle" title={stage.id}>{stage.title}</span>
         <small>{who(stage.agentId)} · <Models task={tasks.get(stage.id)} /></small>
         {tasks.get(stage.id) ? <TaskEvidence task={tasks.get(stage.id)!} /> : <a className="linkButton" href={taskUrl(stage.id)}>Открыть этап</a>}
-        {canHandoff(stage.state, tasks.get(stage.id)) ? <HandoffButton onClick={() => onHandoff(stage)} /> : null}
+        {tasks.has(stage.id) && canHandoff(stage.state, tasks.get(stage.id)) ? <HandoffButton onClick={() => onHandoff(stage)} /> : null}
       </div>)}</div> : <p className="secretaryContext">Шагов ещё не было.</p>}
       <div className="secretaryForm">
         <button type="button" className="secretaryButton" disabled={Boolean(busy) || progress.active > 0} title={progress.active ? "Есть незавершённые этапы" : undefined} onClick={() => onClose("done")}><CheckCircle2 /> Достигнута</button>
@@ -380,6 +389,7 @@ function canHandoff(state: string, task?: QueueTask) {
 }
 function taskStateText(state: string, task?: QueueTask) {
   if (task && ownerAccepted(task)) return "Принято тобой";
+  if (state === "verified") return "Проверено";
   return (task && manualStatus(task)) ?? STATE[state] ?? state;
 }
 function HandoffButton({ onClick }: { onClick: () => void }) {

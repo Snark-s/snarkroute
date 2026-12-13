@@ -386,7 +386,15 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
     visible.sort((a, b) => Number(TERMINAL_STATES.has(a.state)) - Number(TERMINAL_STATES.has(b.state))
       || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
     const offset = Math.max(0, Math.floor(Number(query.offset)) || 0);
-    return { ok: true, total: visible.length, tasks: visible.slice(offset, offset + limit).map(boardTask) };
+    // A digest of the readable order prevents a changed queue from silently
+    // skipping or repeating tasks between offsets. No cross-user revision.
+    const revision = createHash("sha256");
+    const goalState = (task: AgentTask) => task.spec.goalId ? ops.goals.stateFor(task.spec.goalId, identity) : undefined;
+    for (const task of visible) {
+      revision.update(JSON.stringify([task.id, task.state, task.spec.goalId, goalState(task)]));
+    }
+    return { ok: true, total: visible.length, revision: revision.digest("hex"),
+      tasks: visible.slice(offset, offset + limit).map(task => ({ ...boardTask(task), goalState: goalState(task) })) };
   }));
 
   app.post(`${ROOT}/tasks`, handle(async (ops, identity, request, reply) => {

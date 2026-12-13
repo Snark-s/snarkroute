@@ -98,6 +98,12 @@ export class GoalService {
     return identity.kind === "owner" || identity.policy.level >= 3 || goal.createdBy === identity.id || goal.assignee === identity.id;
   }
 
+  /** Board rows may refer to goals outside the first page of goal cards. */
+  stateFor(id: string, identity: AgentIdentity): GoalState | undefined {
+    const goal = this.goals.get(id);
+    return goal && this.canRead(goal, identity) ? goal.state : undefined;
+  }
+
   private canDrive(goal: Goal, identity: AgentIdentity): boolean {
     return identity.kind === "owner" || goal.createdBy === identity.id || goal.assignee === identity.id;
   }

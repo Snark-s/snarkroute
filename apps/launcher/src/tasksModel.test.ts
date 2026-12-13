@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { taskGroups, manualStatus, needsOwnerReview, ownerAccepted, attemptChips, goalBucket, modelLabel, OWNER_JOB, taskBucket, usageByBucket, type GoalLike, type QueueTask } from "./tasksModel";
+import { readBoardPages, taskGroups, manualStatus, needsOwnerReview, ownerAccepted, attemptChips, goalBucket, modelLabel, OWNER_JOB, taskBucket, usageByBucket, type GoalLike, type QueueTask } from "./tasksModel";
 
 const NOW = Date.parse("2026-11-30T00:00:00Z");
 const task = (id: string, patch: Partial<QueueTask> = {}): QueueTask => ({ id, title: "Задача", state: "verified", reason: "", agentId: "app:tove", createdAt: "2026-11-29T10:00:00Z", updatedAt: "2026-11-29T10:00:00Z", spec: {}, ...patch });
@@ -58,6 +58,41 @@ describe("Tasks tab: which models worked and how much was spent", () => {
   });
 });
 
+describe("board paging", () => {
+  it("restarts on a reorder even if the pages contain no duplicate ids", async () => {
+    const calls: number[] = [];
+    const pages = [
+      { revision: "a", tasks: [task("a"), task("b")] },
+      { revision: "b", tasks: [task("c")] },
+      { revision: "b", tasks: [task("d"), task("a")] },
+      { revision: "b", tasks: [task("c")] }
+    ];
+    const board = await readBoardPages(async offset => {
+      calls.push(offset);
+      return { ...pages.shift()!, total: 3 };
+    }, 2, 2);
+    expect(calls).toEqual([0, 2, 0, 2]);
+    expect(board.tasks.map(t => t.id)).toEqual(["d", "a", "c"]);
+  });
+
+  it("bounds retries when an old server repeats a row or the task count changes constantly", async () => {
+    for (const drift of ["overlap", "count"]) {
+      let calls = 0;
+      await expect(readBoardPages(async offset => {
+        calls++;
+        const count = drift === "count" && offset ? 3 : 2;
+        return { tasks: [task(drift === "count" ? String(offset) : "a")], total: count };
+      }, 2, 1)).rejects.toThrow(/обнов/i);
+      expect(calls).toBe(4);
+    }
+  });
+
+  it("accepts a partial first page and supports a legacy response without total", async () => {
+    expect(await readBoardPages(async () => ({ tasks: [task("a")], total: 7 }), 1, 1)).toMatchObject({ total: 7 });
+    expect(await readBoardPages(async () => ({ tasks: [task("a")] }), 2)).toMatchObject({ total: 1 });
+  });
+});
+
 describe("Tasks board", () => {
   it("keeps linked and unlinked children, old failures and owner handoffs discoverable once", () => {
     const goal = { id: "g", source: "workshop", createdBy: "owner", state: "active", stages: [{ id: "stage" }] };
@@ -74,6 +109,22 @@ describe("Tasks board", () => {
     expect(rows.serviceDone.map(t => t.id)).toEqual(["old"]);
     expect(rows.handoffReady.map(t => t.id)).toEqual(["ready"]);
     expect(rows.regularOpen.map(t => t.id)).toEqual(["inbox"]);
+  });
+
+  it("keeps closed stages in history without resurrecting them as personal actions", () => {
+    const goals = ["done", "cancelled", "active"].map(state => ({ id: state, source: "workshop", createdBy: "owner", state }));
+    const reviewed = ["done", "cancelled", "active", "missing"].map(id => task(id, {
+      agentId: "owner", spec: { goalId: id }, reviews: [{ id: "r", decision: "accept" }]
+    }));
+    const rows = taskGroups([...reviewed,
+      task("hold", { state: "paused", agentId: "owner", clientBound: true }),
+      task("draft", { state: "paused", spec: { goalId: "done", dispatch: "manual" } })
+    ], new Map(goals.map(g => [g.id, g])));
+    expect(rows.reviewReady.map(t => t.id)).toEqual(["active", "missing"]);
+    expect(rows.myDone.map(t => t.id)).toEqual(["done", "cancelled"]);
+    expect(rows.myOpen).toHaveLength(0);
+    expect(rows.handoffReady).toHaveLength(0);
+    expect(rows.myPaused.map(t => t.id)).toEqual(["hold", "draft"]);
   });
 
   it("does not call a manual dispatch running until the executor confirms receipt", () => {
