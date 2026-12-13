@@ -101,6 +101,8 @@ export class AgentOpsError extends Error {
 }
 
 type RunningTask = { controller: AbortController; heartbeat?: NodeJS.Timeout; timeout?: NodeJS.Timeout; caller?: CallerRun };
+type SubmissionOptions = { inspectExisting?: boolean; scheduleJobId?: AgentTask["scheduleJobId"]; caller?: CallerRegistration };
+type SubmissionReceipt = { task: AgentTask; deduplicated: boolean };
 type CallerRegistration = { executor: string; label: string; timeoutMs: number; resourceOrigin: "owner" | "agent"; declaredEffectsOnly: boolean };
 type CallerRun = { token: string; signal: AbortSignal; expiresAt: string; settle: (outcome: ExecutorOutcome) => Promise<void> };
 
@@ -158,7 +160,10 @@ const STARVATION_MINUTES = 10;
 
 export class AgentTaskService {
   private decisionWrites = new Map<string, Promise<AgentTask>>();
-  private callerRegistrations = new Map<string, Promise<{ task: AgentTask; deduplicated: boolean }>>();
+  private pendingSubmissions = new Map<string, Promise<SubmissionReceipt>>();
+  // Reserve the fingerprint and budgets during the first write. Only durable tasks
+  // belong in the map used by readers, scheduling and verification.
+  private initialWrites = new Set<AgentTask>();
   private tasks = new Map<string, AgentTask>();
   private running = new Map<string, RunningTask>();
   private watching = new Set<string>();
@@ -596,17 +601,9 @@ export class AgentTaskService {
     if (!spec.idempotencyKey || identity.taskId || spec.parentTaskId || spec.after?.length || spec.dispatch || spec.isolation === "worktree") {
       throw new AgentOpsError("BAD_SPEC", "Регистрация исполнителя требует ключа и самостоятельной задачи без диспетчеризации.", {}, 400);
     }
-    const key = JSON.stringify([identity.id, spec.idempotencyKey]);
-    const existing = this.callerRegistrations.get(key);
-    const registered = existing ?? this.saveSubmission(identity, spec, { caller });
-    if (!existing) this.callerRegistrations.set(key, registered);
-    try {
-      const { task, deduplicated } = await registered;
-      const run = task.state === "running" && this.callerTaskActive(task) ? this.running.get(task.id)?.caller : undefined;
-      return { task, deduplicated: Boolean(existing) || deduplicated, run };
-    } finally {
-      if (!existing) this.callerRegistrations.delete(key);
-    }
+    const { task, deduplicated } = await this.saveSubmission(identity, spec, { caller });
+    const run = task.state === "running" && this.callerTaskActive(task) ? this.running.get(task.id)?.caller : undefined;
+    return { task, deduplicated, run };
   }
 
   callerTaskActive(task: AgentTask): boolean {
@@ -619,10 +616,23 @@ export class AgentTaskService {
     return this.running.get(task.id)?.caller?.signal;
   }
 
-  private async saveSubmission(identity: AgentIdentity, input: TaskSpec, options: { inspectExisting?: boolean; scheduleJobId?: AgentTask["scheduleJobId"]; caller?: CallerRegistration }): Promise<{ task: AgentTask; deduplicated: boolean }> {
+  private async saveSubmission(identity: AgentIdentity, input: TaskSpec, options: SubmissionOptions): Promise<SubmissionReceipt> {
     if (identity.kind === "anonymous") throw new AgentOpsError("IDENTITY_REQUIRED", "Поручения принимаются только от агента с токеном или от владельца.", {}, 401);
     const spec = normalizeSpec(input);
     if (spec.deadline && Date.parse(spec.deadline) <= this.now()) throw new AgentOpsError("BAD_SPEC", "Дедлайн уже прошёл.", {}, 400);
+    // The first request may still be checking its workspace or saving the manifest.
+    // Even allowDuplicate only permits a different request, never a replay of this one.
+    if (!spec.idempotencyKey || typeof spec.idempotencyKey !== "string") return this.insertSubmission(identity, spec, options);
+    const key = JSON.stringify([options.caller ? "caller" : "task", identity.id, spec.idempotencyKey]);
+    const pending = this.pendingSubmissions.get(key);
+    if (pending) return { task: (await pending).task, deduplicated: true };
+    const receipt = this.insertSubmission(identity, spec, options);
+    this.pendingSubmissions.set(key, receipt);
+    try { return await receipt; }
+    finally { this.pendingSubmissions.delete(key); }
+  }
+
+  private async insertSubmission(identity: AgentIdentity, spec: TaskSpec, options: SubmissionOptions): Promise<SubmissionReceipt> {
     if (spec.idempotencyKey) {
       const existing = [...this.tasks.values()].find(task => task.spec.idempotencyKey === spec.idempotencyKey && task.agentId === identity.id);
       if (existing) {
@@ -690,11 +700,11 @@ export class AgentTaskService {
       if (budget.activeMinutesLeft <= 0) throw new AgentOpsError("CHAIN_BUDGET_EXCEEDED", "Бюджет выполнения цепочки исчерпан.", { budget });
     }
     if (!spec.allowDuplicate) {
-      const duplicate = [...this.tasks.values()].find(task => task.fingerprint === fingerprint && !TERMINAL_STATES.has(task.state));
+      const duplicate = [...this.tasks.values(), ...this.initialWrites].find(task => task.fingerprint === fingerprint && !TERMINAL_STATES.has(task.state));
       if (duplicate) throw new AgentOpsError("DUPLICATE_TASK", `Такое поручение уже есть: ${duplicate.id} (${duplicate.state}).`, { existingTaskId: duplicate.id });
     }
     const today = this.iso().slice(0, 10);
-    const todayCount = [...this.tasks.values()].filter(task => task.agentId === identity.id && task.createdAt.startsWith(today)).length;
+    const todayCount = [...this.tasks.values(), ...this.initialWrites].filter(task => task.agentId === identity.id && task.createdAt.startsWith(today)).length;
     if (todayCount >= policy.dailyTaskLimit) throw new AgentOpsError("DAILY_LIMIT", `Дневной лимит поручений агента (${policy.dailyTaskLimit}) исчерпан.`);
 
     const id = `t-${this.iso().slice(0, 10).replace(/-/g, "")}-${randomUUID().slice(0, 8)}`;
@@ -725,8 +735,11 @@ export class AgentTaskService {
     if (options.caller) {
       return { task: await this.startCaller(task, options.caller), deduplicated: false };
     }
-    this.tasks.set(id, task);
-    await this.persist(task, "submitted", `Поручение принято от ${identity.id}${parent ? ` (подзадача ${parent.id}, глубина ${depth})` : ""}.`, { spec });
+    this.initialWrites.add(task);
+    try {
+      await this.persist(task, "submitted", `Поручение принято от ${identity.id}${parent ? ` (подзадача ${parent.id}, глубина ${depth})` : ""}.`, { spec });
+      this.tasks.set(id, task);
+    } finally { this.initialWrites.delete(task); }
     this.kick();
     return { task, deduplicated: false };
   }
@@ -823,7 +836,7 @@ export class AgentTaskService {
 
   chainBudget(rootTaskId: string) {
     const root = this.tasks.get(rootTaskId);
-    const members = [...this.tasks.values()].filter(task => task.chain.rootTaskId === rootTaskId);
+    const members = [...this.tasks.values(), ...this.initialWrites].filter(task => task.chain.rootTaskId === rootTaskId);
     const policy = root?.budgetPolicyId ? this.deps.registry.policy(root.budgetPolicyId) : this.deps.registry.policyForAgent(root?.agentId ?? "unknown");
     const limits = {
       tasks: policy.chainBudget.tasks,

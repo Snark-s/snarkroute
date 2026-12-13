@@ -1,7 +1,7 @@
 ﻿import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, beforeAll, afterAll } from "vitest";
+import { afterEach, describe, expect, it, beforeAll, afterAll, vi } from "vitest";
 import { AgentRegistry } from "./agents";
 import { assessOwnerActivity, type ActivitySample } from "./activity";
 
@@ -411,6 +411,66 @@ describe("delegated task queue", () => {
     expect(done.attempts).toHaveLength(2);
     expect(done.reviews?.[0].decision).toBe("continue");
     expect(done.reviews?.at(-1)?.decision).toBe("accept");
+  });
+
+  it.each([false, true])("shares a receipt for parallel workspace submissions with the same key (allowDuplicate=%s)", async allowDuplicate => {
+    const { service, workspace, agent } = await setup({ mode: "owner_busy" });
+    const submit = () => service.submit(agent, codeTask(workspace, {
+      idempotencyKey: "same-request", allowDuplicate, dispatch: "manual", handoff: { prompt: "Write result.txt" }
+    }));
+    const receipts = await Promise.all([submit(), submit(), submit()]);
+    expect(new Set(receipts.map(row => row.task.id)).size).toBe(1);
+    expect(receipts.filter(row => !row.deduplicated)).toHaveLength(1);
+    expect(receipts[0].task.attempts).toHaveLength(0);
+  });
+
+  it("does not publish or schedule a workspace task until its first save completes", async () => {
+    const { service, store, agent, workspace } = await setup({ mode: "free" });
+    const save = store.saveTask.bind(store);
+    let notify!: (id: string) => void, resume!: () => void;
+    const started = new Promise<string>(resolve => { notify = resolve; });
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    vi.spyOn(store, "saveTask").mockImplementationOnce(async task => { notify(task.id); await gate; await save(task); });
+    const spec = codeTask(workspace, { idempotencyKey: "first-write" });
+    const first = service.submit(agent, spec);
+    const id = await started;
+    const again = service.submit(agent, spec);
+    try {
+      expect(service.get(id)).toBeUndefined();
+      expect(service.list()).toHaveLength(0);
+      await expect(service.submit(agent, { ...spec, idempotencyKey: "another" })).rejects.toMatchObject({ code: "DUPLICATE_TASK" });
+      service.kick();
+      await service.settle();
+      expect(await store.loadTasks()).toHaveLength(0);
+    } finally { resume(); await Promise.all([first, again]); }
+    expect((await first).task.id).toBe(id);
+    expect((await again).deduplicated).toBe(true);
+    await service.cancel(id, agent);
+  });
+
+  it("does not keep an unsaved task or return it on a retry of the same key", async () => {
+    const { service, workspace, agent, store } = await setup({ mode: "owner_busy" });
+    const submit = () => service.submit(agent, codeTask(workspace, {
+      idempotencyKey: "interrupted", dispatch: "manual", handoff: { prompt: "Write result.txt" }
+    }));
+    vi.spyOn(store, "saveTask").mockRejectedValueOnce(new Error("interrupted first write"));
+    await expect(submit()).rejects.toThrow("interrupted first write");
+    expect(service.list()).toHaveLength(0);
+    const retry = await submit();
+    expect(retry.deduplicated).toBe(false);
+    expect((await store.loadTasks()).map(t => t.id)).toEqual([retry.task.id]);
+  });
+
+  it("keeps the same key independent for two agents", async () => {
+    const { service, workspace, agent, registry } = await setup({ mode: "owner_busy" });
+    const other = registry.mcpClient("other-test-agent");
+    const spec = codeTask(workspace, {
+      idempotencyKey: "per-agent", allowDuplicate: true, dispatch: "manual", handoff: { prompt: "Write result.txt" }
+    });
+    const [a, b] = await Promise.all([service.submit(agent, spec), service.submit(other, spec)]);
+    expect(a.task.agentId).toBe(agent.id);
+    expect(b.task.agentId).toBe(other.id);
+    expect(a.task.id).not.toBe(b.task.id);
   });
 
   it("returns the same task for a repeated idempotency key and rejects a duplicate goal", async () => {
