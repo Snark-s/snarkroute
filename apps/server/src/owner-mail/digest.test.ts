@@ -4,10 +4,11 @@ import { hardReject, OwnerMailDigest, parseVerdicts, markLinks, retryRead, type 
 const letter = (uid: number, over: Partial<Letter> = {}): Letter => ({ uid, from: "a@b.c", subject: `Тема ${uid}`, date: "Thu, 03 Dec 2026 10:00:00 +0300", text: "текст [L1]", links: [`https://example.org/${uid}`], ...over });
 const verdict = (uid: number, over: Partial<Verdict> = {}): Verdict => ({ uid, kind: "festival", useful: true, title: `Фестиваль ${uid}`, summary: "Подать фильм.", reason: "подходит", filmfreeway: false, country: "Japan", feeUsd: 0, deadline: "2027-01-10", link: 1, picks: [], ...over });
 
-function setup(letters: Letter[], answer: (letters: Letter[]) => string) {
+function setup(letters: Letter[], answer: (letters: Letter[]) => string, beforeBatch?: () => void) {
   const saved: Record<string, unknown> = {};
   const reads: number[] = [];
   const digest = new OwnerMailDigest({
+    beforeBatch,
     store: { readState: async <T>(name: string, fallback: T) => structuredClone((saved[name] ?? fallback) as T), writeState: async (name, value) => { saved[name] = structuredClone(value); } },
     enabled: () => true, now: () => Date.UTC(2026, 11, 4),
     open: async () => ({ list: async () => [...letters].reverse().slice(0, 50), close: async () => undefined,
@@ -47,6 +48,27 @@ describe("owner mail digest (owner's rules of 03.12.2026)", () => {
     await digest.run();
     expect((await digest.morning()).lines).toEqual(["Почта, папка SnarkRouter (1):", "• PhilPapers: новые статьи (до 2027-01-10) — Идентичность и сознание ИИ. Письмо «New items in your PhilPapers digest»",
       "   – A. Author, Continuity of Persons — Продолжение субъекта через память. https://example.org/1", "   – B. Author, LLM Beliefs — Есть ли у моделей убеждения."]);
+  });
+
+  it("does not download the next batch while subscriptions are closed and resumes on the existing schedule", async () => {
+    let available = true;
+    const headers = Array.from({ length: 12 }, (_, index) => letter(index + 1));
+    const { digest, reads, state } = setup(headers, letters => {
+      available = false;
+      return reply(letters.map(item => verdict(item.uid)));
+    }, () => { if (!available) throw new Error("Недоступны обе подписки"); });
+    await expect(digest.run()).rejects.toThrow("Недоступны обе подписки");
+    expect(reads).toHaveLength(10);
+    expect(state().seen).toHaveLength(10);
+    await expect(digest.run()).rejects.toThrow("Недоступны обе подписки");
+    expect(reads).toHaveLength(10);
+    available = true;
+    await digest.run();
+    expect(reads).toEqual(headers.map(header => header.uid));
+    expect(state().seen).toHaveLength(12);
+    expect(state().pending).toHaveLength(12);
+    expect(state().lastError).toBeUndefined();
+    await expect(digest.run()).resolves.toMatchObject({ read: 0 });
   });
 
   it("keeps the cursor and tells the owner when the letters were not judged", async () => {

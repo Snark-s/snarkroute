@@ -123,6 +123,8 @@ export type OwnerMailDeps = {
   store: Pick<AgentOpsStore, "readState" | "writeState">;
   /** One text turn of a subscription model, no tools. */
   ask: (system: string, prompt: string) => Promise<string>;
+  /** Check the existing subscription ledger before downloading private message bodies. */
+  beforeBatch?: () => void;
   open?: () => Promise<MailReader>;
   enabled?: () => boolean;
   now?: () => number;
@@ -151,6 +153,7 @@ export class OwnerMailDigest {
       const fresh = headers.filter(header => !seen.has(letterKey(header)) && !(Date.parse(header.date) < oldest)).reverse();
       const overflow = before.seen.length > 0 && fresh.length >= WINDOW;
       for (let at = 0; at < fresh.length; at += BATCH) {
+        this.deps.beforeBatch?.();
         const letters: Letter[] = [];
         for (const header of fresh.slice(at, at + BATCH)) {
           // One unreadable letter (over 10 MB, just moved) must not stop the folder: it is judged by its header.

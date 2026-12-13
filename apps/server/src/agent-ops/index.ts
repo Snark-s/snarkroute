@@ -304,18 +304,30 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   } });
   const notifyKinds = new Set(["needs_owner", "goal_accepted", "goal_stalled", "daily_digest"]);
   // Private letters: only the owner's subscriptions (Claude, then ChatGPT), no tools, no free clouds, no paid API.
-  const ownerMail = new OwnerMailDigest({ store, ask: async (system, prompt) => {
-    const problems: string[] = [];
-    for (const route of [
-      { id: "claude_code", chat: () => subscriptions[0].claudeSubscription().chat({ modelRef: "subscriptions/anthropic/sonnet", systemPrompt: system, prompt, caller: "owner-mail-digest", timeoutMs: 240_000 }) },
-      { id: "codex_cli", chat: () => subscriptions[1].chatGptSubscription().chat({ modelRef: "subscriptions/openai/default", systemPrompt: system, prompt, caller: "owner-mail-digest", timeoutMs: 240_000 }) }
-    ]) {
-      const allowed = ledger.availability(route.id, "subscription");
-      if (!allowed.usable) { problems.push(`${route.id}: ${allowed.reason}`); continue; }
-      try { return (await route.chat()).text; } catch (error) { problems.push(`${route.id}: ${error instanceof Error ? error.message : String(error)}`); }
-    }
-    throw new Error(`подписки сейчас не могут разобрать письма (${problems.join("; ")})`);
-  } });
+  const mailRoutes = [
+    { id: "claude_code", chat: (system: string, prompt: string) => subscriptions[0].claudeSubscription().chat({ modelRef: "subscriptions/anthropic/sonnet", systemPrompt: system, prompt, caller: "owner-mail-digest", timeoutMs: 240_000 }) },
+    { id: "codex_cli", chat: (system: string, prompt: string) => subscriptions[1].chatGptSubscription().chat({ modelRef: "subscriptions/openai/default", systemPrompt: system, prompt, caller: "owner-mail-digest", timeoutMs: 240_000 }) }
+  ];
+  const ownerMail = new OwnerMailDigest({
+    store,
+    beforeBatch: () => {
+      const limits = mailRoutes.map(route => ({ id: route.id, ...ledger.availability(route.id, "subscription") }));
+      if (limits.some(item => item.usable)) return;
+      const reasons = limits.map(item => `${item.id} — ${item.reason ?? "нет допуска"}`).join(" · ");
+      throw new Error(`Разбор отложен до следующей проверки по расписанию. ${reasons}`);
+    },
+    ask: async (system, prompt) => {
+      const problems: string[] = [];
+      for (const route of mailRoutes) {
+        // Recheck after reading. A different task may have consumed the remaining allowance.
+        const allowed = ledger.availability(route.id, "subscription");
+        if (!allowed.usable) { problems.push(`${route.id}: ${allowed.reason}`); continue; }
+        try { return (await route.chat(system, prompt)).text; }
+        catch (error) { problems.push(`${route.id}: ${error instanceof Error ? error.message : String(error)}`); }
+      }
+      throw new Error(`подписки сейчас не могут разобрать письма (${problems.join("; ")})`);
+    },
+  });
   const secretary = new SecretaryService({ store, tasks: taskService, goals, registry, mail, work, inbox: options.secretaryInbox, sandbox: join(directory, "sandbox"), dailyDigest: !options.adapters,
     ...(!options.adapters ? { factoryMetric: readFactoryMetric, mailDigest: () => ownerMail.morning() } : {}),
     workSummary: async () => {
