@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, beforeAll, afterAll } from "vitest";
+import { afterEach, describe, expect, it, beforeAll, afterAll, vi } from "vitest";
 import { AgentRegistry } from "./agents";
 import { AgentTaskService } from "./tasks";
 import { AgentOpsStore } from "./store";
@@ -19,11 +19,12 @@ afterAll(() => { delete process.env.SNARK_SIMPLE; });
 
 const dirs: string[] = [], services: AgentTaskService[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const service of services.splice(0)) { service.close(); await service.drain(); }
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 5 });
 });
 
-async function fixture(options: { dir?: string; review?: any; run?: ExecutorAdapter["run"]; alive?: boolean } = {}) {
+async function fixture(options: { connected?: () => boolean; dir?: string; review?: any; run?: ExecutorAdapter["run"]; alive?: boolean } = {}) {
   const dir = options.dir ?? await mkdtemp(join(tmpdir(), "acceptor-"));
   if (!options.dir) dirs.push(dir);
   const workspace = join(dir, "project");
@@ -32,7 +33,7 @@ async function fixture(options: { dir?: string; review?: any; run?: ExecutorAdap
   let calls = 0;
   const adapter: ExecutorAdapter = {
     id: "codex_cli", label: "Controlled executor", profile: { kinds: ["code_edit", "analysis"], editsFiles: true, shell: true, maxContextTokens: 200000, quality: "high", pause: "none", costTier: "subscription", order: 0 },
-    probe: async () => ({ installed: true, authenticated: true, source: "fixture", checkedAt: new Date().toISOString() }),
+    probe: async () => ({ installed: options.connected?.() ?? true, authenticated: true, source: "fixture", checkedAt: new Date().toISOString() }),
     resourceRequest: () => ({ class: "light", ramMiB: 1, cpuSlots: 1 }),
     run: async context => { calls++; return options.run ? options.run(context) : { ok: true, message: "готово", summary: "Tests pass. Profile published." }; }
   };
@@ -285,6 +286,51 @@ describe("Приёмщик: durable execution → evidence → acceptance", () =
     expect(done.ownerReason).toBe("needs_money");
     expect(done.reason).toMatch(/^Нужны деньги|^Нужн/);
   });
+  it.each(["policy", "probe"])("backs off across restart and rechecks only the result on a %s change", async signal => {
+    // The file checker and the scheduler must agree on evidence freshness.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let clock = Date.now(), available = false, probes = 0;
+    const review = { review: async (input: any) => {
+      probes++;
+      if (!available) return { status: "waiting", reason: "Модель недоступна" };
+      return { status: "reviewed", reviewer: { executor: "claude_code", model: "independent", level: "strong" },
+        review: { decision: "accept", reason: "Profile independently read", nextStep: "done",
+          criteria: input.verdicts.map((v: any) => ({ ...v, status: "confirmed", reason: "Published profile found" })) } };
+    } };
+    const options = { review };
+    const f = await fixture({ ...options, run: async context => {
+      await writeFile(join(context.workdir!, "profile.json"), '{"published":true}');
+      return { ok: true, message: "done" };
+    } });
+    const { task } = await f.service.submit(f.agent, { ...f.spec, review: { forceStrong: true },
+      budget: { wallMinutes: 90, subscriptionRuns: 6 }, criteria: [{ ...f.spec.criteria![0], review: "model" }] });
+    await until(f.service, task.id, t => t.waiting?.reason === "executor");
+    expect(Date.parse(task.nextAttemptAt!) - clock).toBe(30_000);
+    expect(f.calls()).toBe(1);
+    f.service.close(); await f.service.drain();
+    const next = await fixture({ ...options, dir: f.dir, connected: () => signal === "policy" || available });
+    const waiting = next.service.get(task.id)!;
+    expect(waiting.nextAttemptAt).toBe(task.nextAttemptAt);
+    await next.service.settle();
+    expect(probes).toBe(1);
+    for (const delay of [60, 120, 240, 300, 300]) {
+      clock = Date.parse(waiting.nextAttemptAt!);
+      vi.setSystemTime(clock);
+      await until(next.service, task.id, t => Date.parse(t.nextAttemptAt) > clock && t.waiting?.reason === "executor");
+      await next.service.drain(); // The state is visible before the decision write and lock release finish.
+      expect(Date.parse(waiting.nextAttemptAt!) - clock).toBe(delay * 1000);
+    }
+    expect(waiting.reviews).toHaveLength(1);
+    expect(probes).toBe(6);
+    available = true;
+    if (signal === "policy") await next.service.automationPolicyChanged();
+    else await next.service.refreshExecutorProbes();
+    await until(next.service, task.id, t => ["verified", "queued", "failed"].includes(t.state));
+    expect(waiting.state, waiting.reviews?.at(-1)?.criteria[0]?.reason).toBe("verified");
+    expect(waiting.attempts).toHaveLength(1);
+    expect(next.calls()).toBe(0);
+  });
+
   it("10: unavailable reviewer keeps result pending, including after restart", async () => {
     const f = await fixture({ run: async context => { await writeFile(join(context.workdir!, "profile.json"), '{"published":true}'); return { ok: true, message: "done" }; } });
     const { task } = await f.service.submit(f.agent, { ...f.spec, criteria: [{ id: "published", description: "Complete profile", review: "model", checkIndexes: [0] }] });

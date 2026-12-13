@@ -9,7 +9,7 @@ export type Review = { id?: string; at?: string; decision?: string; reason?: str
 export type QueueTask = { id: string; title: string; state: string; reason: string; agentId: string; createdAt?: string; updatedAt: string;
   spec: { goalId?: string; inputs?: string[]; dispatch?: "manual" | "auto" }; chain?: { parentTaskId?: string }; attempts?: Attempt[]; reviews?: Review[];
   resourceOrigin?: "owner" | "agent"; ownerReason?: string; finishedAt?: string; workdir?: string; executor?: string;
-  clientBound?: boolean; goalState?: string; scheduleJobId?: string | null; source?: string; archivedAt?: string; nextStep?: string; pauseRequestedAt?: string;
+  reviewRetryAt?: string; clientBound?: boolean; goalState?: string; scheduleJobId?: string | null; source?: string; archivedAt?: string; nextStep?: string; pauseRequestedAt?: string;
   lastProgress?: { at: string; kind: string }; handoffStatus?: { code: string; label: string };
   handoff?: { dispatches?: Array<{ state: string; acceptedAt?: string }> };
   ownerReviewHistory?: Array<{ reviewId: string; at: string; by: string; decision: "accept" | "rework"; note: string }>;

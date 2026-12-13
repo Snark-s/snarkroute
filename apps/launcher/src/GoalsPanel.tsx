@@ -361,6 +361,7 @@ function TaskEvidence({ task }: { task: QueueTask }) {
       : task.reason && !TERMINAL.has(task.state) ? <span>{task.reason}</span> : null}
     {last ? <small>Последнее продвижение · {when(last.at)}</small>
       : task.state === "running" ? <small>Продвижение пока не подтверждено</small> : null}
+    {task.reviewRetryAt ? <small>Следующая проверка доступности модели · {when(task.reviewRetryAt)}</small> : null}
     {task.nextStep && task.state !== "verified" ? <details><summary>Следующий шаг</summary>{task.nextStep}</details> : null}
     <a href={taskUrl(task.id)}>Карточка и журнал</a>
     {parent ? <a href={taskUrl(parent)}>Исходное поручение</a> : null}

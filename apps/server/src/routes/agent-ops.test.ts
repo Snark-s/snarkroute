@@ -180,6 +180,13 @@ describe("agent-ops HTTP authorization", () => {
       expect(next.revision).not.toEqual(first.revision);
       expect((await call("GET", path, { "x-snarkroute-agent-token": factory })).json()).toMatchObject({ tasks: [], total: 0 });
       expect((await call("GET", "/tasks?limit=1", owner)).json().tasks[0].spec.handoff.prompt).toBe("private prompt");
+      expect(first.tasks[0]).not.toHaveProperty("reviewRetryAt");
+      task.state = "awaiting_verification";
+      task.reviewPending = true;
+      task.nextAttemptAt = new Date(Date.now() + 60_000).toISOString();
+      task.waiting = { reason: "executor", since: task.updatedAt, minutes: 0, pausedMinutes: 0, resourceMinutes: 0 };
+      const waiting = (await call("GET", path, owner)).json();
+      expect(waiting.tasks[0].reviewRetryAt).toBe(task.nextAttemptAt);
     } finally {
       await ops.tasks.cancel(task.id, agent);
       await ops.tasks.cancel(recent.id, agent);

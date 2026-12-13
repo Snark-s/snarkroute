@@ -68,6 +68,7 @@ const OWNER_REASON_LABEL: Record<OwnerReason, string> = {
 };
 /** How long a task without any usable executor waits before the catalog is checked again. */
 const EXECUTOR_RECHECK_MS = 30 * 60_000;
+const REVIEW_RECHECK_MAX_MS = 5 * 60_000;
 /** Same cap as normalizeSpec's budget.subscriptionRuns. */
 const SUBSCRIPTION_RUNS_MAX = 24;
 
@@ -1280,10 +1281,15 @@ export class AgentTaskService {
     });
     if (returned.length) {
       let woken = 0;
-      for (const task of this.tasks.values()) if (task.state === "waiting_executor" && task.nextAttemptAt && Date.parse(task.nextAttemptAt) > this.now()) { task.nextAttemptAt = undefined; woken += 1; }
+      for (const task of this.tasks.values()) if ((task.state === "waiting_executor" || this.awaitingReviewer(task)) && task.nextAttemptAt && Date.parse(task.nextAttemptAt) > this.now()) { task.nextAttemptAt = undefined; woken += 1; }
       if (woken) this.kick();
     }
   }
+  private awaitingReviewer(task: AgentTask): boolean {
+    return task.state === "awaiting_verification" && !!task.reviewPending && task.waiting?.reason === "executor"
+      && !task.cancelRequestedAt && !task.pauseRequestedAt && !this.verifying.has(task.id);
+  }
+
   /** Whether each executor was usable at the last probe pass; a change to usable wakes waiting tasks. */
   private usableExecutors = new Map<string, boolean>();
 
@@ -1301,8 +1307,12 @@ export class AgentTaskService {
 
   /** Reconsider policy waits immediately; never replay an active or uncertain execution. */
   async automationPolicyChanged(): Promise<void> {
-    for (const task of this.tasks.values()) if (WAITING_STATES.has(task.state) && !this.running.has(task.id)) {
+    for (const task of this.tasks.values()) if ((WAITING_STATES.has(task.state) || this.awaitingReviewer(task)) && !this.running.has(task.id)) {
       task.nextAttemptAt = undefined;
+      if (this.awaitingReviewer(task)) {
+        await this.deps.store.saveTask(task);
+        continue;
+      }
       for (const [id, reason] of Object.entries(task.excludedExecutors)) if (/квот|резерв владельца|выключен.*владельц|лимит подписки/i.test(reason)) delete task.excludedExecutors[id];
       await this.deps.store.saveTask(task);
     }
@@ -1883,8 +1893,17 @@ export class AgentTaskService {
             await this.blockBudget(task,"Достигнут потолок подписочных шагов владельца для обязательной независимой проверки; результат не принят.");return;
           }
           const decision = makeReview(task, verdicts, "wait_resource", assessment.reason, "Дождаться разрешённой проверяющей модели; исполнитель повторно не запускается.", this.iso());
-          await this.saveReview(task, decision); task.nextAttemptAt = this.retryAt(task, 30000);
-          await this.setState(task, "awaiting_verification", assessment.reason, "review_waiting", {waitingFor:"resourceWait" in assessment && assessment.resourceWait ? "resource":"executor"}); return;
+          const waitingFor = "resourceWait" in assessment && assessment.resourceWait ? "resource" : "executor";
+          const previous = task.reviews?.at(-1);
+          // A reviewer wait makes no new execution attempt, so retryAt alone never backs off.
+          // Keep the streak on the single collapsed wait for this result and contract.
+          const sameResult = previous?.decision === "wait_resource" && previous.attempt === decision.attempt
+            && previous.revision === decision.revision;
+          const count = waitingFor === "executor" ? 1 + (sameResult ? previous.executorWaitCount ?? 0 : 0) : 0;
+          const interval = Math.min(REVIEW_RECHECK_MAX_MS, 30_000 * 2 ** Math.min(4, Math.max(0, count - 1)));
+          task.nextAttemptAt = this.retryAt(task, interval);
+          await this.saveReview(task, count ? { ...decision, executorWaitCount: count } : decision);
+          await this.setState(task, "awaiting_verification", assessment.reason, "review_waiting", { waitingFor }); return;
         }
         verdicts = mergeModelVerdicts(task, verdicts, assessment.review, evidence);
         reviewer = assessment.reviewer; modelDecision = assessment.review.decision; reason = assessment.review.reason; nextStep = assessment.review.nextStep;
@@ -2102,8 +2121,11 @@ export class AgentTaskService {
         await this.setState(task, "paused", "Пауза восстановлена после перезапуска.");
       } else if (task.state === "awaiting_verification") {
         task.reviewPending = true;
-        // Scheduling starts only after all tasks and locks have been restored.
-        task.nextAttemptAt = undefined;
+        // Preserve bounded waits for a reviewer. A restart is not a new provider signal.
+        const retry = Date.parse(task.nextAttemptAt ?? "");
+        if (!task.reviews?.at(-1)?.executorWaitCount || !(retry > this.now() && retry <= this.now() + REVIEW_RECHECK_MAX_MS)) {
+          task.nextAttemptAt = undefined;
+        }
       } else if (task.state === "unknown_outcome" || task.state === "blocked") {
         this.deps.locks.confirm(task.id);
       } else if (TERMINAL_STATES.has(task.state) || WAITING_STATES.has(task.state)) {
