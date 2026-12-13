@@ -20,7 +20,8 @@ async function withRestartedLock(
   check: (fixture: {
     service: AgentTaskService; task: AgentTask; store: AgentOpsStore; locks: LockManager; dispatcher: ResourceDispatcher;
     advance: (ms: number) => void;
-  }) => Promise<void>
+  }) => Promise<void>,
+  automaticProcessing = true
 ) {
   const directory = await mkdtemp(join(tmpdir(), "paused-lock-"));
   const store = new AgentOpsStore(directory);
@@ -50,7 +51,7 @@ async function withRestartedLock(
   const service: AgentTaskService = new AgentTaskService({
     store, locks, dispatcher, registry: new AgentRegistry([directory], { secret: Buffer.alloc(32, 7) }),
     ledger: new QuotaLedger(), adapters: [], mode, apiUrl: "http://127.0.0.1:1", worktreeRoot: directory,
-    tickMs: 60_000, now: () => now, workspace: { alive: async () => false },
+    tickMs: 60_000, automaticProcessing, now: () => now, workspace: { alive: async () => false },
   });
   if (persisted?.leaseId) dispatcher.restore({ leases: [{
     id: persisted.leaseId, holder: persisted.id, agentId: persisted.agentId, purpose: "Former operation", class: "heavy", origin: "agent",
@@ -96,6 +97,16 @@ describe("completed task archive", () => {
 });
 
 describe("paused workspace lock recovery", () => {
+  it("loads a rehearsal copy without reconciling or processing its queue", async () => {
+    await withRestartedLock(task => task, async ({ service, locks, task, store }) => {
+      service.kick();
+      await service.settle();
+      expect(service.get(task.id)).toMatchObject({ state: "paused", attempts: task.attempts, lockKeys: task.lockKeys });
+      expect(locks.list()).toHaveLength(1);
+      expect(await store.readEvents(task.id)).toEqual([]);
+    }, false);
+  });
+
   it("releases the observed fence for an ended legacy chat ticket without resuming or restarting the task", async () => {
     await withRestartedLock(task => task, async ({ service, locks, task, store }) => {
       expect(locks.list()).toEqual([]);

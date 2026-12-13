@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { Sentinel, SENTINEL_INTERVAL_MS, defaultSentinelTiles, type SentinelRunResult, type SentinelTicket, type SentinelTile } from "./sentinel";
+import { Sentinel, SENTINEL_INTERVAL_MS, defaultSentinelTiles, type SentinelDiagnostics, type SentinelRunResult, type SentinelTicket, type SentinelTile } from "./sentinel";
 import { repoRoot } from "./system-update";
 import { autonomousAppIntent, isAutonomousAppId, startAutonomousApp, type AutonomousAppId, type AutonomousAppIntent } from "./autonomous-apps";
+import { defaultSnarkDeployDeps, type BackupRunStatus } from "./snarkdeploy-backup";
 
 /** First check shortly after startup so the API is already listening. */
 export const SENTINEL_FIRST_RUN_MS = 30_000;
@@ -12,6 +13,33 @@ export const SENTINEL_FIRST_RUN_MS = 30_000;
 export const PASSPORT_CHECK_INTERVAL_MS = 24 * 60 * 60_000;
 
 export type PassportCheckResult = { version?: string; errors: string[]; warnings: string[] };
+
+const DISK_WARNING_BYTES = 5 * 1024 ** 3;
+const BACKUP_WARNING_MS = 7 * 24 * 60 * 60_000;
+
+export async function workshopDiagnostics(
+  root: string = repoRoot(),
+  backupStatus: string = defaultSnarkDeployDeps().statusFile,
+  at = new Date(),
+  diskInfo: (path: string) => Promise<{ bavail: number; bsize: number }> = path => statfs(path),
+): Promise<SentinelDiagnostics> {
+  const [disk, backup] = await Promise.allSettled([
+    diskInfo(root), readFile(backupStatus, "utf8").then(text => JSON.parse(text) as BackupRunStatus),
+  ]);
+  const freeBytes = disk.status === "fulfilled" && disk.value.bsize > 0 ? disk.value.bavail * disk.value.bsize : NaN;
+  const run = backup.status === "fulfilled" ? backup.value : undefined;
+  const verifiedAt = Array.isArray(run?.steps) && /^[0-9a-f]{64}$/i.test(run.bundle?.sha256 ?? "")
+    ? run.steps.find(step => step.id === "verify" && step.state === "done")?.at : undefined;
+  const backupAge = at.getTime() - Date.parse(verifiedAt ?? "");
+  return {
+    disk: Number.isFinite(freeBytes) && freeBytes >= 0
+      ? { state: freeBytes < DISK_WARNING_BYTES ? "warning" : "ok", freeBytes }
+      : { state: "unknown" },
+    backup: verifiedAt && Number.isFinite(backupAge) && backupAge >= 0
+      ? { state: backupAge >= BACKUP_WARNING_MS ? "warning" : "ok", verifiedAt }
+      : { state: "unknown" },
+  };
+}
 
 export function sentinelDataDir(root = repoRoot()): string {
   return join(root, "data", "sentinel");
@@ -75,6 +103,7 @@ export function runPassportCheck(root = repoRoot()): Promise<PassportCheckResult
 export function attachSentinel(app: FastifyInstance, options: {
   dataDir?: string; firstRunMs?: number; intervalMs?: number; sentinel?: Sentinel;
   tiles?: () => SentinelTile[]; passportCheck?: () => Promise<PassportCheckResult>; now?: () => Date;
+  diagnostics?: () => Promise<SentinelDiagnostics>;
   /** E2: hands the pulse to the Workshop clock. Resolves false when that clock is unavailable; then the own timer runs. */
   clock?: (job: { everyMs: number; firstDelayMs: number; run: () => Promise<unknown> }) => Promise<boolean>;
 } = {}): { runNow: () => Promise<SentinelRunResult>; latest: () => SentinelRunResult | null } {
@@ -106,7 +135,11 @@ export function attachSentinel(app: FastifyInstance, options: {
     return ticket;
   };
   const runNow = async () => {
-    const result = await sentinel.runOnce((options.tiles ?? sentinelTiles)());
+    const [result, diagnostics] = await Promise.all([
+      sentinel.runOnce((options.tiles ?? sentinelTiles)()),
+      options.diagnostics?.().catch(error => { app.log.warn({ error }, "sentinel diagnostics failed"); return undefined; }),
+    ]);
+    if (diagnostics) result.diagnostics = diagnostics;
     const drift = await passport().catch(error => { app.log.warn({ error }, "sentinel passport check failed"); return undefined; });
     if (drift) result.tickets = [...result.tickets, drift];
     latest = result;

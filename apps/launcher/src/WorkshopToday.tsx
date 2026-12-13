@@ -1,11 +1,25 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { AgentOpsStatus } from "./AgentOpsPanel";
 import { workshopRequest, useOwnerSession } from "./ownerSession";
 import { useWorkshopResource } from "./workshopActivity";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import type { DataSnapshot } from "./workshopResource";
+import { moveTodayBlock, readTodayLayout, visibleTodayBlocks, type TodayBlockId } from "./todayLayout";
 
 const draftKey = "snarkroute.workshop.draft";
+const todayLayoutKey = "snarkroute.workshop.today-layout";
+
+const blockTitles: Record<TodayBlockId, string> = {
+  compose: "Новое поручение",
+  attention: "Требуется моё участие",
+  active: "В работе",
+  results: "Последние результаты",
+};
+
+function storedTodayLayout() {
+  try { return readTodayLayout(localStorage.getItem(todayLayoutKey)); }
+  catch { return readTodayLayout(null); }
+}
 type Priority = "low" | "normal" | "high" | "urgent";
 type Kind = "text" | "analysis" | "code_edit" | "code_review";
 type Draft = {
@@ -71,6 +85,16 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
   preset?: Preset;
 }) {
   const [draft, setDraft] = useState(readDraft);
+  const [layout, setLayout] = useState(storedTodayLayout);
+  useEffect(() => {
+    try { localStorage.setItem(todayLayoutKey, JSON.stringify(layout)); } catch { /* optional persistence */ }
+  }, [layout]);
+  function toggleBlock(id: TodayBlockId, property: "pinned" | "hidden") {
+    setLayout(previous => previous.map(block => block.id === id ? { ...block, [property]: !block[property] } : block));
+  }
+  function moveBlock(id: TodayBlockId, direction: -1 | 1) {
+    setLayout(previous => moveTodayBlock(previous, id, direction));
+  }
   const [seen, setSeen] = useState(readSeenResults);
   const markSeen = useCallback((id: string) => {
     setSeen(previous => {
@@ -121,10 +145,9 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
   const tasks = owner ? data.value?.tasks : undefined;
   const active = tasks?.filter(task => ["running", "waiting_window", "waiting_resources", "waiting_executor", "awaiting_verification"].includes(task.state));
   const complete = tasks?.filter(task => task.state === "verified");
-  return <div className="workshopDesk">
-    <h1>Сегодня</h1>
-    <form className="workshopDeskCard workshopCompose" onSubmit={event => void submit(event)}>
-      <label htmlFor="workshop-task-draft">Новое поручение</label>
+  const blocks: Record<TodayBlockId, ReactNode> = {
+    compose: <form className="workshopDeskCard workshopCompose" style={{ gridColumn: "1 / -1" }} onSubmit={event => void submit(event)}>
+      <label htmlFor="workshop-task-draft">{blockTitles.compose}</label>
       <textarea id="workshop-task-draft" rows={4} maxLength={12000} placeholder="Что нужно сделать?" value={draft.text}
         disabled={sending} onChange={event => changeDraft({ text: event.target.value })} />
       {draft.workspace ? <div>Проект · {draft.project ?? draft.workspace} <button className="secretaryButton" type="button" onClick={() => changeDraft({ workspace: undefined, project: undefined })}>Отвязать</button></div> : null}
@@ -148,25 +171,59 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
       <button className="secretaryButton primary" type="submit" disabled={!owner || sending || !draft.text.trim()}>{sending ? "Сохраняю…" : "Подготовить к передаче"}</button>
       {saved ? <p role="status"><a href={taskLink(saved)}>Поручение готово к передаче</a></p> : null}
       {error ? <p className="errorBanner" role="alert">{error}</p> : null}
-    </form>
+    </form>,
+    attention: <section className="workshopDeskCard">
+      <h2>{blockTitles.attention}</h2>
+      <a href="#secretary">{attention == null ? "Открыть Секретаря" : `Открыть Секретаря (${attention})`}</a>
+    </section>,
+    active: <section className="workshopDeskCard">
+      <h2>{blockTitles.active}</h2>
+      {!owner ? <p>Поручения доступны после входа.</p> : <WorkshopDataNotice data={data} />}
+      {data.state === "ready" && active?.length === 0 ? <p>Активных поручений нет.</p> : null}
+      {active?.slice(0, 6).map(task => <article key={task.id}><a href={taskLink(task.id)}>{task.title}</a><p>{task.reason}{task.executor ? ` · ${task.executor}` : ""}</p></article>)}
+    </section>,
+    results: <section className="workshopDeskCard">
+      <h2>{blockTitles.results}</h2>
+      {data.state === "ready" && complete?.length === 0 ? <p>Принятых результатов в списке нет.</p> : null}
+      {complete ? complete.slice(0, 6).sort((a, b) => Number(seen.includes(a.id)) - Number(seen.includes(b.id)))
+        .map(task => <ResultCard key={task.id} apiBase={apiBase} task={task} taskLink={taskLink} onSeen={markSeen} />) : null}
+      {owner ? null : <a href="#goals">Открыть задачи</a>}
+    </section>,
+  };
+  const visibleBlocks = visibleTodayBlocks(layout);
+
+  return <div className="workshopDesk">
+    <h1>Сегодня</h1>
     <div className="workshopDeskGrid">
-      <section className="workshopDeskCard">
-        <h2>Требуется моё участие</h2>
-        <a href="#secretary">{attention == null ? "Открыть Секретаря" : `Открыть Секретаря (${attention})`}</a>
-      </section>
-      <section className="workshopDeskCard">
-        <h2>В работе</h2>
-        {!owner ? <p>Поручения доступны после входа.</p> : <WorkshopDataNotice data={data} />}
-        {data.state === "ready" && active?.length === 0 ? <p>Активных поручений нет.</p> : null}
-        {active?.slice(0, 6).map(task => <article key={task.id}><a href={taskLink(task.id)}>{task.title}</a><p>{task.reason}{task.executor ? ` · ${task.executor}` : ""}</p></article>)}
-      </section>
-      <section className="workshopDeskCard">
-        <h2>Последние результаты</h2>
-        {data.state === "ready" && complete?.length === 0 ? <p>Принятых результатов в списке нет.</p> : null}
-        {complete ? complete.slice(0, 6).sort((a, b) => Number(seen.includes(a.id)) - Number(seen.includes(b.id)))
-          .map(task => <ResultCard key={task.id} apiBase={apiBase} task={task} taskLink={taskLink} onSeen={markSeen} />) : null}
-        {owner ? null : <a href="#goals">Открыть задачи</a>}
-      </section>
+      {visibleBlocks.map(({ id }) => <Fragment key={id}>{blocks[id]}</Fragment>)}
     </div>
+    <details className="workshopTaskConditions">
+      <summary>Настроить блоки</summary>
+      <div>
+        {[...visibleBlocks, ...layout.filter(block => block.hidden)].map(block => {
+          const title = blockTitles[block.id];
+          const peers = visibleBlocks.filter(peer => peer.pinned === block.pinned);
+          const index = peers.indexOf(block);
+          return <div key={block.id} role="group" aria-label={title}>
+            <strong>{title}</strong>
+            <div>
+              <button className="secretaryButton" type="button" onClick={() => toggleBlock(block.id, "hidden")}>
+                {block.hidden ? "Показать" : "Скрыть"}
+              </button>{" "}
+              <button className="secretaryButton" type="button" disabled={block.hidden} onClick={() => toggleBlock(block.id, "pinned")}>
+                {block.pinned ? "Открепить" : "Закрепить"}
+              </button>{" "}
+              <button className="secretaryButton" type="button" disabled={index <= 0} onClick={() => moveBlock(block.id, -1)}>
+                Выше
+              </button>{" "}
+              <button className="secretaryButton" type="button" disabled={index < 0 || index >= peers.length - 1} onClick={() => moveBlock(block.id, 1)}>
+                Ниже
+              </button>
+            </div>
+          </div>;
+        })}
+        <button className="secretaryButton" type="button" onClick={() => setLayout(readTodayLayout(null))}>Сбросить настройку</button>
+      </div>
+    </details>
   </div>;
 }

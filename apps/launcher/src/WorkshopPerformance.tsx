@@ -10,10 +10,31 @@ type Stats = {
   averageQuotaWaitMinutes?: number; averageOwnerWaitMinutes?: number; acceptedCostUsd?: number; ownerInterventions: number;
   observedAutomaticRecoveries: number; repeatedFailures: number;
 };
+const failureCauseLabels = [
+  ["executor", "Исполнитель"],
+  ["routing", "Маршрутизация"],
+  ["quota", "Исчерпание квоты"],
+  ["resources", "Нехватка ресурсов"],
+  ["authorization", "Авторизация"],
+  ["timeout", "Таймаут"],
+  ["service_unavailable", "Недоступность сервиса или модели"],
+  ["input", "Входные данные"],
+  ["verification", "Проверка результата"],
+  ["infrastructure", "Инфраструктура"],
+  ["budget", "Исчерпание бюджета"],
+  ["no_attempt", "Нет попытки"],
+  ["unknown", "Причина не установлена"],
+] as const;
+
+type FailureHistory = {
+  totalFailures: number; testFailures: number; undatedFailures: number; failuresWithRetries: number; retries: number;
+  byCause: Partial<Record<(typeof failureCauseLabels)[number][0], number>>;
+};
+
 type Group = { key?: string; stats: Stats };
 type Report = {
   period: Period; from: string; to: string; overall: Stats; undatedTasks: number; testTasks: number; cancelledTasks: number;
-  byExecutor: Group[]; byModel: Group[]; byKind: Group[]; byProject: Group[];
+  byExecutor: Group[]; byModel: Group[]; byKind: Group[]; byProject: Group[]; failureHistory?: FailureHistory;
 };
 
 const counters: Array<[keyof Stats, string]> = [
@@ -27,6 +48,24 @@ function Groups({ label, rows }: { label: string; rows: Group[] }) {
   if (!rows.length) return null;
   return <details><summary>{label}</summary>
     <ul>{rows.map(({ key, stats }) => <li key={key ?? "unknown"}>{key ?? "Нет данных"} · поручений {stats.tasks} · приняты {stats.verified} · попыток {stats.attempts}</li>)}</ul>
+  </details>;
+}
+
+function FailureHistorySummary({ history }: { history: FailureHistory }) {
+  const causes = failureCauseLabels.flatMap(([cause, label]) => {
+    const count = history.byCause[cause];
+    return count ? [{ cause, label, count }] : [];
+  }).sort((a, b) => b.count - a.count);
+
+  return <details>
+    <summary>Отказы за всю доступную историю · {history.totalFailures}</summary>
+    <dl>
+      <div><dt>Тестовые отказы</dt><dd>{history.testFailures}</dd></div>
+      <div><dt>Отказы без даты</dt><dd>{history.undatedFailures}</dd></div>
+      <div><dt>Неудачные поручения с повторами</dt><dd>{history.failuresWithRetries}</dd></div>
+      <div><dt>Повторные попытки в неудачных поручениях</dt><dd>{history.retries}</dd></div>
+      {causes.map(({ cause, label, count }) => <div key={cause}><dt>{label}</dt><dd>{count}</dd></div>)}
+    </dl>
   </details>;
 }
 
@@ -54,6 +93,7 @@ export function WorkshopPerformance({ apiBase, owner }: { apiBase: string; owner
         <Groups label="Модели" rows={report.byModel} />
         <Groups label="Типы задач" rows={report.byKind} />
         <Groups label="Проекты" rows={report.byProject} />
+        {report.failureHistory ? <FailureHistorySummary history={report.failureHistory} /> : null}
       </> : null}
     </> : null}
   </details>;

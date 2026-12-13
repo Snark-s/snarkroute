@@ -56,12 +56,19 @@ export type SentinelPulse = {
   reason?: string;
 };
 
+type DiagnosticState = "ok" | "warning" | "unknown";
+export type SentinelDiagnostics = {
+  disk: { state: DiagnosticState; freeBytes?: number };
+  backup: { state: DiagnosticState; verifiedAt?: string };
+};
+
 export type SentinelRunResult = {
   checkedAt: string;
   tiles: SentinelTileResult[];
   tickets: SentinelTicket[];
   status: SentinelStatus;
   pulse: SentinelPulse;
+  diagnostics?: SentinelDiagnostics;
 };
 
 export type SentinelDependencies = {

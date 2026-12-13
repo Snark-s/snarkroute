@@ -115,6 +115,8 @@ export type TaskServiceDeps = {
   worktreeRoot: string;
   now?: () => number;
   tickMs?: number;
+  /** Load saved records for the isolated preview without running recovery or queue checks. */
+  automaticProcessing?: boolean;
   reviewer?: AcceptanceReviewer;
   toolCheck?: (task: AgentTask, check: Extract<NonNullable<TaskSpec["checks"]>[number], { type: "tool" }>) => Promise<import("./types").CheckResult>;
   toolObservations?: (task: AgentTask) => Promise<import("./types").CheckResult>;
@@ -194,6 +196,7 @@ export class AgentTaskService {
 
   async init(): Promise<void> {
     for (const task of await this.deps.store.loadTasks()) { task.contract ??= contractFor(task.spec); task.effects ??= (task.spec.effects ?? []).map(effect => ({ ...effect, state: "pending" })); this.tasks.set(task.id, task); }
+    if (this.deps.automaticProcessing === false) return;
     await this.reconcileAfterRestart();
     // Migrate CLI authentication outages mistakenly parked as owner questions by older versions.
     for (const task of this.tasks.values()) {
@@ -1184,7 +1187,7 @@ export class AgentTaskService {
   // ---------------------------------------------------------------- scheduler
 
   kick(): void {
-    if (this.closed) return;
+    if (this.closed || this.deps.automaticProcessing === false) return;
     if (this.ticking) { this.again = true; return; }
     this.ticking = this.tick().catch(() => undefined).finally(() => {
       this.ticking = undefined;

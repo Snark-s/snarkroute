@@ -110,7 +110,11 @@ function taskSummary(ops: AgentOps, task: ReturnType<AgentOps["tasks"]["requireR
         chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task) };
 }
 
-export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Promise<AgentOps>; codes?: OwnerLoginCodes } = {}): void {
+export function registerAgentOpsRoutes(app: FastifyInstance, options: {
+  ops?: Promise<AgentOps>;
+  codes?: OwnerLoginCodes;
+  performanceProjects?: () => Promise<{ projects: Array<{ path: string; title: string }> }>;
+} = {}): void {
   const ready = options.ops ?? startAgentOps({ apiUrl: `http://127.0.0.1:${process.env.SNARKROUTE_API_PORT_FOR_AGENTS ?? "4317"}` });
   ready.catch(error => app.log.error({ err: error }, "agent-ops failed to start"));
   registerBuzhaAgentRoutes(app, ready);
@@ -416,8 +420,9 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     const tasks = ops.tasks.list({ limit: Number.POSITIVE_INFINITY });
     const { decided } = workshopPerformanceTasks(tasks, period, now);
     const eventsByTaskId = new Map<string, TaskEvent[]>();
+    const loadProjects = options.performanceProjects ?? (async () => (await import("../libraries/service")).listLibraryProjects());
     const projectList = decided.some(task => task.worktree?.repo || task.spec.workspace || task.workdir)
-      ? await (await import("../libraries/service")).listLibraryProjects().catch(() => undefined)
+      ? await loadProjects().catch(() => undefined)
       : undefined;
     const projects = projectList?.projects.sort((a, b) => b.path.length - a.path.length) ?? [];
     // This report is loaded on demand. Bound concurrent journal reads even with a long history.

@@ -1,7 +1,7 @@
 import { buildServer } from "./app";
 import type { FastifyInstance } from "fastify";
 import { localServicePort } from "./services/local-service-endpoints";
-import { attachSentinel } from "./services/sentinel-runtime";
+import { attachSentinel, workshopDiagnostics } from "./services/sentinel-runtime";
 import { agentOpsInstance } from "./agent-ops";
 import { partnerOutreachJob } from "./buzha/partner-outreach-schedule";
 import { outreachMode, sharedPartnerOutreach } from "./buzha/partner-outreach";
@@ -20,7 +20,7 @@ export const host = "127.0.0.1";
 export function startServer() {
   const app = buildServer();
   if (!attachLauncherLifetime(app)) return app;
-  attachSentinel(app, { clock: async job => {
+  attachSentinel(app, { diagnostics: workshopDiagnostics, clock: async job => {
     // E2: the Sentinel pulse runs on the Workshop clock (agent_schedules: sentinel).
     const ops = await agentOpsInstance()?.catch(() => undefined);
     if (!ops) return false;

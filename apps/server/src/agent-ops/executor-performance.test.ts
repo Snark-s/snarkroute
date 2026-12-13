@@ -151,6 +151,32 @@ describe("workshopPerformanceReport", () => {
     expect(report.overall.acceptedCostUsd).toBeUndefined();
   });
 
+
+  it("reports all available failures separately from the selected period", () => {
+    const failure = task("failed", [attempt("runner", { outcome: "failed", failureClass: "timeout", endedAt: "2026-11-17T00:06:00.000Z" })]);
+    const historical = {
+      ...failure,
+      id: "old-failure",
+      finishedAt: "2026-01-17T00:00:00.000Z",
+      attempts: [
+        attempt("runner", { outcome: "failed", failureClass: "auth" }),
+        attempt("runner", { n: 2, outcome: "unknown", resourceWait: true }),
+        attempt("runner", { n: 3, outcome: "failed", failureClass: "auth" }),
+      ],
+    };
+    const undated = { ...failure, id: "undated", finishedAt: undefined, attempts: [attempt("runner", { outcome: "failed" })] };
+    const smoke = { ...failure, id: "smoke-failure", spec: { ...failure.spec, idempotencyKey: "local-smoke-before-2026" } };
+    const cancelled = { ...failure, id: "cancelled", state: "cancelled" as const };
+    const report = workshopPerformanceReport([failure, historical, undated, smoke, cancelled], { period: "day", now });
+
+    expect(report.failureCauses).toEqual({ timeout: 1 });
+    expect(report.failureHistory).toEqual({
+      totalFailures: 4, testFailures: 1, undatedFailures: 1,
+      failuresWithRetries: 1, retries: 1,
+      byCause: { authorization: 1, timeout: 1, unknown: 1 },
+    });
+  });
+
   it("uses recorded waiting intervals and costs, leaving missing history out of averages", () => {
     const item = task("verified", [attempt("runner", {
       endedAt: "2026-11-17T01:20:00.000Z", startedAt: "2026-11-17T01:00:00.000Z",

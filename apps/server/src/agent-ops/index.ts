@@ -82,7 +82,10 @@ export function setAgentOpsTextRunner(runner: TextRunner): void { textRunner = r
 /** SnarkRoute's own runtime processes: their load is our leased work, not the owner's. */
 const OWN_PROCESS_NAMES = ["ollama", "ollama app", "ollama_llama_server", "llama-server", "sd-server", "codex", "claude"];
 
-export async function createAgentOps(options: { directory?: string; apiUrl?: string; adapters?: ExecutorAdapter[]; secretaryInbox?: DiscussionInbox; tickMs?: number; telemetry?: () => Promise<Telemetry>; workspaceRoots?: string[]; ledger?: QuotaLedger; activity?: ActivityMonitor; runtimeAdmission?: RuntimeAdmissionCheck } = {}) {
+export async function createAgentOps(options: { directory?: string; apiUrl?: string; adapters?: ExecutorAdapter[]; secretaryInbox?: DiscussionInbox; tickMs?: number; automaticTaskProcessing?: false; telemetry?: () => Promise<Telemetry>; workspaceRoots?: string[]; ledger?: QuotaLedger; activity?: ActivityMonitor; runtimeAdmission?: RuntimeAdmissionCheck } = {}) {
+  if (options.automaticTaskProcessing === false && !options.adapters) {
+    throw new Error("Disabling task processing requires explicitly supplied adapters.");
+  }
   const directory = options.directory ?? agentOpsDataDirectory();
   const store = new AgentOpsStore(directory);
   const runtimeVersion:{pid:number;startedAt:string;node:string;gitRevision?:string;branch?:string;dirtySourceFiles:string[];source:string}={pid:process.pid,startedAt:new Date().toISOString(),node:process.version,dirtySourceFiles:[],source:"captured at agent-ops initialization"};
@@ -241,7 +244,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   tasks = new AgentTaskService({ store, registry, ledger, locks, dispatcher, adapters, mode, onGrantUse: grantUse,
     // Injected adapters (tests, controlled runs) never call live models or read the live catalog.
     ...(options.adapters ? {} : { council, toolHints: async (task: import("./types").AgentTask) => toolCatalog ? toolHintText(await toolCatalog.list(registry.owner("ladder tool search"), { availableOnly: true }), `${task.title} ${task.spec.goal}`) : undefined }), apiUrl: options.apiUrl ?? "http://127.0.0.1:4317",
-    worktreeRoot: join(directory, "worktrees"), tickMs: options.tickMs,
+    worktreeRoot: join(directory, "worktrees"), tickMs: options.tickMs, automaticProcessing: options.automaticTaskProcessing,
     preferredTier: () => routingPreference(modeState.schedule, ledger.limits.preferLocalInFreeSchedule !== false),
     prepareLocal: options.adapters ? undefined : async () => workspaceProofs.prepare(await pickLocalTextModel("Scoped local agent: read files, patch code, run package tests"), tasks!, registry, directory),
     onOwnerQuestion: task => ownerQuestionSink?.(task),

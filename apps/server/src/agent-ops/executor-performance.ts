@@ -435,6 +435,36 @@ function failureCause(task: AgentTask): FailureCause {
   return attempt ? "unknown" : "no_attempt";
 }
 
+function isPerformedAttempt(attempt: Attempt) {
+  return attempt.executor !== "external" && !attempt.resourceWait;
+}
+
+function attemptCount(attempts: Attempt[]) {
+  return attempts.filter(attempt => isPerformedAttempt(attempt) && !attempt.budgetContinued).length;
+}
+
+function summarizeFailureHistory(tasks: AgentTask[]) {
+  const failures = tasks.filter(task => task.state === "failed");
+  const byCause: Partial<Record<FailureCause, number>> = {};
+  let testFailures = 0;
+  let undatedFailures = 0;
+  let failuresWithRetries = 0;
+  let retries = 0;
+  for (const task of failures) {
+    if (!Number.isFinite(taskCompletionTime(task))) undatedFailures += 1;
+    if (isSmokeTask(task)) {
+      testFailures += 1;
+      continue;
+    }
+    const cause = failureCause(task);
+    byCause[cause] = (byCause[cause] ?? 0) + 1;
+    const taskRetries = Math.max(0, attemptCount(task.attempts) - 1);
+    if (taskRetries > 0) failuresWithRetries += 1;
+    retries += taskRetries;
+  }
+  return { totalFailures: failures.length, testFailures, undatedFailures, failuresWithRetries, retries, byCause };
+}
+
 function recordedWaiting(events: TaskEvent[] | undefined) {
   // The store returns at most its latest 200 entries. A missing start or finish is not a measurement.
   if (!events?.length || events[0]?.type !== "submitted") return undefined;
@@ -453,8 +483,8 @@ function recordedWaiting(events: TaskEvent[] | undefined) {
 }
 
 function performanceSample(task: AgentTask, events: TaskEvent[] | undefined) {
-  const performed = task.attempts.filter(attempt => attempt.executor !== "external" && !attempt.resourceWait);
-  const attempts = performed.filter(attempt => !attempt.budgetContinued).length;
+  const performed = task.attempts.filter(isPerformedAttempt);
+  const attempts = attemptCount(task.attempts);
   const workDurations = performed.map(attemptDurationMs);
   const workMinutes = workDurations.length && workDurations.every((duration): duration is number => duration !== undefined)
     ? workDurations.reduce((sum, duration) => sum + duration, 0) / 60_000 : undefined;
@@ -525,7 +555,7 @@ export function workshopPerformanceReport(tasks: AgentTask[], options: {
       const cause = failureCause(task);
       failureCauses[cause] = (failureCauses[cause] ?? 0) + 1;
     }
-    const attempt = task.attempts.filter(attempt => attempt.executor !== "external" && !attempt.resourceWait).at(-1);
+    const attempt = task.attempts.filter(isPerformedAttempt).at(-1);
     return {
       executor: attempt?.executor, model: attempt?.model, kind: inferTaskKind(task.spec), project: options.projectFor?.(task),
       metrics: performanceSample(task, options.eventsByTaskId?.get(task.id)),
@@ -544,6 +574,7 @@ export function workshopPerformanceReport(tasks: AgentTask[], options: {
   };
   return {
     period: options.period, ...coverage, overall: workshopOutcomeSummary(rows.map(row => row.metrics)), failureCauses,
+    failureHistory: summarizeFailureHistory(tasks),
     byExecutor: by("executor"), byModel: by("model"), byKind: by("kind"), byProject: by("project"),
   };
 }

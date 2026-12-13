@@ -36,6 +36,10 @@ function jsonPost(body: object): RequestInit {
   return { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
 }
 
+export function saveProjectCover(request: WorkshopRequest, projectId: string, imageId: string) {
+  return request<ProjectsReply>("/api/libraries/projects/" + encodeURIComponent(projectId) + "/cover", jsonPost({ imageId }));
+}
+
 export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request, onRefresh, canEdit = false, active = true, onDraftTask, onOpenCanvas, tasks, onOpenTask }: {
   apiBase: string;
   data: DiscoveryData<WorkshopProject[]>;
@@ -55,6 +59,7 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
   const [folder, setFolder] = useState("");
   const [busy, setBusy] = useState("");
   const [actionError, setActionError] = useState<DiscoveryData<never>>({ state: "idle" });
+  const [coverNotice, setCoverNotice] = useState("");
   const pending = useRef(false);
   const projects = data.value ?? [];
   const selected = projects.find(project => project.id === selectedId);
@@ -66,6 +71,7 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
     pending.current = true;
     setBusy(label);
     setActionError({ state: "idle" });
+    setCoverNotice("");
     try {
       await job(editable);
     } catch (reason) {
@@ -110,6 +116,14 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
     });
   }
 
+  function chooseCover(project: WorkshopProject, image: ProjectImage) {
+    void perform("cover", async send => {
+      await saveProjectCover(send, project.id, image.id);
+      setCoverNotice(`Обложка проекта «${projectTitle(project)}» обновлена.`);
+      onRefresh();
+    });
+  }
+
   return <section className="workshopDiscovery" aria-label="Проекты">
     <h2>Проекты</h2>
     <div className="workshopDiscoveryToolbar">
@@ -128,6 +142,7 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
     <DiscoveryStatus data={data} onRefresh={onRefresh} />
     {actionError.state !== "idle" && <DiscoveryStatus data={actionError} />}
     {busy && <p className="workshopDiscoveryMuted" role="status">Выполняется действие…</p>}
+    {coverNotice && <p role="status">{coverNotice}</p>}
     {selected && <article className="workshopDiscoveryInspector" aria-label={projectTitle(selected)}>
       <header className="workshopDiscoveryToolbar">
         <h3>{projectTitle(selected)}</h3>
@@ -140,7 +155,8 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
         {editable && <button type="button" disabled={Boolean(busy)} onClick={() => openCanvas(selected)}>{onOpenCanvas ? "Открыть в Canvas" : "Выбрать проект для Canvas"}</button>}
         {onDraftTask && <button type="button" onClick={() => onDraftTask(selected)}>Подготовить поручение</button>}
       </div>
-      {request && <ProjectMaterials key={selected.id} apiBase={apiBase} project={selected} request={request} active={active} />}
+      {request && <ProjectMaterials key={selected.id} apiBase={apiBase} project={selected} request={request} active={active}
+        onChooseCover={editable ? image => chooseCover(selected, image) : undefined} busy={Boolean(busy)} />}
       {tasks && <details className="workshopDiscoveryDetails">
         <summary>Поручения в папке проекта</summary>
         <RelatedTasks tasks={projectTasks(selected, tasks)} onOpenTask={onOpenTask} />
@@ -170,7 +186,14 @@ function RelatedTasks({ tasks, onOpenTask }: { tasks: ProjectTask[]; onOpenTask?
   </ul>;
 }
 
-function ProjectMaterials({ apiBase, project, request, active }: { apiBase: string; project: WorkshopProject; request: WorkshopRequest; active: boolean }) {
+function ProjectMaterials({ apiBase, project, request, active, onChooseCover, busy }: {
+  apiBase: string;
+  project: WorkshopProject;
+  request: WorkshopRequest;
+  active: boolean;
+  onChooseCover?: (image: ProjectImage) => void;
+  busy: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
   const [data, setData] = useState<DiscoveryData<ProjectImage[]>>({ state: "idle" });
   const [query, setQuery] = useState("");
@@ -210,6 +233,8 @@ function ProjectMaterials({ apiBase, project, request, active }: { apiBase: stri
           return href ? <li key={item.id} className="workshopDiscoveryCard">
             <img src={href} className="workshopDiscoveryCover" alt="" loading="lazy" />
             <a className="workshopDiscoveryImageLink" href={href} target="_blank" rel="noreferrer"><Image size={14} aria-hidden="true" /> {item.title}</a>
+            {onChooseCover && <button type="button" disabled={busy || data.state !== "ready"} onClick={() => onChooseCover(item)}
+              aria-label={`Сделать обложкой: ${item.title}`}>Сделать обложкой</button>}
           </li> : null;
         })}
       </ul>

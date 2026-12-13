@@ -9,7 +9,7 @@ import { OwnerLoginCodes, registerAgentOpsRoutes } from "../src/routes/agent-ops
 
 type RequestInput = { method: string; path: string; session?: string; body?: Record<string, unknown> };
 const prefix = "/api/agent-ops";
-const reads = new Set(["/status", "/goals", "/tasks", "/whoami", "/mode/profiles"]);
+const reads = new Set(["/status", "/goals", "/tasks", "/whoami", "/mode/profiles", "/workshop-performance"]);
 const taskRead = /^\/tasks\/t-\d{8}-[a-f0-9]{8}(?:\/(?:log|result|text-result|handoff))?$/;
 
 export async function openPreviewAgentOps(apiUrl: string, testDirectory?: string) {
@@ -18,7 +18,7 @@ export async function openPreviewAgentOps(apiUrl: string, testDirectory?: string
   await mkdir(workspaces, { recursive: true });
   const ops = await createAgentOps({
     directory: join(directory, "agent-ops"), workspaceRoots: [workspaces], apiUrl, adapters: [],
-    tickMs: 120_000, ledger: new QuotaLedger(),
+    automaticTaskProcessing: false, ledger: new QuotaLedger(),
     activity: new ActivityMonitor(async () => ({
       at: new Date().toISOString(), ok: true, totalCpuPercent: 0, processes: [], renders: [],
     }), 60_000),
@@ -26,7 +26,7 @@ export async function openPreviewAgentOps(apiUrl: string, testDirectory?: string
   });
   const codes = new OwnerLoginCodes();
   const api = Fastify();
-  registerAgentOpsRoutes(api, { ops: Promise.resolve(ops), codes });
+  registerAgentOpsRoutes(api, { ops: Promise.resolve(ops), codes, performanceProjects: async () => ({ projects: [] }) });
   await api.ready();
 
   function handles(method: string, pathname: string) {
