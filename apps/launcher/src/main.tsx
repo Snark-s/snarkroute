@@ -3,7 +3,7 @@ import { WorkshopCommand } from "./WorkshopCommand";
 import { WorkshopProjects, type WorkshopProject } from "./WorkshopProjects";
 import { WorkshopToolsCatalog, type CatalogEntry } from "./WorkshopToolsCatalog";
 import { WorkshopPerformance } from "./WorkshopPerformance";
-import { BookOpen, ChevronDown, FolderOpen, Home, ListTodo, Menu, Search, Settings, Wrench } from "lucide-react";
+import { BookOpen, ChevronDown, FolderOpen, Home, ListTodo, Search, Settings, Wrench } from "lucide-react";
 import { useOwnerSession, redeemOwnerCode, requestOwnerLogin, workshopRequest } from "./ownerSession";
 import { usePanelPolling, WorkshopPanelActivity, useWorkshopResource } from "./workshopActivity";
 import { readWorkshopJson } from "./workshopResource";
@@ -73,14 +73,14 @@ type RuntimeCatalogSummary = { total: number; available: number };
 const iconMap = { sparkles: Sparkles, route: Route, wand: Wand2, hexagon: Hexagon, brain: Brain, music: Music };
 
 const workshopTabs = [
+  { id: "secretary", label: "Секретарь", icon: BookOpen, appIds: [] },
+  { id: "goals", label: "Задачи", icon: ListTodo, appIds: [] },
+  { id: "agents", label: "Агенты", icon: Brain, appIds: ["tove", "factory", "buzha", "persona"] },
+  { id: "tools", label: "Инструменты", icon: Wrench, appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "stable_diffusion", "beamish", "cozyclay", "snarksculpt", "dance2music"] },
+  { id: "system", label: "Система", icon: Settings, appIds: ["snarkroute"] },
   { id: "today", label: "Сегодня", icon: Home, appIds: [] },
   { id: "projects", label: "Проекты", icon: FolderOpen, appIds: [] },
-  { id: "goals", label: "Задачи", icon: ListTodo, appIds: [] },
-  { id: "secretary", label: "Секретарь", icon: BookOpen, appIds: [] },
-  { id: "tools", label: "Инструменты", icon: Wrench, appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "stable_diffusion", "beamish", "cozyclay", "snarksculpt", "dance2music"] },
-  { id: "agents", label: "Агенты", icon: Brain, appIds: ["tove", "factory", "buzha", "persona"] },
-  { id: "research", label: "Исследования", icon: Search, appIds: [] },
-  { id: "system", label: "Система", icon: Settings, appIds: ["snarkroute"] }
+  { id: "research", label: "Исследования", icon: Search, appIds: [] }
 ];
 
 const previewMode = import.meta.env.VITE_WORKSHOP_PREVIEW === "1";
@@ -154,10 +154,7 @@ function Launcher({ loginError }: { loginError: string }) {
   const [preset, setPreset] = useState<{ text?: string; workspace?: string; project?: string }>();
   useWorkshopScroll(activeTab, selection.get("id") ?? undefined);
   const [visited, setVisited] = useState(() => new Set([activeTab]));
-  const [navCompact, setNavCompact] = useState(false);
-  const [navOpen, setNavOpen] = useState(false);
-  const [diagnostics, setDiagnostics] = useState(false);
-  const [diagnosticsVisited, setDiagnosticsVisited] = useState(false);
+  const [diagnostics, setDiagnostics] = useState(true);
   const [localLoginError, setLocalLoginError] = useState("");
   const { hasToken, revision } = useOwnerSession();
   const { status, data: statusData } = useAgentOpsStatus(apiBase);
@@ -200,7 +197,6 @@ function Launcher({ loginError }: { loginError: string }) {
     if (location.hash !== address) history.pushState(null, "", address);
     setSelection(parameters);
     setActiveTab(target);
-    setNavOpen(false);
   }
 
   useEffect(() => {
@@ -256,43 +252,27 @@ function Launcher({ loginError }: { loginError: string }) {
   }
 
 
-  const resources = status?.resources;
-  const memory = (reading?: { usedMiB: number; totalMiB: number }) => reading ? `${(reading.usedMiB / 1024).toFixed(1)}/${(reading.totalMiB / 1024).toFixed(1)} ГБ` : "—";
-  const quota = (id: string) => {
-    const reading = status?.executors.find(executor => executor.id === id)?.ledger.quota as { state?: string; usedPercent?: number; observedAt?: string; resetsAt?: string } | undefined;
-    if (reading?.state !== "reported" || typeof reading.usedPercent !== "number" || !reading.observedAt ||
-      Date.now() - Date.parse(reading.observedAt) > 30 * 60_000 || reading.resetsAt && Date.parse(reading.resetsAt) <= Date.now()) return "—";
-    return `${Math.max(0, Math.min(100, 100 - reading.usedPercent))}%`;
-  };
-  const panelClass = `workshopTabs${navOpen ? " navOpen" : ""}`;
-
-  return <main className="launcherPage workshopHome workshopModern">
+  return <main className="launcherPage workshopHome">
     <header className="workshopHeader">
-      <div className="workshopTop">
-        <div className="launcherBrand"><img src="/launcher-icon.png" alt="" /><span>Мастерская</span></div>
-        {previewMode ? <div className="workshopPreviewFlag">Тестовый контур</div> : null}
-        <div className="workshopTopMetrics">
-          <span><i className="workshopStatusDot" data-state={statusData.state} />{statusData.state === "ready" ? "SnarkRoute на связи" : statusData.state === "stale" ? "Связь прервана" : statusData.state === "unavailable" ? "SnarkRoute недоступен" : "Проверяю связь"}</span>
-          <span>RAM {memory(resources?.memory)}</span><span>VRAM {memory(resources?.gpu)}</span>
-          <span>GPU {resources?.gpu?.utilizationPercent == null ? "—" : resources.gpu.utilizationPercent + "%"}</span>
-          <span>{status?.mode.label ?? "Режим неизвестен"}</span>
-          <span title="Известный остаток квоты">Codex {quota("codex_cli")} · Claude {quota("claude_code")}</span>
-          {owner ? <button className="secretaryButton" type="button" onClick={() => navigate("secretary")}>Требуют решения {attention ?? "—"}</button> : null}
-        </div>
-        <div className="workshopTopActions">
-          {owner ? <span className="secretaryContext">Владелец</span> : <button className="secretaryButton" type="button" onClick={() => void login()}>{hasToken && statusData.state === "loading" ? "Проверяю вход…" : "Войти как владелец"}</button>}
+      <div className="workshopMasthead">
+        <div className="launcherBrand"><img src="/launcher-icon.png" alt="" /><h1>Локальная мастерская</h1></div>
+        <div className="workshopServer" style={{flexWrap:"wrap"}}>
+          {previewMode ? <div className="workshopPreviewFlag">Тестовый контур</div> : null}
+          <div className="runtimePill"><i className="workshopStatusDot" data-state={statusData.state} />{statusData.state === "ready" ? "SnarkRoute работает" : statusData.state === "stale" ? "Связь прервана" : statusData.state === "unavailable" ? "SnarkRoute недоступен" : "Проверяю связь"}</div>
+          {!diagnostics && !owner ? <button className="secretaryButton" type="button" onClick={() => void login()}>Войти как владелец</button> : null}
           <button className="secretaryButton" type="button" aria-label="Командная палитра" title="Ctrl+K" onClick={() => setCommandOpen(true)}><Search size={16} /></button>
-          <button className="secretaryButton" type="button" aria-label="Меню разделов" aria-controls="workshop-navigation" aria-expanded={navOpen} onClick={() => { setNavOpen(value => !value); setNavCompact(value => !value); }}><Menu size={16} /></button>
-          <button className="secretaryButton" type="button" aria-label="Диагностика" aria-controls="workshop-diagnostics" aria-expanded={diagnostics} onClick={() => { setDiagnosticsVisited(true); setDiagnostics(value => !value); }}><ChevronDown size={16} /></button>
+          <button className="secretaryButton" type="button" aria-label={diagnostics ? "Свернуть табло" : "Развернуть табло"} aria-controls="workshop-diagnostics" aria-expanded={diagnostics} onClick={() => setDiagnostics(value => !value)}><ChevronDown size={16} style={{transform: diagnostics ? "rotate(180deg)" : undefined}} /></button>
+          {!previewMode ? <RestartSnarkRoute apiPort={Number(new URL(apiBase).port || 80)} onHealthy={() => statusData.refresh()} /> : null}
         </div>
       </div>
       {loginError || localLoginError ? <p className="errorBanner" role="alert">{localLoginError || loginError}</p> : null}
-      {diagnosticsVisited ? <WorkshopPanelActivity.Provider value={diagnostics}><div className="workshopDiagnostics" id="workshop-diagnostics" hidden={!diagnostics}>
-        <WorkshopDataNotice data={statusData} />
-        {!previewMode ? <RestartSnarkRoute apiPort={Number(new URL(apiBase).port || 80)} onHealthy={() => statusData.refresh()} /> : null}
-        <div className="workshopConsole"><ComputerResources apiBase={apiBase} /><div className="heroRuntimes"><AgentOpsStatusBar apiBase={apiBase} showResources={false} /><LocalRuntimeControl /></div></div>
-        <WorkshopVersions apiBase={apiBase} />
-      </div></WorkshopPanelActivity.Provider> : null}
+      <WorkshopDataNotice data={statusData} />
+      <WorkshopPanelActivity.Provider value={diagnostics}>
+        <div id="workshop-diagnostics" hidden={!diagnostics}>
+          <div className="workshopConsole"><ComputerResources apiBase={apiBase} /><div className="heroRuntimes"><AgentOpsStatusBar apiBase={apiBase} showResources={false} /><LocalRuntimeControl /></div></div>
+          <WorkshopVersions apiBase={apiBase} />
+        </div>
+      </WorkshopPanelActivity.Provider>
     </header>
     <TerminalPanel apiBase={apiBase} />
     <WorkshopCommand open={commandOpen} onOpenChange={setCommandOpen} apps={apps} projects={projects.value?.projects}
@@ -300,8 +280,8 @@ function Launcher({ loginError }: { loginError: string }) {
       onDraftTask={text => { setPreset({ text }); navigate("today"); }}
       onOpenApp={id => { const app = apps.find(item => item.id === id); if (app) void openApp(app); }} />
     {error ? <div className="errorBanner" role="alert">{error}</div> : null}
-    <div className={`workshopLayout${navCompact ? " navCompact" : ""}`}>
-    <div id="workshop-navigation" className={panelClass} role="tablist" aria-orientation="vertical" aria-label="Разделы мастерской">
+    <div>
+    <div id="workshop-navigation" className="workshopTabs" role="tablist" aria-orientation="horizontal" aria-label="Разделы мастерской">
       {workshopTabs.map((tab, index) => <button type="button" key={tab.id} id={`workshop-tab-${tab.id}`}
         role="tab" aria-selected={activeTab === tab.id} aria-controls={`workshop-panel-${tab.id}`}
         title={tab.label} aria-label={tab.label}
@@ -314,7 +294,7 @@ function Launcher({ loginError }: { loginError: string }) {
           event.preventDefault();
           navigate(workshopTabs[nextIndex].id);
           document.getElementById(`workshop-tab-${workshopTabs[nextIndex].id}`)?.focus();
-        }}><tab.icon /><span className="workshopTabText">{tab.label}</span>{tab.id === "secretary" && attention != null && attention > 0 ? <span className="secretaryTabCount">{attention}</span> : null}</button>)}
+        }}><span className="workshopTabText">{tab.label}</span>{tab.id === "secretary" && attention != null ? <span className="secretaryTabCount">{attention}</span> : null}</button>)}
     </div>
     <div className="workshopPane">
     {workshopTabs.filter(tab => visited.has(tab.id) || tab.id === activeTab).map(tab => <WorkshopPanelActivity.Provider key={tab.id} value={activeTab === tab.id}>
