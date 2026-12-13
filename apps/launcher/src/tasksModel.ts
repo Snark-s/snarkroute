@@ -119,7 +119,8 @@ export function manualStatus(task: QueueTask): string | undefined {
   return undefined;
 }
 
-type BoardPage = { tasks: QueueTask[]; total?: number; revision?: string };
+export type TaskLoadIssues = { directory: number; invalid: number; unreadable: number };
+type BoardPage = { tasks: QueueTask[]; total?: number; revision?: string; loadIssues?: TaskLoadIssues };
 
 /** Never merge pages across two orders. With a changing queue refresh once, then
  * leave the last good view on screen and let normal polling try again. */
@@ -137,7 +138,7 @@ export async function readBoardPages(load: (offset: number, limit: number) => Pr
       if (page.tasks.length !== expected) break;
       for (const task of page.tasks) rows.set(task.id, task);
       if (rows.size !== i * limit + expected) break;
-      if (rows.size === total || i === pages - 1) return { tasks: [...rows.values()], total };
+      if (rows.size === total || i === pages - 1) return { tasks: [...rows.values()], total, loadIssues: page.loadIssues };
     }
   }
   throw new Error("Список задач изменился во время загрузки. Обнови его ещё раз.");

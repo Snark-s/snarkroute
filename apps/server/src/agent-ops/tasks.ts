@@ -194,8 +194,16 @@ export class AgentTaskService {
   private snapshot(dir: string | undefined) { return (this.deps.workspace?.snapshot ?? snapshotWorkspace)(dir); }
   private alive(pid: number | undefined, image?: string) { return (this.deps.workspace?.alive ?? processAlive)(pid, image); }
 
+  private loadIssues = { directory: 0, invalid: 0, unreadable: 0 };
+
+  startupIssues() {
+    return Object.values(this.loadIssues).some(Boolean) ? { ...this.loadIssues } : undefined;
+  }
+
   async init(): Promise<void> {
-    for (const task of await this.deps.store.loadTasks()) { task.contract ??= contractFor(task.spec); task.effects ??= (task.spec.effects ?? []).map(effect => ({ ...effect, state: "pending" })); this.tasks.set(task.id, task); }
+    this.loadIssues = { directory: 0, invalid: 0, unreadable: 0 };
+    const loaded = await this.deps.store.loadTasks(kind => this.loadIssues[kind]++);
+    for (const task of loaded) { task.contract ??= contractFor(task.spec); task.effects ??= (task.spec.effects ?? []).map(effect => ({ ...effect, state: "pending" })); this.tasks.set(task.id, task); }
     if (this.deps.automaticProcessing === false) return;
     await this.reconcileAfterRestart();
     // Migrate CLI authentication outages mistakenly parked as owner questions by older versions.

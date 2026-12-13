@@ -41,13 +41,28 @@ export class AgentOpsStore {
     return this.writeJson(this.path("tasks", task.id, "task.json"), task);
   }
 
-  async loadTasks(): Promise<AgentTask[]> {
+  async loadTasks(onIssue?: (kind: "directory" | "invalid" | "unreadable") => void): Promise<AgentTask[]> {
     const root = this.path("tasks");
-    const ids = await readdir(root).catch(() => [] as string[]);
+    const entries = await readdir(root, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") onIssue?.("directory");
+      return [];
+    });
     const tasks: AgentTask[] = [];
-    for (const id of ids) {
-      try { tasks.push(JSON.parse(await readFile(join(root, id, "task.json"), "utf8")) as AgentTask); }
-      catch { /* a half-written directory is skipped, never guessed */ }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      try {
+        const task = JSON.parse(await readFile(join(root, entry.name, "task.json"), "utf8")) as AgentTask;
+        // Never guess a missing identity or let a mismatched file shadow another task.
+        if (task?.id !== entry.name || !task.spec || !task.chain || !Array.isArray(task.attempts)
+          || typeof task.state !== "string" || typeof task.updatedAt !== "string") {
+          onIssue?.("invalid");
+          continue;
+        }
+        tasks.push(task);
+      } catch (error) {
+        // A partial directory must remain untouched. Never expose the JSON parser's input.
+        onIssue?.(error instanceof SyntaxError ? "invalid" : "unreadable");
+      }
     }
     return tasks;
   }

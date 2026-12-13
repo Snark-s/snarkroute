@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -31,6 +31,10 @@ describe("agent-ops HTTP authorization", () => {
   beforeAll(async () => {
     directory = await mkdtemp(join(tmpdir(), "agent-ops-http-"));
     await mkdir(join(directory, "sandbox", "p"), { recursive: true });
+    const broken = join(directory, "data", "tasks", "t-broken-fixture");
+    await mkdir(broken, { recursive: true });
+    await writeFile(join(broken, "task.json"), '{"private-test":');
+    await mkdir(join(directory, "data", "tasks", "t-missing-fixture"), { recursive: true });
     ops = await createAgentOps({ directory: join(directory, "data"), workspaceRoots: [join(directory, "sandbox")], adapters: [idleExecutor], tickMs: 60_000,
       activity: new ActivityMonitor(async () => ({ at: new Date().toISOString(), ok: true, totalCpuPercent: 5, processes: [], renders: [] }), 60_000),
       telemetry: async () => ({ gpu: { name: "RTX", totalMiB: 16384, usedMiB: 2048, freeMiB: 14336, utilizationPercent: 3 }, memory: { totalMiB: 65536, usedMiB: 8192, freeMiB: 57344 }, cpuCount: 16, capturedAt: new Date().toISOString() }) });
@@ -134,6 +138,20 @@ describe("agent-ops HTTP authorization", () => {
     const next = codes.issue();
     expect(codes.redeem(next)).toBe(true);
     expect(codes.redeem(next)).toBe(false);
+  });
+
+  it("reports skipped task files only to the owner, without leaking file names or touching data", async () => {
+    const issued = await call("POST", "/owner-login/code", { authorization: "Bearer launcher-secret-for-test" });
+    const login = await call("POST", "/owner-session", {}, { code: issued.json().code });
+    const path = "/tasks?view=board";
+    const board = await call("GET", path, { "x-snarkroute-owner-session": login.json().session });
+    expect(board.json().loadIssues).toEqual({ invalid: 1, unreadable: 1, directory: 0 });
+    expect(board.body).not.toContain("t-broken-fixture");
+    expect(board.body).not.toContain("private-test");
+    expect(await readFile(join(directory, "data", "tasks", "t-broken-fixture", "task.json"), "utf8")).toBe('{"private-test":');
+    for (const headers of [{}, { "x-snarkroute-agent-token": factory }]) {
+      expect((await call("GET", path, headers as Record<string, string>)).json()).not.toHaveProperty("loadIssues");
+    }
   });
 
   it("keeps open tasks visible ahead of recent history and pages only readable board rows", async () => {

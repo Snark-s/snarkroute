@@ -6,7 +6,7 @@ import { workshopRequest } from "./ownerSession";
 import { AdvancedDispatchPanel } from "./AdvancedDispatch";
 import { SecretaryBotPanel } from "./SecretaryBotPanel";
 import { OwnerQuestionsPanel } from "./OwnerQuestionsPanel";
-import { attemptChips, readBoardPages, closedGoal, goalBucket, needsOwnerReview, OWNER_JOB, regularJobOf, reviewerLabels, taskGroups, manualStatus, usageByBucket, ownerAccepted, type Bucket, type Job, type QueueTask } from "./tasksModel";
+import { attemptChips, readBoardPages, closedGoal, goalBucket, needsOwnerReview, OWNER_JOB, regularJobOf, reviewerLabels, taskGroups, manualStatus, usageByBucket, ownerAccepted, type Bucket, type Job, type TaskLoadIssues, type QueueTask } from "./tasksModel";
 import "./GoalsPanel.css";
 
 type Stage = { id: string; title: string; state: string; reason: string; after: string[]; agentId: string; updatedAt: string };
@@ -75,6 +75,7 @@ export function GoalsPanel({ apiBase, secretaryPending, bridgePending = 0, onOpe
   const [tasks, setTasks] = useState<QueueTask[]>([]);
   const [pages, setPages] = useState(1);
   const [total, setTotal] = useState(0);
+  const [loadIssues, setLoadIssues] = useState<TaskLoadIssues>();
   const requestNumber = useRef(0);
   const [handoffTask, setHandoffTask] = useState<{ id: string; title: string }>();
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
@@ -108,7 +109,7 @@ export function GoalsPanel({ apiBase, secretaryPending, bridgePending = 0, onOpe
         data => ({ data }), reason => ({ error: reason instanceof Error ? reason.message : String(reason) }),
       );
       if (!mounted.current || request !== requestNumber.current) return;
-      setGoals(goalList.goals); setTasks(taskList.tasks); setTotal(taskList.total);
+      setGoals(goalList.goals); setTasks(taskList.tasks); setTotal(taskList.total); setLoadIssues(taskList.loadIssues);
       setReports(secretary.reports); setJobs(schedules.jobs);
       if ("data" in registry && registry.data) setWork(registry.data);
       setWorkError("error" in registry ? registry.error ?? "" : ""); setError("");
@@ -201,13 +202,20 @@ export function GoalsPanel({ apiBase, secretaryPending, bridgePending = 0, onOpe
   });
   const pendingOther = work.items.filter(item => item.state === "needs_owner");
   const offlineSources = Object.values(work.sources).filter(source => !source.ok);
-  const completeAttention = !error && !workError && !offlineSources.length && !!goals && tasks.length >= total;
+  const completeAttention = !loadIssues && !error && !workError && !offlineSources.length && !!goals && tasks.length >= total;
   return <section ref={pageRef} className="secretaryWorkspace goalsPanel tasksPage">
     <header className="secretaryHeader">
       <div><h2>Задачи</h2><p>Твоё участие · в работе · регулярное · расход · служебное. Каждая колонка листается сама.</p></div>
       <button type="button" className="secretaryButton" onClick={() => void refresh()} disabled={Boolean(busy)}><RefreshCw /> Обновить</button>
     </header>
     {error ? <div className="errorBanner" role="alert">{error}</div> : null}
+    {loadIssues ? <div className="errorBanner" role="alert">
+      {loadIssues.directory ? "При запуске не удалось прочитать каталог задач." :
+        <>При запуске пропущено записей задач — {loadIssues.invalid + loadIssues.unreadable}.
+          {loadIssues.invalid ? ` Ошибок формата — ${loadIssues.invalid}.` : ""}
+          {loadIssues.unreadable ? ` Ошибок чтения — ${loadIssues.unreadable}.` : ""}</>}
+      {" "}Список и расход могут быть неполными. Перед повторной постановкой проверь историю.
+    </div> : null}
     {tasks.length < total ? <div className="secretaryContext" role="status">
       Показано {tasks.length} из {total} поручений. Счётчики и расход рассчитаны по загруженным данным.{" "}
       <button type="button" className="linkButton" onClick={() => setPages(value => value + 1)}>Загрузить ещё</button>
@@ -242,7 +250,7 @@ export function GoalsPanel({ apiBase, secretaryPending, bridgePending = 0, onOpe
       <h3 id="tasks-working">В работе <small>{myGoals.length + myOpen.length}</small></h3>
       {myGoals.map(goal => <GoalRow key={goal.id} goal={goal} tasks={taskMap} busy={busy} onClose={state => void close(goal, state)} onHandoff={openHandoff} />)}
       {myOpen.map(task => <TaskLine key={task.id} task={task} busy={busy} onStop={() => void stop(task)} onHandoff={isClosed(task) ? undefined : () => openHandoff(task)} />)}
-      {goals && !error && !myGoals.length && !myOpen.length ? <p className="secretaryContext">Нет личных поручений в работе.</p> : null}
+      {goals && !error && !loadIssues && !myGoals.length && !myOpen.length ? <p className="secretaryContext">Нет личных поручений в работе.</p> : null}
       {myPaused.length || heldGoals.length ? <h4>На паузе ({myPaused.length + heldGoals.length})</h4> : null}
       {heldGoals.map(goal => <GoalRow key={goal.id} goal={goal} tasks={taskMap} busy={busy} onClose={state => void close(goal, state)} onHandoff={openHandoff} />)}
       {myPaused.map(task => <TaskLine key={task.id} task={task} busy={busy} onStop={() => void stop(task)} onHandoff={isClosed(task) ? undefined : () => openHandoff(task)} />)}

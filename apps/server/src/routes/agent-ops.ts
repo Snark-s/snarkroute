@@ -394,6 +394,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
       revision.update(JSON.stringify([task.id, task.state, task.spec.goalId, goalState(task)]));
     }
     return { ok: true, total: visible.length, revision: revision.digest("hex"),
+      loadIssues: identity.kind === "owner" ? ops.tasks.startupIssues() : undefined,
       tasks: visible.slice(offset, offset + limit).map(task => ({ ...boardTask(task), goalState: goalState(task) })) };
   }));
 
