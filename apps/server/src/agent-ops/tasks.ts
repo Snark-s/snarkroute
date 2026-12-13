@@ -278,6 +278,17 @@ export class AgentTaskService {
     };
   }
 
+  private closedGoalReason(task: AgentTask): string | undefined {
+    if (task.spec.goalId && this.goals?.closedState?.(task.spec.goalId)) {
+      return "Цель закрыта. Для новой работы создай отдельное поручение.";
+    }
+  }
+
+  private assertGoalOpen(task: AgentTask): void {
+    const reason = this.closedGoalReason(task);
+    if (reason) throw new AgentOpsError("GOAL_CLOSED", reason, {}, 409);
+  }
+
   /** Owner acceptance is separate from the Acceptor's technical verification. */
   async ownerReview(id: string, identity: AgentIdentity, input: { reviewId: string; decision: "accept" | "rework"; note?: string }): Promise<AgentTask> {
     if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Личную приёмку выполняет только владелец.", {}, 403);
@@ -297,6 +308,7 @@ export class AgentTaskService {
       await this.persist(task, "owner_accepted", "Владелец лично принял проверенный результат.", { reviewId: review.id });
       return task;
     }
+    this.assertGoalOpen(task);
     if (task.callerExecution || isLegacyChatgptBrowserTask(task)) throw new AgentOpsError("CALLER_TASK", "Интерактивное поручение закреплено за исходным клиентом; его нельзя повторно передать через очередь.", {}, 409);
     if (task.effects?.some(e => ["started", "unknown"].includes(e.state)) || task.spec.permissions?.network && !task.effects?.length && !provenNoExternalEffects(task)) throw new AgentOpsError("UNKNOWN_EFFECT", "Нельзя автоматически повторять задачу с непроверенным исходом внешних действий. Сначала нужна сверка.", {}, 409);
     const base = currentHandoffPrompt(task, () => buildHandoffPrompt(task, { describeCheck })).text;
@@ -316,6 +328,8 @@ export class AgentTaskService {
   dispatchBlocker(task: AgentTask): string | undefined {
     if (task.state === "cancelled" || task.cancelRequestedAt) return "Задача отменена; отменённую не возобновить — поставьте новую.";
     if (task.state === "verified") return "Задача уже выполнена и принята.";
+    const closed = this.closedGoalReason(task);
+    if (closed) return closed;
     if (task.callerExecution || isLegacyChatgptBrowserTask(task)) return "Поручение закреплено за исходным клиентом. Продолжить его можно только там с прежним ключом запроса.";
     if (this.running.has(task.id)) return "Задача сейчас выполняется; дождитесь окончания попытки или остановите её.";
     if (this.watching.has(task.id)) return "Процесс прошлой попытки ещё жив; повтор запрещён до его завершения.";
@@ -687,6 +701,7 @@ export class AgentTaskService {
       excludedExecutors: {}, attempts: [], workdir, lockKeys: [], waiting: {since:at,minutes:0,resourceMinutes:0,pausedMinutes:0},
       ...(spec.after?.length ? { dependsOn: [...new Set(spec.after)] } : {})
     };
+    this.assertGoalOpen(task); // Also covers inherited goals and asynchronous workspace checks.
     task.contract = contractFor(spec);
     task.evidence = []; task.reviews = []; task.reviewRuns = [];
     task.effects = (spec.effects ?? []).map(effect => ({ ...effect, state: "pending" }));
@@ -706,6 +721,7 @@ export class AgentTaskService {
   }
 
   private async startCaller(task: AgentTask, caller: CallerRegistration) {
+    this.assertGoalOpen(task);
     if (this.closed) throw new AgentOpsError("SERVICE_CLOSED", "Служба задач останавливается.", {}, 503);
     const keys = task.workdir ? [workspaceLockKey(task.workdir)] : [];
     const lock = this.deps.locks.tryAcquire(keys, { taskId: task.id, agentId: task.agentId });
@@ -974,6 +990,7 @@ export class AgentTaskService {
       await this.persist(task, "foreman_monitor_resumed", "Мониторинг принятой задачи возобновлён."); this.kick(); return task;
     }
     if (task.state !== "paused") throw new AgentOpsError("BAD_STATE", "Возобновить можно приостановленную задачу.");
+    this.assertGoalOpen(task);
     task.pauseRequestedAt = undefined;
     // Resume means "now": a stale wait for an executor recheck does not survive it.
     task.nextAttemptAt = undefined;
@@ -993,6 +1010,7 @@ export class AgentTaskService {
     if (identity.taskId === task.id || identity.id.startsWith("acceptor:")) throw new AgentOpsError("EXECUTOR_CANNOT_AMEND", "Исполнитель и Приёмщик не могут менять требования поручителя.", {}, 403);
     if (task.cancelRequestedAt || task.state === "cancelled") throw new AgentOpsError("BAD_STATE", "Отменённое поручение нельзя возобновить уточнением; создайте новое.");
     if (this.running.has(id) || this.verifying.has(id) || this.watching.has(id)) throw new AgentOpsError("STILL_RUNNING", "Изменения контракта вносятся между этапами.");
+    this.assertGoalOpen(task);
     if (!note?.trim()) throw new AgentOpsError("BAD_SPEC", "Нужна причина уточнения контракта.");
     // Scope and authority cannot grow through an amendment; submit a new task instead.
     const allowed = new Set(["goal", "expectedResult", "acceptance", "criteria", "checks"]);
@@ -1103,7 +1121,9 @@ export class AgentTaskService {
     } else if (action === "mark_failed") {
       await this.finish(task, "failed", `Отмечено как ошибка (${actorOf(identity)})${note ? `: ${note}` : ""}.`);
     } else {
+      this.assertGoalOpen(task);
       if (!(await this.reconcileEffects(task))) throw new AgentOpsError("UNKNOWN_EFFECT", "Исход внешнего действия неизвестен. Сначала восстановите его состояние через журнал действий.");
+      this.assertGoalOpen(task); // A goal may close while effect receipts are reconciled.
       if (task.callerExecution || isLegacyChatgptBrowserTask(task)) {
         throw new AgentOpsError("CALLER_TASK", "Поручение закреплено за вызвавшим его клиентом. Диспетчер не назначает ему исполнителя.");
       }
@@ -1581,6 +1601,21 @@ export class AgentTaskService {
       this.deps.locks.releaseOwner(task.id);
       task.lockKeys = [];
       await this.deps.store.saveTask(task);
+      return;
+    }
+    // Admission and baseline collection yield. The owner can finish a goal with open
+    // stages during either wait. Do not create a new attempt between reaper passes.
+    const closed = this.closedGoalReason(task);
+    if (closed) {
+      this.deps.dispatcher.release(lease.id, { measured: false });
+      this.deps.locks.releaseOwner(task.id);
+      task.lockKeys = [];
+      if (dispatch) {
+        dispatch.state = "refused";
+        dispatch.endedAt = this.iso();
+        dispatch.reason = closed;
+      }
+      await this.cancelAsSystem(task.id, "goal close", closed);
       return;
     }
     const partial = task.attempts.at(-1)?.changedFiles?.length && task.spec.onPartial === "continue" ? task.attempts.at(-1) : undefined;
