@@ -32,10 +32,12 @@ describe("the ChatGPT shift: the queue puts work on a board, ChatGPT takes it th
     await shift.save(got.ticket.id, "out/plan.json", "{\"stages\":[]}");
     expect(readFileSync(join(dir, "out", "plan.json"), "utf8")).toBe("{\"stages\":[]}");
     for (const bad of ["../escape.txt", "C:\\Windows\\x.txt", ".git/config", ""]) await expect(shift.save(got.ticket.id, bad, "x")).rejects.toMatchObject({ code: "bad_path" });
-    expect(() => shift.done(got.ticket.id, "коротко", "GPT")).toThrow(/20 символов/);
-    shift.done(got.ticket.id, "План из трёх этапов лежит в out/plan.json.", "GPT-5.5 Thinking");
+    await expect(shift.done(got.ticket.id, "коротко", "GPT")).rejects.toMatchObject({ code: "bad_summary", status: 400, message: expect.stringContaining("20 символов") });
+    expect(shift.board()).toMatchObject([{ id: got.ticket.id, taken: true }]);
+    await expect(shift.done(got.ticket.id, "План из трёх этапов лежит в out/plan.json.", "GPT-5.5 Thinking"))
+      .resolves.toMatchObject({ handedIn: "t-1" });
     expect(await outcome).toMatchObject({ ok: true, summary: "План из трёх этапов лежит в out/plan.json.", model: "ChatGPT через SnarkBridge (GPT-5.5 Thinking; со слов клиента)", externalEffects: "none" });
-    expect(() => shift.done(got.ticket.id, "повторная сдача того же билета", "GPT")).toThrow(/Такого билета нет/);
+    await expect(shift.done(got.ticket.id, "повторная сдача того же билета", "GPT")).rejects.toMatchObject({ code: "no_ticket", status: 404 });
   });
   it("a shift that stopped halfway: after the lease the next shift gets the same ticket with the saved files", async () => {
     const c = clock(), shift = createChatgptShift({ now: c.now }), dir = mkdtempSync(join(tmpdir(), "shift-"));
@@ -57,7 +59,7 @@ describe("the ChatGPT shift: the queue puts work on a board, ChatGPT takes it th
     expect(shift.board()).toEqual([]);
     const refused = run(new ChatgptShiftExecutor(shift), dir, "t-hard");
     const got: any = await shift.next("mcp:snarkbridge-chatgpt", 1000);
-    shift.fail(got.ticket.id, "нужен запуск тестов, у смены его нет");
+    await expect(shift.fail(got.ticket.id, "нужен запуск тестов, у смены его нет")).resolves.toEqual({ returned: "t-hard" });
     expect(await refused).toMatchObject({ ok: false, failureClass: "model_unavailable", message: expect.stringContaining("нужен запуск тестов") });
   });
   it("a ticket that appears while the shift waits is handed out in the same call", async () => {
