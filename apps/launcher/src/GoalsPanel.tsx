@@ -249,8 +249,8 @@ export function GoalsPanel({ apiBase, secretaryPending, bridgePending = 0, onOpe
       <h3 id="tasks-mine">Требует моего участия <small>{completeAttention && questionCount !== undefined ? questionCount + handoffReady.length + reviewReady.length + pendingOther.length : "—"}</small></h3>
       <FeedNotice label="Внешний реестр задач" data={registry} />
       {offlineSources.map(source => <details key={source.label} role="status">
-        <summary>{source.label} · {source.lastSuccessAt ? "данные устарели" : "источник недоступен"}</summary>
-        {source.lastSuccessAt ? <p>Последнее обновление {new Date(source.lastSuccessAt).toLocaleString("ru-RU")}</p> : null}
+        <summary>{source.label} · {source.lastSuccessAt ? "данные могут быть устаревшими" : "данные получены не полностью"}</summary>
+        {source.lastSuccessAt ? <p>Последнее полное обновление {new Date(source.lastSuccessAt).toLocaleString("ru-RU")}</p> : null}
         {source.error ? <p>{source.error}</p> : null}
       </details>)}
       {reviewReady.length ? <><h4>Ожидают твоей приёмки ({reviewReady.length})</h4>{reviewReady.map(task => <OwnerReviewCard key={task.id + ":" + task.reviews?.at(-1)?.id} task={task} note={reviewNotes[task.id] ?? ""} onNote={note => setReviewNotes(current => ({...current, [task.id]: note}))} busy={Boolean(taskBusy)} owner={opsStatus?.identity?.kind === "owner"} onDecision={decision => void reviewTask(task, decision)} />)}</> : null}

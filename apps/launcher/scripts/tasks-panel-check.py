@@ -139,6 +139,7 @@ def exercise(page, dist):
     refresh.click()
     reply = page.get_by_placeholder("Ответ Шорьку")
     expect(reply).to_be_disabled()
+    expect(page.get_by_text("Шорёк · данные могут быть устаревшими", exact=True)).to_be_visible()
     expect(page.get_by_role("button", name="Снять", exact=True)).to_be_disabled()
     registry["sources"]["tove"]["ok"] = True
     refresh.click()

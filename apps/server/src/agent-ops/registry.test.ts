@@ -31,6 +31,52 @@ describe("D4: work registry projections", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([toveSource("http://t"), factorySource("http://f")])("keeps $system questions when only obstacles fail and clears them on a real empty response", async source => {
+    let mode = "ok";
+    let now = Date.parse("2026-01-01T00:00:00Z");
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.endsWith("/api/obstacles")) {
+        if (mode === "offline") return new Response("", { status: 503 });
+        if (mode === "bad") return Response.json({ error: "not a list" });
+        return Response.json({ obstacles: mode === "empty" ? [] : [
+          { id: "one", title: "Check first", status: "open", needs: "owner" },
+        ] });
+      }
+      if (mode === "goals-offline") return new Response("", { status: 503 });
+      return Response.json({ goals: [{ id: mode, title: mode }], lines: [{ id: mode, name: mode }] });
+    }));
+    try {
+      const registry = new WorkRegistry({ store: new AgentOpsStore(join(directory, source.system)), sources: [source], now: () => now });
+      const system = source.system;
+      mode = "offline";
+      const incomplete = await registry.list();
+      expect(incomplete.sources[system].ok).toBe(false);
+      expect(incomplete.sources[system].lastSuccessAt).toBeUndefined();
+      expect(incomplete.items.map(row => row.state)).toEqual(["active"]);
+      mode = "ok";
+      const first = await registry.list({ refresh: true });
+      expect(first.items.filter(row => row.state === "needs_owner")).toHaveLength(1);
+      for (mode of ["offline", "bad"]) {
+        now += 60_000;
+        const partial = await registry.list({ refresh: true });
+        expect(partial.sources[system]).toMatchObject({ ok: false, lastSuccessAt: first.sources[system].at });
+        expect(partial.items.filter(row => row.state === "needs_owner")).toHaveLength(1);
+        expect(partial.items.find(row => row.state === "active")?.title).toContain(mode);
+        expect(partial.items).toHaveLength(2);
+      }
+      mode = "empty";
+      const recovered = await registry.list({ refresh: true });
+      expect(recovered.sources[system].ok).toBe(true);
+      expect(recovered.items).toHaveLength(1);
+      expect(recovered.items[0].state).toBe("active");
+      mode = "goals-offline";
+      const reversed = await registry.list({ refresh: true });
+      expect(reversed.sources[system].ok).toBe(false);
+      expect(reversed.items.find(row => row.state === "active")?.title).toContain("empty");
+      expect(reversed.items.filter(row => row.state === "needs_owner")).toHaveLength(1);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("projects PersonaCore tasks, keeping finished ones only for three days", async () => {
     const now = Date.parse("2026-11-04T12:00:00Z");
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ tasks: [
