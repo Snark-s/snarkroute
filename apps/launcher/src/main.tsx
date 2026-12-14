@@ -280,9 +280,9 @@ function Launcher({ loginError }: { loginError: string }) {
       </WorkshopPanelActivity.Provider>
     </header>
     <TerminalPanel apiBase={apiBase} />
-    <WorkshopCommand open={commandOpen} onOpenChange={setCommandOpen} apps={apps} projects={projects.value?.projects}
+    <WorkshopCommand apiBase={apiBase} open={commandOpen} onOpenChange={setCommandOpen} apps={apps} projects={owner ? projects.value?.projects : undefined}
       tools={catalog.value?.entries} tasks={owner ? status?.tasks : undefined} onNavigate={navigate}
-      onDraftTask={text => { setPreset({ text }); navigate("today"); }}
+      onDraftTask={(text, project) => { setPreset({ text, ...(project ? projectPreset(project) : {}) }); navigate("today"); }}
       onOpenApp={id => { const app = apps.find(item => item.id === id); if (app) void openApp(app); }} />
     {error ? <div className="errorBanner" role="alert">{error}</div> : null}
     <div>

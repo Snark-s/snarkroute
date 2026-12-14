@@ -3,6 +3,9 @@ import type { AgentOpsStatus } from "./AgentOpsPanel";
 import { workshopRequest, useOwnerSession } from "./ownerSession";
 import { useWorkshopResource } from "./workshopActivity";
 import { ProjectContext } from "./ProjectContext";
+import { mergePrompt } from "./commandIntent";
+import { MediaPreview, TaskAttachments } from "./TaskAttachments";
+import { remember, forget, uploads, validLinks, type DraftFile } from "./draftFiles";
 import { detachProject, projectPayload, type ProjectLink } from "./projectLinks";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import type { DataSnapshot } from "./workshopResource";
@@ -25,7 +28,8 @@ function storedTodayLayout() {
 type Priority = "low" | "normal" | "high" | "urgent";
 type Kind = "text" | "analysis" | "code_edit" | "code_review";
 type Draft = ProjectLink & {
-  text: string; key: string;
+  text: string; key: string; files?: DraftFile[]; links?: string;
+  deadline?: string; format?: string; review?: string;
   kind?: Kind; priority?: Priority; expectedResult?: string; criteria?: string;
 };
 type Preset = ProjectLink & { text?: string };
@@ -44,6 +48,39 @@ function readSeenResults(): string[] {
     const value: unknown = JSON.parse(localStorage.getItem(seenResultsKey) ?? "[]");
     return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
   } catch { return []; }
+}
+
+function ResultMedia({ apiBase, taskId, names }: { apiBase: string; taskId: string; names: string[] }) {
+  const [index, setIndex] = useState<number>();
+  const { hasToken, revision } = useOwnerSession();
+  const path = "/api/agent-ops/tasks/" + encodeURIComponent(taskId) + "/media-result?index=" + index;
+  // Do not keep multi-megabyte media in the polling cache after a card is closed.
+  const [media, setMedia] = useState<{ key: string; src?: string; error?: string }>();
+  const key = path + "@" + revision;
+  useEffect(() => {
+    if (!hasToken || index === undefined) { setMedia(undefined); return; }
+    const controller = new AbortController();
+    setMedia(undefined);
+    void workshopRequest<{ data: string; mime: string }>(apiBase, path, { signal: controller.signal }, true, 30000)
+      .then(reply => {
+        if (!controller.signal.aborted) setMedia({ key, src: "data:" + reply.mime + ";base64," + reply.data });
+      }).catch(error => {
+        if (!controller.signal.aborted) setMedia({ key, error: error instanceof Error ? error.message : "Предпросмотр недоступен." });
+      });
+    return () => controller.abort();
+  }, [apiBase, hasToken, index, key, path]);
+  const supported = names.map((name, i) => ({ name, i })).filter(file => /\.(png|jpe?g|gif|webp|mp4|webm|mp3|wav|ogg)$/i.test(file.name));
+  if (!hasToken || !supported.length) return null;
+  return <div className="taskResultMedia">
+    <small>Файлы из принятого результата в текущей рабочей папке · до 16 МиБ</small>
+    {supported.map(({ name, i }) => <button type="button" className="secretaryButton" key={i}
+      aria-pressed={index === i} onClick={() => setIndex(index === i ? undefined : i)}>{name}</button>)}
+    {index !== undefined && <>
+      {media?.key !== key ? <small role="status">Загружаю предпросмотр…</small>
+        : media.error ? <small role="alert">{media.error}</small>
+        : media.src && names[index] && <MediaPreview name={names[index]} src={media.src} />}
+    </>}
+  </div>;
 }
 
 function ResultCard({ apiBase, task, taskLink, onSeen }: {
@@ -72,6 +109,7 @@ function ResultCard({ apiBase, task, taskLink, onSeen }: {
     <WorkshopDataNotice data={result} />
     {details?.summary ? <p>{details.summary}</p> : null}
     {details?.changedFiles?.length ? <p>Изменено файлов {details.changedFiles.length}</p> : null}
+    {open && details?.changedFiles?.length ? <ResultMedia apiBase={apiBase} taskId={task.id} names={details.changedFiles} /> : null}
     {details?.artifactPath ? <WorkshopDataNotice data={body} /> : null}
     {body.value?.text ? <><pre className="opsLog">{body.value.text}</pre>{body.value.truncated ? <p>Показано начало результата.</p> : null}</> : null}
     <a href={taskLink(task.id)}>Открыть поручение</a>
@@ -88,6 +126,11 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
 }) {
   const [draft, setDraft] = useState(readDraft);
   const currentKey = useRef(draft.key);
+  const latest = useRef(draft);
+  const [incoming, setIncoming] = useState<Preset>();
+  const [adding, setAdding] = useState(false);
+  const addingRef = useRef(false);
+  const [storageError, setStorageError] = useState("");
   const [showContext, setShowContext] = useState(false);
   const [layout, setLayout] = useState(storedTodayLayout);
   useEffect(() => {
@@ -113,8 +156,10 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
   const [saved, setSaved] = useState<string>();
   function saveDraft(next: Draft) {
     currentKey.current = next.key;
+    latest.current = next;
     setDraft(next);
-    try { localStorage.setItem(draftKey, JSON.stringify(next)); } catch { /* screen remains usable */ }
+    try { localStorage.setItem(draftKey, JSON.stringify(next)); setStorageError(""); }
+    catch { setStorageError("Браузер не сохранил черновик. Не перезагружайте страницу."); }
   }
   const lastPreset = useRef<Preset>();
   useEffect(() => {
@@ -123,30 +168,70 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
     setShowContext(false);
     setSaved("");
     setError("");
-    saveDraft({ ...draft, ...preset, text: preset.text ?? draft.text, key: crypto.randomUUID() });
+    setLayout(old => old.map(block => block.id === "compose" && block.hidden ? { ...block, hidden: false } : block));
+    if (preset.text && draft.text.trim() && draft.text !== preset.text) setIncoming(preset);
+    else {
+      setIncoming(undefined);
+      saveDraft({ ...draft, ...preset, text: preset.text ?? draft.text, key: crypto.randomUUID() });
+    }
+    requestAnimationFrame(() => document.getElementById("workshop-task-draft")?.focus());
   }, [draft, preset]);
-  function changeDraft(next: Partial<Draft>) { saveDraft({ ...draft, ...next, key: crypto.randomUUID() }); }
+  function changeDraft(next: Partial<Draft>) { saveDraft({ ...latest.current, ...next, key: crypto.randomUUID() }); }
+  function acceptText(mode: "append" | "replace") {
+    if (!incoming?.text) return;
+    try {
+      changeDraft({ ...incoming, text: mergePrompt(draft.text, incoming.text, mode) });
+      setIncoming(undefined);
+      setError("");
+    } catch (reason) { setError((reason as Error).message); }
+  }
+  async function addFiles(files: File[]) {
+    if (!files.length || sending || addingRef.current || !owner) return;
+    addingRef.current = true;
+    setAdding(true);
+    setError("");
+    try {
+      const batch = await remember(latest.current.files ?? [], files);
+      changeDraft({ files: [...(latest.current.files ?? []), ...batch] });
+    } catch (reason) { setError((reason as Error).message || "Не удалось сохранить вложения."); }
+    finally { setAdding(false); addingRef.current = false; }
+  }
+  function removeFile(id: string) {
+    const items = latest.current.files ?? [];
+    changeDraft({ files: items.filter(file => file.id !== id) });
+    void forget(items.filter(file => file.id === id)).catch(() => setError("Браузер не удалил локальную копию вложения."));
+  }
+  const expectedResult = [draft.expectedResult?.trim(), draft.format?.trim() && "Формат — " + draft.format.trim()].filter(Boolean).join("\n");
+  const doneCriteria = [...(draft.criteria ?? "").split("\n"), draft.review || ""].map(s => s.trim()).filter(Boolean);
+  const conditions = [draft.format?.trim() && "Формат результата — " + draft.format.trim(), draft.review].filter(Boolean);
+  const prompt = [draft.text.trim(), ...conditions].join("\n\n");
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const prompt = draft.text.trim();
-    if (!prompt || sending || !owner) return;
+    if (!draft.text.trim() || sending || addingRef.current || incoming || !owner) return;
     setSending(true);
     setError("");
     try {
+      if (expectedResult.length > 4000) throw Error("Сократите ожидаемый результат вместе с форматом до 4 000 символов.");
+      const links = validLinks(draft.links);
+      const deadline = draft.deadline ? new Date(draft.deadline) : undefined;
+      if (deadline && !(deadline.getTime() > Date.now())) throw Error("Укажите будущую дату и время.");
+      const attachments = await uploads(draft.files);
       const response = await workshopRequest<{ taskId: string }>(apiBase, "/api/agent-ops/handoff/prepare", {
         method: "POST",
         body: JSON.stringify({
           title: prompt.split("\n")[0].slice(0, 100), summary: prompt, prompt,
           source: "Мастерская · Сегодня", idempotencyKey: draft.key, ...projectPayload(draft),
-          kind: draft.kind, priority: draft.priority, expectedResult: draft.expectedResult,
-          doneCriteria: draft.criteria?.split("\n").map(line => line.trim()).filter(Boolean),
+          kind: draft.kind, priority: draft.priority, expectedResult: expectedResult || undefined,
+          doneCriteria, deadline: deadline?.toISOString(),
+          attachments: attachments.length ? attachments : undefined, links: links.length ? links : undefined,
         }),
-      }, true);
+      }, true, 45_000);
       if (!response.taskId) throw new Error("Сервер не вернул номер поручения.");
       setSaved(response.taskId);
       if (currentKey.current === draft.key) {
         setShowContext(false);
         saveDraft({ text: "", key: crypto.randomUUID() });
+        void forget(draft.files).catch(() => setError("Не удалось удалить локальную копию материалов."));
       }
       window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
     } catch (reason) {
@@ -157,10 +242,37 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
   const active = tasks?.filter(task => ["running", "waiting_window", "waiting_resources", "waiting_executor", "awaiting_verification"].includes(task.state));
   const complete = tasks?.filter(task => task.state === "verified");
   const blocks: Record<TodayBlockId, ReactNode> = {
-    compose: <form className="workshopDeskCard workshopCompose" style={{ gridColumn: "1 / -1" }} onSubmit={event => void submit(event)}>
+    compose: <form className="workshopDeskCard workshopCompose" style={{ gridColumn: "1 / -1" }} onSubmit={event => void submit(event)}
+      onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+      onDrop={event => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        void addFiles(Array.from(event.dataTransfer.files));
+      }}
+      onPaste={event => {
+        if (!event.clipboardData.files.length) return;
+        event.preventDefault();
+        const files = Array.from(event.clipboardData.files).map(file => file.type.startsWith("image/")
+          ? new File([file], "Вставка-" + crypto.randomUUID().slice(0, 8) + "." + file.type.slice(6), { type: file.type })
+          : file);
+        void addFiles(files);
+      }}>
       <label htmlFor="workshop-task-draft">{blockTitles.compose}</label>
       <textarea id="workshop-task-draft" rows={4} maxLength={12000} placeholder="Что нужно сделать?" value={draft.text}
         disabled={sending} onChange={event => changeDraft({ text: event.target.value })} />
+      {incoming && <div className="taskDraftDecision" role="group" aria-label="Текст из палитры">
+        <strong>Уже есть черновик. Как использовать новый текст?</strong>
+        <pre>{incoming.text}</pre>
+        {incoming.project && <small>Выбран проект «{incoming.project}»</small>}
+        <div className="taskMaterialActions">
+          <button type="button" className="secretaryButton" onClick={() => acceptText("append")}>Добавить к черновику</button>
+          <button type="button" className="secretaryButton" onClick={() => acceptText("replace")}>Заменить текст</button>
+          <button type="button" className="secretaryButton" onClick={() => setIncoming(undefined)}>Отмена</button>
+        </div>
+      </div>}
+      {storageError && <p role="alert">{storageError}</p>}
+      {owner && <TaskAttachments items={draft.files ?? []} links={draft.links ?? ""} setLinks={links => changeDraft({ links })}
+        loading={adding} disabled={adding || sending} add={batch => void addFiles(batch)} remove={removeFile} />}
       {draft.workspace && <div className="projectDraft">
         <span>Проект · {draft.project || draft.workspace} </span>
         <button className="secretaryButton" type="button" disabled={sending} onClick={() => {
@@ -168,7 +280,7 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
         }}>Отвязать</button>
         {draft.projectId && owner ? <details open={showContext} onToggle={event => setShowContext(event.currentTarget.open)}>
           <summary>Что войдёт в поручение</summary>
-          {showContext && <ProjectContext key={draft.projectId} apiBase={apiBase} link={draft} prompt={draft.text.trim()} />}
+          {showContext && <ProjectContext key={draft.projectId} apiBase={apiBase} link={draft} prompt={prompt} />}
         </details> : !draft.projectId ? <p>В старом черновике указана только папка. Для подбора материалов выберите проект заново.</p> : null}
       </div>}
       <details className="workshopTaskConditions">
@@ -182,13 +294,33 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
             onChange={event => changeDraft({ priority: event.target.value as Priority })}>
             <option value="low">Низкий</option><option value="normal">Обычный</option><option value="high">Высокий</option><option value="urgent">Срочный</option>
           </select></label>
+          <label>Срок по местному времени <input type="datetime-local" value={draft.deadline ?? ""} disabled={sending}
+            onChange={e => changeDraft({ deadline: e.target.value })} /></label>
+          <label>Формат результата <input value={draft.format ?? ""} placeholder="Например, PNG или таблица XLSX" maxLength={160} disabled={sending}
+            onChange={e => changeDraft({ format: e.target.value })} /></label>
+          <label>Что проверить <select value={draft.review ?? ""} disabled={sending} onChange={e => changeDraft({ review: e.target.value })}>
+            <option value="">По критериям приёмки</option>
+            <option>Проверить результат и приложить подтверждение.</option>
+            <option>Проверить результат, граничные случаи и регрессии. Приложить отчёт.</option>
+          </select></label>
           <label>Ожидаемый результат <input value={draft.expectedResult ?? ""} disabled={sending} maxLength={4000}
             onChange={event => changeDraft({ expectedResult: event.target.value })} /></label>
           <label>Критерии приёмки, по одному на строку <textarea value={draft.criteria ?? ""} disabled={sending} rows={3} maxLength={6000}
             onChange={event => changeDraft({ criteria: event.target.value })} /></label>
         </div>
       </details>
-      <button className="secretaryButton primary" type="submit" disabled={!owner || sending || !draft.text.trim()}>{sending ? "Сохраняю…" : "Подготовить к передаче"}</button>
+      <details className="taskDraftPreview">
+        <summary>Предпросмотр поручения</summary>
+        <pre>{prompt || "Введите текст поручения"}</pre>
+        {expectedResult && <p>Ожидаемый результат — {expectedResult}</p>}
+        {doneCriteria.length > 0 && <ul>{doneCriteria.map((item, index) => <li key={index}>{item}</li>)}</ul>}
+        {draft.deadline && <span>Срок — {new Date(draft.deadline).toLocaleString("ru-RU")}</span>}
+        {draft.files?.map(file => <span key={file.id}>{file.name}</span>)}
+        {draft.links && <pre>{draft.links}</pre>}
+        {draft.projectId && <small>Источники проекта «{draft.project}» показаны в разделе «Что войдёт в поручение».</small>}
+        <small>После сохранения вы сможете выбрать исполнителя и модель. Автоматического запуска и оплаты нет.</small>
+      </details>
+      <button className="secretaryButton primary" type="submit" disabled={!owner || sending || adding || !!incoming || !draft.text.trim()}>{sending ? "Сохраняю…" : "Подготовить к передаче"}</button>
       {saved ? <p role="status"><a href={taskLink(saved)}>Поручение готово к передаче</a></p> : null}
       {error ? <p className="errorBanner" role="alert">{error}</p> : null}
     </form>,

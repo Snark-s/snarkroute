@@ -46,7 +46,11 @@ const SYNONYMS = [
   ["векторная графика", "вектор", "svg", "vector"],
   ["трехмерная модель", "3d", "3d model"],
   ["анимация по видео", "захват движения", "mocap", "motion capture"],
-  ["озвучка", "синтез речи", "tts", "text to speech"],
+  ["озвучка", "озвучить текст", "озвучки текста", "озвучка текста", "синтез речи", "tts", "text to speech"],
+  ["повысить разрешение", "увеличить разрешение", "увеличения разрешения", "апскейл", "upscaling", "upscale"],
+  ["отредактировать фото", "редактирование фотографий", "правка изображений", "image edit", "image editing"],
+  ["создать музыку", "создания музыки", "написать музыку", "генерация музыки", "music generation"],
+  ["обработать psd", "редактирования psd", "редактировать psd", "psd/psb"],
   ["визуализация сцены", "превиз", "previs"],
 ];
 
@@ -168,6 +172,9 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
     return filtered.sort((left, right) => left.title.localeCompare(right.title, "ru-RU"));
   }, [availableOnly, category, data.value, freeOnly, localOnly, preferences, query, view]);
 
+  const relatedImages = !shown.length && SYNONYMS[0].includes(normalizeDiscoverySearch(query)) &&
+    (data.value ?? []).some(entry => catalogCategories(entry).includes("Изображения"));
+
   function toggleFavorite(id: string) {
     setPreferences(current => ({
       ...current, favorites: current.favorites.includes(id) ? current.favorites.filter(favorite => favorite !== id) : [...current.favorites, id],
@@ -200,6 +207,11 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
     {selectedId && !selected && (data.state === "ready" || data.state === "empty") && <p role="status">Запись по этой ссылке отсутствует в каталоге.</p>}
     {(data.state === "ready" || data.state === "empty") && !shown.length && <p className="workshopDiscoveryMuted" role="status">
       {data.value?.length ? "По выбранным условиям ничего не найдено." : "Каталог пока пуст."}
+    </p>}
+    {relatedImages && data.state === "ready" && <p className="workshopDiscoveryMuted">
+      Удаление фона не подтверждено в текущей выборке.{" "}
+      <button type="button" onClick={() => { setQuery(""); setCategory("Изображения"); }}>
+        Показать инструменты для изображений</button>
     </p>}
     <ul className="workshopDiscoveryGrid">
       {shown.map(entry => <li className="workshopDiscoveryCard" key={entry.id}>

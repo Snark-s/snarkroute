@@ -1,0 +1,26 @@
+.taskMaterials, .taskDraftDecision, .taskDraftPreview, .taskResultMedia {
+  min-width: 0; overflow-wrap: anywhere; display: grid; gap: 9px;
+}
+.taskMaterials, .taskDraftDecision, .taskDraftPreview {
+  border: 1px dashed #47536a; border-radius: 10px; padding: 10px 12px;
+}
+.taskDraftDecision { border-style: solid; border-color: #9786e7; background: #242338; }
+.taskMaterials :is(summary, button), .taskDraftPreview summary { cursor: pointer; }
+.taskMaterials :is(summary, small), .taskDraftPreview small, .commandHint { color: #b5bfd5; font-size: .88rem; }
+.taskMaterialActions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.taskMaterialActions strong { flex: 1; min-width: 0; }
+.taskMaterialActions button { display: inline-flex; align-items: center; gap: 6px; }
+.taskMaterials ul { margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 10px; list-style: none; }
+.taskMaterials li { min-width: 0; border: 1px solid #374057; border-radius: 8px; padding: 8px; }
+.taskMaterials :is(img, video, audio), .taskResultMedia :is(img, video, audio) {
+  display: block; max-width: 100%; max-height: 230px; margin: 6px auto 0; border-radius: 6px; object-fit: contain;
+}
+:is(.taskMaterials, .taskDraftDecision, .taskDraftPreview, .taskResultMedia) pre {
+  max-height: 170px; overflow: auto; white-space: pre-wrap; font: inherit; font-size: .9rem; margin: 6px 0; padding: 8px; background: #101623; border-radius: 6px;
+}
+.workshopCommand .workshopDiscoverySearch textarea {
+  min-height: 40px; resize: vertical; padding: 9px 0; min-width: 0; width: 100%; border: 0; background: transparent; color: inherit; font: inherit;
+}
+.workshopCommand .workshopDiscoveryField { display: flex; gap: 8px; align-items: center; margin: 10px 0; flex-wrap: wrap; }
+.workshopCommand .workshopDiscoveryField select { color: inherit; background: #171e2c; border: 1px solid #495571; padding: 6px; max-width: 100%; border-radius: 6px; min-width: 0; flex: 1; }
+.workshopCommandRows small { white-space: pre-line; }
