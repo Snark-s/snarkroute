@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPreviewQueue, openPreviewAgentOps } from "./workshop-preview-agent-ops";
@@ -25,6 +25,16 @@ async function snapshot(directory: string) {
     ids.push(parent.id, child.id);
     await first.tasks.pause(child.id, owner);
     assert.equal(child.state, "paused");
+    const workspace = join(directory, "projects");
+    await writeFile(join(workspace, "receipt.txt"), "fixture complete", "utf8");
+    const { task: result } = await first.tasks.submit(owner, {
+      goal: "Контроль принятого результата", parentTaskId: child.id, workspace,
+      checks: [{ type: "file_contains", path: "receipt.txt", text: "fixture complete" }],
+      criteria: [{ id: "proof", description: "Сохранён проверяемый результат", required: true, checkIndexes: [0], review: "machine" }],
+    }, { inspectExisting: true });
+    await first.tasks.verify(result.id, owner);
+    assert.equal(result.state, "verified");
+    ids.push(result.id);
   } finally {
     first.close();
     await first.tasks.drain();
@@ -34,9 +44,10 @@ async function snapshot(directory: string) {
     const retry = await restored.tasks.submit(restored.registry.owner("fixture"), spec);
     assert.equal(retry.task.id, ids[0]);
     assert.equal(retry.deduplicated, true);
-    assert.equal(restored.tasks.list().length, 2);
+    assert.equal(restored.tasks.list().length, 3);
     assert.ok(restored.tasks.get(ids[1])?.pauseRequestedAt);
-    assert.ok(restored.tasks.list().every(task => task.attempts.length === 0));
+    assert.ok(ids.slice(0, 2).every(id => restored.tasks.get(id)?.attempts.length === 0));
+    assert.equal(restored.tasks.get(ids[2])?.attempts[0].strategy, "inspect_existing");
   } finally {
     restored.close();
     await restored.tasks.drain();
@@ -54,14 +65,18 @@ async function snapshot(directory: string) {
     const [board, parent, child, status, goals] = await Promise.all([
       read("tasks?view=board"), read("tasks/" + ids[0]), read("tasks/" + ids[1]), read("status"), read("goals"),
     ]);
-    assert.equal(board.total, 2);
+    const accepted = await read("tasks/" + ids[2]);
+    assert.equal(board.total, 3);
+    assert.equal(accepted.summary.lastProgress.kind, "accepted");
+    assert.equal(accepted.task.result.checks[0].ok, true);
+    assert.equal(child.relations.children[0].id, ids[2]);
     assert.equal(parent.relations.children[0].id, ids[1]);
     assert.equal(child.relations.parent.id, ids[0]);
     assert.equal(child.task.spec.handoff.prompt, hold.handoff.prompt);
     assert.equal(child.task.state, "paused");
     assert.equal(child.summary.lastProgress, undefined);
     assert.equal(JSON.stringify(board).includes(hold.handoff.prompt), false);
-    return { ids, responses: { tasks: board, goals, status, ["tasks/" + ids[0]]: parent, ["tasks/" + ids[1]]: child } };
+    return { ids, responses: { tasks: board, goals, status, ["tasks/" + ids[0]]: parent, ["tasks/" + ids[1]]: child, ["tasks/" + ids[2]]: accepted } };
   } finally { await api.close(); }
 }
 

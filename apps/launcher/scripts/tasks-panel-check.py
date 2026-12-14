@@ -158,7 +158,7 @@ def exercise(page, dist):
     print("Per-source controls and forbidden snapshots passed", flush=True)
     # Now use real route responses from a temporary queue reopened twice.
     sample = load_fixture()
-    parent_id, child_id = sample["ids"]
+    parent_id, child_id, result_id = sample["ids"]
     responses.update(sample["responses"])
     responses["advanced-executors"] = dict(executors=[], candidates=[])
     responses["automation-policy"] = dict(policy=responses["status"]["automationPolicy"])
@@ -169,8 +169,10 @@ def exercise(page, dist):
     child_title = "Контроль дочернего поручения"
     expect(page.locator(".goalStageTitle", has_text=parent_title)).to_have_count(1)
     expect(page.locator(".goalStageTitle", has_text=child_title)).to_have_count(1)
-    expect(page.locator(".taskProgress")).to_have_count(0)
-    page.get_by_text("Подзадачи (1)", exact=True).click()
+    expect(page.locator(".taskProgress")).to_have_count(1)
+    expect(page.locator(".taskProgress")).to_contain_text("результат принят")
+    parent_row = page.locator(".taskLine", has=page.locator(".goalStageTitle", has_text=parent_title))
+    parent_row.get_by_text("Подзадачи (1)", exact=True).click()
     to_child = page.get_by_role("link", name=child_title, exact=True)
     expect(to_child).to_have_attribute("href", "/agent-ops?task=" + child_id)
     to_child.click()
@@ -178,14 +180,24 @@ def exercise(page, dist):
     parent_link = detail.get_by_role("link", name="Исходное поручение · " + parent_title)
     expect(parent_link).to_have_attribute("href", "/agent-ops?task=" + parent_id)
     expect(detail.get_by_text("События", exact=False)).to_be_visible()
+    accepted_title = "Контроль принятого результата"
+    detail.get_by_text("Подзадачи (1)", exact=True).click()
+    result_link = detail.get_by_role("link", name=accepted_title, exact=True)
+    expect(result_link).to_have_attribute("href", "/agent-ops?task=" + result_id)
+    result_link.click()
+    expect(page.locator(".opsTask:has(.opsDetail) .taskProgress")).to_contain_text("результат принят")
+    expect(detail).to_contain_text("Сохранён проверяемый результат")
+    expect(detail).to_contain_text("receipt.txt")
+    detail.get_by_role("link", name="Исходное поручение · " + child_title).click()
+    expect(parent_link).to_be_visible()
     # A linked task can already have fallen outside the status window.
     responses["status"]["tasks"] = []
     parent_link.click()
     detail.get_by_text("Подзадачи (1)", exact=True).click()
     expect(detail.get_by_role("link", name=child_title, exact=True)).to_be_visible()
-    assert calls["tasks/" + child_id] and calls["tasks/" + parent_id]
+    assert all(calls["tasks/" + task_id] for task_id in sample["ids"])
     assert not errors, errors
-    print("Queue restart, six parallel requests, retry, pause, context, task links and journal passed", flush=True)
+    print("Queue restart, six parallel requests, retry, pause, context, accepted file, task links and journal passed", flush=True)
 
 
 if __name__ == "__main__":
