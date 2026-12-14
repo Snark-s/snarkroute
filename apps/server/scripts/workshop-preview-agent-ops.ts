@@ -11,7 +11,7 @@ import { OwnerLoginCodes, registerAgentOpsRoutes } from "../src/routes/agent-ops
 type RequestInput = { method: string; path: string; session?: string; body?: Record<string, unknown> };
 const prefix = "/api/agent-ops";
 const reads = new Set(["/status", "/goals", "/tasks", "/whoami", "/mode/profiles", "/workshop-performance"]);
-const taskRead = /^\/tasks\/t-\d{8}-[a-f0-9]{8}(?:\/(?:log|result|text-result|handoff))?$/;
+const taskRead = /^\/tasks\/t-\d{8}-[a-f0-9]{8}(?:\/(?:log|result|text-result|media-result|handoff))?$/;
 
 export async function createPreviewQueue(apiUrl: string, directory: string) {
   const workspaces = join(directory, "projects");

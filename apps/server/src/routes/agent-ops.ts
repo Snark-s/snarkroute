@@ -1,3 +1,4 @@
+import { commandTasks, mediaResult } from "../agent-ops/command-view";
 import { COMPUTER_PROFILES, computeProfiles, type ComputerProfileId } from "../agent-ops/computer-mode";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -405,6 +406,10 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
       states: query.state ? query.state.split(",") as TaskState[] : undefined, archive, limit: Infinity })
       .filter(task => ops.tasks.canRead(task, identity));
     const limit = Math.max(1, Math.min(500, Math.floor(Number(query.limit)) || 100));
+    if (query.view === "commands") {
+      ownerOnly(identity, "История поручений");
+      return commandTasks(visible, request.query as { from?: string; until?: string; scope?: string });
+    }
     if (query.view !== "board") return { ok: true, tasks: visible.slice(0, limit) };
     // Sort only after checking access. Old paused tasks must not be displaced by recent completions.
     visible.sort((a, b) => Number(TERMINAL_STATES.has(a.state)) - Number(TERMINAL_STATES.has(b.state))
@@ -616,6 +621,13 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
   app.get(`${ROOT}/tasks/:id/result`, handle(async (ops, identity, request) => {
     const task = ops.tasks.requireReadable((request.params as { id: string }).id, identity);
     return { ok: true, id: task.id, state: task.state, reason: task.reason, accepted: task.state === "verified", verified: task.state === "verified", result: task.result ?? null, contract: task.contract, decisions: task.reviews, evidence: task.evidence };
+  }));
+
+  app.get(`${ROOT}/tasks/:id/media-result`, handle(async (ops, identity, request, reply) => {
+    ownerOnly(identity, "Предпросмотр результата");
+    reply.header("Cache-Control", "no-store");
+    const task = ops.tasks.requireReadable((request.params as { id: string }).id, identity);
+    return mediaResult(task, (request.query as { index?: string }).index, ops.registry.policyForAgent(identity.id).workspaceRoots);
   }));
 
   app.get(`${ROOT}/tasks/:id/text-result`, handle(async (ops, identity, request, reply) => {

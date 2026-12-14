@@ -11,7 +11,7 @@ function invalid(message: string, status = 400): never {
   throw new AgentOpsError("BAD_HANDOFF_INPUT", message, {}, status);
 }
 
-function validBytes(ext: string, bytes: Buffer) {
+export function validBytes(ext: string, bytes: Buffer) {
   const starts = (value: string, offset = 0) => bytes.toString("latin1", offset, offset + value.length) === value;
   switch (ext) {
     case "png": return starts("\x89PNG\r\n\x1a\n");

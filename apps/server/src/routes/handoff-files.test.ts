@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, link, writeFile, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import Fastify from "fastify";
@@ -72,5 +72,45 @@ describe("manual handoff inputs", () => {
     for (const patch of [{ deadline: "позже" }, { deadline: "2020-01-01T00:00:00.000Z" }, { doneCriteria: ["я".repeat(1001)] }]) {
       expect((await post({ ...body, title: "Ошибки условий", ...patch })).statusCode).toBe(400);
     }
+  });
+
+  it("searches visible work by day and actual Claude attempt, without counting later edits", async () => {
+    const day = "2026-07-02T00:00:00.000Z", end = "2026-07-03T00:00:00.000Z";
+    const { task } = await ops.tasks.submit(ops.registry.owner("test"), { goal: "Работа за день", dispatch: "manual" });
+    task.updatedAt = "2026-07-02T22:10:00.000Z";
+    task.attempts = [
+      { n: 1, executor: "claude", startedAt: "2026-07-01T23:00:00.000Z", endedAt: day, changedFiles: ["kept.txt"] },
+      { n: 2, executor: "codex", startedAt: day, changedFiles: ["not-claude.txt"] },
+      { n: 3, executor: "claude", startedAt: end, changedFiles: ["tomorrow.txt"] },
+    ];
+    const load = (scope: string, headers = owner) => app.inject({ method: "GET", headers,
+      url: "/api/agent-ops/tasks?view=commands&from=" + day + "&until=" + end + "&scope=" + scope });
+    expect((await load("claude", agent)).statusCode).toBe(403);
+    expect((await load("unknown")).statusCode).toBe(400);
+    const response = await load("claude");
+    expect(response.statusCode).toBe(200);
+    expect(response.json().tasks).toEqual([expect.objectContaining({ id: task.id, changes: ["kept.txt"] })]);
+    expect(response.body).not.toMatch(/not-claude|tomorrow|permissions/);
+    expect((await load("yesterday")).json().tasks[0].id).toBe(task.id);
+  });
+
+  it("previews only recorded media from a verified task inside its allowed folder", async () => {
+    const { task } = await ops.tasks.submit(ops.registry.owner("test"), { goal: "Медиа", workspace: root, dispatch: "manual" });
+    const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XWZsAAAAASUVORK5CYII=", "base64");
+    await writeFile(join(root, "preview.png"), bytes);
+    await writeFile(join(root, "broken.png"), "invalid");
+    await link(join(root, "preview.png"), join(root, "linked.png"));
+    await writeFile(join(root, "valid.png"), bytes);
+    Object.assign(task, { result: { changedFiles: ["valid.png", "../bad.png", "linked.png", "broken.png"] } });
+    const load = (index: string, headers = owner) => app.inject({ method: "GET", headers,
+      url: "/api/agent-ops/tasks/" + task.id + "/media-result?index=" + index });
+    expect((await load("0", {})).statusCode).toBe(401);
+    expect((await load("0", agent)).statusCode).toBe(403);
+    expect((await load("0")).statusCode).toBe(404);
+    task.state = "verified";
+    const response = await load("0");
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ mime: "image/png", data: bytes.toString("base64") });
+    for (const index of ["1","2","3","4","valid.png","-1"]) expect((await load(index)).statusCode).toBe(404);
   });
 });
