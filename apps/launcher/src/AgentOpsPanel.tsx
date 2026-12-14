@@ -1,3 +1,5 @@
+import { ProgressNote, TaskLinks } from "./TaskLinks";
+import type { TaskRelations } from "./tasksModel";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import { useWorkshopResource } from "./workshopActivity";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
@@ -50,6 +52,7 @@ type TaskDetail = { task: TaskSummary & { contract?: { originalGoal: string; exp
   effects?: Array<{ key: string; state: string; detail?: string }>; reviewRuns?: Array<{ executor: string; model?: string; level: string; outcome?: string; error?: string }>;
   result?: { summary: string; changedFiles: string[]; checks: Array<{ ok: boolean; detail: string; check: { type: string; command?: string; path?: string } }>; branch?: string; artifactPath?: string } };
   chainBudget?: ChainBudget;
+  relations?: TaskRelations;
   eventIssues?: { invalid?: number; unreadable?: boolean };
   events: Array<{ at: string; type: string; message: string }>; summary?: TaskSummary };
 
@@ -296,11 +299,11 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
     </div>
     {task.clientBound ? <p className="secretaryContext">Продолжение только в исходном чате.</p> : null}
     <p className="opsReason">{task.handoff?.status.code === "sending" ? "Исполнитель ещё не подтвердил приём." : task.reason}</p>
-    {task.lastProgress ? <p className="secretaryContext">Последнее продвижение {new Date(task.lastProgress.at).toLocaleString("ru-RU")}</p> : null}
+    <ProgressNote task={task} />
     {task.lastDecision ? <p className="secretaryContext"><strong>Приёмщик: {DECISIONS[task.lastDecision.decision] ?? task.lastDecision.decision}</strong> · попытка {task.lastDecision.attempt} · {task.lastDecision.criteria.filter(c => c.status === "confirmed").length}/{task.criteria?.length ?? task.lastDecision.criteria.length} критериев подтверждено</p> : null}
     {task.nextStep ? <p className="secretaryContext">Следующий шаг: {task.nextStep}</p> : null}
     <p className="secretaryContext">{task.taskBudget ? `Попыток исполнения: ${task.taskBudget.attemptsUsed}/${task.taskBudget.attemptsLimit} · подписочные запуски: ${task.taskBudget.subscriptionRunsUsed}/${task.taskBudget.subscriptionRunsLimit} · время: ${task.taskBudget.wallMinutesUsed}/${task.taskBudget.wallMinutesLimit} мин · расходы API: ${task.taskBudget.providerCost}` : `Попыток: ${task.attempts}`}{task.nextAttemptAt && !TERMINAL.has(task.state) ? ` · повтор не раньше ${new Date(task.nextAttemptAt).toLocaleTimeString("ru-RU")}` : ""}</p>
-    <div className="secretaryMeta"><span>{task.id} · {task.agentId}{task.executor ? ` → ${task.executor === "chatgpt_interactive" ? "ChatGPT: интерактивное поручение" : task.executor === "chatgpt_shift" ? "ChatGPT: фоновая смена" : task.executor}` : ""}{task.depth > 1 ? ` · глубина ${task.depth}` : ""}</span><span>{new Date(task.updatedAt).toLocaleString("ru-RU")}</span></div>
+    <div className="secretaryMeta"><span>{task.id} · {task.agentId}{task.executor ? ` → ${task.executor === "chatgpt_interactive" ? "ChatGPT: интерактивное поручение" : task.executor === "chatgpt_shift" ? "ChatGPT: фоновая смена" : task.executor}` : ""}{task.depth > 1 ? ` · глубина ${task.depth}` : ""}</span><span>Обновлено {new Date(task.updatedAt).toLocaleString("ru-RU")}</span></div>
     {task.actualModel ? <p className="secretaryContext">Фактическая модель: {task.actualProvider ? `${task.actualProvider} · ` : ""}{task.actualModel}{task.launchMethod ? ` · ${task.launchMethod}` : ""}</p> : null}
     {task.routing ? <details className="opsRouting"><summary>Выбор исполнителя · {new Date(task.routing.checkedAt).toLocaleTimeString("ru-RU")}</summary>
       <p>Предпочтение: {task.routing.preference === "local" ? "локально" : "подписка"}{task.routing.resourceReason ? ` · ${task.routing.resourceReason}` : ""}</p>
@@ -325,6 +328,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
     <AdditionalAttemptControl apiBase={apiBase} task={task} onDone={changed} />
     {open === task.id && hasToken ? <WorkshopDataNotice data={detailSource} /> : null}
     {open === task.id && detail?.task.id === task.id ? <div className="opsDetail">
+      <TaskLinks relations={detail.relations} labels={STATE_LABELS} />
       {detail.task.contract ? <>
         <p className="secretaryContext"><strong>Ожидаемый результат:</strong> {detail.task.contract.expectedResult} · версия {detail.task.contract.revision}</p>
         <ul className="opsChecks">{detail.task.contract.criteria.map(criterion => { const verdict = detail.task.reviews?.at(-1)?.criteria.find(v => v.criterionId === criterion.id); return <li key={criterion.id} className={verdict?.status === "confirmed" ? "ok" : "bad"}>

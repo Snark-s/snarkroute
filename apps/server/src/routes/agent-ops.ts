@@ -102,7 +102,29 @@ const ownerEpochs = new WeakMap<object, number>();
 export function ownerEpoch(ops: AgentOps): number { return ownerEpochs.get(ops) ?? 0; }
 
 /** The Tasks page polls this view. Keep prompt bodies, raw tools, evidence and logs on the detail route. */
-function boardTask(task: AgentTask) {
+type TaskLink = Pick<AgentTask, "id" | "title" | "state">;
+type TaskRelations = { parent?: TaskLink; children: TaskLink[] };
+
+// Build direct links from the readable set before pagination. Never embed specs or other subtrees.
+function taskRelations(visible: AgentTask[]) {
+  const rows = new Map(visible.map(task => [task.id, task]));
+  const links = new Map<string, TaskRelations>();
+  const link = ({ id, title, state }: AgentTask): TaskLink => ({ id, title, state });
+  function forTask(id: string): TaskRelations {
+    let entry = links.get(id);
+    if (!entry) links.set(id, entry = { children: [] });
+    return entry;
+  }
+  for (const task of visible) {
+    const parent = task.chain.parentTaskId && rows.get(task.chain.parentTaskId);
+    if (!parent || parent.id === task.id || parent.chain.rootTaskId !== task.chain.rootTaskId) continue;
+    forTask(task.id).parent = link(parent);
+    forTask(parent.id).children.push(link(task));
+  }
+  return forTask;
+}
+
+function boardTask(task: AgentTask, relations: TaskRelations) {
   const { id, title, agentId, state, reason, createdAt, updatedAt, finishedAt, archivedAt,
     executor, ownerReason, resourceOrigin, nextStep, workdir, result, spec } = task;
   return {
@@ -114,7 +136,7 @@ function boardTask(task: AgentTask) {
     scheduleJobId: task.scheduleJobId, source: spec.handoff?.card?.source,
     spec: { goalId: spec.goalId, dispatch: spec.dispatch,
       inputs: spec.inputs?.filter(input => input === "requested-by:owner") },
-    chain: { parentTaskId: task.chain.parentTaskId },
+    chain: { parentTaskId: relations.parent?.id }, relations,
     attempts: task.attempts.map(({ executor, model, startedAt, outcome, resourceWait, budgetContinued }) =>
       ({ executor, model, startedAt, outcome, resourceWait, budgetContinued })),
     reviews: task.reviews?.map(({ id, at, decision, reviewer, reason }, i, rows) =>
@@ -386,6 +408,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
     // Sort only after checking access. Old paused tasks must not be displaced by recent completions.
     visible.sort((a, b) => Number(TERMINAL_STATES.has(a.state)) - Number(TERMINAL_STATES.has(b.state))
       || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+    const relations = taskRelations(visible);
     const offset = Math.max(0, Math.floor(Number(query.offset)) || 0);
     // A digest of the readable order prevents a changed queue from silently
     // skipping or repeating tasks between offsets. No cross-user revision.
@@ -396,7 +419,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
     }
     return { ok: true, total: visible.length, revision: revision.digest("hex"),
       loadIssues: identity.kind === "owner" ? ops.tasks.startupIssues() : undefined,
-      tasks: visible.slice(offset, offset + limit).map(task => ({ ...boardTask(task), goalState: goalState(task) })) };
+      tasks: visible.slice(offset, offset + limit).map(task => ({ ...boardTask(task, relations(task.id)), goalState: goalState(task) })) };
   }));
 
   app.post(`${ROOT}/tasks`, handle(async (ops, identity, request, reply) => {
@@ -583,7 +606,10 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
 
   app.get(`${ROOT}/tasks/:id`, handle(async (ops, identity, request) => {
     const task = ops.tasks.requireReadable((request.params as { id: string }).id, identity);
-    return { ok: true, task, summary: taskSummary(ops, task), chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task), ...await ops.tasks.eventHistory(task.id) };
+    const adjacent = ops.tasks.list({ limit: Infinity }).filter(row =>
+      (row.id === task.chain.parentTaskId || row.chain.parentTaskId === task.id) && ops.tasks.canRead(row, identity));
+    const relations = taskRelations([task, ...adjacent])(task.id);
+    return { ok: true, task, relations, summary: taskSummary(ops, task), chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task), ...await ops.tasks.eventHistory(task.id) };
   }));
 
   app.get(`${ROOT}/tasks/:id/result`, handle(async (ops, identity, request) => {

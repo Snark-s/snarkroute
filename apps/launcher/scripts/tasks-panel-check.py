@@ -81,6 +81,7 @@ def exercise(page, dist):
     # The task response was delivered, but the registry is deliberately still pending.
     print("Before registry", dict(calls), errors, flush=True)
     assert pending and calls["tasks"] == 1
+    expect(page.locator(".taskProgress")).to_contain_text("изменены файлы")
     assert page.locator("#tasks-mine small").inner_text() == "—"
     pending.pop().fulfill(json=registry)
     page.locator("#tasks-mine small", has_text="0").wait_for()

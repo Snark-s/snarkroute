@@ -8,7 +8,8 @@ import { useOwnerSession, workshopRequest } from "./ownerSession";
 import { AdvancedDispatchPanel } from "./AdvancedDispatch";
 import { SecretaryBotPanel } from "./SecretaryBotPanel";
 import { OwnerQuestionsPanel } from "./OwnerQuestionsPanel";
-import { attemptChips, readBoardPages, closedGoal, goalBucket, needsOwnerReview, OWNER_JOB, regularJobOf, reviewerLabels, taskGroups, manualStatus, usageByBucket, ownerAccepted, type Bucket, type Job, type QueueTask } from "./tasksModel";
+import { ProgressNote, TaskLinks } from "./TaskLinks";
+import { taskUrl, attemptChips, readBoardPages, closedGoal, goalBucket, needsOwnerReview, OWNER_JOB, regularJobOf, reviewerLabels, taskGroups, manualStatus, usageByBucket, ownerAccepted, type Bucket, type Job, type QueueTask } from "./tasksModel";
 import "./GoalsPanel.css";
 
 type Stage = { id: string; title: string; state: string; reason: string; after: string[]; agentId: string; updatedAt: string };
@@ -66,7 +67,6 @@ export function deadlineText(deadline: string | undefined, now = Date.now()): { 
 }
 const byDeadline = (a: Goal, b: Goal) => (Date.parse(a.deadline ?? "") || Infinity) - (Date.parse(b.deadline ?? "") || Infinity) || a.createdAt.localeCompare(b.createdAt);
 const when = (iso?: string) => iso ? new Date(iso).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—";
-const taskUrl = (id: string) => "/agent-ops?task=" + encodeURIComponent(id);
 
 async function readTaskBoard(apiBase: string, pages: number, signal: AbortSignal) {
   // Stages and tasks must be grouped together. External sources can finish independently.
@@ -372,19 +372,16 @@ function GoalRow({ goal, tasks, busy, onClose, service, onHandoff }: { goal: Goa
 }
 
 function TaskEvidence({ task }: { task: QueueTask }) {
-  const parent = task.chain?.parentTaskId;
-  const last = task.lastProgress;
   return <div className="taskEvidence">
     {task.source ? <small>{task.source}</small> : null}
     {task.clientBound ? <span>Продолжение только в исходном чате.</span> : null}
     {task.handoffStatus?.code === "sending" ? <span>Исполнитель ещё не подтвердил приём.</span>
       : task.reason && !TERMINAL.has(task.state) ? <span>{task.reason}</span> : null}
-    {last ? <small>Последнее продвижение · {when(last.at)}</small>
-      : task.state === "running" ? <small>Продвижение пока не подтверждено</small> : null}
+    <ProgressNote task={task} when={when} />
     {task.reviewRetryAt ? <small>Следующая проверка доступности модели · {when(task.reviewRetryAt)}</small> : null}
     {task.nextStep && task.state !== "verified" ? <details><summary>Следующий шаг</summary>{task.nextStep}</details> : null}
     <a href={taskUrl(task.id)}>Карточка и журнал</a>
-    {parent ? <a href={taskUrl(parent)}>Исходное поручение</a> : null}
+    <TaskLinks relations={task.relations} parentId={task.chain?.parentTaskId} labels={STATE} />
   </div>;
 }
 
@@ -393,7 +390,7 @@ function TaskLine({ task, busy, onStop, onHandoff }: { task: QueueTask; busy: st
   return <div className={`goalStage taskLine state-${task.state}`}>
     <span className="goalStageState">{taskStateText(task.state, task)}</span>
     <span className="goalStageTitle" title={task.id}>{task.title}</span>
-    <small>{who(task.agentId)} · {when(task.updatedAt)} · <Models task={task} />{onStop && !TERMINAL.has(task.state) ? <button type="button" className="linkButton" disabled={Boolean(busy)} onClick={onStop}>остановить</button> : null}</small>
+    <small>{who(task.agentId)} · обновлено {when(task.updatedAt)} · <Models task={task} />{onStop && !TERMINAL.has(task.state) ? <button type="button" className="linkButton" disabled={Boolean(busy)} onClick={onStop}>остановить</button> : null}</small>
     <TaskEvidence task={task} />
     {!busy && onHandoff && canHandoff(task.state, task) ? <HandoffButton onClick={onHandoff} /> : null}
   </div>;

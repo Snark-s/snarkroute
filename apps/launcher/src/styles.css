@@ -621,3 +621,10 @@ button:disabled { opacity: .5; cursor: wait; } .spin { animation: spin 1s linear
   color: #a5b3c8;
 }
 .workshopVersions [role="alert"] { color: #ffd187; }
+
+/* Direct links keep the task list and the full journal connected. */
+.taskRelations { min-width: 0; width: 100%; overflow-wrap: anywhere; }
+.taskRelations summary { cursor: pointer; }
+.taskRelations ul { margin: 4px 0; padding-inline-start: 18px; }
+.taskRelations a { color: #b5c6ff; text-underline-offset: 3px; }
+.opsTask > .taskProgress { display: block; margin: 5px 0; color: #bdc5e0; }

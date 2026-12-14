@@ -10,12 +10,38 @@ export type QueueTask = { id: string; title: string; state: string; reason: stri
   spec: { goalId?: string; inputs?: string[]; dispatch?: "manual" | "auto" }; chain?: { parentTaskId?: string }; attempts?: Attempt[]; reviews?: Review[];
   resourceOrigin?: "owner" | "agent"; ownerReason?: string; finishedAt?: string; workdir?: string; executor?: string;
   reviewRetryAt?: string; clientBound?: boolean; goalState?: string; scheduleJobId?: string | null; source?: string; archivedAt?: string; nextStep?: string; pauseRequestedAt?: string;
+  relations?: TaskRelations;
   lastProgress?: { at: string; kind: string }; handoffStatus?: { code: string; label: string };
   handoff?: { dispatches?: Array<{ state: string; acceptedAt?: string }> };
   ownerReviewHistory?: Array<{ reviewId: string; at: string; by: string; decision: "accept" | "rework"; note: string }>;
   foreman?: { ownerAcceptance?: { reviewId: string; at: string; quote: string } };
   result?: { summary?: string; changedFiles?: string[]; branch?: string; checks?: Array<{ ok: boolean; detail: string; check: { type: string; path?: string; command?: string; url?: string } }> };
 };
+export type TaskLink = Pick<QueueTask, "id" | "title" | "state">;
+export type TaskRelations = { parent?: TaskLink; children: TaskLink[] };
+export const taskUrl = (id: string) => "/agent-ops?task=" + encodeURIComponent(id);
+
+const progressLabels = new Map([
+  ["tool_result", "получен результат инструмента"],
+  ["model_result", "получен ответ модели"],
+  ["work_saved", "изменены файлы"],
+  ["attempt_finished", "попытка завершена"],
+  ["criterion_confirmed", "подтверждён критерий"],
+  ["effect_confirmed", "подтверждено действие"],
+  ["accepted", "результат принят"],
+]);
+
+export function progressText(
+  { state, lastProgress }: Pick<QueueTask, "state" | "lastProgress">,
+  when = (at: string) => new Date(at).toLocaleString("ru-RU")
+) {
+  const label = lastProgress && progressLabels.get(lastProgress.kind);
+  if (lastProgress && label && Number.isFinite(Date.parse(lastProgress.at))) {
+    return `Последнее продвижение · ${label} · ${when(lastProgress.at)}`;
+  }
+  return state === "running" ? "Продвижение пока не подтверждено" : undefined;
+}
+
 export type GoalLike = { id: string; source: string; createdBy: string; state: string; ownerAdopted?: { at: string } };
 export type Job = { id: string; title: string; owner: string; cadence: string; runs: number; failures: number; lastOk?: boolean; lastFinishedAt?: string; lastError?: string; lastSkipped?: string; nextDueAt?: string; running?: boolean };
 

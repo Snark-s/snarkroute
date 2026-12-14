@@ -195,6 +195,41 @@ describe("agent-ops HTTP authorization", () => {
     }
   });
 
+  it("includes direct readable relatives across board pages and in detail without forwarding prompts", async () => {
+    const agent = ops.registry.owner("relations");
+    const manual = { dispatch: "manual" as const, handoff: { prompt: "do not project this" } };
+    const { task: parent } = await ops.tasks.submit(agent, { goal: "Original task", ...manual });
+    const { task: child } = await ops.tasks.submit(agent, { goal: "Delegated task", parentTaskId: parent.id, ...manual });
+    const { task: nested } = await ops.tasks.submit(agent, { goal: "Nested task", parentTaskId: child.id, ...manual });
+    const issued = await call("POST", "/owner-login/code", { authorization: "Bearer launcher-secret-for-test" });
+    const login = await call("POST", "/owner-session", {}, { code: issued.json().code });
+    const owner = { "x-snarkroute-owner-session": login.json().session };
+    const link = ({ id, title, state }: typeof parent) => ({ id, title, state });
+    const details = async (id: string, credentials = owner as Record<string, string>) =>
+      (await call("GET", "/tasks/" + id, credentials)).json();
+    try {
+      const expected = { parent: link(parent), children: [link(nested)] };
+      expect((await details(child.id)).relations).toEqual(expected);
+      expect((await details(parent.id)).relations).toEqual({ children: [link(child)] });
+      const page = async (offset: number) => (await call("GET", "/tasks?view=board&limit=1&offset=" + offset, owner)).json().tasks[0];
+      const pages = await Promise.all([page(0), page(1), page(2)]);
+      expect(pages.find(row => row.id === child.id).relations).toEqual(expected);
+      expect(JSON.stringify(pages)).not.toContain(manual.handoff.prompt);
+      // A task reassigned to an agent must not reveal the owner's adjacent tasks.
+      const original = child.agentId;
+      try {
+        child.agentId = "app:tove";
+        const headers = { "x-snarkroute-agent-token": tove };
+        const visible = await details(child.id, headers);
+        expect(visible.task.id).toBe(child.id);
+        expect(visible.relations).toEqual({ children: [] });
+        const board = (await call("GET", "/tasks?view=board", headers)).json();
+        expect(board.tasks).toHaveLength(1);
+        expect(board.tasks[0].relations).toEqual({ children: [] });
+      } finally { child.agentId = original; }
+    } finally { await ops.tasks.cancel(parent.id, agent); }
+  });
+
   it("keeps the readable event tail when an interior line and the final write are broken", async () => {
     const agent = ops.registry.owner("journal fixture");
     const { task } = await ops.tasks.submit(agent, { goal: "Journal fixture", dispatch: "manual", handoff: { prompt: "test" } });

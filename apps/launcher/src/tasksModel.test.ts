@@ -1,8 +1,31 @@
 import { describe, expect, it } from "vitest";
-import { readBoardPages, taskGroups, manualStatus, needsOwnerReview, ownerAccepted, attemptChips, goalBucket, modelLabel, OWNER_JOB, taskBucket, usageByBucket, type GoalLike, type QueueTask } from "./tasksModel";
+import { progressText, readBoardPages, taskGroups, manualStatus, needsOwnerReview, ownerAccepted, attemptChips, goalBucket, modelLabel, OWNER_JOB, taskBucket, usageByBucket, type GoalLike, type QueueTask } from "./tasksModel";
 
 const NOW = Date.parse("2026-11-30T00:00:00Z");
 const task = (id: string, patch: Partial<QueueTask> = {}): QueueTask => ({ id, title: "Задача", state: "verified", reason: "", agentId: "app:tove", createdAt: "2026-11-29T10:00:00Z", updatedAt: "2026-11-29T10:00:00Z", spec: {}, ...patch });
+
+describe("visible progress receipts", () => {
+  it("names the actual receipt without treating a response or file change as acceptance", () => {
+    const at = new Date(NOW).toISOString();
+    const text = (kind: string) => progressText({ state: "running", lastProgress: { at, kind } }, () => "12:00");
+    expect(text("model_result")).toContain("ответ модели");
+    expect(text("tool_result")).toContain("результат инструмента");
+    expect(text("work_saved")).toContain("изменены файлы");
+    expect(text("attempt_finished")).toContain("попытка завершена");
+    expect(text("criterion_confirmed")).toContain("подтверждён критерий");
+    expect(text("effect_confirmed")).toContain("подтверждено действие");
+    expect(text("accepted")).toContain("результат принят");
+    expect(text("work_saved")).toContain("12:00");
+  });
+  it("ignores heartbeats, unknown types and invalid times", () => {
+    const waiting = "Продвижение пока не подтверждено";
+    expect(progressText({ state: "running" })).toBe(waiting);
+    expect(progressText({ state: "running", lastProgress: { kind: "tool_result", at: "bad" } })).toBe(waiting);
+    for (const kind of ["heartbeat", "future", "toString"]) {
+      expect(progressText({ state: "paused", lastProgress: { kind, at: new Date(NOW).toISOString() } })).toBeUndefined();
+    }
+  });
+});
 
 describe("Tasks tab, 30.11.2026: mine first, then regular, then service", () => {
   it("a goal is the owner's only when he put it in, never when an agent did through MCP", () => {
