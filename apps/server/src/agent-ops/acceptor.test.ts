@@ -8,6 +8,7 @@ import { AgentOpsStore } from "./store";
 import { LockManager } from "./locks";
 import { QuotaLedger } from "./quota-ledger";
 import { ResourceDispatcher } from "./resources";
+import { taskProgress } from "./executor-performance";
 import { defaultComputerModeState, effectiveComputerMode } from "./computer-mode";
 import type { ExecutorAdapter, ExecutorRunContext } from "./executors";
 import type { TaskSpec } from "./types";
@@ -234,6 +235,37 @@ describe("Приёмщик: durable execution → evidence → acceptance", () =
     for (const percent of [86, 87, 88]) await (f.service as any).saveReview(waiting, { ...waiting.reviews!.at(-1)!, id: `w${percent}`, reason: `квота ${percent}%` });
     expect(waiting.reviews!.length).toBe(before); expect(waiting.reviews!.at(-1)!.reason).toBe("квота 88%");
   });
+  it("does not advance progress when confirming the same action again after restart", async () => {
+    const f = await fixture();
+    f.service.close();
+    const spec = { ...f.spec, effects: [{ key: "receipt", description: "Fixture", check: f.spec.checks![0] }] };
+    const { task } = await f.service.submit(f.agent, spec);
+    await writeFile(join(f.workspace, "profile.json"), '{"published":true}');
+    const first = "2026-01-01T00:00:00.000Z";
+    // A legacy manifest has only the date of the most recent successful check.
+    Object.assign(task.effects![0], { state: "confirmed", checkedAt: first });
+    await f.service.pause(task.id, f.owner);
+    await f.service.drain();
+    const next = await fixture({ dir: f.dir });
+    const saved = next.service.get(task.id)!;
+    expect(saved.state).toBe("paused");
+    const reconcile = () => next.service.effect(task.id, next.owner, "receipt", "reconcile");
+    const check = await reconcile();
+    expect(check.effect.checkedAt).not.toBe(first);
+    expect(taskProgress(saved)).toEqual({ kind: "effect_confirmed", at: first });
+    expect((await next.service.effect(task.id, next.owner, "receipt", "begin")).execute).toBe(false);
+    // Loss of evidence must still block a retry. A later real recovery is fresh evidence.
+    await writeFile(join(f.workspace, "profile.json"), "{}");
+    expect((await reconcile()).effect.state).toBe("unknown");
+    expect(taskProgress(saved)).toBeUndefined();
+    await writeFile(join(f.workspace, "profile.json"), '{"published":true}');
+    const recovered = (await reconcile()).effect;
+    expect(recovered.state).toBe("confirmed");
+    expect(taskProgress(saved)?.at).toBe(recovered.checkedAt);
+    expect(taskProgress(saved)?.at).not.toBe(first);
+    expect(next.calls()).toBe(0);
+  });
+
   it("7: recovers interrupted verification without executing the publication twice", async () => {
     const f = await fixture(); await f.service.settle();
     const { task } = await f.service.submit(f.agent, { ...f.spec, permissions: { network: true }, effects: [{ key: "publish", description: "Publish profile", check: f.spec.checks![0] }] });

@@ -96,7 +96,7 @@ export type OwnerReason = "needs_money" | "owner_decision" | "external_barrier" 
 export const OWNER_REASONS: readonly OwnerReason[] = ["needs_money", "owner_decision", "external_barrier", "unobtainable_info"];
 export type AcceptanceReview = { id: string; at: string; attempt: number; revision: number; decision: AcceptorDecision; executorWaitCount?: number; reason: string; nextStep: string; criteria: CriterionVerdict[]; failureSignature: string; resultFingerprint: string; strategy: string; reviewer?: { executor: string; model?: string; level: "local" | "strong" }; evidenceIds: string[] };
 export type TaskEffect = { key: string; description: string; check: TaskCheck; browser?: import("../services/snarkbrowser/actions").BrowserEffect };
-export type EffectRecord = TaskEffect & { state: "pending" | "started" | "unknown" | "confirmed" | "refused"; attempt?: number; startedAt?: string; checkedAt?: string; detail?: string };
+export type EffectRecord = TaskEffect & { state: "pending" | "started" | "unknown" | "confirmed" | "refused"; attempt?: number; startedAt?: string; checkedAt?: string; confirmedAt?: string; detail?: string };
 export type ReviewRun = { id: string; executor: string; model?: string; level: "local" | "strong"; startedAt: string; endedAt?: string; outcome?: string; pid?: number; pidImage?: string; error?: string; response?: string; leaseId?: string; usage?: Record<string, number>; cost?: { tier: "local" | "subscription" | "api"; providerCost: 0 };images?:ImageInput[]; purpose?: "goldfish" };
 
 export type TaskKind = "code_edit" | "code_review" | "text" | "analysis" | "agent_tool";

@@ -393,7 +393,7 @@ export function taskProgress(task: AgentTask): TaskProgress | undefined {
       note("criterion_confirmed", evidence.observedAt);
     }
   }
-  for (const effect of task.effects ?? []) if (effect.state === "confirmed") note("effect_confirmed", effect.checkedAt);
+  for (const effect of task.effects ?? []) if (effect.state === "confirmed") note("effect_confirmed", effect.confirmedAt ?? effect.checkedAt);
   if (task.state === "verified") note("accepted", task.finishedAt);
   return latest;
 }

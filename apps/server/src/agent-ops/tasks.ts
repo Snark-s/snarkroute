@@ -1113,7 +1113,11 @@ export class AgentTaskService {
     for (const effect of task.effects ?? []) {
       if (effect.state === "pending" || effect.state === "refused") continue;
       const result = await this.check(task, effect.check);
-      effect.checkedAt = this.iso(); effect.detail = result.detail;
+      // A new check of the same receipt is not new work. Older files have only checkedAt.
+      const checkedAt = this.iso();
+      const confirmedAt = effect.state === "confirmed" ? effect.confirmedAt ?? effect.checkedAt : undefined;
+      effect.confirmedAt = result.ok ? confirmedAt ?? checkedAt : undefined;
+      effect.checkedAt = checkedAt; effect.detail = result.detail;
       effect.state = result.ok ? "confirmed" : notExecuted(task, effect) ? "refused" : "unknown";
       if (effect.state === "refused") effect.detail = `Действие не выполнено: попытка ${effect.attempt} завершилась штатно, сервер не записал успешного вызова. ${result.detail}`;
     }
