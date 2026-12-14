@@ -3,6 +3,7 @@
  * routes only translate. Preparing a task is open to any identified agent (ChatGPT via SnarkBridge, Buzha, Tech Radar);
  * sending it to an executor, and the executor settings, are the owner's.
  */
+import { relative } from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { projectContext, projectRoute } from "../agent-ops/project-context";
 import type { ProjectCatalog } from "../libraries/project-sources";
@@ -98,13 +99,21 @@ export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Han
     identified(identity);
     const input = body(request);
     const spec = preparedTaskSpec(input);
-    if (input.projectId !== undefined) {
+    if (input.projectId !== undefined) ownerOnly(identity, "Контекст проекта");
+    // A retry can arrive after the folder has gone offline. The receipt belongs to the original submission.
+    const previous = input.projectId !== undefined && spec.idempotencyKey ? ops.tasks.submissionFor(identity, spec.idempotencyKey) : undefined;
+    if (!previous && input.projectId !== undefined) {
       const context = await projectContext(ops, identity, input, projectCatalog);
       spec.projectId = context.project.id;
       spec.workspace = context.project.path;
       spec.handoff!.prompt += "\n\n" + context.prompt;
     }
-    const { task, deduplicated } = await ops.tasks.submit(identity, spec);
+    const { task, deduplicated } = previous ? { task: previous, deduplicated: true } : await ops.tasks.submit(identity, spec);
+    // Also covers two simultaneous submissions that shared the in-flight request.
+    if (deduplicated && (task.spec.projectId !== input.projectId || (task.spec.projectId && (!task.spec.workspace ||
+        typeof input.workspace !== "string" || relative(task.spec.workspace, input.workspace))))) {
+      throw new AgentOpsError("PROJECT_CONFLICT", "Этот черновик уже связан с другим проектом.", {}, 409);
+    }
     return reply.code(deduplicated ? 200 : 201).send({ ok: true, deduplicated, taskId: task.id, state: task.state, reason: task.reason, status: ops.tasks.handoffView(task).status });
   }));
 }

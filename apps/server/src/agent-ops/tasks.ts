@@ -253,6 +253,10 @@ export class AgentTaskService {
 
   get(id: string): AgentTask | undefined { return this.tasks.get(id); }
 
+  submissionFor(identity: AgentIdentity, key: string) {
+    return [...this.tasks.values()].find(task => task.spec.idempotencyKey === key && task.agentId === identity.id);
+  }
+
   /** The id must originate in a verified task identity, not the supplied task spec. */
   resourceOriginForTask(id?: string): "owner" | "agent" {
     return id && this.tasks.get(id)?.resourceOrigin === "owner" ? "owner" : "agent";
@@ -634,7 +638,7 @@ export class AgentTaskService {
 
   private async insertSubmission(identity: AgentIdentity, spec: TaskSpec, options: SubmissionOptions): Promise<SubmissionReceipt> {
     if (spec.idempotencyKey) {
-      const existing = [...this.tasks.values()].find(task => task.spec.idempotencyKey === spec.idempotencyKey && task.agentId === identity.id);
+      const existing = this.submissionFor(identity, spec.idempotencyKey);
       if (existing) {
         // Preserve the original contract and effect journal. Only a legacy task that never ran can be adopted.
         if (options.caller && isLegacyChatgptBrowserTask(existing) && !existing.attempts.length && !existing.cancelRequestedAt

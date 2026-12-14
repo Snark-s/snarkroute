@@ -115,6 +115,44 @@ describe("project context in the existing manual handoff", () => {
     expect(response.json()).toMatchObject({ filename: "маяк.orp.json", text: "{}" });
   });
 
+  it("does not rebind a receipt or read another folder on retry", async () => {
+    const payload = { ...input(), title: "Следующая версия", idempotencyKey: "persistent-project-receipt" };
+    const first = await call("handoff/prepare", payload);
+    expect(first.statusCode).toBe(201);
+    const original = catalog.shift()!;
+    try {
+      const next = await call("handoff/prepare", payload);
+      expect(next.statusCode).toBe(200);
+      expect(next.json().taskId).toBe(first.json().taskId);
+      const wrong = await call("handoff/prepare", { ...payload, workspace: other, projectId: "p2" });
+      expect(wrong.statusCode).toBe(409);
+    } finally { catalog.unshift(original); }
+  });
+
+  it("finds requirements among large asset sets without traversing the entire store", async () => {
+    await mkdir(join(work, "materials"));
+    await Promise.all(Array.from({ length: 170 }, (_, i) => writeFile(join(work, "materials", i + ".png"), "")));
+    const { context } = (await call("project-context", input())).json();
+    expect(context.files.length).toBeLessThanOrEqual(96);
+    expect(context.warnings.join(" ")).toContain("предел");
+    expect(context.prompt).toContain("beacon_NN");
+  });
+
+  it("includes the last attempt without leaking raw errors or calling the work accepted", async () => {
+    const prior = ops.tasks.get(priorId)!;
+    prior.attempts.push({ n: 1, executor: "fixture-review", startedAt: prior.updatedAt, endedAt: prior.updatedAt,
+      outcome: "failed", error: "PRIVATE_ATTEMPT_LOG" });
+    try {
+      const { context } = (await call("project-context", input())).json();
+      const row = context.tasks.find((item: { id: string }) => item.id === priorId);
+      expect(row).toMatchObject({ attempts: 1, executor: "fixture-review", outcome: "failed" });
+      expect(row.result).toBeUndefined();
+      expect(context.prompt).toContain("попыток 1 · fixture-review · failed");
+      expect(JSON.stringify(context)).not.toContain("PRIVATE_ATTEMPT_LOG");
+      expect(context.prompt).not.toContain("Принятый результат [" + priorId + "]");
+    } finally { prior.attempts.pop(); }
+  });
+
   it("reports broken sources and never follows a directory link or reads a large document", async () => {
     await writeFile(join(work, "canvas.json"), "{");
     await writeFile(join(work, "BRIEF.md"), "DO_NOT_EXPAND".repeat(20_000));
