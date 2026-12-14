@@ -1,4 +1,5 @@
 """Exercise the real Tasks panel against synthetic responses. No server or owner account needed."""
+import json
 import os
 import subprocess
 import tempfile
@@ -16,8 +17,11 @@ import { createRoot } from "react-dom/client";
 import "../src/workshopDesk.css";
 import "../src/styles.css";
 import { GoalsPanel } from "../src/GoalsPanel";
+import { AgentOpsPage } from "../src/AgentOpsPanel";
 createRoot(document.querySelector("#root")).render(
-  <React.StrictMode><GoalsPanel apiBase={location.origin} secretaryPending={0} /></React.StrictMode>
+  <React.StrictMode>{location.pathname === "/agent-ops"
+    ? <AgentOpsPage apiBase={location.origin} />
+    : <GoalsPanel apiBase={location.origin} secretaryPending={0} />}</React.StrictMode>
 );
 """
 BUILD = """
@@ -27,6 +31,13 @@ await build({ root: process.argv[1], configFile: false, plugins: [react()], logL
   publicDir: false, build: { minify: false } });
 """
 AT = "2026-12-14T08:15:00Z"
+
+
+def load_fixture():
+    result = subprocess.run(["node", "--import", "tsx", "scripts/workshop-task-fixture.ts"],
+                            cwd=LAUNCHER.parent / "server", stdout=subprocess.PIPE, check=True)
+    return json.loads(next(line.removeprefix("TASKS_FIXTURE=") for line in
+                           result.stdout.decode("utf-8").splitlines() if line.startswith("TASKS_FIXTURE=")))
 
 
 def exercise(page, dist):
@@ -66,6 +77,8 @@ def exercise(page, dist):
                 return route.fulfill(json=responses[key])
             errors.append("Unexpected endpoint " + path)
             return route.abort()
+        if path == "/agent-ops":
+            path = "/"
         file = (dist / (path.lstrip("/") or "index.html")).resolve()
         if file.is_relative_to(dist) and file.is_file():
             return route.fulfill(path=file)
@@ -143,6 +156,36 @@ def exercise(page, dist):
     expect(await_count).to_have_text("—")
     assert not errors, errors
     print("Per-source controls and forbidden snapshots passed", flush=True)
+    # Now use real route responses from a temporary queue reopened twice.
+    sample = load_fixture()
+    parent_id, child_id = sample["ids"]
+    responses.update(sample["responses"])
+    responses["advanced-executors"] = dict(executors=[], candidates=[])
+    responses["automation-policy"] = dict(policy=responses["status"]["automationPolicy"])
+    registry["items"].clear()
+    forbidden.clear()
+    page.reload()
+    parent_title = "Контроль родительского поручения"
+    child_title = "Контроль дочернего поручения"
+    expect(page.locator(".goalStageTitle", has_text=parent_title)).to_have_count(1)
+    expect(page.locator(".goalStageTitle", has_text=child_title)).to_have_count(1)
+    expect(page.locator(".taskProgress")).to_have_count(0)
+    page.get_by_text("Подзадачи (1)", exact=True).click()
+    to_child = page.get_by_role("link", name=child_title, exact=True)
+    expect(to_child).to_have_attribute("href", "/agent-ops?task=" + child_id)
+    to_child.click()
+    detail = page.locator(".opsDetail")
+    parent_link = detail.get_by_role("link", name="Исходное поручение · " + parent_title)
+    expect(parent_link).to_have_attribute("href", "/agent-ops?task=" + parent_id)
+    expect(detail.get_by_text("События", exact=False)).to_be_visible()
+    # A linked task can already have fallen outside the status window.
+    responses["status"]["tasks"] = []
+    parent_link.click()
+    detail.get_by_text("Подзадачи (1)", exact=True).click()
+    expect(detail.get_by_role("link", name=child_title, exact=True)).to_be_visible()
+    assert calls["tasks/" + child_id] and calls["tasks/" + parent_id]
+    assert not errors, errors
+    print("Queue restart, six parallel requests, retry, pause, context, task links and journal passed", flush=True)
 
 
 if __name__ == "__main__":

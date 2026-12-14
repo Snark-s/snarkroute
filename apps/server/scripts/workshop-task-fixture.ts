@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createPreviewQueue, openPreviewAgentOps } from "./workshop-preview-agent-ops";
+
+// The HTTP responses used by Chromium come from a reopened disposable queue.
+// No listener, dispatch adapters, live scheduling, mail, or real owner credentials.
+async function snapshot(directory: string) {
+  const url = "http://127.0.0.1:4518";
+  const hold = { dispatch: "manual" as const, handoff: { prompt: "Контекст для следующего исполнителя" } };
+  const goal = "Контроль родительского поручения";
+  const spec = { goal, idempotencyKey: "browser-fixture-parent", ...hold };
+  const first = await createPreviewQueue(url, directory);
+  const owner = first.registry.owner("fixture");
+  const ids: string[] = [];
+  try {
+    const copies = await Promise.all(Array.from({ length: 6 }, () => first.tasks.submit(owner, spec)));
+    const parent = copies[0].task;
+    assert.equal(new Set(copies.map(row => row.task.id)).size, 1);
+    assert.equal(copies.filter(row => !row.deduplicated).length, 1);
+    const { task: child } = await first.tasks.submit(owner, {
+      goal: "Контроль дочернего поручения", parentTaskId: parent.id, ...hold,
+    });
+    ids.push(parent.id, child.id);
+    await first.tasks.pause(child.id, owner);
+    assert.equal(child.state, "paused");
+  } finally {
+    first.close();
+    await first.tasks.drain();
+  }
+  const restored = await createPreviewQueue(url, directory);
+  try {
+    const retry = await restored.tasks.submit(restored.registry.owner("fixture"), spec);
+    assert.equal(retry.task.id, ids[0]);
+    assert.equal(retry.deduplicated, true);
+    assert.equal(restored.tasks.list().length, 2);
+    assert.ok(restored.tasks.get(ids[1])?.pauseRequestedAt);
+    assert.ok(restored.tasks.list().every(task => task.attempts.length === 0));
+  } finally {
+    restored.close();
+    await restored.tasks.drain();
+  }
+  const api = await openPreviewAgentOps(url, directory);
+  try {
+    const prefix = "/api/agent-ops/";
+    const login = await api.inject({ method: "POST", path: prefix + "owner-session", body: { code: "test-workshop" } });
+    assert.equal(login.status, 200);
+    const read = async (path: string) => {
+      const response = await api.inject({ method: "GET", path: prefix + path, session: login.body.session });
+      assert.equal(response.status, 200);
+      return response.body;
+    };
+    const [board, parent, child, status, goals] = await Promise.all([
+      read("tasks?view=board"), read("tasks/" + ids[0]), read("tasks/" + ids[1]), read("status"), read("goals"),
+    ]);
+    assert.equal(board.total, 2);
+    assert.equal(parent.relations.children[0].id, ids[1]);
+    assert.equal(child.relations.parent.id, ids[0]);
+    assert.equal(child.task.spec.handoff.prompt, hold.handoff.prompt);
+    assert.equal(child.task.state, "paused");
+    assert.equal(child.summary.lastProgress, undefined);
+    assert.equal(JSON.stringify(board).includes(hold.handoff.prompt), false);
+    return { ids, responses: { tasks: board, goals, status, ["tasks/" + ids[0]]: parent, ["tasks/" + ids[1]]: child } };
+  } finally { await api.close(); }
+}
+
+async function main() {
+  const directory = await mkdtemp(join(tmpdir(), "workshop-task-check-"));
+  try {
+    const data = await snapshot(directory);
+    process.stdout.write("TASKS_FIXTURE=" + JSON.stringify(data) + "\n");
+  } finally { await rm(directory, { recursive: true, force: true, maxRetries: 5 }); }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

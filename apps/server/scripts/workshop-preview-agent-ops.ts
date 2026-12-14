@@ -12,11 +12,10 @@ const prefix = "/api/agent-ops";
 const reads = new Set(["/status", "/goals", "/tasks", "/whoami", "/mode/profiles", "/workshop-performance"]);
 const taskRead = /^\/tasks\/t-\d{8}-[a-f0-9]{8}(?:\/(?:log|result|text-result|handoff))?$/;
 
-export async function openPreviewAgentOps(apiUrl: string, testDirectory?: string) {
-  const directory = testDirectory ?? await mkdtemp(join(tmpdir(), "workshop-preview-agent-ops-"));
+export async function createPreviewQueue(apiUrl: string, directory: string) {
   const workspaces = join(directory, "projects");
   await mkdir(workspaces, { recursive: true });
-  const ops = await createAgentOps({
+  return createAgentOps({
     directory: join(directory, "agent-ops"), workspaceRoots: [workspaces], apiUrl, adapters: [],
     automaticTaskProcessing: false, ledger: new QuotaLedger(),
     activity: new ActivityMonitor(async () => ({
@@ -24,6 +23,12 @@ export async function openPreviewAgentOps(apiUrl: string, testDirectory?: string
     }), 60_000),
     telemetry: async () => ({ memory: { totalMiB: 32768, usedMiB: 10800, freeMiB: 21968 }, cpuCount: 8, capturedAt: new Date().toISOString() }),
   });
+}
+
+export async function openPreviewAgentOps(apiUrl: string, testDirectory?: string) {
+  const directory = testDirectory ?? await mkdtemp(join(tmpdir(), "workshop-preview-agent-ops-"));
+  const workspaces = join(directory, "projects");
+  const ops = await createPreviewQueue(apiUrl, directory);
   const codes = new OwnerLoginCodes();
   const api = Fastify();
   registerAgentOpsRoutes(api, { ops: Promise.resolve(ops), codes, performanceProjects: async () => ({ projects: [] }) });
