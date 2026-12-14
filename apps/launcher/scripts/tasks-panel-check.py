@@ -186,9 +186,13 @@ def exercise(page, dist):
     result_link = detail.get_by_role("link", name=accepted_title, exact=True)
     expect(result_link).to_have_attribute("href", "/agent-ops?task=" + result_id)
     result_link.click()
-    expect(page.locator(".opsTask:has(.opsDetail) .taskProgress")).to_contain_text("результат принят")
-    expect(detail).to_contain_text("Сохранён проверяемый результат")
-    expect(detail).to_contain_text("receipt.txt")
+    accepted = responses["tasks/" + result_id]
+    assert accepted["summary"]["lastProgress"]["at"] == accepted["task"]["finishedAt"]
+    timestamp = page.evaluate("at => new Date(at).toLocaleString('ru-RU')", accepted["task"]["finishedAt"])
+    expect(page.locator(".opsTask:has(.opsDetail) .taskProgress")).to_have_text(
+        "Последнее продвижение · результат принят · " + timestamp)
+    expect(detail.locator(".opsChecks li.ok", has_text="Сохранён проверяемый результат")).to_be_visible()
+    expect(detail.locator(".opsChecks li.ok", has_text="✓ receipt.txt")).to_be_visible()
     detail.get_by_role("link", name="Исходное поручение · " + child_title).click()
     expect(parent_link).to_be_visible()
     # A linked task can already have fallen outside the status window.
