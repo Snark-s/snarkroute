@@ -121,7 +121,7 @@ export type TaskSpec = {
   /** D-28: "manual" — the task waits in «Готова к передаче» until the owner sends it to an advanced executor; no automatic routing. */
   dispatch?: "manual" | "auto";
   /** D-28: owner card and the prepared prompt (from ChatGPT, agents, Tech Radar or the owner). */
-  handoff?: { card?: HandoffCard; prompt?: string };
+  handoff?: { card?: HandoffCard; prompt?: string; inputDigest?: string };
   /** Opt-in monitoring of this same task. No additional registry or executor. */
   foreman?: { sources?: string[]; regressionIntervalMs?: number };
   title?: string;

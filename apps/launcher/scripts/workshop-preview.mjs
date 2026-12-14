@@ -70,10 +70,13 @@ const protectedReads = new Map([
 ]);
 
 async function bodyOf(request) {
+  const preparing = new URL(request.url, apiOrigin).pathname === "/api/agent-ops/handoff/prepare";
+  const limit = preparing ? 12 * 1024 * 1024 : 32_768;
+  request.setEncoding("utf8");
   let text = "";
   for await (const chunk of request) {
     text += chunk;
-    if (text.length > 32_768) throw new Error("Слишком большой тестовый запрос.");
+    if (text.length > limit) throw new Error("Слишком большой тестовый запрос.");
   }
   return text.trim() ? JSON.parse(text) : {};
 }
@@ -141,6 +144,9 @@ async function serve(request, send) {
   }
   if (method === "POST" && path === "/api/agent-ops/handoff/prepare" && authorized) {
     const input = await bodyOf(request);
+    if (input.attachments?.length || input.links?.length || input.deadline) {
+      return send(400, { error: "Для материалов и срока нужен стенд с временной очередью (--real-tasks)." });
+    }
     if (input.projectId != null && !projects.some(row => row.id === input.projectId && row.path === input.workspace)) {
       return send(409, { error: "Проект не найден в тестовой библиотеке." });
     }

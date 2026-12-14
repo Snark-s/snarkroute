@@ -101,7 +101,8 @@ export class AgentOpsError extends Error {
 }
 
 type RunningTask = { controller: AbortController; heartbeat?: NodeJS.Timeout; timeout?: NodeJS.Timeout; caller?: CallerRun };
-type SubmissionOptions = { inspectExisting?: boolean; scheduleJobId?: AgentTask["scheduleJobId"]; caller?: CallerRegistration };
+type ManualPreparation = { prepareInputs?: (task: AgentTask, directory: string) => Promise<void> };
+type SubmissionOptions = ManualPreparation & { inspectExisting?: boolean; scheduleJobId?: AgentTask["scheduleJobId"]; caller?: CallerRegistration };
 type SubmissionReceipt = { task: AgentTask; deduplicated: boolean };
 type CallerRegistration = { executor: string; label: string; timeoutMs: number; resourceOrigin: "owner" | "agent"; declaredEffectsOnly: boolean };
 type CallerRun = { token: string; signal: AbortSignal; expiresAt: string; settle: (outcome: ExecutorOutcome) => Promise<void> };
@@ -591,7 +592,7 @@ export class AgentTaskService {
     return task;
   }
 
-  submit(identity: AgentIdentity, input: TaskSpec, options: { inspectExisting?: boolean; scheduleJobId?: AgentTask["scheduleJobId"] } = {}) {
+  submit(identity: AgentIdentity, input: TaskSpec, options: ManualPreparation & { inspectExisting?: boolean; scheduleJobId?: AgentTask["scheduleJobId"] } = {}) {
     if (typeof input?.idempotencyKey === "string" && input.idempotencyKey.startsWith(CHATGPT_BROWSER_KEY_PREFIX)) {
       return Promise.reject(new AgentOpsError("CALLER_KEY_RESERVED", "Этот ключ принадлежит регистрации действующего исполнителя.", {}, 400));
     }
@@ -741,6 +742,7 @@ export class AgentTaskService {
     }
     this.initialWrites.add(task);
     try {
+      if (options.prepareInputs) await options.prepareInputs(task, this.deps.store.taskDirectory(task.id));
       await this.persist(task, "submitted", `Поручение принято от ${identity.id}${parent ? ` (подзадача ${parent.id}, глубина ${depth})` : ""}.`, { spec });
       // Cancellation cannot see children while their first manifest is being saved.
       if (this.hasCancelledParent(task)) return await this.cancelBeforePublication(task);
