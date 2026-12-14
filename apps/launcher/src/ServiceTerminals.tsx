@@ -42,6 +42,7 @@ type Store = { services: LogService[]; seen: Record<string, Record<string, strin
 let store: Store = { services: [], seen: readJson(SEEN_KEY) ?? {} };
 const listeners = new Set<() => void>();
 let poller: number | undefined;
+let summaryRequest: AbortController | undefined;
 let storeApiBase = "";
 
 function readJson<T>(key: string): T | undefined {
@@ -56,10 +57,14 @@ function emit(next: Partial<Store>) {
 }
 
 async function pollSummary() {
+  if (summaryRequest) return;
+  const request = new AbortController();
+  summaryRequest = request;
   try {
-    const response = await fetch(`${storeApiBase}/api/system/local-runtimes/logs`, { signal: AbortSignal.timeout(8000) });
+    const response = await fetch(`${storeApiBase}/api/system/local-runtimes/logs`, { signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]) });
     const body = await response.json() as { ok: boolean; services?: LogService[]; error?: string };
     if (!response.ok || !body.ok) throw new Error(body.error || `HTTP ${response.status}`);
+    if (request.signal.aborted) return;
     const services = body.services ?? [];
     // First sight of a source: its existing errors are history, not a new alert.
     const seen = { ...store.seen };
@@ -72,7 +77,9 @@ async function pollSummary() {
     if (changed) writeJson(SEEN_KEY, seen);
     emit({ services, seen, error: undefined });
   } catch (reason) {
-    emit({ error: reason instanceof Error ? reason.message : String(reason) });
+    if (!request.signal.aborted) emit({ error: reason instanceof Error ? reason.message : String(reason) });
+  } finally {
+    if (summaryRequest === request) summaryRequest = undefined;
   }
 }
 
@@ -84,10 +91,15 @@ export function useServiceLogs(apiBase: string, enabled = true) {
     storeApiBase = apiBase;
     const listener = () => setTick(value => value + 1);
     listeners.add(listener);
-    if (poller === undefined) { void pollSummary(); poller = window.setInterval(() => void pollSummary(), 15_000); }
+    if (poller === undefined) { void pollSummary(); poller = window.setInterval(() => void pollSummary(), 30_000); }
     return () => {
       listeners.delete(listener);
-      if (!listeners.size && poller !== undefined) { window.clearInterval(poller); poller = undefined; }
+      if (!listeners.size && poller !== undefined) {
+        window.clearInterval(poller);
+        poller = undefined;
+        summaryRequest?.abort();
+        summaryRequest = undefined;
+      }
     };
   }, [apiBase, active]);
   const alerts = useMemo(() => {
@@ -209,6 +221,7 @@ export function TerminalView({ apiBase, service, height, standalone = false, ini
   const cursor = useRef<number | undefined>(undefined);
   const nextId = useRef(0);
   const partial = useRef("");
+  const pollingActive = useWorkshopActive();
 
   const sources = service?.sources ?? [];
   const source = sources.find(entry => entry.id === sourceId) ?? sources.find(entry => entry.available) ?? sources[0];
@@ -217,13 +230,18 @@ export function TerminalView({ apiBase, service, height, standalone = false, ini
 
   useEffect(() => {
     cursor.current = undefined; partial.current = ""; setLines([]); setChunk(undefined); setError("");
-    if (!service || !source) return;
+  }, [apiBase, service?.id, source?.id, source?.available]);
+
+  // Visibility pauses reads without losing the cursor, partial line or scrollback.
+  useEffect(() => {
+    if (!pollingActive || !service || !source) return;
+    const controller = new AbortController();
     let disposed = false;
     let timer: number | undefined;
     const poll = async () => {
       try {
         const query = new URLSearchParams({ source: source.id, ...(cursor.current === undefined ? {} : { cursor: String(cursor.current) }) });
-        const response = await fetch(`${apiBase}/api/system/local-runtimes/${encodeURIComponent(service.id)}/logs?${query}`, { signal: AbortSignal.timeout(8000) });
+        const response = await fetch(`${apiBase}/api/system/local-runtimes/${encodeURIComponent(service.id)}/logs?${query}`, { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]) });
         const next = await response.json() as Chunk & { ok: boolean; error?: string };
         if (!response.ok || !next.ok) throw new Error(next.error || `HTTP ${response.status}`);
         if (disposed) return;
@@ -245,8 +263,8 @@ export function TerminalView({ apiBase, service, height, standalone = false, ini
       }
     };
     void poll();
-    return () => { disposed = true; if (timer) window.clearTimeout(timer); };
-  }, [apiBase, service?.id, source?.id, source?.available]);
+    return () => { disposed = true; controller.abort(); window.clearTimeout(timer); };
+  }, [apiBase, service?.id, source?.id, source?.available, pollingActive]);
 
   const matcher = useMemo(() => {
     const text = query.trim();

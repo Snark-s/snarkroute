@@ -1,7 +1,7 @@
-import { useWorkshopActive, useWorkshopResource } from "./workshopActivity";
+import { usePanelPolling, useWorkshopResource } from "./workshopActivity";
 import { readWorkshopJson } from "./workshopResource";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 const frontend = import.meta.env.VITE_WORKSHOP_FRONTEND_BUILD ?? (import.meta.env.DEV ? "dev" : "manual");
 const expectedApi = 1;
@@ -49,26 +49,18 @@ function WorkshopSentinel({ apiBase }: { apiBase: string }) {
 }
 
 export function WorkshopVersions({ apiBase, browser = false }: { apiBase: string; browser?: boolean }) {
-  const active = useWorkshopActive();
   const [backend, setBackend] = useState<Backend>();
   const [published, setPublished] = useState<string>();
   const [offline, setOffline] = useState(false);
-  useEffect(() => {
-    if (!active) return;
-    let stopped = false;
-    const read = (url: string) => fetch(url, { cache: "no-store", signal: AbortSignal.timeout(4000) })
+  usePanelPolling(async signal => {
+    const read = (url: string) => fetch(url, { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]) })
       .then(response => response.ok ? response.json() : Promise.reject());
-    const check = async () => {
-      const [api, ui] = await Promise.allSettled([read(apiBase + "/api/health"), read("/workshop-version.json")]);
-      if (stopped) return;
-      setOffline(api.status === "rejected");
-      if (api.status === "fulfilled") setBackend(api.value);
-      if (ui.status === "fulfilled" && typeof ui.value.build === "string") setPublished(ui.value.build);
-    };
-    void check();
-    const timer = window.setInterval(check, 15_000);
-    return () => { stopped = true; window.clearInterval(timer); };
-  }, [apiBase, active]);
+    const [api, ui] = await Promise.allSettled([read(apiBase + "/api/health"), read("/workshop-version.json")]);
+    if (signal.aborted) return;
+    setOffline(api.status === "rejected");
+    if (api.status === "fulfilled") setBackend(api.value);
+    setPublished(ui.status === "fulfilled" && typeof ui.value?.build === "string" ? ui.value.build : undefined);
+  }, 60_000);
   const incompatible = backend && (backend.apiVersion !== expectedApi || browser && backend.snarkBrowserLiveVersion !== expectedBrowserApi);
   const backendApi = backend ? `${backend.backendVersion ?? "без версии"} / API ${backend.apiVersion}` : "…";
   const browserApi = browser && backend?.snarkBrowserLiveVersion ? ` · API браузера ${backend.snarkBrowserLiveVersion}` : "";
