@@ -1,6 +1,8 @@
 /* Tasks tab, 30.11.2026: four columns — mine, regular, spending, service — that end at the bottom of the window. */
 .secretaryWorkspace.tasksPage { display: flex; flex-direction: column; gap: 12px; min-height: 520px; overflow: hidden; }
 .tasksPage > .secretaryHeader { flex: none; }
+.tasksPage .taskFeedNotice { font-size: 13px; color: #c4c8e2; min-width: 0; overflow-wrap: anywhere; }
+.tasksPage .taskFeedNotice .workshopDataNotice { margin: 3px 0; }
 .tasksPage > .secretaryHeader h2 { margin-bottom: 4px; }
 .tasksPage .taskColumns { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, .85fr) minmax(0, .85fr); gap: 14px; }
 .tasksPage .taskBlock { min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; padding: 0 14px 14px; border: 1px solid #2a2e48; border-radius: 14px; background: #12152a; }

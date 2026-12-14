@@ -1,0 +1,161 @@
+"""Exercise the real Tasks panel against synthetic responses. No server or owner account needed."""
+import os
+import subprocess
+import tempfile
+from collections import Counter
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+LAUNCHER = Path(__file__).resolve().parents[1]
+ORIGIN = "http://127.0.0.1:4518"
+ENTRY = """
+import React from "react";
+import { createRoot } from "react-dom/client";
+import "../src/workshopDesk.css";
+import "../src/styles.css";
+import { GoalsPanel } from "../src/GoalsPanel";
+createRoot(document.querySelector("#root")).render(
+  <React.StrictMode><GoalsPanel apiBase={location.origin} secretaryPending={0} /></React.StrictMode>
+);
+"""
+BUILD = """
+import { build } from "vite";
+import react from "@vitejs/plugin-react";
+await build({ root: process.argv[1], configFile: false, plugins: [react()], logLevel: "error",
+  publicDir: false, build: { minify: false } });
+"""
+AT = "2026-12-14T08:15:00Z"
+
+
+def exercise(page, dist):
+    calls, errors, pending = Counter(), [], []
+    task = dict(id="t-one", title="Контроль очереди", agentId="owner", state="running",
+                updatedAt=AT, spec={}, lastProgress=dict(kind="work_saved", at=AT))
+    registry = dict(items=[], sources={})
+    responses = {
+        "status": dict(identity=dict(kind="owner"), queue=dict(counts={})),
+        "goals": dict(goals=[]),
+        "tasks": dict(tasks=[task], total=1, revision="a"),
+        "owner-questions": dict(questions=[]),
+        "secretary": dict(reports=[dict(id="report", text="Контроль отчёта", at=AT)]),
+        "schedules": dict(jobs=[dict(id="owner.fixture", title="Контроль расписания", owner="owner",
+                                     cadence="daily", runs=0, failures=0)]),
+        "secretary/telegram": dict(configured=False),
+        "registry": registry,
+    }
+    failing, forbidden = set(), set()
+
+    def serve(route):
+        path = urlsplit(route.request.url).path
+        if not route.request.url.startswith(ORIGIN + "/") or route.request.method != "GET":
+            errors.append("Unexpected request " + path)
+            return route.abort()
+        if path.startswith("/api/agent-ops/"):
+            key = path.removeprefix("/api/agent-ops/")
+            calls[key] += 1
+            if key == "registry" and calls[key] == 1:
+                pending.append(route)
+                return
+            if key in forbidden:
+                return route.fulfill(status=403, json={"error": "Доступ закрыт"})
+            if key in failing:
+                return route.fulfill(status=503, json={"error": "Временный отказ"})
+            if key in responses:
+                return route.fulfill(json=responses[key])
+            errors.append("Unexpected endpoint " + path)
+            return route.abort()
+        file = (dist / (path.lstrip("/") or "index.html")).resolve()
+        if file.is_relative_to(dist) and file.is_file():
+            return route.fulfill(path=file)
+        return route.fulfill(status=404, body="")
+
+    page.context.route("**/*", serve)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.add_init_script("localStorage.setItem('snarkroute.ownerSession', 'synthetic-session')")
+    page.set_default_timeout(6000)
+    page.goto(ORIGIN)
+    page.locator("#tasks-working").wait_for()
+    expect(page.get_by_text(task["title"], exact=True)).to_be_visible()
+    # The task response was delivered, but the registry is deliberately still pending.
+    print("Before registry", dict(calls), errors, flush=True)
+    assert pending and calls["tasks"] == 1
+    assert page.locator("#tasks-mine small").inner_text() == "—"
+    pending.pop().fulfill(json=registry)
+    page.locator("#tasks-mine small", has_text="0").wait_for()
+    assert not errors, errors
+    print("Tasks visible while waiting for registry", flush=True)
+    refresh = page.get_by_role("button", name="Обновить", exact=True).first
+    failing.update({"registry", "schedules", "secretary"})
+    task["title"] = "Новое поручение"
+    refresh.click()
+    page.get_by_text(task["title"], exact=True).wait_for()
+    page.get_by_text("Контроль расписания", exact=True).wait_for()
+    page.get_by_text("Контроль отчёта", exact=True).wait_for(state="attached")
+    page.get_by_text("Внешний реестр задач", exact=True).wait_for()
+    assert page.locator("#tasks-mine small").inner_text() == "—"
+    stale = page.locator(".workshopDataNotice").filter(has_text="Последнее обновление")
+    expect(stale).to_have_count(3)
+    failing.clear()
+    refresh.click()
+    page.locator("#tasks-mine small", has_text="0").wait_for()
+    expect(stale).to_have_count(0)
+    failing.add("tasks")
+    refresh.click()
+    expect(stale).to_have_count(1)
+    expect(page.get_by_role("button", name="остановить", exact=True)).to_be_disabled()
+    assert page.get_by_text(task["title"], exact=True).is_visible()
+    assert page.locator("#tasks-mine small").inner_text() == "—"
+    failing.clear()
+    refresh.click()
+    page.locator("#tasks-mine small", has_text="0").wait_for()
+    assert not errors, errors
+    print("Independent updates, partial outage and recovery passed", dict(calls), flush=True)
+    widths = (390, 1280, 1366, 1440, 1920)
+    for width in widths:
+        page.set_viewport_size({"width": width, "height": 900})
+        overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+        assert overflow <= 1, (width, overflow)
+    print("No horizontal overflow", widths, flush=True)
+    # A projection can be stale even though the registry itself responds successfully.
+    registry["sources"]["tove"] = dict(label="Шорёк", ok=False, lastSuccessAt=AT)
+    registry["items"].append(dict(system="tove", externalId="obstacle:one", title="Контроль вопроса",
+                                  state="needs_owner", updatedAt=AT))
+    refresh.click()
+    reply = page.get_by_placeholder("Ответ Шорьку")
+    expect(reply).to_be_disabled()
+    expect(page.get_by_role("button", name="Снять", exact=True)).to_be_disabled()
+    registry["sources"]["tove"]["ok"] = True
+    refresh.click()
+    expect(reply).to_be_enabled()
+    await_count = page.locator("#tasks-mine small")
+    expect(await_count).to_have_text("1")
+    forbidden.update({"tasks", "registry", "schedules", "secretary"})
+    refresh.click()
+    expect(page.locator(".workshopDataNotice", has_text="дополнительные права")).to_have_count(4)
+    expect(page.get_by_text(task["title"], exact=True)).to_have_count(0)
+    expect(page.get_by_text("Контроль расписания", exact=True)).to_have_count(0)
+    expect(page.get_by_text("Контроль отчёта", exact=True)).to_have_count(0)
+    expect(reply).to_have_count(0)
+    expect(page.locator(".usageCard")).to_have_count(0)
+    expect(await_count).to_have_text("—")
+    assert not errors, errors
+    print("Per-source controls and forbidden snapshots passed", flush=True)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=LAUNCHER, prefix=".check-tasks-") as tmp:
+        folder = Path(tmp)
+        (folder / "entry.tsx").write_text(ENTRY, encoding="utf-8")
+        (folder / "index.html").write_text(
+            '<meta charset="utf-8"><div id="root"></div><script type="module" src="./entry.tsx"></script>',
+            encoding="utf-8")
+        subprocess.run(["node", "--input-type=module", "-e", BUILD, tmp], cwd=LAUNCHER, check=True)
+        with sync_playwright() as playwright:
+            chrome = os.environ.get("WORKSHOP_CHROMIUM_PATH", r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+            browser = playwright.chromium.launch(executable_path=chrome, args=["--disable-gpu"])
+            try:
+                exercise(browser.new_page(service_workers="block"), folder / "dist")
+            finally:
+                browser.close()
