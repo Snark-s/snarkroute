@@ -73,6 +73,10 @@ describe("D2: Secretary", () => {
     expect(b.dependsOn).toEqual([a.id]);
     expect(a.spec.permissions?.network).toBe(false);
 
+    a.state = "blocked"; a.reason = "GPU";
+    await ops.secretary.tick();
+    expect(ops.goals.view(goal).progress.needsOwner).toBe(0);
+    expect(ops.secretary.status().reports.some(r => r.kind === "needs_owner")).toBe(false);
     a.state = "verified"; b.state = "verified";
     await ops.secretary.tick();
     expect(ops.secretary.status().messages[0].state).toBe("closed");
@@ -115,7 +119,9 @@ describe("D2: Secretary", () => {
     const service = await start();
     expect(await service.maybeDigest()).toBeUndefined();
     now += 60000;
-    expect((await service.maybeDigest())?.kind).toBe("daily_digest");
+    const morning = await service.maybeDigest();
+    expect(morning?.kind).toBe("daily_digest");
+    expect(morning?.text).toContain("Внешний реестр недоступен");
     now = Date.UTC(2031, 4, 17, 16, 59);
     expect(await service.maybeEveningDigest()).toBeUndefined();
     now += 60000;

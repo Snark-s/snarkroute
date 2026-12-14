@@ -140,6 +140,12 @@ export class SecretaryService {
     return this.evening;
   }
 
+  private goalQuestionLines() {
+    const pending = this.deps.goals.openQuestions(this.identity());
+    return pending.length ? ["Вопросы по целям в Секретаре — " + pending.length,
+      ...pending.slice(0, 5).map(g => "• " + g.id + " · " + g.title + " · " + g.ownerQuestion!.text.slice(0, 180))] : [];
+  }
+
   private async writeEvening(): Promise<SecretaryReport | undefined> {
     const now = this.deps.now?.() ?? Date.now();
     const moscow = new Date(now + 3 * 3600_000), day = moscow.toISOString().slice(0, 10);
@@ -150,6 +156,7 @@ export class SecretaryService {
     const lines = [
       "Вечерняя сводка за " + day + " · последние 24 часа",
       ...dayFactLines(dayFacts(tasks, now), () => undefined),
+      ...this.goalQuestionLines(),
       "Задачи в очереди, ожидающие владельца — " + waiting.length,
       ...waiting.slice(0, 5).map(task => "• " + task.id + " · " + task.title + " · " + task.reason.slice(0, 180)),
       ...(this.deps.tasks.startupIssues() ? ["Очередь загружена не полностью."] : []),
@@ -198,14 +205,19 @@ export class SecretaryService {
     const asks = (elsewhere?.needsOwnerItems ?? []).map(item => `• ${item.where}: «${item.title}» — ${item.what}${item.url ? ` (${item.url})` : ""}`);
     // What was really done and why the rest stands, from the queue itself (13.11.2026, the owner's request).
     const titles = new Map(goals.map(goal => [goal.id, goal.title]));
-    const facts = dayFactLines(dayFacts(this.deps.tasks.list({ limit: 10000 }), this.deps.now?.() ?? Date.now()), id => titles.get(id));
+    const activeCount = this.deps.goals.activeCount(this.identity());
     // 14.11.2026 assessment: the owner's one number (income vs the system itself) and goals nobody moves.
-    const now = this.deps.now?.() ?? Date.now(), allTasks = this.deps.tasks.list({ limit: 10000 });
+    const now = this.deps.now?.() ?? Date.now(), allTasks = this.deps.tasks.list({ limit: Infinity });
+    const facts = dayFactLines(dayFacts(allTasks, now), id => titles.get(id));
     const watch = goalWatchLines(stalledGoals(goals, now), acceptedByKind(allTasks, this.deps.goals.list(this.identity(), { limit: 500 }), now));
     const models = modelPerformanceLines(modelPerformanceReport(allTasks));
     // 03.12.2026: useful letters of the owner's Yandex folder (owner-mail/digest.ts).
     const letters = await this.deps.mailDigest?.().catch(error => ({ lines: [`Почта владельца: раздел сводки не собран — ${error instanceof Error ? error.message : String(error)}`], delivered: async () => undefined }));
-    const text = [`Сводка на ${day}: целей в работе ${goals.length}.`, ...(letters?.lines ?? []), ...lines, ...facts, ...watch, factoryLine,
+    const text = [`Сводка на ${day}: целей в работе ${activeCount}.`, ...(letters?.lines ?? []),
+      ...(activeCount > goals.length ? ["Показаны первые " + goals.length + " целей по приоритету."] : []),
+      ...lines, ...this.goalQuestionLines(), ...facts, ...watch, factoryLine,
+      this.deps.tasks.startupIssues() ? "Очередь загружена не полностью." : "",
+      this.deps.workSummary && !elsewhere ? "Внешний реестр недоступен. Данные других агентов не учтены." : "",
       asks.length ? `Нужен ты у других агентов (${asks.length}):` : "", ...asks,
       elsewhere ? `Ещё у других агентов: застряло — ${elsewhere.stalled}, в работе — ${elsewhere.active}. Подробности: Мастерская → «Задачи» → «Работа других агентов».` : "",
       ...models].filter(Boolean).join("\n");
@@ -331,7 +343,7 @@ export class SecretaryService {
         } else await this.deps.tasks.resolve(stage.id, this.identity(), "mark_failed", "Этап снова застрял без исхода; цель пойдёт другим планом.");
       }
       if (stage.state === "verified") this.report("stage_accepted", `Этап принят: «${stage.title}».${stage.result?.summary ? ` ${stage.result.summary.slice(0, 600)}` : ""}`, goalId, `accepted:${stage.id}`);
-      if (stage.state === "blocked") this.report("needs_owner", `Нужен ты: «${stage.title}» — ${stage.reason}`, goalId, `blocked:${stage.id}:${stage.updatedAt}`);
+      if (stage.state === "blocked" && stage.ownerReason) this.report("needs_owner", `Нужен ты: «${stage.title}» — ${stage.reason}`, goalId, `blocked:${stage.id}:${stage.ownerQuestionAt ?? stage.updatedAt}:${stage.reason}`);
     }
     const progress = goalProgress(own);
     if (progress.status === "all_accepted") {

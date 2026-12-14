@@ -66,7 +66,7 @@ const MAX_GOALS = 2000;
 export function goalProgress(stages: AgentTask[]): GoalProgress {
   const count = (test: (task: AgentTask) => boolean) => stages.filter(test).length;
   const verified = count(task => task.state === "verified"), failed = count(task => task.state === "failed"), cancelled = count(task => task.state === "cancelled");
-  const needsOwner = count(task => task.state === "blocked"), active = count(task => !TERMINAL_STATES.has(task.state));
+  const needsOwner = count(task => task.state === "blocked" && Boolean(task.ownerReason)), active = count(task => !TERMINAL_STATES.has(task.state));
   const counted = stages.length - cancelled;
   const status: GoalProgress["status"] = !stages.length ? "no_stages" : needsOwner ? "needs_owner" : active ? "in_progress" : counted && verified === counted ? "all_accepted" : "stalled";
   return { total: stages.length, verified, failed, cancelled, active, needsOwner, percent: counted ? Math.round(verified / counted * 100) : 0, status };
@@ -171,6 +171,10 @@ export class GoalService {
   }
 
   // Filter the complete store first, without computing progress for unrelated goals.
+  activeCount(identity: AgentIdentity): number {
+    return [...this.goals.values()].filter(g => g.state === "active" && this.canRead(g, identity)).length;
+  }
+
   openQuestions(identity: AgentIdentity): Goal[] {
     return [...this.goals.values()].filter(g => g.state === "active" && g.ownerQuestion && this.canRead(g, identity));
   }
