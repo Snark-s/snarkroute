@@ -238,10 +238,19 @@ export class GoalService {
     const text = typeof answer === "string" ? answer.trim().slice(0, 4000) : "";
     if (!goal.ownerQuestion || !text) throw new AgentOpsError("BAD_GOAL", goal.ownerQuestion ? "Нужен текст ответа." : "У цели нет открытого вопроса.", {}, 400);
     const at = this.iso();
+    const question = goal.ownerQuestion, previous = goal.ownerAnswers, updated = goal.updatedAt;
     goal.ownerAnswers = [{ question: goal.ownerQuestion.text, answer: text, at, ...(decisionId ? { decisionId } : {}) }, ...(goal.ownerAnswers ?? [])].slice(0, 10);
+    const attempted = goal.ownerAnswers;
     delete goal.ownerQuestion;
     goal.updatedAt = at;
-    await this.save();
+    try { await this.save(); }
+    catch (error) {
+      // A pending receipt is not proof of delivery. Keep any newer question intact.
+      if (goal.ownerAnswers === attempted) goal.ownerAnswers = previous;
+      goal.ownerQuestion ??= question;
+      if (goal.updatedAt === at) goal.updatedAt = updated;
+      throw error;
+    }
     try { this.deps.onOwnerAnswer?.(goal, text); } catch { /* the answer is already stored on the goal */ }
     return this.view(goal);
   }

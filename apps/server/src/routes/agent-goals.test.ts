@@ -91,7 +91,8 @@ describe("D1: goals in agent-ops", () => {
   it("derives the goal status from its stages", () => {
     const stage = (state: AgentTask["state"]) => ({ state }) as AgentTask;
     expect(goalProgress([stage("verified"), stage("verified"), stage("cancelled")])).toMatchObject({ percent: 100, status: "all_accepted" });
-    expect(goalProgress([stage("verified"), stage("blocked")])).toMatchObject({ percent: 50, status: "needs_owner", needsOwner: 1 });
+    expect(goalProgress([stage("verified"), stage("blocked")])).toMatchObject({ percent: 50, status: "in_progress", needsOwner: 0 });
+    expect(goalProgress([stage("verified"), { ...stage("blocked"), ownerReason: "owner_decision" }])).toMatchObject({ percent: 50, status: "needs_owner", needsOwner: 1 });
     expect(goalProgress([stage("verified"), stage("failed")])).toMatchObject({ percent: 50, status: "stalled" });
   });
 });

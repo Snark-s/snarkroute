@@ -302,7 +302,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
         : `Отказала: ${grant.agentLabel} остаётся без доверенности.`;
     } catch (error) { return error instanceof Error ? error.message : String(error); }
   } });
-  const notifyKinds = new Set(["needs_owner", "goal_accepted", "goal_stalled", "daily_digest"]);
+  // ownerQuestionSink already delivers each blocked stage. Its Secretary report is history only.
+  const notifyKinds = new Set(["goal_accepted", "goal_stalled", "daily_digest"]);
   // Tool-free subscriptions first. The private fallback cannot use a generic cloud route.
   const mailRoutes = [
     { id: "claude_code", chat: (system: string, prompt: string) => subscriptions[0].claudeSubscription().chat({ modelRef: "subscriptions/anthropic/sonnet", systemPrompt: system, prompt, caller: "owner-mail-digest", timeoutMs: 240_000 }) },
@@ -332,14 +333,16 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   const secretary = new SecretaryService({ store, tasks: taskService, goals, registry, mail, work, inbox: options.secretaryInbox, sandbox: join(directory, "sandbox"), dailyDigest: !options.adapters,
     ...(!options.adapters ? { factoryMetric: readFactoryMetric, mailDigest: () => ownerMail.morning() } : {}),
     workSummary: async () => {
-      const { items, sources } = await work.list();
+      const { items: all, sources } = await work.list();
+      const unavailable = Object.values(sources).filter(s => !s.ok).map(s => s.label);
+      const items = all.filter(item => sources[item.system]?.ok === true);
       const asks = items.filter(item => item.state === "needs_owner");
-      return { needsOwner: asks.length, stalled: items.filter(item => item.state === "stalled").length, active: items.filter(item => item.state === "active").length,
+      return { unavailable, needsOwner: asks.length, stalled: items.filter(item => item.state === "stalled").length, active: items.filter(item => item.state === "active").length,
         needsOwnerItems: asks.map(item => ({ where: sources[item.system]?.label ?? item.system, title: item.title, what: item.detail || "ждёт твоего решения", url: item.url })) };
     },
     onReport: report => {
       if (!notifyKinds.has(report.kind)) return;
-      const subject = { needs_owner: "Нужен ты", goal_accepted: "Цель достигнута", goal_stalled: "Цель застряла", daily_digest: "Утренняя сводка", plan_ready: "План готов" }[report.kind as string] ?? report.kind;
+      const subject = { goal_accepted: "Цель достигнута", goal_stalled: "Цель застряла", daily_digest: "Утренняя сводка", plan_ready: "План готов" }[report.kind as string] ?? report.kind;
       void mail.send(registry.app("secretary", "Секретарь"), { to: "owner", subject, body: report.text, ...(report.goalId ? { goalId: report.goalId } : {}) }).catch(() => undefined);
       telegram.notify(`${subject}\n${report.text}`);
     } });

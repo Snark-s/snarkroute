@@ -72,7 +72,7 @@ export class SecretaryService {
   private lastError = "";
   discussions!: SecretaryDiscussions;
 
-  constructor(private readonly deps: { store: AgentOpsStore; tasks: AgentTaskService; goals: GoalService; registry: AgentRegistry; sandbox: string; mail?: AgentMail; work?: WorkRegistry; inbox?: DiscussionInbox; now?: () => number; onReport?: (report: SecretaryReport) => void; workSummary?: () => Promise<{ needsOwner: number; stalled: number; active: number; needsOwnerItems?: Array<{ where: string; title: string; what: string; url?: string }> }>; factoryMetric?: () => Promise<FactoryMetric>; mailDigest?: () => Promise<{ lines: string[]; delivered: () => Promise<void> }>; dailyDigest?: boolean }) {}
+  constructor(private readonly deps: { store: AgentOpsStore; tasks: AgentTaskService; goals: GoalService; registry: AgentRegistry; sandbox: string; mail?: AgentMail; work?: WorkRegistry; inbox?: DiscussionInbox; now?: () => number; onReport?: (report: SecretaryReport) => void; workSummary?: () => Promise<{ needsOwner: number; stalled: number; active: number; unavailable?: string[]; needsOwnerItems?: Array<{ where: string; title: string; what: string; url?: string }> }>; factoryMetric?: () => Promise<FactoryMetric>; mailDigest?: () => Promise<{ lines: string[]; delivered: () => Promise<void> }>; dailyDigest?: boolean }) {}
 
   private iso(): string { return new Date(this.deps.now?.() ?? Date.now()).toISOString(); }
   private identity(): AgentIdentity { return this.deps.registry.app(SECRETARY.id, SECRETARY.label); }
@@ -160,6 +160,7 @@ export class SecretaryService {
       "Задачи в очереди, ожидающие владельца — " + waiting.length,
       ...waiting.slice(0, 5).map(task => "• " + task.id + " · " + task.title + " · " + task.reason.slice(0, 180)),
       ...(this.deps.tasks.startupIssues() ? ["Очередь загружена не полностью."] : []),
+      ...(external?.unavailable?.length ? ["Без свежих данных · " + external.unavailable.join(", ")] : []),
       ...(this.deps.workSummary ? [external
         ? "Другие агенты · в работе " + external.active + ", остановились " + external.stalled + ", требуют участия " + external.needsOwner
         : "Внешний реестр недоступен. Данные других агентов не учтены."] : []),
@@ -217,6 +218,7 @@ export class SecretaryService {
       ...(activeCount > goals.length ? ["Показаны первые " + goals.length + " целей по приоритету."] : []),
       ...lines, ...this.goalQuestionLines(), ...facts, ...watch, factoryLine,
       this.deps.tasks.startupIssues() ? "Очередь загружена не полностью." : "",
+      elsewhere?.unavailable?.length ? "Без свежих данных · " + elsewhere.unavailable.join(", ") : "",
       this.deps.workSummary && !elsewhere ? "Внешний реестр недоступен. Данные других агентов не учтены." : "",
       asks.length ? `Нужен ты у других агентов (${asks.length}):` : "", ...asks,
       elsewhere ? `Ещё у других агентов: застряло — ${elsewhere.stalled}, в работе — ${elsewhere.active}. Подробности: Мастерская → «Задачи» → «Работа других агентов».` : "",

@@ -2354,10 +2354,12 @@ export class AgentTaskService {
   private async block(task: AgentTask, ownerReason: OwnerReason, reason: string, eventType = "blocked"): Promise<void> {
     if (!OWNER_REASONS.includes(ownerReason)) throw new AgentOpsError("BAD_OWNER_REASON", `Недопустимая причина обращения к владельцу: ${ownerReason}`);
     const question = `${OWNER_REASON_LABEL[ownerReason]}. ${reason}`;
-    if (task.state !== "blocked" || task.reason !== question || !task.ownerQuestionAt) task.ownerQuestionAt = this.iso();
+    const repeated = task.state === "blocked" && task.ownerReason === ownerReason && task.reason === question && task.ownerQuestionAt;
+    if (!repeated) task.ownerQuestionAt = this.iso();
     task.ownerReason = ownerReason;
     await this.setState(task, "blocked", question, eventType, { ownerReason });
     // A question to the owner must reach him (Secretary letter, Telegram), not only sit in the Acceptor's list.
+    if (repeated) return;
     try { this.deps.onOwnerQuestion?.(task); } catch { /* notification is best-effort; the task stays blocked and listed */ }
   }
 

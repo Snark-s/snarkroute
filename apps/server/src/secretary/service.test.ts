@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createAgentOps, type AgentOps } from "../agent-ops";
 import { ActivityMonitor } from "../agent-ops/activity";
 import type { ExecutorAdapter, ExecutorProfile } from "../agent-ops/executors";
@@ -77,11 +77,24 @@ describe("D2: Secretary", () => {
     await ops.secretary.tick();
     expect(ops.goals.view(goal).progress.needsOwner).toBe(0);
     expect(ops.secretary.status().reports.some(r => r.kind === "needs_owner")).toBe(false);
+    // The queue already emitted the question. Re-observing the same blocked stage must not notify again.
+    const notify = vi.spyOn(ops.telegram, "notify").mockImplementation(() => undefined);
+    const mail = vi.spyOn(ops.mail, "send");
+    try {
+      for (let i = 0; i < 2; i++) {
+        await ops.tasks["block"](a, "owner_decision", "Выбрать вариант?");
+        await ops.secretary.tick();
+      }
+      expect(ops.secretary.status().reports.filter(r => r.kind === "needs_owner")).toHaveLength(1);
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(mail).toHaveBeenCalledTimes(1);
+    } finally { notify.mockRestore(); mail.mockRestore(); }
+    a.ownerReason = undefined;
     a.state = "verified"; b.state = "verified";
     await ops.secretary.tick();
     expect(ops.secretary.status().messages[0].state).toBe("closed");
     expect(ops.goals.require(goal.id, owner).state).toBe("done");
-    expect(ops.secretary.status().reports.map(report => report.kind).reverse()).toEqual(["goal_received", "replanned", "plan_ready", "stage_accepted", "stage_accepted", "goal_accepted"]);
+    expect(ops.secretary.status().reports.map(report => report.kind).reverse()).toEqual(["goal_received", "replanned", "plan_ready", "needs_owner", "stage_accepted", "stage_accepted", "goal_accepted"]);
   });
 
   it("re-plans around a failed stage instead of leaving the goal stuck, and gives up after three plans", async () => {
@@ -101,6 +114,15 @@ describe("D2: Secretary", () => {
     const kinds = ops.secretary.status().reports.filter(report => report.goalId === message.goalId).map(report => report.kind);
     expect(kinds.filter(kind => kind === "replanned")).toHaveLength(2);
     expect(kinds[0]).toBe("goal_stalled");
+  });
+
+  it("marks a partial external registry in both digests without presenting cached requests as current", async () => {
+    const service = new SecretaryService({ store: ops.store, tasks: ops.tasks, goals: ops.goals, registry: ops.registry,
+      sandbox: join(directory, "partial-digest"), dailyDigest: true, now: () => Date.UTC(2030, 3, 8, 17, 30),
+      workSummary: async () => ({ active: 1, needsOwner: 0, stalled: 0, unavailable: ["Внешний источник"] }) });
+    await service.init();
+    for (const digest of [await service.maybeDigest(), await service.maybeEveningDigest()])
+      expect(digest?.text).toContain("Без свежих данных · Внешний источник");
   });
 
   it("uses separate morning and local evening slots, including a restart and a missed service", async () => {
