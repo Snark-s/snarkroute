@@ -1,3 +1,4 @@
+import { gaugeWindows, memoryPercent, validPercent, type QuotaReading } from "./dashboardReadings";
 import { ProgressNote, TaskLinks } from "./TaskLinks";
 import type { TaskRelations } from "./tasksModel";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
@@ -28,7 +29,7 @@ type Coverage = {
   ourLimits: { concurrent: number; sharedSubscriptionConcurrent: number; dailyRuns: number | null; activeRuns: number };
 };
 type ExecutorStatus = { id: string; label: string; tier: string; probe: { installed: boolean; authenticated: boolean | null; detail?: string; checkedAt: string } | null;
-  ledger: { quota: { state: string; usedPercent?: number; source?: string; observedAt?: string; simulated?: boolean }; nextAttemptAt?: string; lastVerifiedAt?: string; activeRuns: number };
+  ledger: { quota: QuotaReading; nextAttemptAt?: string; lastVerifiedAt?: string; activeRuns: number };
   coverage?: Coverage;
   availability: { usable: boolean; reason?: string } };
 type OwnerActivity = { busy: boolean; confidence: "measured" | "unknown"; reasons: string[]; signals: string[]; sampledAt?: string };
@@ -119,48 +120,36 @@ function executorHint(executor: ExecutorStatus, usable: boolean): string {
   return "";
 }
 
-type QuotaWindowView = { id: string; label: string; usedPercent: number; resetsAt?: string; observedAt?: string };
-type GaugeWindow = QuotaWindowView & { left: number; stale: boolean; resetSince: boolean };
-const QUOTA_FRESH_MS = 30 * 60_000;
-
-/** The plan's windows (5 h and week) as the header shows them: what is left, and whether the data is fresh. */
-function gaugeWindows(executor: ExecutorStatus, now = Date.now()): GaugeWindow[] {
-  const quota = executor.ledger.quota as { state?: string; usedPercent?: number; observedAt?: string; resetsAt?: string; windows?: QuotaWindowView[] };
-  if (quota.state !== "reported") return [];
-  const windows: QuotaWindowView[] = quota.windows?.length ? quota.windows
-    : typeof quota.usedPercent === "number" ? [{ id: "plan", label: "квота", usedPercent: quota.usedPercent, resetsAt: quota.resetsAt, observedAt: quota.observedAt }] : [];
-  return windows.map(window => {
-    // A window whose reset time has passed is back to full — but that is our inference, not a fresh report.
-    const resetSince = Boolean(window.resetsAt && Date.parse(window.resetsAt) <= now);
-    const stale = resetSince || !window.observedAt || now - Date.parse(window.observedAt) > QUOTA_FRESH_MS;
-    return { ...window, left: Math.max(0, Math.min(100, 100 - window.usedPercent)), stale, resetSince };
-  });
-}
-
 const WINDOW_SHORT: Record<string, string> = { five_hour: "5ч", week: "нед", plan: "" };
-function QuotaGauge({ executor }: { executor: ExecutorStatus }) {
-  const windows = gaugeWindows(executor);
-  if (!windows.length) return <span className="quotaUnknown" title="Квота неизвестна: данных ещё не было">?</span>;
-  const stale = windows.some(window => window.stale);
-  return <span className={`quotaGauge${stale ? " stale" : ""}`}><span className="quotaRows">
+type GaugeWindows = ReturnType<typeof gaugeWindows>;
+
+function QuotaGauge({ windows, simulated }: { windows: GaugeWindows; simulated?: boolean }) {
+  if (simulated) return <span className="quotaUnknown">симуляция</span>;
+  if (!windows.length) return <span className="quotaUnknown" title="Нет актуальных данных о квоте">?</span>;
+  return <span className="quotaGauge"><span className="quotaRows">
     {windows.map(window => <span key={window.id} className="quotaRow">
       {WINDOW_SHORT[window.id] !== "" ? <span className="quotaLabel">{WINDOW_SHORT[window.id] ?? window.label}</span> : null}
-      <span className="quotaTrack"><span className={`quotaFill ${window.stale ? "stale" : window.left > 50 ? "ok" : window.left > 20 ? "mid" : "low"}`} style={{ width: `${Math.max(window.left, 4)}%` }} /></span>
+      {window.left == null ? <span className="quotaQ" aria-label="Нет актуальных данных">?</span> :
+        <span className="quotaTrack" role="meter" aria-label={`Остаток · ${window.label}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={window.left}>
+          <span className={`quotaFill ${window.left > 50 ? "ok" : window.left > 20 ? "mid" : "low"}`} style={{ width: `${window.left}%` }} />
+        </span>}
     </span>)}</span>
-    {stale ? <span className="quotaQ">?</span> : null}
   </span>;
 }
 
-function executorTitle(executor: ExecutorStatus, reason: string): string {
-  const quota = executor.ledger.quota as { source?: string };
+function executorTitle(executor: ExecutorStatus, reason: string, windows: GaugeWindows): string {
+  const quota = executor.ledger.quota;
   const when = (iso?: string) => iso ? new Date(iso).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "?";
   const lines = [`${executor.label}: ${reason}`];
-  const windows = gaugeWindows(executor);
-  if (!windows.length) lines.push("Квота неизвестна: данных ещё не было.");
+  if (quota.simulated) lines.push("Симуляция квоты.");
+  else if (!windows.length) lines.push("Нет актуальных данных о квоте.");
   for (const window of windows) {
     const name = window.id === "five_hour" ? "5-часовое окно" : window.id === "week" ? "Неделя" : "Квота";
-    const freshness = window.resetSince ? `сброс уже прошёл (${when(window.resetsAt)}), свежих данных нет` : window.stale ? `данные от ${when(window.observedAt)} — устарели` : `данные от ${when(window.observedAt)}`;
-    lines.push(`${name}: осталось ${window.left}%${window.resetsAt && !window.resetSince ? `, сброс ${when(window.resetsAt)}` : ""} · ${freshness}`);
+    if (window.left == null) {
+      lines.push(`${name}: ${window.resetSince ? `сброс уже прошёл (${when(window.resetsAt)}), ` : ""}нет актуальных данных`);
+    } else {
+      lines.push(`${name}: осталось ${window.left}%${window.resetsAt ? `, сброс ${when(window.resetsAt)}` : ""} · данные от ${when(window.observedAt)}`);
+    }
   }
   if (quota.source) lines.push(`Источник: ${quota.source}`);
   return lines.join("\n");
@@ -186,12 +175,13 @@ export function AgentOpsCard({ apiBase }: { apiBase: string }) {
 
 export function DesktopMemoryCard({ apiBase }: { apiBase: string }) {
   const { status, error } = useAgentOpsStatus(apiBase);
-  const ram = status?.resources?.memory;
-  const gpu = status?.resources?.gpu;
+  const resources = !error ? status?.resources : undefined;
+  const ram = memoryPercent(resources?.memory) != null ? resources?.memory : undefined;
+  const gpu = memoryPercent(resources?.gpu) != null ? resources?.gpu : undefined;
   return <div className="appCard cyan"><button type="button" className="cardMain" onClick={() => { location.href = "/desktop-memory"; }}>
     <span className="cardGlow" /><span className="appIcon"><MemoryStick /></span>
     <span className="appCopy"><strong>Память компьютера</strong><small>RAM / VRAM · процессы и профили освобождения</small></span>
-    <span className="cardFooter"><span className={ram ? "status on" : "status"}>{ram ? `RAM ${gb(ram.usedMiB)}/${gb(ram.totalMiB)} ГБ${gpu ? ` · VRAM ${gb(gpu.usedMiB)}/${gb(gpu.totalMiB)} ГБ` : ""}` : error ? "Недоступна" : "Загрузка…"}</span><ArrowUpRight /></span>
+    <span className="cardFooter"><span className={ram ? "status on" : "status"}>{ram ? `RAM ${gb(ram.usedMiB)}/${gb(ram.totalMiB)} ГБ${gpu ? ` · VRAM ${gb(gpu.usedMiB)}/${gb(gpu.totalMiB)} ГБ` : ""}` : error ? "Недоступна" : status ? "Нет данных" : "Загрузка…"}</span><ArrowUpRight /></span>
   </button></div>;
 }
 
@@ -226,18 +216,20 @@ export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: 
   const attention = (status.queue.counts.blocked ?? 0) + (status.queue.counts.unknown_outcome ?? 0) + (status.queue.counts.awaiting_verification ?? 0);
   const gpu = status.resources?.gpu;
   const ownerWaits = status.tasks.filter(t => t.resourceOrigin === "owner" && ["waiting_resources","waiting_window","waiting_executor"].includes(t.state));
-  return <div className={`opsBar mode-${status.mode.mode}`} title={localError || error || `${status.mode.reason} · ${status.mode.localTime} МСК`}>
+  return <div className={`opsBar mode-${error ? "offline" : status.mode.mode}`} title={localError || error || `${status.mode.reason} · ${status.mode.localTime} МСК`}>
     {!owner ? <button type="button" className="opsLogin" onClick={() => void requestOwnerLogin().catch(reason => setLocalError(reason instanceof Error ? reason.message : String(reason)))}>Войти как владелец</button> : null}
     <label className="opsModeSelect">
       <span className="opsDot" />
-      <select aria-label="Режим компьютера" value={status.manual ? status.manual.mode : "schedule"} disabled={busy || !owner} title={owner ? undefined : "Переключает только владелец: войдите"} onChange={event => void setMode(event.target.value)}>
-        <option value="schedule">Авто: {status.mode.source === "schedule" ? MODE_LABELS[status.mode.mode] : "фон (по умолчанию)"}</option>
+      <select aria-label="Режим компьютера" value={error ? "offline" : status.mode.source === "manual" ? status.mode.mode : "schedule"} disabled={busy || !owner || Boolean(error)} title={owner ? undefined : "Переключает только владелец: войдите"} onChange={event => void setMode(event.target.value)}>
+        {error ? <option value="offline">Нет связи</option> : null}
+        <option value="schedule">{status.mode.source === "manual" ? "Автоматически" : status.mode.source === "schedule" ? `Авто: ${MODE_LABELS[status.mode.mode]}` : "Авто: фон (по умолчанию)"}</option>
         {(Object.keys(MODE_LABELS) as Mode[]).map(mode => <option key={mode} value={mode}>{MODE_LABELS[mode]}</option>)}
       </select>
     </label>
     {owner ? <a className="opsMetric" href="/desktop-memory" title="Настройка профилей RAM и VRAM">Память</a> : null}
-    {showResources && gpu ? <span className="opsMetric" title={`GPU загрузка ${gpu.utilizationPercent}%`}><Cpu /> VRAM {gb(gpu.usedMiB)}/{gb(gpu.totalMiB)}</span> : null}
-    {showResources && status.resources ? <span className="opsMetric">RAM {gb(status.resources.memory.usedMiB)}/{gb(status.resources.memory.totalMiB)}</span> : null}
+    {!error && showResources && gpu && memoryPercent(gpu) != null ? <span className="opsMetric" title={validPercent(gpu.utilizationPercent) == null ? "Загрузка GPU неизвестна" : `GPU загрузка ${gpu.utilizationPercent}%`}><Cpu /> VRAM {gb(gpu.usedMiB)}/{gb(gpu.totalMiB)}</span> : null}
+    {!error && showResources && status.resources && memoryPercent(status.resources.memory) != null ? <span className="opsMetric">RAM {gb(status.resources.memory.usedMiB)}/{gb(status.resources.memory.totalMiB)}</span> : null}
+    {error ? <span className="opsMetric warn">Нет свежих данных</span> : <>
     <span className="opsMetric" title="Выполняются / ждут / нужен ответ"><ListChecks /> {status.queue.counts.running ?? 0} · {waiting}{attention ? <b className="opsAttention"> · {attention}!</b> : null}</span>
     {ownerWaits.length ? <a href="/agent-ops" className="opsMetric warn" title={ownerWaits.map(t => t.title + ": " + t.reason).join("\n")}>Прямое поручение ждёт: {ownerWaits.length}</a> : null}
     {status.locks.length ? <span className="opsMetric" title={status.locks.map(lock => `${lock.key} → ${lock.ownerTaskId}`).join("\n")}><Lock /> {status.locks.length}</span> : null}
@@ -246,12 +238,14 @@ export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: 
       const family = executor.id === "codex_cli" ? "codex" : "claude";
       const paused = (status as AgentOpsStatus & { ledgerLimits?: { ownerPaused?: Record<string, { since: string }> } }).ledgerLimits?.ownerPaused?.[family];
       const label = family === "codex" ? "Codex" : "Claude";
-      const title = `${executorTitle(executor, state.reason)}\nУправление: Система → Диспетчер задач агентов → Лимиты подписочных агентов.`;
-      const content = <>{label} {paused ? "⛔" : state.usable ? null : "⏸"}{paused ? " выкл." : executorHint(executor, state.usable)} <QuotaGauge executor={executor} /></>;
+      const windows = gaugeWindows(executor.ledger.quota);
+      const title = `${executorTitle(executor, state.reason, windows)}\nУправление: Система → Диспетчер задач агентов → Лимиты подписочных агентов.`;
+      const content = <>{label} {paused ? "⛔" : state.usable ? null : "⏸"}{paused ? " выкл." : executorHint(executor, state.usable)} <QuotaGauge windows={windows} simulated={executor.ledger.quota.simulated} /></>;
       return <a href="/agent-ops#automation-policy" key={executor.id} className={`opsMetric ${paused ? "paused" : state.usable ? "" : "warn"}`} title={title}>{content}</a>;
     })}
     {status.ownerActivity?.busy ? <span className="opsMetric warn" title={[...status.ownerActivity.reasons, status.mode.mode === "free" ? `Режим «${status.mode.label}» включён, но тяжёлые локальные задачи (GPU) ждут, пока нагрузка спадёт. Облачные Codex/Claude работают.` : "Тяжёлые локальные задачи ждут, пока нагрузка спадёт."].join("\n")}>{status.ownerActivity.confidence === "unknown" ? "нагрузка ?" : status.mode.mode === "free" ? loadLabel(status.ownerActivity.reasons) : "компьютер занят"}</span>
       : status.ownerActivity?.signals.length ? <span className="opsMetric" title={status.ownerActivity.signals.join("\n")}>приложения простаивают</span> : null}
+    </>}
   </div>;
 }
 
@@ -367,11 +361,11 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
       <div><h2>Диспетчер задач агентов</h2><p>Поручения, которые агенты передают Codex, Claude Code и локальным моделям. Ресурсы выдаются только в разрешённом режиме; результат принимается по проверкам, а не по словам исполнителя.</p></div>
       <div className="opsModeButtons" role="group" aria-label="Режим компьютера">
         {(Object.keys(MODE_LABELS) as Mode[]).map(mode => <button type="button" key={mode} className={`secretaryButton ${status.mode.mode === mode ? "primary" : ""}`} disabled={Boolean(action)} onClick={() => void setManual(mode)}>{MODE_LABELS[mode]}</button>)}
-        <button type="button" className="secretaryButton" disabled={!status.manual || Boolean(action)} onClick={() => void setManual(null)}><CalendarClock /> По расписанию</button>
+        <button type="button" className="secretaryButton" disabled={status.mode.source !== "manual" || Boolean(action)} onClick={() => void setManual(null)}><CalendarClock /> По расписанию</button>
       </div>
     </header>
     <p className="secretarySummary">Сейчас: <strong className="opsModeNow">{status.mode.label}</strong> · {status.mode.reason} · {status.mode.localTime} МСК
-      {status.manual ? <> · <button type="button" className="secretaryButton" onClick={() => void setManual(status.manual!.mode, 60)}>на 1 час</button><button type="button" className="secretaryButton" onClick={() => void setManual(status.manual!.mode, 240)}>на 4 часа</button></> : null}</p>
+      {status.mode.source === "manual" && status.manual ? <> · <button type="button" className="secretaryButton" onClick={() => void setManual(status.manual!.mode, 60)}>на 1 час</button><button type="button" className="secretaryButton" onClick={() => void setManual(status.manual!.mode, 240)}>на 4 часа</button></> : null}</p>
     {notice ? <div className="errorBanner" role="status">{notice}</div> : null}
     {open && !activeTask ? (detail?.summary ? taskRow(detail.summary) : <WorkshopDataNotice data={hasToken ? detailSource : { state: "unauthorized" }} />) : null}
 

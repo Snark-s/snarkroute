@@ -411,8 +411,7 @@ button:disabled { opacity: .5; cursor: wait; } .spin { animation: spin 1s linear
 .quotaFill.ok { background:#46d17f; }
 .quotaFill.mid { background:#ffc85d; }
 .quotaFill.low { background:#ff6b6b; }
-.quotaFill.stale { background:repeating-linear-gradient(135deg, #8a7fb8 0 3px, #5d567d 3px 6px); }
-.quotaGauge.stale .quotaLabel { color:#b9a8ff; }
+.quotaQ { width:26px; text-align:center; line-height:10px; }
 .quotaQ, .quotaUnknown { color:#ffc85d; font-weight:700; font-size:11px; }
 .opsAttention { color:#ff8b6b; }
 /* Workshop home: masthead and the compact instrument console. Other pages keep their layout. */

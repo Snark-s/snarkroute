@@ -6,7 +6,7 @@ import re
 import subprocess
 import tempfile
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -69,6 +69,7 @@ class Stand:
             "/api/health": dict(service="workshop-preview", apiVersion=1, snarkBrowserLiveVersion=2,
                                 backendVersion="preview", startedAt=now(), preview=True),
             "/api/system/apps": dict(apps=[]),
+            "/api/libraries/projects": dict(projects=[]),
             "/api/system/snarkbridge/pending": dict(pending=[]),
             "/api/system/secretary/questions": dict(pending=0, questions=[], checkedAt=now()),
             "/api/agent-ops/owner-questions": dict(questions=[], goalQuestions=[], grantRequests=[], activeGrants=[]),
@@ -121,6 +122,123 @@ class Stand:
         if asset.is_relative_to(self.dist) and asset.is_file():
             return route.fulfill(path=asset)
         return route.fulfill(status=404, body="")
+
+
+def display_check(page, stand):
+    draft = page.locator("#workshop-task-draft")
+    text = "Проверка черновика. Оставить без запуска."
+    draft.fill(text)
+    tabs = page.get_by_role("tablist", name="Разделы мастерской")
+    expect(tabs).to_have_attribute("aria-orientation", "horizontal")
+    expect(tabs.get_by_role("tab")).to_have_count(8)
+    expect(page.locator(".launcherBrand img")).to_have_attribute("src", "/launcher-icon.png")
+    assert page.locator(".launcherBrand img").evaluate("el => el.complete && el.naturalWidth > 0")
+    for width, height in [(1920, 1080), (1440, 900), (1366, 768), (1280, 800), (390, 844)]:
+        page.set_viewport_size(dict(width=width, height=height))
+        for label, expanded in [("Свернуть табло", "true"), ("Развернуть табло", "false")]:
+            button = page.get_by_role("button", name=label, exact=True)
+            expect(button).to_have_attribute("aria-expanded", expanded)
+            expect(button.locator("svg")).to_be_visible()
+            expect(tabs).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), (width, label)
+            button.click()
+        expect(draft).to_have_value(text)
+    tabs.get_by_role("tab", name="Проекты", exact=True).click()
+    expect(draft).to_be_hidden()
+    tabs.get_by_role("tab", name="Сегодня", exact=True).click()
+    expect(draft).to_have_value(text)
+    page.reload()
+    expect(draft).to_have_value(text)
+    expect(page.locator(".opsModeSelect select")).to_be_enabled()
+    assert not stand.errors, stand.errors
+    print("Five viewports, tabs, logo, collapse arrow, navigation and draft reload passed", flush=True)
+
+
+def readings_check(page, stand):
+    def refresh():
+        page.evaluate("window.dispatchEvent(new Event('snarkroute:agent-ops-changed'))")
+
+    owner = stand.sample["owner"]
+    mode = page.locator(".opsModeSelect select")
+    ram = page.get_by_role("meter", name="RAM", exact=True)
+    gpu = page.get_by_role("meter", name="Загрузка GPU")
+    vram = page.get_by_role("meter", name="VRAM")
+    heading = page.locator(".resourcesHeading small")
+    gauge = page.locator(".opsBar a").filter(has_text="Codex")
+    before = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    quota = dict(state="reported", windows=[
+        dict(id="five_hour", label="5ч", usedPercent=25, observedAt=now()),
+        dict(id="week", label="Неделя", usedPercent=100, observedAt=now())])
+    owner["executors"] = [dict(id="codex_cli", label="Codex", tier="subscription",
+                               probe=dict(installed=True, authenticated=True, checkedAt=now()),
+                               ledger=dict(quota=quota, activeRuns=0), availability=dict(usable=True))]
+    owner["executors"].append(dict(id="claude_code", label="Claude", tier="subscription",
+                                   probe=dict(installed=True, authenticated=True, checkedAt=now()),
+                                   ledger=dict(quota=dict(state="reported", observedAt=now(), usedPercent=60), activeRuns=0),
+                                   availability=dict(usable=True)))
+    owner["resources"] = dict(memory=dict(totalMiB=32768, usedMiB=8192), cpuCount=8,
+                              gpu=dict(totalMiB=8192, usedMiB=4096, utilizationPercent=0))
+    owner["mode"].update(source="schedule", mode="free")
+    owner["manual"] = dict(mode="owner_busy", until=before)
+    owner["queue"]["counts"]["running"] = 1
+    refresh()
+    expect(ram).to_have_attribute("aria-valuenow", "25")
+    expect(vram).to_have_attribute("aria-valuenow", "50")
+    expect(gpu).to_have_attribute("aria-valuenow", "0")
+    expect(heading).to_have_text("онлайн")
+    expect(mode).to_have_value("schedule")
+    expect(mode.locator("option:checked")).to_contain_text("Компьютер свободен")
+    claude = page.locator(".opsBar a").filter(has_text="Claude")
+    expect(claude.locator(".quotaFill")).to_have_attribute("style", re.compile("width: 40%"))
+    fills = gauge.locator(".quotaFill")
+    expect(fills.first).to_have_attribute("style", re.compile("width: 75%"))
+    expect(fills.last).to_have_attribute("style", re.compile("width: 0%"))
+    # A single active queue timer serves the bar, gauges and the Today section.
+    calls = stand.calls[STATUS]
+    owner["resources"]["gpu"]["utilizationPercent"] = 87
+    owner["queue"]["counts"]["running"] = 0
+    expect(gpu).to_have_attribute("aria-valuenow", "87", timeout=4900)
+    assert stand.calls[STATUS] == calls + 1, (calls, stand.calls)
+    owner["mode"].update(source="manual", mode="owner_busy")
+    owner["manual"] = dict(mode="owner_busy")
+    owner["resources"]["gpu"].update(usedMiB=9000, utilizationPercent=101)
+    quota["windows"][0].update(resetsAt=before)
+    quota["windows"][1].update(observedAt="invalid")
+    refresh()
+    expect(mode).to_have_value("owner_busy")
+    expect(heading).to_have_text("частично")
+    expect(ram).to_have_attribute("aria-valuenow", "25")
+    for field in (gpu, vram):
+        expect(field).to_have_attribute("aria-valuetext", "нет данных")
+        assert field.get_attribute("aria-valuenow") is None
+    expect(fills).to_have_count(0)
+    expect(gauge).not_to_have_attribute("title", re.compile("осталось|Invalid Date"))
+    owner["resources"] = None
+    quota.update(simulated=True)
+    refresh()
+    expect(heading).to_have_text("нет данных")
+    expect(gauge).to_contain_text("симуляция")
+    stand.failures.add(STATUS)
+    refresh()
+    expect(page.locator(".workshopStatusDot")).to_have_attribute("data-state", "stale")
+    expect(heading).to_have_text("нет связи")
+    expect(mode).to_be_disabled()
+    expect(page.locator(".quotaFill")).to_have_count(0)
+    expect(page.locator(".mode-offline")).to_have_count(1)
+    stand.failures.clear()
+    owner["resources"] = dict(memory=dict(totalMiB=8192, usedMiB=8192), cpuCount=8)
+    owner["mode"].update(source="default", mode="background")
+    owner["manual"] = None
+    quota.clear()
+    quota.update(state="unknown")
+    refresh()
+    expect(mode).to_be_enabled()
+    expect(mode).to_have_value("schedule")
+    expect(heading).to_have_text("частично")
+    expect(ram).to_have_attribute("aria-valuenow", "100")
+    expect(gauge.locator(".quotaUnknown")).to_have_text("?")
+    expect(claude.locator(".quotaFill")).to_have_count(1)
+    print("Memory, GPU, modes, quotas, one fast queue poll, outage and recovery passed", flush=True)
 
 
 def runtime_check(page, stand):
@@ -225,9 +343,15 @@ def run(browser, dist, sample, minutes):
         expect(page.locator("#workshop-diagnostics")).to_be_hidden()
         collapsed = measure(page, stand, "collapsed")
         assert not stand.errors, stand.errors
-        assert total <= 20 and collapsed <= 20, (total, collapsed)
         page.get_by_role("button", name="Развернуть табло").click()
+        expect(mode).to_be_enabled()
+        visibility(page, True)
+        hidden = measure(page, stand, "hidden")
+        visibility(page, False)
+        assert total <= 20 and collapsed <= 20 and hidden == 0, (total, collapsed, hidden)
     log_check(page, stand)
+    display_check(page, stand)
+    readings_check(page, stand)
     runtime_check(page, stand)
     assert not stand.errors, stand.errors
     context.close()
@@ -235,7 +359,7 @@ def run(browser, dist, sample, minutes):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--measure", action="store_true", help="Check two 60-second idle windows")
+    parser.add_argument("--measure", action="store_true", help="Check three 60-second idle windows")
     args = parser.parse_args()
     base = LAUNCHER.parents[1] / ".workshop-preview-data"
     base.mkdir(exist_ok=True)

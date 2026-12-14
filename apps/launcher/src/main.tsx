@@ -258,7 +258,9 @@ function Launcher({ loginError }: { loginError: string }) {
         <div className="launcherBrand"><img src="/launcher-icon.png" alt="" /><h1>Локальная мастерская</h1></div>
         <div className="workshopServer" style={{flexWrap:"wrap"}}>
           {previewMode ? <div className="workshopPreviewFlag">Тестовый контур</div> : null}
-          <div className="runtimePill"><i className="workshopStatusDot" data-state={statusData.state} />{statusData.state === "ready" ? "SnarkRoute работает" : statusData.state === "stale" ? "Связь прервана" : statusData.state === "unavailable" ? "SnarkRoute недоступен" : "Проверяю связь"}</div>
+          <div className="runtimePill"><i className="workshopStatusDot" data-state={statusData.state} />{statusData.state === "ready" ? "SnarkRoute работает" : statusData.state === "stale" ? "Связь прервана" : statusData.state === "unavailable" ? "SnarkRoute недоступен"
+            : statusData.state === "unauthorized" || statusData.state === "forbidden" ? "Нет доступа"
+            : statusData.state === "error" ? "Состояние неизвестно" : "Проверяю связь"}</div>
           {!diagnostics && !owner ? <button className="secretaryButton" type="button" onClick={() => void login()}>Войти как владелец</button> : null}
           <button className="secretaryButton" type="button" aria-label="Командная палитра" title="Ctrl+K" onClick={() => setCommandOpen(true)}><Search size={16} /></button>
           <button className="secretaryButton" type="button" aria-label={diagnostics ? "Свернуть табло" : "Развернуть табло"} aria-controls="workshop-diagnostics" aria-expanded={diagnostics} onClick={() => setDiagnostics(value => !value)}><ChevronDown size={16} style={{transform: diagnostics ? "rotate(180deg)" : undefined}} /></button>
