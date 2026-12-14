@@ -16,7 +16,7 @@ const MAX_FILES = 96;
 const MAX_DOCS = 12;
 
 function fileKind(path: string): ProjectFile["kind"] | undefined {
-  if (/\.(?:route|orp)(?:\.(?:json|ya?ml))?$/i.test(path)) return "route";
+  if (/\.(?:route|orp|opt)(?:\.(?:json|ya?ml))?$/i.test(path)) return "route";
   if (/\.(?:md|txt|pdf|docx|xlsx|pptx)$/i.test(path)) return "document";
   if (/\.(?:png|jpe?g|webp|gif|tiff?|psd|svg|mp4|mov|webm|wav|mp3|ogg|flac|blend|glb)$/i.test(path)) {
     return /^(?:references?|референсы)\//i.test(path) ? "reference" : "media";
@@ -104,4 +104,12 @@ export async function collectProjectSources(project: ProjectLocation, catalog: P
     }
   } catch { warnings.add("Нет достоверных сведений о Живом холсте."); }
   return { files, documents, warnings: [...warnings], canvas };
+}
+
+/** Re-open only a route enumerated inside this library. Never interpret the request as a local path. */
+export async function readProjectRoute(project: ProjectLocation, catalog: ProjectLocation[], name: unknown) {
+  const { files } = await collectProjectSources(project, catalog);
+  const route = files.find(file => file.kind === "route" && file.path === name);
+  if (!route) return undefined;
+  return { filename: basename(route.path), text: await readSmall(join(project.path, route.path), 1024 * 1024) };
 }

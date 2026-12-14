@@ -59,7 +59,7 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
   active?: boolean;
   onDraftTask?: (project: WorkshopProject) => void;
   onOpenCanvas?: () => void;
-  onOpenBoojum?: (project: WorkshopProject, file: string) => void;
+  onOpenBoojum?: (project: WorkshopProject, file: string) => Promise<void>;
   tasks?: ProjectTask[];
   onOpenTask?: (id: string) => void;
 }) {
@@ -168,7 +168,7 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
         {editable && onDraftTask && <button type="button" disabled={Boolean(busy)} onClick={() => onDraftTask(selected)}>Подготовить поручение</button>}
       </div>
       {active && editable && <ProjectContext key={selected.id + selected.path} apiBase={apiBase} link={projectPreset(selected)}
-        onOpenTask={onOpenTask} onOpenBoojum={onOpenBoojum ? file => onOpenBoojum(selected, file) : undefined} />}
+        onOpenTask={onOpenTask} onOpenBoojum={onOpenBoojum ? file => void perform("boojum", () => onOpenBoojum(selected, file)) : undefined} />}
       {request && <ProjectMaterials key={selected.id} apiBase={apiBase} project={selected} request={request} active={active}
         onChooseCover={editable ? image => chooseCover(selected, image) : undefined} busy={Boolean(busy)} />}
       {!request && tasks && <details className="workshopDiscoveryDetails">

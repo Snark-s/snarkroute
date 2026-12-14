@@ -1,6 +1,6 @@
 import { realpath, stat } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
-import { collectProjectSources, type ProjectCatalog, type ProjectLocation } from "../libraries/project-sources";
+import { collectProjectSources, readProjectRoute, type ProjectCatalog, type ProjectLocation } from "../libraries/project-sources";
 import { redactSecrets } from "../services/errors";
 import type { AgentOps } from "./index";
 import { workspaceAllowed } from "./agents";
@@ -64,10 +64,22 @@ function taskRow(task: AgentTask) {
   };
 }
 
-export async function projectContext(ops: AgentOps, identity: AgentIdentity, input: Input, load: ProjectCatalog): Promise<ProjectView> {
+async function binding(ops: AgentOps, identity: AgentIdentity, input: Input, load: ProjectCatalog) {
   if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Контекст проекта доступен владельцу.", {}, identity.kind === "anonymous" ? 401 : 403);
   const catalog = await load();
   const project = await selectProject(input, catalog, ops.registry.policyForAgent(identity.id).workspaceRoots);
+  return { project, catalog };
+}
+
+export async function projectRoute(ops: AgentOps, identity: AgentIdentity, input: Input & { file?: unknown }, load: ProjectCatalog) {
+  const { project, catalog } = await binding(ops, identity, input, load);
+  const route = await readProjectRoute(project, catalog, input.file);
+  if (!route) throw new AgentOpsError("ROUTE_MISSING", "Маршрут не найден в выбранном проекте.", {}, 404);
+  return route;
+}
+
+export async function projectContext(ops: AgentOps, identity: AgentIdentity, input: Input, load: ProjectCatalog): Promise<ProjectView> {
+  const { project, catalog } = await binding(ops, identity, input, load);
   const source = await collectProjectSources(project, catalog);
   const { warnings } = source;
   const wanted = new Set(tokens(typeof input.prompt === "string" ? input.prompt.slice(0, 4000) : "").filter(word => word.length >= 3));

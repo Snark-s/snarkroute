@@ -4,7 +4,7 @@
  * sending it to an executor, and the executor settings, are the owner's.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { projectContext } from "../agent-ops/project-context";
+import { projectContext, projectRoute } from "../agent-ops/project-context";
 import type { ProjectCatalog } from "../libraries/project-sources";
 import type { AgentOps } from "../agent-ops";
 import { AgentOpsError, type DispatchRequest } from "../agent-ops/tasks";
@@ -83,6 +83,11 @@ export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Han
   }));
   app.post(`${ROOT}/tasks/:id/dispatch/withdraw`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.withdrawDispatch(id(request), identity)) })));
   app.post(`${ROOT}/tasks/:id/dispatch/stop`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.stopDispatch(id(request), identity)) })));
+
+  app.post(`${ROOT}/project-route`, handle(async (ops, identity, request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return { ok: true, ...await projectRoute(ops, identity, body(request), projectCatalog) };
+  }));
 
   app.post(`${ROOT}/project-context`, handle(async (ops, identity, request) => {
     return { ok: true, context: await projectContext(ops, identity, body(request), projectCatalog) };

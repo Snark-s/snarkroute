@@ -1,5 +1,6 @@
 import { ComputerProfiles } from "./ComputerProfiles";
 import { WorkshopCommand } from "./WorkshopCommand";
+import { openBoojumRoute } from "./boojumProject";
 import { projectPreset, type ProjectLink } from "./projectLinks";
 import { WorkshopProjects, type WorkshopProject } from "./WorkshopProjects";
 import { WorkshopToolsCatalog, type CatalogEntry } from "./WorkshopToolsCatalog";
@@ -183,6 +184,7 @@ function Launcher({ loginError }: { loginError: string }) {
   const bridgePending = current(bridgeInbox) ? bridgeInbox.value?.pending.length : undefined;
   const questions = current(agentInbox) && agentInbox.value;
   const agentQuestions = questions ? questions.questions.length + (questions.goalQuestions?.length ?? 0) + (questions.grantRequests?.length ?? 0) : undefined;
+  const boojum = apps.find(app => app.id === "boojum");
   const livingCanvas = apps.find(app => app.id === "living-canvas");
   const attention = owner && secretaryCount != null && bridgePending != null && agentQuestions != null
     ? secretaryCount + bridgePending + agentQuestions : undefined;
@@ -308,6 +310,7 @@ function Launcher({ loginError }: { loginError: string }) {
         onRefresh={projects.refresh} request={ownerRequest} canEdit={owner} active={activeTab === "projects"} tasks={owner ? status?.tasks : undefined}
         onOpenTask={id => { location.href = taskLink(id); }}
         onDraftTask={project => { setPreset(projectPreset(project)); navigate("today"); }}
+        onOpenBoojum={boojum && !previewMode ? (project, file) => openBoojumRoute(ownerRequest, projectPreset(project), file, boojum.url) : undefined}
         onOpenCanvas={livingCanvas ? () => void openApp(livingCanvas) : undefined} /> : null}
       {tab.id === "secretary" && owner ? <><OwnerQuestionsPanel apiBase={apiBase} /><SecretaryPanel apiBase={apiBase} bridgePending={bridgePending} /><BridgePanel apiBase={apiBase} /><SmsGatewayPanel apiBase={apiBase} /><OwnerMailPanel apiBase={apiBase} /></> : null}
       {tab.id === "secretary" && !owner ? <div className="workshopDeskCard"><h2>Секретарь</h2><p>Войдите как владелец, чтобы увидеть вопросы.</p></div> : null}

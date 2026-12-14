@@ -102,6 +102,19 @@ describe("project context in the existing manual handoff", () => {
     expect(ops.tasks.get(plain.json().taskId)?.spec.handoff?.prompt).toBe("Как было");
   });
 
+  it("exports only routes in the selected project to the owner", async () => {
+    const route = "project-route";
+    const request = { ...input(), file: "маяк.orp.json" };
+    expect((await call(route, request, {})).statusCode).toBe(401);
+    expect((await call(route, request, agent)).statusCode).toBe(403);
+    for (const file of ["../film-2/PROJECT.md", "assets/foreign.png", "README.md", "private.txt", join(other, "PROJECT.md")]) {
+      expect((await call(route, { ...request, file })).statusCode).toBe(404);
+    }
+    const response = await call(route, request);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ filename: "маяк.orp.json", text: "{}" });
+  });
+
   it("reports broken sources and never follows a directory link or reads a large document", async () => {
     await writeFile(join(work, "canvas.json"), "{");
     await writeFile(join(work, "BRIEF.md"), "DO_NOT_EXPAND".repeat(20_000));

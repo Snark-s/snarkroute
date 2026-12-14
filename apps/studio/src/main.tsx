@@ -1,3 +1,4 @@
+import { receiveWorkshopRoute } from "./workshopImport";
 import "@xyflow/react/dist/style.css";
 import "./styles.css";
 import { TechRadar } from "./features/tech-radar/TechRadar";
@@ -4239,6 +4240,10 @@ function useBlinkingFavicon(active: boolean) {
 }
 
 function App() {
+  useEffect(() => receiveWorkshopRoute((name, text) => {
+    const route = loadRouteFromText(text, name) as RouteDoc;
+    applyRoute(route, "Imported " + name + " from Workshop.");
+  }), []);
   const initialRouteState = useMemo(() => loadInitialRoute(), []);
   const initial = useMemo(() => routeToFlow(initialRouteState.route), [initialRouteState.route]);
   const canvasRef = useRef<HTMLElement | null>(null);

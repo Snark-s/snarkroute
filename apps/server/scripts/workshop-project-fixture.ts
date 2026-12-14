@@ -1,0 +1,102 @@
+/** Disposable project library and real AgentOps HTTP handlers for the launcher check. No listening port. */
+import assert from "node:assert/strict";
+import { createInterface } from "node:readline";
+import { mkdtemp, writeFile, mkdir, readFile, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import Fastify from "fastify";
+
+async function main() {
+  const initial = process.cwd();
+  const sample = await readFile(resolve(initial, "../../examples/routes/debug-basic.route.yaml"), "utf8");
+  const data = resolve(initial, "../../.workshop-preview-data");
+  await mkdir(data, { recursive: true });
+  const dir = await mkdtemp(join(data, "project-check-"));
+  process.chdir(dir);
+  delete process.env.SNARKROUTE_LIBRARY_PATH;
+  globalThis.fetch = async () => { throw Error("Network disabled for the disposable project test"); };
+  try {
+    const { librariesDirectory } = await import("../src/server-paths");
+    assert.equal(librariesDirectory, join(dir, "data", "libraries"));
+    const { registerLibraryRoutes } = await import("../src/routes/libraries");
+    const { registerAgentOpsRoutes, OwnerLoginCodes } = await import("../src/routes/agent-ops");
+    const { createPreviewQueue } = await import("./workshop-preview-agent-ops");
+    const root = join(dir, "projects"), first = join(root, "Маяк"), second = join(root, "Маяк-2");
+    const url = "http://127.0.0.1:4518";
+    const open = async () => {
+      const ops = await createPreviewQueue(url, dir);
+      const api = Fastify(), codes = new OwnerLoginCodes();
+      registerAgentOpsRoutes(api, { ops: Promise.resolve(ops), codes });
+      await registerLibraryRoutes(api);
+      await api.ready();
+      let session = "";
+      return { ops,
+        async close() { await api.close(); await ops.tasks.drain(); },
+        async request(req: { method: "GET" | "POST"; path: string; owner?: boolean; body?: Record<string, unknown> }) {
+          const login = req.path === "/api/agent-ops/owner-session";
+          const payload = login ? { code: codes.issue() } : req.body;
+          const res = await api.inject({
+            method: req.method, url: req.path, headers: req.owner && session ? { "x-snarkroute-owner-session": session } : {},
+            ...(payload === undefined ? {} : { payload }),
+          });
+          const body = res.json();
+          if (login) {
+            assert.ok(body.session);
+            session = body.session;
+            return { status: res.statusCode, body: { session: "fixture-owner" } };
+          }
+          return { status: res.statusCode, body };
+        },
+      };
+    };
+    let app = await open();
+    try {
+      const owner = app.ops.registry.owner("preview");
+      await mkdir(join(first, "references"), { recursive: true });
+      await mkdir(second, { recursive: true });
+      await writeFile(join(first, "PROJECT.md"), [
+        "# Описание", "Фильм про северный маяк", "# Требования", "1920×1080, PNG, имя beacon_NN",
+        "# Решения", "Цвет охра", "# Отклонено", "Не использовать неон",
+      ].join("\n"));
+      await writeFile(join(first, "references", "маяк.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XWZsAAAAASUVORK5CYII=", "base64"));
+      await writeFile(join(first, "маяк.route.yaml"), sample);
+      await writeFile(join(second, "PROJECT.md"), "Посторонний проект");
+      await writeFile(join(first, "result.txt"), "ok");
+      const { task } = await app.ops.tasks.submit(owner, {
+        goal: "Утверждённый эскиз маяка", workspace: first,
+        checks: [{ type: "file_contains", path: "result.txt", text: "ok" }],
+        criteria: [{ id: "proof", description: "Эскиз подтверждён", required: true, checkIndexes: [0], review: "machine" }],
+      }, { inspectExisting: true });
+      await app.ops.tasks.verify(task.id, owner);
+      assert.equal(task.state, "verified");
+      await app.ops.knowledge.note(owner, { taskId: task.id, kind: "lesson", title: "Маяк", text: "Сохранить зерно" });
+      await app.ops.tasks.submit(owner, { workspace: second, goal: "Постороннее поручение", dispatch: "manual" });
+      const reply = (data: unknown) => process.stdout.write("CHECK=" + JSON.stringify(data) + "\n");
+      reply({ first, second, prior: task.id });
+      for await (const line of createInterface({ input: process.stdin })) {
+        const req = JSON.parse(line);
+        if (req.action === "stop") break;
+        if (req.action === "restart") {
+          await app.close();
+          app = await open();
+          reply({ restarted: true });
+        } else if (req.action === "revise") {
+          await writeFile(join(first, "DECISIONS.md"), "Обновлённое решение для титров");
+          reply({ revised: true });
+        } else if (req.action === "add-second") {
+          reply(await app.request({ method: "POST", path: "/api/libraries/projects/add", body: { path: second } }));
+        } else {
+          const allowed = ["/api/agent-ops/status", "/api/agent-ops/owner-session", "/api/agent-ops/project-context",
+            "/api/agent-ops/project-route", "/api/agent-ops/handoff/prepare", "/api/libraries/projects",
+            "/api/libraries/projects/add", "/api/libraries/projects/open"];
+          assert.ok(allowed.includes(req.path) || /^\/api\/agent-ops\/tasks\/t-[a-f0-9-]+(?:\/handoff)?$/.test(req.path));
+          if (["/api/libraries/projects/add", "/api/libraries/projects/open"].includes(req.path)) assert.equal(req.body.path, first);
+          reply(await app.request(req));
+        }
+      }
+    } finally { await app.close(); }
+  } finally {
+    process.chdir(initial);
+    await rm(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });
