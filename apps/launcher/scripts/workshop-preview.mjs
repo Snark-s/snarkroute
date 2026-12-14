@@ -19,17 +19,17 @@ const origin = `http://${host}:${ui.port}`;
 const apiOrigin = `http://${host}:${api.port}`;
 const realTasks = process.argv.includes("--real-tasks");
 if (realTasks) globalThis.fetch = async () => { throw new Error("Исходящая сеть тестового реестра отключена."); };
+const projects = [{ id: "preview-project", title: "Демонстрационный проект", path: "C:/Мастерская-тест/Демонстрация", current: true }];
 const realApi = realTasks ? await (async () => {
   const { tsImport } = await import(pathToFileURL(join(root, "apps/server/node_modules/tsx/dist/esm/api/index.mjs")).href);
   const { openPreviewAgentOps } = await tsImport("../../server/scripts/workshop-preview-agent-ops.ts", import.meta.url);
-  return openPreviewAgentOps(apiOrigin, join(root, ".workshop-preview-data"));
+  return openPreviewAgentOps(apiOrigin, join(root, ".workshop-preview-data"), projects);
 })() : undefined;
 const startedAt = new Date().toISOString();
 const ttl = Number(process.env.WORKSHOP_PREVIEW_SESSION_MS) || 8 * 60 * 60_000;
 const sessions = new Map();
 const requests = new Map();
 const tasks = [];
-const projects = [{ id: "preview-project", title: "Демонстрационный проект", path: "C:/Мастерская-тест/Демонстрация", current: true }];
 const mode = { mode: "background", label: "Можно работать в фоне", source: "preview", reason: "Тестовые данные", localTime: "13:00" };
 const memory = { totalMiB: 32768, usedMiB: 10800, freeMiB: 21968 };
 const gpu = { name: "Тестовые данные", totalMiB: 16384, usedMiB: 2048, freeMiB: 14336, utilizationPercent: 3 };
@@ -131,8 +131,19 @@ async function serve(request, send) {
     if (!existing) projects.push({ id: "preview-" + randomBytes(4).toString("hex"), title: folder.split(/[\\\\/]/).filter(Boolean).at(-1), path: folder, current: false });
     return send(200, { projects });
   }
+  if (method === "POST" && authorized && path === "/api/agent-ops/project-context") {
+    const { projectId, workspace } = await bodyOf(request);
+    const project = projects.find(row => row.id === projectId && row.path === workspace);
+    if (!project) return send(404, { error: "Нет такого тестового проекта." });
+    const linked = tasks.filter(row => row.projectId === projectId);
+    return send(200, { context: { project, entries: [], files: [], warnings: ["Демонстрация без доступа к файлам."],
+      prompt: project.title, totalTasks: linked.length, tasks: linked.map(row => ({ ...row, attempts: row.attempts.length })) } });
+  }
   if (method === "POST" && path === "/api/agent-ops/handoff/prepare" && authorized) {
     const input = await bodyOf(request);
+    if (input.projectId != null && !projects.some(row => row.id === input.projectId && row.path === input.workspace)) {
+      return send(409, { error: "Проект не найден в тестовой библиотеке." });
+    }
     const goal = typeof input.prompt === "string" ? input.prompt.trim() : "";
     if (!goal) return send(400, { error: "Опишите поручение." });
     const previous = input.idempotencyKey && tasks.find(task => task.spec.idempotencyKey === input.idempotencyKey);
@@ -140,7 +151,7 @@ async function serve(request, send) {
     const now = new Date().toISOString();
     const task = { id: "test-" + randomBytes(6).toString("hex"), title: goal.slice(0, 100), state: "queued",
       reason: "Готова к передаче", agentId: "owner", priority: input.priority ?? 50, createdAt: now, updatedAt: now, attempts: [],
-      workdir: input.workspace, spec: { goal, workspace: input.workspace, dispatch: "manual", idempotencyKey: input.idempotencyKey }, handoff: { manual: true, status: { code: "ready_to_dispatch", label: "Готова к передаче" }, last: null } };
+      projectId: input.projectId, workdir: input.workspace, spec: { goal, workspace: input.workspace, projectId: input.projectId, dispatch: "manual", idempotencyKey: input.idempotencyKey }, handoff: { manual: true, status: { code: "ready_to_dispatch", label: "Готова к передаче" }, last: null } };
     tasks.unshift(task);
     return send(201, { taskId: task.id, state: task.state, status: task.handoff.status, deduplicated: false });
   }

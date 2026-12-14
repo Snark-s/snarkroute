@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,13 +26,17 @@ export async function createPreviewQueue(apiUrl: string, directory: string) {
   });
 }
 
-export async function openPreviewAgentOps(apiUrl: string, testDirectory?: string) {
+type PreviewProject = { id: string; path: string; title: string };
+export async function openPreviewAgentOps(apiUrl: string, testDirectory?: string, projects: PreviewProject[] = []) {
   const directory = testDirectory ?? await mkdtemp(join(tmpdir(), "workshop-preview-agent-ops-"));
   const workspaces = join(directory, "projects");
   const ops = await createPreviewQueue(apiUrl, directory);
   const codes = new OwnerLoginCodes();
   const api = Fastify();
-  registerAgentOpsRoutes(api, { ops: Promise.resolve(ops), codes, performanceProjects: async () => ({ projects: [] }) });
+  // Preview paths are display aliases only. Neither the registered desktop libraries nor the supplied folders are read.
+  const pathFor = (id: string) => join(workspaces, createHash("sha256").update(id).digest("hex"));
+  registerAgentOpsRoutes(api, { ops: Promise.resolve(ops), codes, performanceProjects: async () => ({ projects: [] }),
+    projectCatalog: async () => projects.map(({ id, title }) => ({ id, title, path: pathFor(id) })) });
   await api.ready();
 
   function handles(method: string, pathname: string) {
@@ -39,7 +44,7 @@ export async function openPreviewAgentOps(apiUrl: string, testDirectory?: string
     const path = pathname.slice(prefix.length);
     if (method === "GET") return reads.has(path) || taskRead.test(path);
     if (method === "PUT") return path === "/mode/watched-apps" || /^\/mode\/profiles\/[a-z]+$/.test(path);
-    return method === "POST" && (path === "/handoff/prepare" || path === "/owner-session" || /^\/mode\/profiles\/[a-z]+\/apply$/.test(path));
+    return method === "POST" && (path === "/project-context" || path === "/handoff/prepare" || path === "/owner-session" || /^\/mode\/profiles\/[a-z]+\/apply$/.test(path));
   }
 
   return {
@@ -52,9 +57,14 @@ export async function openPreviewAgentOps(apiUrl: string, testDirectory?: string
         if (body?.code !== "test-workshop") return { status: 401, body: { ok: false, error: "Тестовый код отклонён." } };
         body = { code: codes.issue() };
       }
-      if (method === "POST" && url.pathname.endsWith("/handoff/prepare")) {
-        // Keep even user-supplied project paths inside the disposable preview root.
-        const workspace = body?.workspace ? workspaces : undefined;
+      if (method === "POST" && (url.pathname.endsWith("/handoff/prepare") || url.pathname.endsWith("/project-context"))) {
+        let workspace = body?.workspace ? workspaces : undefined;
+        if (body?.projectId !== undefined && session && ops.registry.verifyOwnerSession(session, 0)) {
+          const project = projects.find(row => row.id === body?.projectId && row.path === body?.workspace);
+          if (!project) return { status: 409, body: { ok: false, error: "Проект не найден в тестовой библиотеке." } };
+          workspace = pathFor(project.id);
+          await mkdir(workspace, { recursive: true });
+        }
         body = { ...body, workspace };
       }
       const response = await api.inject({
