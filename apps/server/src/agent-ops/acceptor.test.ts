@@ -235,6 +235,33 @@ describe("Приёмщик: durable execution → evidence → acceptance", () =
     for (const percent of [86, 87, 88]) await (f.service as any).saveReview(waiting, { ...waiting.reviews!.at(-1)!, id: `w${percent}`, reason: `квота ${percent}%` });
     expect(waiting.reviews!.length).toBe(before); expect(waiting.reviews!.at(-1)!.reason).toBe("квота 88%");
   });
+  it.each(["pause", "cancel"] as const)("withholds dispatch when %s arrives while saving the reservation", async control => {
+    const f = await fixture();
+    f.service.close();
+    const { task } = await f.service.submit(f.agent, {
+      ...f.spec, effects: [{ key: "fixture", description: "Local fixture", check: f.spec.checks![0] }]
+    });
+    task.state = "running";
+    const save = f.store.saveTask.bind(f.store);
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    let entered!: () => void;
+    const writing = new Promise<void>(resolve => { entered = resolve; });
+    vi.spyOn(f.store, "saveTask").mockImplementationOnce(async row => {
+      await save(row); entered(); await hold;
+    });
+    const reservation = f.service.effect(task.id, f.owner, "fixture", "begin");
+    await writing;
+    try { await f.service[control](task.id, f.owner); }
+    finally { release(); }
+    expect((await reservation).execute).toBe(false);
+    expect(task.state).toBe(control === "pause" ? "paused" : "cancelled");
+    expect(task.effects![0].state).toBe("pending");
+    const restored = await fixture({ dir: f.dir });
+    expect(restored.service.get(task.id)?.effects?.[0].state).toBe("pending");
+    expect(f.calls() + restored.calls()).toBe(0);
+  });
+
   it("does not advance progress when confirming the same action again after restart", async () => {
     const f = await fixture();
     f.service.close();

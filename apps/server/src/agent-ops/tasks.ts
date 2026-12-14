@@ -1113,9 +1113,22 @@ export class AgentTaskService {
     if (action === "reconcile") { await this.reconcileEffects(task); return { execute: false, effect }; }
     // This method has no await before changing state: two reservations cannot both win.
     if (task.state !== "running" || task.cancelRequestedAt || task.pauseRequestedAt || effect.state !== "pending") return { execute: false, effect };
-    effect.state = "started"; effect.startedAt = this.iso(); effect.attempt = task.attempts.at(-1)?.n;
+    // Keep a distinct record for this reservation. An older write must never release a newer one.
+    const reserved: typeof effect = { ...effect, state: "started", startedAt: this.iso(), attempt: task.attempts.at(-1)?.n };
+    task.effects![task.effects!.indexOf(effect)] = reserved;
     await this.persist(task, "effect_reserved", `Перед внешним действием сохранена резервация ${key}.`);
-    return { execute: true, effect };
+    const current = task.effects?.find(item => item.key === key);
+    if (current !== reserved || reserved.state !== "started") return { execute: false, effect: current ?? reserved };
+    if (task.state !== "running" || task.cancelRequestedAt || task.pauseRequestedAt || task.attempts.at(-1)?.n !== reserved.attempt) {
+      // No permission was handed out. Do not strand a paused task with an unknown outcome.
+      reserved.state = "pending";
+      reserved.startedAt = undefined;
+      reserved.attempt = undefined;
+      reserved.detail = "Состояние поручения изменилось до выдачи разрешения. Действие не отправлено.";
+      await this.persist(task, "effect_not_dispatched", `${key}: ${reserved.detail}`);
+      return { execute: false, effect: reserved };
+    }
+    return { execute: true, effect: reserved };
   }
 
   private async reconcileEffects(task: AgentTask): Promise<boolean> {
