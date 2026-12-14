@@ -5,7 +5,8 @@ import { WorkshopToolsCatalog, type CatalogEntry } from "./WorkshopToolsCatalog"
 import { WorkshopPerformance } from "./WorkshopPerformance";
 import { BookOpen, ChevronDown, FolderOpen, Home, ListTodo, Search, Settings, Wrench } from "lucide-react";
 import { useOwnerSession, redeemOwnerCode, requestOwnerLogin, workshopRequest } from "./ownerSession";
-import { usePanelPolling, WorkshopPanelActivity, useWorkshopResource } from "./workshopActivity";
+import { useDeckReading } from "./useDeckReading";
+import { WorkshopPanelActivity, useWorkshopResource } from "./workshopActivity";
 import { readWorkshopJson } from "./workshopResource";
 import { WorkshopToday } from "./WorkshopToday";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
@@ -68,7 +69,6 @@ type LocalRuntime = { id: string; label: string; state: "stopped" | "starting" |
 type CozyClayControl = { ok: boolean; status: string; running: boolean; managed: boolean; error?: string };
 type LocalRuntimeSnapshot = { capturedAt: string; gpu?: { name: string; totalMiB: number; usedMiB: number; freeMiB: number; utilizationPercent: number }; memory: { totalMiB: number; usedMiB: number; freeMiB: number }; runtimes: LocalRuntime[]; pressure: { level: "idle" | "busy" | "critical"; summary: string } };
 type LocalRuntimeDecision = { allowed: boolean; requiresConfirmation: boolean; blockers: string[]; warnings: string[]; summary: string };
-type RuntimeCatalogSummary = { total: number; available: number };
 
 const iconMap = { sparkles: Sparkles, route: Route, wand: Wand2, hexagon: Hexagon, brain: Brain, music: Music };
 
@@ -372,36 +372,38 @@ function yueStatus(app: AppCard) {
 }
 
 function LocalRuntimeControl() {
-  const [snapshot, setSnapshot] = useState<LocalRuntimeSnapshot>();
-  const [parkState, setParkState] = useState<{ parked: boolean; runtimes: string[]; tasks: string[] }>();
-  const [catalogs, setCatalogs] = useState<Record<string, RuntimeCatalogSummary>>({});
   const [action, setAction] = useState("");
   const [localError, setLocalError] = useState("");
   const { alerts } = useServiceLogs(apiBase);
   const terminalMenu = useTerminalContextMenu();
-  const agentOps = useAgentOpsStatus(apiBase).status;
-  const [cozyClay, setCozyClay] = useState<CozyClayControl>();
+  const { status: agentOps, data: dispatch } = useAgentOpsStatus(apiBase);
   const [cozyClayBusy, setCozyClayBusy] = useState(false);
   const [cozyClayError, setCozyClayError] = useState("");
-
-  async function refreshCozyClay() {
-    const next = await api<CozyClayControl>("/api/system/apps/cozyclay/status");
-    setCozyClay(next);
-    setCozyClayError("");
-  }
-
-  usePanelPolling(async signal => {
-    try {
-      const next = await api<CozyClayControl>("/api/system/apps/cozyclay/status", { signal });
-      if (!signal.aborted) { setCozyClay(next); setCozyClayError(""); }
-    } catch (reason) {
-      if (!signal.aborted) setCozyClayError(message(reason));
-      throw reason;
-    }
-  }, cozyClay?.status === "starting" ? 3000 : 30_000, true, "snarkroute:apps-changed");
+  const cozy = useDeckReading<CozyClayControl>(apiBase, "/api/system/apps/cozyclay/status", cozyClayBusy,
+    value => value.status === "starting");
+  const cozyClay = cozy.value;
+  const hosts = useDeckReading<LocalRuntimeSnapshot>(apiBase, "/api/system/local-runtimes", Boolean(action),
+    value => value.runtimes.some(item => item.busy || ["busy", "starting", "loading"].includes(item.state)));
+  const snapshot = hosts.value;
+  const parking = useDeckReading<{ parked: boolean; runtimes: string[]; tasks: string[] }>(apiBase, "/api/system/park", Boolean(action));
+  const parkState = parking.value;
+  const hasUpscale = snapshot?.runtimes.some(item => item.id === "upscale") ?? false;
+  const catalogPath = "/api/models/for-node/local_video_upscale";
+  const catalogData = useWorkshopResource(apiBase + catalogPath, async signal => {
+    const result = await workshopRequest<{ modelCount?: number; models?: Array<{ availability?: { status?: string } }> }>(
+      apiBase, catalogPath, { signal }, false, 15_000);
+    if (!Array.isArray(result.models)) throw new Error("Нет сведений о моделях");
+    return { total: result.modelCount ?? result.models.length,
+      available: result.models.filter(model => model.availability?.status === "available").length };
+  }, { enabled: hasUpscale, interval: 120_000, changeEvent: "snarkroute:apps-changed" });
+  const unavailable = [!hosts.ready && hosts.error && "службы", !parking.ready && parking.error && "парковка",
+    !cozy.ready && cozy.error && "CozyClay", hasUpscale && catalogData.detail && "модели"].filter(Boolean);
+  const warning = localError || cozyClayError || (unavailable.length ? "Нет свежих данных · " + unavailable.join(", ") : "");
+  const activeTasks = dispatch.state === "ready" && Boolean(agentOps?.queue.active);
+  const canStopRuntime = hosts.ready && snapshot?.runtimes.some(runtime => runtime.control.canStop);
 
   async function changeCozyClay() {
-    if (!cozyClay || cozyClayBusy) return;
+    if (!cozyClay || !cozy.ready) return;
     const stop = cozyClay.running;
     if (stop && !cozyClay.managed && !window.confirm(
       "CozyClay запущен вручную. Сохрани сцену перед остановкой: процесс будет завершён, несохранённые изменения могут пропасть. Остановить?"
@@ -414,7 +416,6 @@ function LocalRuntimeControl() {
           ? { headers: { "content-type": "application/json" }, body: JSON.stringify({ confirmExternalStop: true }) }
           : {})
       });
-      await refreshCozyClay();
       window.dispatchEvent(new Event("snarkroute:apps-changed"));
     } catch (reason) {
       setCozyClayError(message(reason));
@@ -422,24 +423,12 @@ function LocalRuntimeControl() {
     } finally { setCozyClayBusy(false); }
   }
 
-  async function refresh(signal?: AbortSignal) {
-    const [next, park] = await Promise.all([
-      api<LocalRuntimeSnapshot>("/api/system/local-runtimes", { signal }),
-      api<{ parked: boolean; runtimes: string[]; tasks: string[] }>("/api/system/park", { signal }),
-    ]);
-    if (signal?.aborted) return;
-    setSnapshot(next);
-    setParkState(park);
-    setLocalError("");
-  }
-
   async function togglePark() {
-    if (action) return;
+    if (action || !parking.ready) return;
     const unpark = Boolean(parkState?.parked);
     setAction(unpark ? "all:unpark" : "all:park"); setLocalError("");
     try {
       const result = await api<{ results: Array<{ id: string; ok: boolean; error?: string }>; tasks?: Array<{ id: string; ok: boolean; error?: string }> }>(unpark ? "/api/system/unpark" : "/api/system/park", { method: "POST" });
-      await refresh();
       window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
       const failures = [...result.results, ...(result.tasks ?? [])].filter(item => !item.ok);
       if (failures.length) setLocalError(failures.map(item => `${item.id}: ${item.error}`).join(" · "));
@@ -447,21 +436,6 @@ function LocalRuntimeControl() {
     } catch (reason) { setLocalError(message(reason)); }
     finally { setAction(""); }
   }
-
-  const runtimeActive = Boolean(action || snapshot?.runtimes.some(runtime => runtime.busy || runtime.state === "starting" || runtime.state === "loading"));
-  usePanelPolling(async signal => {
-    try { await refresh(signal); }
-    catch (reason) { if (!signal.aborted) setLocalError(message(reason)); throw reason; }
-  }, runtimeActive ? 3000 : 30_000, true, "snarkroute:apps-changed");
-  usePanelPolling(async signal => {
-    const videoUpscale = await api<{ modelCount?: number; models?: Array<{ availability?: { status?: string } }> }>("/api/models/for-node/local_video_upscale", { signal });
-    if (signal.aborted) return;
-    const models = videoUpscale.models ?? [];
-    setCatalogs({ upscale: {
-      total: videoUpscale.modelCount ?? models.length,
-      available: models.filter(model => model.availability?.status === "available").length,
-    } });
-  }, 120_000);
 
   async function change(runtime: LocalRuntime, nextAction: "start" | "stop") {
     setAction(`${runtime.id}:${nextAction}`); setLocalError("");
@@ -478,10 +452,8 @@ function LocalRuntimeControl() {
       } else {
         await api(`/api/system/local-runtimes/${runtime.id}/stop`, { method: "POST", headers: jsonHeaders, body: "{}" });
       }
-      await refresh();
     } catch (reason) {
       setLocalError(message(reason));
-      await refresh().catch(() => undefined);
     } finally {
       setAction("");
     }
@@ -492,7 +464,6 @@ function LocalRuntimeControl() {
     setAction("all:stop"); setLocalError("");
     try {
       const result = await api<{ results: Array<{ id: string; ok: boolean; error?: string }>; tasks?: Array<{ id: string; ok: boolean; error?: string }> }>("/api/system/local-runtimes/stop-all", { method: "POST" });
-      await refresh();
       window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
       const failures = [...result.results, ...(result.tasks ?? [])].filter(item => !item.ok);
       if (failures.length) setLocalError(failures.map(item => `${item.id}: ${item.error}`).join(" · "));
@@ -503,13 +474,13 @@ function LocalRuntimeControl() {
 
   return <div className={`runtimeDeck ${snapshot?.pressure.level ?? "idle"}`} title={localError || snapshot?.pressure.summary || "Локальные процессы"}>
     <span className="runtimeDeckItems" onContextMenu={terminalMenu.onContextMenu}>
-      <span className={`runtimeMini ${cozyClay?.running ? "ready" : cozyClay?.status === "error" || cozyClay?.status === "occupied" ? "error" : "stopped"}`}
+      <span className={`runtimeMini ${!cozy.ready ? "stale" : cozyClay?.status === "starting" ? "starting" : cozyClay?.running ? "ready" : cozyClay?.status === "error" || cozyClay?.status === "occupied" ? "error" : "stopped"}`}
         data-service-id="cozyclay" data-service-label="CozyClay" data-log-alert={alerts.has("cozyclay") || undefined}
-        title={`${cozyClayError || cozyClay?.error || (cozyClay?.running ? "CozyClay работает" : "CozyClay не запущен")} · правый клик: терминал`}>
+        title={`${cozyClayError || cozy.error || cozyClay?.error || (!cozy.ready ? "Проверяю CozyClay" : cozyClay?.running ? "CozyClay работает" : "CozyClay не запущен")} · правый клик: терминал`}>
         <span className="runtimeMiniDot" />
         <span>CozyClay</span>
         <button type="button" onClick={() => void changeCozyClay()}
-          disabled={!cozyClay || cozyClayBusy || (!cozyClay.running && !["stopped", "error"].includes(cozyClay.status))}
+          disabled={!cozyClay || !cozy.ready || (!cozyClay.running && !["stopped", "error"].includes(cozyClay.status))}
           aria-label={cozyClay?.running ? "Остановить CozyClay" : "Запустить CozyClay"}
           title={cozyClay?.running && !cozyClay.managed ? "Ручной запуск: остановить после подтверждения и сохранения сцены"
             : cozyClay?.running ? "Остановить CozyClay" : "Запустить CozyClay"}>
@@ -520,17 +491,18 @@ function LocalRuntimeControl() {
       <BeamishControl apiBase={apiBase} logAlert={alerts.has("beamish")} />
       {(snapshot?.runtimes ?? []).map((runtime) => {
         const working = action === "all:stop" || action.startsWith(`${runtime.id}:`);
-        const catalog = catalogs[runtime.id];
-        const catalogText = catalog?.total ? `${catalog.available}/${catalog.total}` : "";
-        const detail = [runtime.detail || runtime.state, catalog?.total ? `${catalog.available} из ${catalog.total} моделей готовы` : ""].filter(Boolean).join(" · ");
+        const catalog = runtime.id === "upscale" && catalogData.state === "ready" ? catalogData.value : undefined;
+        const catalogText = runtime.id === "upscale" ? catalog ? `${catalog.available}/${catalog.total}` : "?" : "";
+        const detail = [hosts.error && "Нет свежих данных", runtime.detail || runtime.state,
+          catalog ? `${catalog.available} из ${catalog.total} моделей готовы` : catalogText && "Нет данных о моделях"].filter(Boolean).join(" · ");
         const nextAction: "start" | "stop" = runtime.control.canStop || runtime.online ? "stop" : "start";
-        const canAct = nextAction === "stop" ? runtime.control.canStop : runtime.control.canStart;
+        const canAct = hosts.ready && (nextAction === "stop" ? runtime.control.canStop : runtime.control.canStart);
         const actionLabel = nextAction === "stop" ? "Остановить" : "Запустить";
-        return <span className={`runtimeMini ${runtime.state}`} key={runtime.id} title={`${detail} · правый клик: терминал`} data-service-id={runtime.id} data-service-label={runtime.label} data-log-alert={alerts.has(runtime.id) || undefined}>
+        return <span className={`runtimeMini ${hosts.ready ? runtime.state : "stale"}`} key={runtime.id} title={`${detail} · правый клик: терминал`} data-service-id={runtime.id} data-service-label={runtime.label} data-log-alert={alerts.has(runtime.id) || undefined}>
           <span className="runtimeMiniDot" />
           <span>{runtime.label}{runtime.discovered ? " · auto" : ""}</span>
-          {runtime.id === "stable_diffusion" && runtime.online ? <a href={runtime.endpoint} target="_blank" rel="noreferrer" title="Открыть Stable Diffusion">Открыть</a> : null}
-          {catalogText ? <span className="runtimeMiniCatalog">{catalogText}</span> : null}
+          {hosts.ready && runtime.id === "stable_diffusion" && runtime.online ? <a href={runtime.endpoint} target="_blank" rel="noreferrer" title="Открыть Stable Diffusion">Открыть</a> : null}
+          {catalogText ? <span className={`runtimeMiniCatalog${catalog ? "" : " unknown"}`}>{catalogText}</span> : null}
           <button type="button" aria-label={`${actionLabel} ${runtime.label}`} title={canAct ? `${actionLabel} ${runtime.label}` : `${actionLabel} ${runtime.label} сейчас недоступно`} onClick={() => void change(runtime, nextAction)} disabled={working || !canAct}>{working ? <LoaderCircle className="spin" /> : nextAction === "stop" ? <Square /> : <Play />}</button>
         </span>;
       })}
@@ -539,14 +511,14 @@ function LocalRuntimeControl() {
     <button type="button" className={`parkButton${parkState?.parked ? " parked" : ""}`}
       aria-label={parkState?.parked ? "Вернуть всё как было" : "Припарковать: освободить ресурсы на время"}
       onClick={() => void togglePark()}
-      disabled={Boolean(action) || (!parkState?.parked && !snapshot?.runtimes.some(runtime => runtime.control.canStop) && !agentOps?.queue.active)}
+      disabled={!parking.ready || (!parkState?.parked && !canStopRuntime && !activeTasks)}
       title={parkState?.parked
         ? `Вернуть как было: поднять ${parkState.runtimes.length} сервис(ов) и возобновить ${parkState.tasks.length} задач(и), припаркованных ранее.`
         : "Припарковать: поставить задачи агентов на паузу (ничего не отменяется) и остановить свои сервисы, запомнив их. Кнопка «Вернуть» поднимет всё как было."}>
       {action.startsWith("all:park") || action === "all:unpark" ? <LoaderCircle className="spin" /> : parkState?.parked ? <RotateCcw /> : <Pause />}
     </button>
-    <button type="button" className="stopAllButton" aria-label={action === "all:stop" ? "Останавливаю все задачи" : "Остановить все задачи"} onClick={() => void stopAll()} disabled={Boolean(action) || !snapshot?.runtimes.some(runtime => runtime.control.canStop) && !agentOps?.queue.active} title="Остановить все задачи: отменить управляемые поручения агентов и остановить локальные модели через их собственные обработчики. Посторонние процессы не затрагиваются.">{action === "all:stop" ? <LoaderCircle className="spin" /> : <Square />}</button>
-    {localError ? <span className="runtimeDeckError">{localError}</span> : null}
+    <button type="button" className="stopAllButton" aria-label={action === "all:stop" ? "Останавливаю все задачи" : "Остановить все задачи"} onClick={() => void stopAll()} disabled={Boolean(action) || (!canStopRuntime && !activeTasks)} title="Остановить все задачи: отменить управляемые поручения агентов и остановить локальные модели через их собственные обработчики. Посторонние процессы не затрагиваются.">{action === "all:stop" ? <LoaderCircle className="spin" /> : <Square />}</button>
+    {warning ? <span role="status" title={warning} className="runtimeDeckError">{warning}</span> : null}
     {terminalMenu.element}
   </div>;
 }

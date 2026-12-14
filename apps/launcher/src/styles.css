@@ -21,6 +21,8 @@ body::before { content: ""; position: fixed; inset: 0; pointer-events: none; bac
 .runtimeMini.ready .runtimeMiniDot { background:#8de888; box-shadow:0 0 10px #8de88866; }
 .runtimeMini.busy .runtimeMiniDot, .runtimeMini.loading .runtimeMiniDot, .runtimeMini.starting .runtimeMiniDot { background:#ffc85d; box-shadow:0 0 10px #ffc85d55; }
 .runtimeMini.error .runtimeMiniDot { background:#ff6e9f; }
+.runtimeMini.stale .runtimeMiniDot { background:transparent; border:1px dashed #ffc85d; box-shadow:none; }
+.runtimeMini .runtimeMiniCatalog.unknown { color:#ffc85d; background:#383241; }
 .runtimeMiniCatalog { padding:1px 5px; border-radius:999px; background:#203225; color:#9fe7aa; font-size:10px; font-weight:800; letter-spacing:.02em; }
 .runtimeMini button { display:grid; place-items:center; width:23px; height:23px; padding:0; border:0; border-radius:6px; color:#bac3d6; background:#252c3c; cursor:pointer; }
 .runtimeMini button:hover:not(:disabled) { color:#fff; background:#343d52; }
