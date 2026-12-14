@@ -22,7 +22,7 @@ const letter: Letter = { uid: 17, from: "fixture@example.invalid", subject: "TES
 registerLocalRuntimeEndpoint({ id: "ollama", endpoint: origin, source: "builtin", demand: "heavy" });
 
 function fixture() {
-  const state = { allowed: true, capacity: true, lease: true, remote: false, echoError: false, retag: false, digest, tool: false, truncated: false, probeFailed: false, invalid: false, context: 8192 };
+  const state = { allowed: true, capacity: true, lease: true, remote: false, echoError: false, retag: false, digest, tool: false, truncated: false, probeFailed: false, invalid: false, partial: false, badDate: false, deadline: "", context: 8192 };
   const calls: { path: string; body?: Record<string, unknown> }[] = [];
   const http: typeof fetch = async (url, init) => {
     const target = new URL(String(url));
@@ -46,8 +46,8 @@ function fixture() {
     if (state.echoError) throw new Error(prompt);
     const real = items[0].uid === letter.uid || items[0].uid === 18;
     const row = { uid: items[0].uid, kind: real ? "work" : "promo", useful: real || state.probeFailed,
-      title: "Тест", summary: "Сообщение", reason: "По теме", filmfreeway: false, country: "", feeUsd: null, deadline: "", link: real ? 1 : null, picks: [] };
-    const content = JSON.stringify({ letters: [state.invalid ? { useful: false, uid: row.uid } : row] });
+      title: "Тест", summary: "Сообщение", reason: "По теме", filmfreeway: false, country: "", feeUsd: null, deadline: state.badDate ? "2027-02-31" : state.deadline, link: real ? 1 : null, picks: [] };
+    const content = JSON.stringify({ letters: [state.invalid ? { useful: false, uid: row.uid } : state.partial ? { ...row, filmfreeway: null, picks: undefined } : row] });
     const message = { role: "assistant", content, ...(state.tool ? { tool_calls: [{ type: "function" }] } : {}) };
     return json({ model, choices: [{ message, finish_reason: state.truncated ? "length" : "stop" }], usage: { prompt_tokens: 1200, completion_tokens: 120 } });
   };
@@ -68,6 +68,51 @@ describe("private local mail classification", () => {
     expect(f.posts()).toHaveLength(2);
     expect(leases).toHaveBeenCalledWith("ollama", model, expect.objectContaining({ origin: "agent", agentId: "app:secretary" }));
     expect(JSON.stringify(f.posts()[1])).not.toContain("example.invalid/");
+  });
+
+  it("requests the complete Ollama schema for the probe and every letter", async () => {
+    const f = fixture(), judge = await f.open();
+    await judge.judge(letter, today);
+    expect(f.posts()).toHaveLength(2);
+    for (const post of f.posts()) {
+      const format = post.body?.response_format;
+      expect(format).not.toHaveProperty("json_schema.schema.properties.letters.items.properties.deadline.pattern");
+      expect(format).toMatchObject({
+        type: "json_schema",
+        json_schema: { strict: true, schema: {
+          additionalProperties: false, required: ["letters"],
+          properties: { letters: {
+            minItems: 1, maxItems: 1, items: {
+              additionalProperties: false, required: expect.arrayContaining(["uid", "filmfreeway", "picks"]),
+              properties: { filmfreeway: { type: "boolean" }, picks: { type: "array", maxItems: 8 } }
+            }
+          } }
+        } }
+      });
+    }
+  });
+
+  it("rejects the incomplete advertising verdict seen on the installed model", async () => {
+    const f = fixture();
+    f.state.partial = true;
+    await expect(f.open()).rejects.toMatchObject({ reason: "answer" });
+    expect(f.posts()).toHaveLength(1);
+  });
+
+  it.each([
+    ["К пятнице нужна смета.", ""],
+    ["До 18 декабря 2026 года.", ""],
+    ["Встреча 16 декабря 2027 года.", ""],
+    ["Просим ответить 16 декабря 2026 года.", "2026-12-16"],
+    ["Заявки до 16.12.2026", "2026-12-16"],
+    ["Apply by December 16, 2026", "2026-12-16"],
+    ["Deadline 2026-12-16", "2026-12-16"]
+  ])("only includes an explicit calendar deadline for %s", async (body, expected) => {
+    const f = fixture(), judge = await f.open();
+    f.state.deadline = "2026-12-16";
+    const result = await judge.judge({ ...letter, date: "2026-12-16", text: body }, today);
+    expect(result.deadline).toBe(expected);
+    expect(result.useful).toBe(true);
   });
 
   it.each(["allowed", "capacity", "remote", "probeFailed"] as const)("fails closed before mail on %s", async flag => {
@@ -157,7 +202,7 @@ describe("private local mail classification", () => {
     expect(f.posts()).toHaveLength(1);
   });
 
-  it.each(["tool", "truncated", "invalid"] as const)("rejects a response marked %s", async flag => {
+  it.each(["tool", "truncated", "invalid", "badDate"] as const)("rejects a response marked %s", async flag => {
     const f = fixture(), judge = await f.open();
     await judge.ready();
     f.state[flag] = true;
