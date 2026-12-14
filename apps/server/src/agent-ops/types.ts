@@ -138,6 +138,8 @@ export type TaskSpec = {
   acceptance?: string[];
   checks?: TaskCheck[];
   inputs?: string[];
+  /** Library binding for project handoffs. Always check the registered workspace as well. */
+  projectId?: string;
   workspace?: string;
   isolation?: "shared" | "worktree";
   constraints?: string[];

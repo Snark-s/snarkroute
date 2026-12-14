@@ -4,6 +4,8 @@
  * sending it to an executor, and the executor settings, are the owner's.
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { projectContext } from "../agent-ops/project-context";
+import type { ProjectCatalog } from "../libraries/project-sources";
 import type { AgentOps } from "../agent-ops";
 import { AgentOpsError, type DispatchRequest } from "../agent-ops/tasks";
 import type { AgentIdentity, HandoffCard, TaskSpec } from "../agent-ops/types";
@@ -50,7 +52,8 @@ export function parseDispatchRequest(body: Record<string, unknown>): DispatchReq
     timeoutMinutes: typeof body.timeoutMinutes === "number" && Number.isFinite(body.timeoutMinutes) ? body.timeoutMinutes : undefined };
 }
 
-export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Handler, ownerOnly: OwnerOnly) {
+export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Handler, ownerOnly: OwnerOnly,
+  projectCatalog: ProjectCatalog = async () => (await import("../libraries/service")).projectLocations()) {
   const identified = (identity: AgentIdentity) => { if (identity.kind === "anonymous") throw new AgentOpsError("UNAUTHENTICATED", "Нужна идентичность агента или сессия владельца.", {}, 401); };
   const id = (request: FastifyRequest) => (request.params as { id: string }).id;
   const body = (request: FastifyRequest) => (request.body ?? {}) as Record<string, unknown>;
@@ -81,10 +84,22 @@ export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Han
   app.post(`${ROOT}/tasks/:id/dispatch/withdraw`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.withdrawDispatch(id(request), identity)) })));
   app.post(`${ROOT}/tasks/:id/dispatch/stop`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.stopDispatch(id(request), identity)) })));
 
+  app.post(`${ROOT}/project-context`, handle(async (ops, identity, request) => {
+    return { ok: true, context: await projectContext(ops, identity, body(request), projectCatalog) };
+  }));
+
   /** ChatGPT (SnarkBridge), agents and Tech Radar put a ready prompt in the shared queue for the owner. */
   app.post(`${ROOT}/handoff/prepare`, handle(async (ops, identity, request, reply) => {
     identified(identity);
-    const { task, deduplicated } = await ops.tasks.submit(identity, preparedTaskSpec(body(request)));
+    const input = body(request);
+    const spec = preparedTaskSpec(input);
+    if (input.projectId !== undefined) {
+      const context = await projectContext(ops, identity, input, projectCatalog);
+      spec.projectId = context.project.id;
+      spec.workspace = context.project.path;
+      spec.handoff!.prompt += "\n\n" + context.prompt;
+    }
+    const { task, deduplicated } = await ops.tasks.submit(identity, spec);
     return reply.code(deduplicated ? 200 : 201).send({ ok: true, deduplicated, taskId: task.id, state: task.state, reason: task.reason, status: ops.tasks.handoffView(task).status });
   }));
 }

@@ -150,7 +150,7 @@ function boardTask(task: AgentTask, relations: TaskRelations) {
 }
 
 function taskSummary(ops: AgentOps, task: ReturnType<AgentOps["tasks"]["requireReadable"]>) {
-  return { id: task.id, title: task.title, state: task.state, reason: task.reason, executor: task.executor, agentId: task.agentId, archivedAt: task.archivedAt,
+  return { id: task.id, projectId: task.spec.projectId, title: task.title, state: task.state, reason: task.reason, executor: task.executor, agentId: task.agentId, archivedAt: task.archivedAt,
         clientBound: Boolean(task.callerExecution || isLegacyChatgptBrowserTask(task)),
         priority: task.priority, resourceOrigin: ops.tasks.resourceOriginForTask(task.id), depth: task.chain.depth, createdAt: task.createdAt, updatedAt: task.updatedAt, workdir: task.workdir, attempts: task.attempts.length,
         nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, lastProgress: taskProgress(task), lastDecision: task.reviews?.at(-1), criteria: task.contract?.criteria,
@@ -164,6 +164,7 @@ function taskSummary(ops: AgentOps, task: ReturnType<AgentOps["tasks"]["requireR
 export function registerAgentOpsRoutes(app: FastifyInstance, options: {
   ops?: Promise<AgentOps>;
   codes?: OwnerLoginCodes;
+  projectCatalog?: import("../libraries/project-sources").ProjectCatalog;
   performanceProjects?: () => Promise<{ projects: Array<{ path: string; title: string }> }>;
 } = {}): void {
   const ready = options.ops ?? startAgentOps({ apiUrl: `http://127.0.0.1:${process.env.SNARKROUTE_API_PORT_FOR_AGENTS ?? "4317"}` });
@@ -256,7 +257,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
     ownerOnly(identity, "Отзыв доступа Unreal");
     return { ok: true, ...unrealGateway.revokeProject() };
   }));
-  registerAdvancedDispatchRoutes(app, handle, ownerOnly);
+  registerAdvancedDispatchRoutes(app, handle, ownerOnly, options.projectCatalog);
   const identified = (identity: AgentIdentity) => {
     if (identity.kind === "anonymous") throw new AgentOpsError("IDENTITY_REQUIRED", "Нужна идентификация: токен агента (x-snarkroute-agent-token) или сессия Мастерской.", {}, 401);
   };

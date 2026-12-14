@@ -94,6 +94,10 @@ export class WorkshopKnowledge {
 
   private notes() { return this.deps.store.readState<KnowledgeNote[]>("knowledge-notes", []); }
 
+  async notesForTasks(ids: ReadonlySet<string>) {
+    return (await this.notes()).filter(note => note.status === "active" && note.taskId && ids.has(note.taskId));
+  }
+
   async search(query: string, options: { limit?: number; kinds?: Array<"document" | "note"> } = {}): Promise<{ query: string; hits: KnowledgeHit[]; note: string }> {
     const wanted = [...new Set(tokens(query))];
     if (!wanted.length) throw new AgentOpsError("BAD_QUERY", "Пустой запрос.", {}, 400);
