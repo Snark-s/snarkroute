@@ -1076,18 +1076,27 @@ export class AgentTaskService {
     const task = this.require(taskId);
     if (task.agentId !== "app:buzha" || task.spec.actor !== "buzha" || !task.spec.tools?.includes(tool) || !task.executor?.startsWith("buzha_") || !BUZHA_EFFECT_KEY.test(key)) throw new AgentOpsError("BAD_EFFECT", "Действие должно принадлежать действующему инструментальному исполнителю.");
     let record = task.effects?.find(effect => effect.key === key);
-    if (action === "begin" && !record) {
+    if (action === "begin" && (!record || record.state === "pending")) {
       if (task.effects?.some(effect => ["started", "unknown"].includes(effect.state))) throw new AgentOpsError("UNKNOWN_EFFECT", "Есть внешнее действие с неизвестным исходом. Сначала независимая сверка; новые действия не запускаются.");
+    }
+    if (action === "begin" && !record) {
       record = { key, description: `Доставка разрешённого действия ${tool}; публикация или отправка требуют отдельной независимой приёмки.`, check: { type: "tool_used", tool, effectKey: key }, state: "pending" };
       (task.effects ??= []).push(record);
     }
     if (!record) throw new AgentOpsError("BAD_EFFECT", "Нет резервации инструмента.");
+    const receipt = task.attempts.flatMap(attempt => attempt.toolCalls ?? []).find(call => call.tool === tool && call.effectKey === key && call.ok);
+    // A delayed refusal cannot invalidate a successful tool call or reopen a final decision.
+    if (action === "refused") {
+      if (record.state === "confirmed" || record.state === "refused") {
+        return { execute: false, state: record.state, result: receipt?.result };
+      }
+      if (receipt) action = "reconcile";
+    }
     // The bridge proved nothing left for the page (its pre-action read failed): release the reservation so the same
     // action may run after a fresh read. Any other refusal stays final for this key.
     if (action === "refused" && /Browser action not dispatched/.test(reason ?? "")) { record.state = "pending"; record.detail = `Не отправлено: ${reason}`.slice(0, 500); record.checkedAt = this.iso(); await this.persist(task, "effect_not_dispatched", record.detail); return { execute: false, state: record.state }; }
     if (action === "refused") { record.state = "refused"; record.detail = `SnarkBridge отказал до исполнения: ${reason}`; record.checkedAt = this.iso(); await this.persist(task, "effect_refused", record.detail); return { execute: false, state: record.state }; }
     const result = await this.effect(taskId, this.deps.registry.app("buzha", "Бужа"), key, action);
-    const receipt = task.attempts.flatMap(attempt => attempt.toolCalls ?? []).find(call => call.effectKey === key && call.ok);
     return { execute: result.execute, state: result.effect.state, result: receipt?.result };
   }
 
