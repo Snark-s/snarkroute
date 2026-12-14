@@ -20,7 +20,7 @@ import { smsGateway } from "../services/sms-gateway";
 import { agentOpsDataDirectory } from "../agent-ops/ledger-instance";
 import { registerForemanRoutes } from "./foreman";
 import { registerSecretaryDiscussionRoutes } from "./secretary-discussions";
-import { taskDiscussionKey } from "../secretary/discussions";
+import { goalDiscussionKey, taskDiscussionKey } from "../secretary/discussions";
 import { registerAutomationPolicyRoutes } from "./automation-policy";
 import { registerWhiteRabbitRoutes } from "./white-rabbit";
 import { registerAdvancedDispatchRoutes } from "./advanced-dispatch";
@@ -541,24 +541,32 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
   // Questions the queue put to the owner (blocked with an owner reason), answered from the Secretary tab.
   app.get(`${ROOT}/owner-questions`, handle(async (ops, identity) => {
     ownerOnly(identity, "Вопросы агентов");
-    const questions = ops.tasks.list({ states: ["blocked"], limit: 500 }).filter(task => task.ownerReason).map(task => ({
+    const budgets = new Map<string, ReturnType<typeof ops.tasks.chainBudget>>();
+    function budget(id: string) {
+      if (!budgets.has(id)) budgets.set(id, ops.tasks.chainBudget(id));
+      return budgets.get(id)!;
+    }
+    const questions = ops.tasks.list({ states: ["blocked"], limit: Infinity }).filter(task => task.ownerReason).map(task => ({
       id: task.id, agentId: task.agentId, title: task.spec.goal.split(/\r?\n/)[0].slice(0, 240), goal: task.spec.goal.slice(0, 1200),
-      reason: task.reason ?? "", ownerReason: task.ownerReason, nextStep: task.nextStep ?? "", updatedAt: task.updatedAt, rootTaskId: task.chain.rootTaskId, discussionKey: taskDiscussionKey(task),
-      budget: /потолок|бюджет/i.test(task.reason ?? ""), usage: ops.tasks.chainBudget(task.chain.rootTaskId), taskUsage: ops.tasks.budgetUsage(task) }));
+      reason: task.reason ?? "", ownerReason: task.ownerReason, nextStep: task.nextStep ?? "", updatedAt: task.updatedAt,
+      projectId: task.spec.projectId, ownerQuestionAt: task.ownerQuestionAt, rootTaskId: task.chain.rootTaskId, discussionKey: taskDiscussionKey(task),
+      budget: /потолок|бюджет/i.test(task.reason ?? ""), usage: budget(task.chain.rootTaskId), taskUsage: ops.tasks.budgetUsage(task) }));
     // Goal questions belong to the same window: the owner is asked and answers at the Secretary, nowhere else (R-08).
-    const goalQuestions = ops.goals.list(identity, { states: ["active"], limit: 500 }).filter(goal => goal.ownerQuestion).map(goal => ({
-      goalId: goal.id, title: goal.title, reason: goal.ownerQuestion!.reason, text: goal.ownerQuestion!.text, at: goal.ownerQuestion!.at, by: goal.ownerQuestion!.by }));
+    const goalQuestions = ops.goals.openQuestions(identity).map(goal => ({
+      goalId: goal.id, discussionKey: goalDiscussionKey(goal), title: goal.title, reason: goal.ownerQuestion!.reason, text: goal.ownerQuestion!.text, at: goal.ownerQuestion!.at, by: goal.ownerQuestion!.by }));
     // D-24: a pending power-of-attorney request is a question to the owner too.
     const grantRequests = ops.ownerGrants.pending().map(grant => ({ id: grant.id, agentId: grant.agentId, agentLabel: grant.agentLabel, scopes: grant.scopes, reason: grant.reason, code: grant.code, ttlMinutes: grant.ttlMinutes, createdAt: grant.createdAt, requestExpiresAt: grant.requestExpiresAt }));
     const activeGrants = ops.ownerGrants.list().filter(grant => grant.state === "approved").map(grant => ({ id: grant.id, agentLabel: grant.agentLabel, scopes: grant.scopes, expiresAt: grant.expiresAt, uses: grant.uses.length }));
-    return { ok: true, questions, goalQuestions, grantRequests, activeGrants };
+    return { ok: true, questions, goalQuestions, grantRequests, activeGrants, incomplete: Boolean(ops.tasks.startupIssues()) };
   }));
   app.post(`${ROOT}/owner-questions/:id`, handle(async (ops, identity, request) => {
     ownerOnly(identity, "Вопросы агентов");
     const id = (request.params as { id: string }).id;
-    const body = (request.body ?? {}) as { action?: string; note?: string };
+    const body = (request.body ?? {}) as { action?: string; note?: string; discussionKey?: string };
     const note = typeof body.note === "string" ? body.note.trim().slice(0, 4000) : "";
     const task = ops.tasks.requireReadable(id, identity);
+    if (body.discussionKey !== undefined && (task.state !== "blocked" || !task.ownerReason || body.discussionKey !== taskDiscussionKey(task)))
+      throw new AgentOpsError("STALE_QUESTION", "Вопрос задачи изменился. Обнови карточку.", {}, 409);
     if (body.action === "stop") return { ok: true, task: await ops.tasks.cancel(id, identity, note || "Остановлено владельцем из «Вопросов агентов».") };
     if (body.action === "extend") {
       // Subscription runs are a flat-fee quota: the owner adds a fresh portion on top of the automatic ceilings

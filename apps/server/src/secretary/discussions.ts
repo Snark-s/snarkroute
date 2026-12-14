@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { AgentRegistry } from "../agent-ops/agents";
 import type { AgentMail } from "../agent-ops/mail";
 import type { WorkRegistry } from "../agent-ops/registry";
+import type { Goal, GoalService } from "../agent-ops/goals";
 import type { AgentOpsStore } from "../agent-ops/store";
 import { AgentOpsError, type AgentTaskService } from "../agent-ops/tasks";
 import { TASK_STATE_LABELS, type AgentIdentity, type AgentTask } from "../agent-ops/types";
@@ -19,10 +20,14 @@ export type DiscussionDecision = { id: string; answer: string; inputAnswer?: str
 export type DecisionDiscussion = { key: string; question: SecretaryQuestion; taskId?: string; agentId?: string; messages: DiscussionMessage[]; turns: DiscussionTurn[]; sources: DiscussionSource[]; brief?: DiscussionBrief; decision?: DiscussionDecision; partAnswers?: Record<string, string> };
 export type DiscussionState = Record<string, DecisionDiscussion>;
 type Reply = { answer: string; brief?: DiscussionBrief; readSources?: string[]; askAgent?: { question: string }; autonomy?: { action: "continue_task" | "needs_owner"; answer?: string; rationale: string; evidence?: string[] } };
-type Dependencies = { store: AgentOpsStore; tasks: AgentTaskService; registry: AgentRegistry; mail?: AgentMail; work?: WorkRegistry; sandbox: string; inbox?: DiscussionInbox; save(): Promise<void>; reports(): Array<{ text: string; goalId?: string }>; now?: () => number; readSource?: typeof readPublicSource };
+type Dependencies = { store: AgentOpsStore; goals?: GoalService; tasks: AgentTaskService; registry: AgentRegistry; mail?: AgentMail; work?: WorkRegistry; sandbox: string; inbox?: DiscussionInbox; save(): Promise<void>; reports(): Array<{ text: string; goalId?: string }>; now?: () => number; readSource?: typeof readPublicSource };
 const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 24);
 export const taskDiscussionKey = (task: Pick<AgentTask, "id" | "updatedAt" | "ownerQuestionAt" | "reason">) => `task:${task.id}:${digest(`${task.ownerQuestionAt ?? task.updatedAt}:${task.reason}`).slice(0, 16)}`;
-const validKey = (key: string) => /^(sheet:\d{1,20}|task:t-\d{8}-[a-f0-9]{8}(?::[a-f0-9]{16})?)$/.test(key);
+export const goalDiscussionKey = (goal: Pick<Goal, "id" | "ownerQuestion">) => {
+  const q = goal.ownerQuestion;
+  return "goal:" + goal.id + ":" + digest(JSON.stringify([q?.revision, q?.at, q?.by, q?.reason, q?.text])).slice(0, 16);
+};
+const validKey = (key: string) => /^(goal:g-\d{8}-[a-f0-9]{8}:[a-f0-9]{16}|sheet:\d{1,20}|task:t-\d{8}-[a-f0-9]{8}(?::[a-f0-9]{16})?)$/.test(key);
 const active = (turn: DiscussionTurn) => !["completed", "error"].includes(turn.status);
 const taskPattern = /\bt-\d{8}-[a-f0-9]{8}\b/;
 const text = (value: unknown, max = 10_000) => typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -47,6 +52,13 @@ export class SecretaryDiscussions {
   }
   private async question(key: string, fresh = false): Promise<{ question: SecretaryQuestion; task?: AgentTask; agentId?: string }> {
     if (!validKey(key)) fail("Некорректный идентификатор обсуждения.");
+    if (key.startsWith("goal:")) {
+      const goal = this.deps.goals?.require(key.split(":")[1], this.me());
+      if (!goal?.ownerQuestion || goal.state !== "active" || key !== goalDiscussionKey(goal))
+        return fail("Вопрос цели изменён или закрыт. Обнови карточку.", 409);
+      const q = goal.ownerQuestion;
+      return { question: { id: goal.id, date: q.at, agent: q.by, question: q.text, suggestions: "", answer: "", note: goal.title, closed: false }, agentId: q.by };
+    }
     if (key.startsWith("task:")) {
       const task = this.deps.tasks.get(key.split(":")[1]); if (!task) fail("Исходная задача не найдена.", 404);
       if (key.split(":").length === 3 && key !== taskDiscussionKey(task!)) fail("Это другая версия вопроса задачи. Обнови карточку.", 409);
@@ -73,8 +85,11 @@ export class SecretaryDiscussions {
   async get(key: string): Promise<DecisionDiscussion> {
     return structuredClone(await this.ensure(key));
   }
-  list() {
-    return Object.values(this.state).map(d => ({ key: d.key, question: d.question.question, taskId: d.taskId, agentId: d.agentId, decided: Boolean(d.decision), messages: d.messages.length, updatedAt: d.decision?.at ?? d.messages.at(-1)?.at ?? d.question.date })).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  list(query = "") {
+    const term = query.trim().toLowerCase();
+    return Object.values(this.state).filter(d => !term ||
+      [d.key, d.taskId, d.agentId, d.question.question, d.question.note, d.decision?.answer, ...d.messages.map(m => m.text)]
+        .some(value => value?.toLowerCase().includes(term))).map(d => ({ key: d.key, question: d.question.question, taskId: d.taskId, agentId: d.agentId, decided: Boolean(d.decision), messages: d.messages.length, updatedAt: d.decision?.at ?? d.messages.at(-1)?.at ?? d.question.date })).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
   async post(key: string, identity: AgentIdentity, input: { text?: string; requestKey?: string; kind?: "message" | "autonomy"; askAgent?: boolean }): Promise<DecisionDiscussion> {
     if (identity.kind !== "owner") fail("Обсуждение и делегирование вопроса доступны владельцу.", 403);
@@ -271,6 +286,7 @@ export class SecretaryDiscussions {
       const parts = d.brief.issues.map(i => `${i.title}: ${d.partAnswers![i.id]}`).join("\n\n");
       answer = `${parts}\n\nИтог: ${answer}`; if (answer.length > 10_000) fail("Совокупное решение длиннее 10 000 символов.");
     }
+    if (d.key.startsWith("goal:") && answer.length > 4000) fail("Ответ по цели вместе с отдельными пунктами длиннее 4000 символов.");
     d.decision = { id: `decision-${digest(`${d.key}:${input.expectedQuestion}`)}`, answer, inputAnswer: text(input.answer), expectedQuestion: input.expectedQuestion, rationale: input.rationale, by: identity.id, at: this.iso(), discussionUrl: `/api/agent-ops/secretary/discussions/${encodeURIComponent(d.key)}`, delivery: "pending", parts: d.partAnswers };
     await this.deps.save(); await this.deliver(d);
   }
@@ -283,7 +299,21 @@ export class SecretaryDiscussions {
         await this.inbox().answer(d.question.id, decision.answer, decision.expectedQuestion);
         decision.registrySaved = true; await this.deps.save();
       }
-      if (d.key.startsWith("task:") && d.taskId) {
+      if (d.key.startsWith("goal:")) {
+        const goals = this.deps.goals;
+        if (!goals) return fail("Цели недоступны.", 503);
+        const owner = this.deps.registry.owner("secretary-decision");
+        const goal = goals.require(d.question.id, owner);
+        // A crash after the goal was saved must not apply this answer to a later question.
+        if (!goal.ownerAnswers?.some(a => a.decisionId === decision.id)) {
+          if (!goal.ownerQuestion || goal.state !== "active" || d.key !== goalDiscussionKey(goal))
+            fail("Вопрос цели изменён. Решение не передано.", 409);
+          await goals.answer(goal.id, owner, decision.answer, decision.id);
+        }
+      } else if (d.key.startsWith("task:") && d.taskId) {
+        const task = this.deps.tasks.get(d.taskId);
+        if (task && !task.ownerDecisions?.some(r => r.id === decision.id) && d.key.split(":").length === 3 && d.key !== taskDiscussionKey(task))
+          fail("Вопрос задачи изменён. Решение не передано.", 409);
         const actor = decision.by === "app:secretary" ? this.me() : this.deps.registry.owner("secretary-decision");
         await this.deps.tasks.resolve(d.taskId, actor, "continue", `${decision.answer}\n\nОбсуждение и обоснование: ${decision.discussionUrl}\nРешение: ${decision.id}`, { id: decision.id, discussionUrl: decision.discussionUrl });
       } else if (d.agentId && d.agentId !== "app:secretary" && this.deps.mail) {
