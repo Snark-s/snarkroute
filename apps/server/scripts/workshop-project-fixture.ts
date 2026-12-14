@@ -75,7 +75,17 @@ async function main() {
       for await (const line of createInterface({ input: process.stdin })) {
         const req = JSON.parse(line);
         if (req.action === "stop") break;
-        if (req.action === "restart") {
+        if (req.action === "command-sample") {
+          // Simulated execution evidence for the palette. No executor or system service runs here.
+          const demo = await app.ops.tasks.submit(owner, { goal: "Черновик вчерашнего дня", dispatch: "manual" });
+          const yesterday = new Date();
+          yesterday.setDate(yesterday.getDate() - 1);
+          demo.task.updatedAt = yesterday.toISOString();
+          const now = new Date().toISOString();
+          demo.task.attempts.push({ n: 1, executor: "claude", startedAt: now, endedAt: now, changedFiles: ["отчёт.md"] });
+          Object.assign(task, { result: { ...task.result, summary: "Эскиз принят", changedFiles: ["references/маяк.png", ...(req.media ? ["demo.wav", "demo.webm"] : [])] } });
+          reply({ seeded: true });
+        } else if (req.action === "restart") {
           await app.close();
           app = await open();
           reply({ restarted: true });
@@ -88,7 +98,11 @@ async function main() {
           const allowed = ["/api/agent-ops/status", "/api/agent-ops/owner-session", "/api/agent-ops/project-context",
             "/api/agent-ops/project-route", "/api/agent-ops/handoff/prepare", "/api/libraries/projects",
             "/api/libraries/projects/add", "/api/libraries/projects/open"];
-          assert.ok(allowed.includes(req.path) || /^\/api\/agent-ops\/tasks\/t-[a-f0-9-]+(?:\/handoff)?$/.test(req.path));
+          const target = new URL(req.path, url);
+          assert.ok(allowed.includes(req.path) || (req.method === "GET" && (
+            (target.pathname === "/api/agent-ops/tasks" && target.searchParams.get("view") === "commands")
+            || /^\/api\/agent-ops\/tasks\/t-[a-f0-9-]+(?:\/(?:handoff|result|text-result|media-result))?$/.test(target.pathname)
+          )));
           if (["/api/libraries/projects/add", "/api/libraries/projects/open"].includes(req.path)) assert.equal(req.body.path, first);
           reply(await app.request(req));
         }
