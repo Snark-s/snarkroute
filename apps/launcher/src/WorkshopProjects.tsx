@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { FolderOpen, Image, Plus, Search, X } from "lucide-react";
+import { ProjectContext } from "./ProjectContext";
+import { projectPreset } from "./projectLinks";
 import { dataFailure } from "./workshopResource";
 import { DiscoveryStatus, discoveryMatch, type DiscoveryData, type WorkshopRequest } from "./WorkshopToolsCatalog";
 
 export type WorkshopProject = { id: string; title?: string; name?: string; path: string; coverUrl?: string | null; current?: boolean };
-export type ProjectTask = { id: string; title: string; spec?: { workspace?: string }; workdir?: string };
+export type ProjectTask = { id: string; title: string; projectId?: string; spec?: { workspace?: string; projectId?: string }; workdir?: string };
 type ProjectImage = { id: string; title: string; url: string };
 type ProjectsReply = { projects: WorkshopProject[] };
 
@@ -17,14 +19,20 @@ function normalizedPath(path: string) {
   return /^(?:[A-Za-z]:|\/\/)/.test(normalized) ? normalized.toLowerCase() : normalized;
 }
 
-export function projectTasks(project: WorkshopProject, tasks: ProjectTask[]) {
+export function projectTasks(project: WorkshopProject, tasks: ProjectTask[], projects: WorkshopProject[] = [project]) {
   const root = normalizedPath(project.path);
   return root ? tasks.filter(task => {
+    const id = task.projectId ?? task.spec?.projectId;
+    if (id && id !== project.id) return false;
     const path = task.spec?.workspace || task.workdir;
     if (!path) return false;
     const child = normalizedPath(path);
     if (/(?:^|\/)\.\.?($|\/)/.test(child)) return false;
-    return child === root || child.startsWith(root + "/");
+    if (child !== root && !child.startsWith(root + "/")) return false;
+    return !projects.some(other => {
+      const sub = normalizedPath(other.path);
+      return other.id !== project.id && (sub === root || sub.startsWith(root + "/")) && (child === sub || child.startsWith(sub + "/"));
+    });
   }) : [];
 }
 
@@ -40,7 +48,7 @@ export function saveProjectCover(request: WorkshopRequest, projectId: string, im
   return request<ProjectsReply>("/api/libraries/projects/" + encodeURIComponent(projectId) + "/cover", jsonPost({ imageId }));
 }
 
-export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request, onRefresh, canEdit = false, active = true, onDraftTask, onOpenCanvas, tasks, onOpenTask }: {
+export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request, onRefresh, canEdit = false, active = true, onDraftTask, onOpenCanvas, onOpenBoojum, tasks, onOpenTask }: {
   apiBase: string;
   data: DiscoveryData<WorkshopProject[]>;
   selectedId?: string;
@@ -51,6 +59,7 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
   active?: boolean;
   onDraftTask?: (project: WorkshopProject) => void;
   onOpenCanvas?: () => void;
+  onOpenBoojum?: (project: WorkshopProject, file: string) => void;
   tasks?: ProjectTask[];
   onOpenTask?: (id: string) => void;
 }) {
@@ -104,7 +113,10 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
 
   function openCanvas(project: WorkshopProject) {
     void perform("canvas", async send => {
-      await send<ProjectsReply>("/api/libraries/projects/open", jsonPost({ path: project.path }));
+      const result = await send<ProjectsReply>("/api/libraries/projects/open", jsonPost({ path: project.path }));
+      if (!result.projects.some(item => item.id === project.id && item.current && normalizedPath(item.path) === normalizedPath(project.path))) {
+        throw new Error("Живой холст не подтвердил выбранный проект. Обновите список.");
+      }
       onRefresh();
       onOpenCanvas?.();
     });
@@ -153,13 +165,15 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
       <div className="workshopDiscoveryToolbar">
         {editable && <button type="button" disabled={Boolean(busy)} onClick={() => openFolder(selected)}>Открыть папку</button>}
         {editable && <button type="button" disabled={Boolean(busy)} onClick={() => openCanvas(selected)}>{onOpenCanvas ? "Открыть в Canvas" : "Выбрать проект для Canvas"}</button>}
-        {onDraftTask && <button type="button" onClick={() => onDraftTask(selected)}>Подготовить поручение</button>}
+        {editable && onDraftTask && <button type="button" disabled={Boolean(busy)} onClick={() => onDraftTask(selected)}>Подготовить поручение</button>}
       </div>
+      {active && editable && <ProjectContext key={selected.id + selected.path} apiBase={apiBase} link={projectPreset(selected)}
+        onOpenTask={onOpenTask} onOpenBoojum={onOpenBoojum ? file => onOpenBoojum(selected, file) : undefined} />}
       {request && <ProjectMaterials key={selected.id} apiBase={apiBase} project={selected} request={request} active={active}
         onChooseCover={editable ? image => chooseCover(selected, image) : undefined} busy={Boolean(busy)} />}
-      {tasks && <details className="workshopDiscoveryDetails">
+      {!request && tasks && <details className="workshopDiscoveryDetails">
         <summary>Поручения в папке проекта</summary>
-        <RelatedTasks tasks={projectTasks(selected, tasks)} onOpenTask={onOpenTask} />
+        <RelatedTasks tasks={projectTasks(selected, tasks, projects)} onOpenTask={onOpenTask} />
       </details>}
     </article>}
     {selectedId && !selected && (data.state === "ready" || data.state === "empty") && <p role="status">Проект по этой ссылке отсутствует в библиотеке.</p>}

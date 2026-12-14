@@ -9,7 +9,7 @@ import { AgentOpsError } from "./tasks";
 import type { AgentIdentity, AgentTask } from "./types";
 
 type Input = { projectId?: unknown; workspace?: unknown; prompt?: unknown };
-type Entry = { label: string; source: string; text: string; taskId?: string };
+import type { ProjectView, ProjectEntry as Entry } from "../libraries/project-view";
 const MAX_PROMPT = 8000;
 const clean = (value: string, length = 360) => {
   const text = redactSecrets(value).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069\s]+/g, " ").trim();
@@ -64,7 +64,7 @@ function taskRow(task: AgentTask) {
   };
 }
 
-export async function projectContext(ops: AgentOps, identity: AgentIdentity, input: Input, load: ProjectCatalog) {
+export async function projectContext(ops: AgentOps, identity: AgentIdentity, input: Input, load: ProjectCatalog): Promise<ProjectView> {
   if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Контекст проекта доступен владельцу.", {}, identity.kind === "anonymous" ? 401 : 403);
   const catalog = await load();
   const project = await selectProject(input, catalog, ops.registry.policyForAgent(identity.id).workspaceRoots);
@@ -140,5 +140,3 @@ export async function projectContext(ops: AgentOps, identity: AgentIdentity, inp
   const prompt = [...intro, ...lines, ...warnings.map(message => "⚠ " + message)].join("\n").slice(0, MAX_PROMPT);
   return { project, entries: chosen, prompt, warnings, files, tasks: tasks.slice(0, 60), totalTasks: tasks.length, canvas: source.canvas };
 }
-
-export type ProjectContext = Awaited<ReturnType<typeof projectContext>>;

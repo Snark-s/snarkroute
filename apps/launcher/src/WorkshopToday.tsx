@@ -2,6 +2,8 @@ import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, typ
 import type { AgentOpsStatus } from "./AgentOpsPanel";
 import { workshopRequest, useOwnerSession } from "./ownerSession";
 import { useWorkshopResource } from "./workshopActivity";
+import { ProjectContext } from "./ProjectContext";
+import { detachProject, projectPayload, type ProjectLink } from "./projectLinks";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import type { DataSnapshot } from "./workshopResource";
 import { moveTodayBlock, readTodayLayout, visibleTodayBlocks, type TodayBlockId } from "./todayLayout";
@@ -22,11 +24,11 @@ function storedTodayLayout() {
 }
 type Priority = "low" | "normal" | "high" | "urgent";
 type Kind = "text" | "analysis" | "code_edit" | "code_review";
-type Draft = {
-  text: string; key: string; workspace?: string; project?: string;
+type Draft = ProjectLink & {
+  text: string; key: string;
   kind?: Kind; priority?: Priority; expectedResult?: string; criteria?: string;
 };
-type Preset = { text?: string; workspace?: string; project?: string };
+type Preset = ProjectLink & { text?: string };
 function readDraft(): Draft {
   try {
     const saved = JSON.parse(localStorage.getItem(draftKey) ?? "null") as Draft | null;
@@ -85,6 +87,8 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
   preset?: Preset;
 }) {
   const [draft, setDraft] = useState(readDraft);
+  const currentKey = useRef(draft.key);
+  const [showContext, setShowContext] = useState(false);
   const [layout, setLayout] = useState(storedTodayLayout);
   useEffect(() => {
     try { localStorage.setItem(todayLayoutKey, JSON.stringify(layout)); } catch { /* optional persistence */ }
@@ -108,6 +112,7 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<string>();
   function saveDraft(next: Draft) {
+    currentKey.current = next.key;
     setDraft(next);
     try { localStorage.setItem(draftKey, JSON.stringify(next)); } catch { /* screen remains usable */ }
   }
@@ -115,6 +120,9 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
   useEffect(() => {
     if (!preset || preset === lastPreset.current) return;
     lastPreset.current = preset;
+    setShowContext(false);
+    setSaved("");
+    setError("");
     saveDraft({ ...draft, ...preset, text: preset.text ?? draft.text, key: crypto.randomUUID() });
   }, [draft, preset]);
   function changeDraft(next: Partial<Draft>) { saveDraft({ ...draft, ...next, key: crypto.randomUUID() }); }
@@ -129,14 +137,17 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
         method: "POST",
         body: JSON.stringify({
           title: prompt.split("\n")[0].slice(0, 100), summary: prompt, prompt,
-          source: "Мастерская · Сегодня", idempotencyKey: draft.key, workspace: draft.workspace,
+          source: "Мастерская · Сегодня", idempotencyKey: draft.key, ...projectPayload(draft),
           kind: draft.kind, priority: draft.priority, expectedResult: draft.expectedResult,
           doneCriteria: draft.criteria?.split("\n").map(line => line.trim()).filter(Boolean),
         }),
       }, true);
       if (!response.taskId) throw new Error("Сервер не вернул номер поручения.");
       setSaved(response.taskId);
-      saveDraft({ text: "", key: crypto.randomUUID() });
+      if (currentKey.current === draft.key) {
+        setShowContext(false);
+        saveDraft({ text: "", key: crypto.randomUUID() });
+      }
       window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -150,7 +161,16 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
       <label htmlFor="workshop-task-draft">{blockTitles.compose}</label>
       <textarea id="workshop-task-draft" rows={4} maxLength={12000} placeholder="Что нужно сделать?" value={draft.text}
         disabled={sending} onChange={event => changeDraft({ text: event.target.value })} />
-      {draft.workspace ? <div>Проект · {draft.project ?? draft.workspace} <button className="secretaryButton" type="button" onClick={() => changeDraft({ workspace: undefined, project: undefined })}>Отвязать</button></div> : null}
+      {draft.workspace && <div className="projectDraft">
+        <span>Проект · {draft.project || draft.workspace} </span>
+        <button className="secretaryButton" type="button" disabled={sending} onClick={() => {
+          setShowContext(false); saveDraft({ ...detachProject(draft), key: crypto.randomUUID() });
+        }}>Отвязать</button>
+        {draft.projectId && owner ? <details open={showContext} onToggle={event => setShowContext(event.currentTarget.open)}>
+          <summary>Что войдёт в поручение</summary>
+          {showContext && <ProjectContext key={draft.projectId} apiBase={apiBase} link={draft} prompt={draft.text.trim()} />}
+        </details> : !draft.projectId ? <p>В старом черновике указана только папка. Для подбора материалов выберите проект заново.</p> : null}
+      </div>}
       <details className="workshopTaskConditions">
         <summary>Условия поручения</summary>
         <div>

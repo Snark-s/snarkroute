@@ -1,5 +1,6 @@
 import { ComputerProfiles } from "./ComputerProfiles";
 import { WorkshopCommand } from "./WorkshopCommand";
+import { projectPreset, type ProjectLink } from "./projectLinks";
 import { WorkshopProjects, type WorkshopProject } from "./WorkshopProjects";
 import { WorkshopToolsCatalog, type CatalogEntry } from "./WorkshopToolsCatalog";
 import { WorkshopPerformance } from "./WorkshopPerformance";
@@ -151,7 +152,7 @@ function Launcher({ loginError }: { loginError: string }) {
   const readSelection = () => new URLSearchParams(location.hash.split("?")[1] ?? "");
   const [selection, setSelection] = useState(readSelection);
   const [commandOpen, setCommandOpen] = useState(false);
-  const [preset, setPreset] = useState<{ text?: string; workspace?: string; project?: string }>();
+  const [preset, setPreset] = useState<ProjectLink & { text?: string }>();
   useWorkshopScroll(activeTab, selection.get("id") ?? undefined);
   const [visited, setVisited] = useState(() => new Set([activeTab]));
   const [diagnostics, setDiagnostics] = useState(true);
@@ -306,7 +307,7 @@ function Launcher({ loginError }: { loginError: string }) {
         selectedId={activeTab === "projects" ? selection.get("id") ?? undefined : undefined} onSelect={id => navigate("projects", id)}
         onRefresh={projects.refresh} request={ownerRequest} canEdit={owner} active={activeTab === "projects"} tasks={owner ? status?.tasks : undefined}
         onOpenTask={id => { location.href = taskLink(id); }}
-        onDraftTask={project => { setPreset({ workspace: project.path, project: project.title ?? project.name }); navigate("today"); }}
+        onDraftTask={project => { setPreset(projectPreset(project)); navigate("today"); }}
         onOpenCanvas={livingCanvas ? () => void openApp(livingCanvas) : undefined} /> : null}
       {tab.id === "secretary" && owner ? <><OwnerQuestionsPanel apiBase={apiBase} /><SecretaryPanel apiBase={apiBase} bridgePending={bridgePending} /><BridgePanel apiBase={apiBase} /><SmsGatewayPanel apiBase={apiBase} /><OwnerMailPanel apiBase={apiBase} /></> : null}
       {tab.id === "secretary" && !owner ? <div className="workshopDeskCard"><h2>Секретарь</h2><p>Войдите как владелец, чтобы увидеть вопросы.</p></div> : null}

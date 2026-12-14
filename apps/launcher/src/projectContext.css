@@ -1,0 +1,16 @@
+.projectContext { min-width:0; padding-block:12px; color:#dce2ee; font-size:14px; line-height:1.45; overflow-wrap:anywhere; }
+.projectContext dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr)); gap:10px 22px; margin:8px 0 14px; }
+.projectContext dl > div { border-top:1px solid #30374b; padding-top:8px; min-width:0; }
+.projectContext dt { color:#b4a7ff; font-weight:600; font-size:12px; }
+.projectContext dd { margin:4px 0 0; }
+.projectContext small { display:block; margin-top:4px; color:#9da9bf; }
+.projectContext pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:360px; overflow:auto; padding:12px; border-radius:10px; background:#0c1019; font:inherit; }
+.projectWarning { color:#ffce84; }
+.projectFilters { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
+.projectFilters > * { max-width:100%; min-width:0; background:#101422; border:1px solid #37425b; border-radius:9px; color:inherit; padding:8px 10px; }
+.projectFilters input { flex:1 1 210px; }
+.projectHistory { list-style:none; margin:8px 0; padding:0; max-height:370px; overflow:auto; }
+.projectHistory li { border-bottom:1px solid #30374b; padding:8px 0; }
+.projectHistory button { white-space:normal; overflow-wrap:anywhere; text-align:left; max-width:100%; margin:6px 8px 4px 0; }
+.projectHistory p { margin:5px 0; }
+.projectDraft summary { cursor:pointer; color:#bbb1ff; font-size:14px; }
