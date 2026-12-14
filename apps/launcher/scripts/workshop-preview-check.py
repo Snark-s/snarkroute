@@ -31,7 +31,7 @@ with sync_playwright() as pw:
     second.goto(origin + "/#today")
     page.get_by_role("button",name="Войти как владелец").click()
     page.get_by_text("Мост ничего не ждёт от тебя.",exact=True).wait_for(timeout=15000)
-    second.get_by_text("Владелец",exact=True).wait_for(timeout=15000)
+    second.locator(".opsModeSelect select:enabled").wait_for(timeout=15000)
     page.get_by_role("tab",name="Сегодня").click()
     page.locator("#workshop-task-draft").fill("Тестовое поручение без запуска исполнителя.")
     page.reload()
@@ -58,11 +58,7 @@ with sync_playwright() as pw:
     geometry = {}
     for width,height in [(1920,1080),(1440,900),(1366,768),(1280,800),(390,844)]:
         page.set_viewport_size({"width":width,"height":height})
-        if width == 390:
-            page.get_by_role("button",name="Меню разделов").click()
         for tab in ["Сегодня","Проекты","Задачи","Секретарь","Инструменты","Агенты","Исследования","Система"]:
-            if width == 390 and not page.get_by_role("tab",name=tab).is_visible():
-                page.get_by_role("button",name="Меню разделов").click()
             page.get_by_role("tab",name=tab).click()
             size = page.evaluate("({viewport: document.documentElement.clientWidth, content: document.documentElement.scrollWidth})")
             if size["content"] > size["viewport"]:
@@ -77,24 +73,33 @@ with sync_playwright() as pw:
     page.set_viewport_size({"width":1280,"height":800})
     page.route("**/api/agent-ops/status", lambda route: route.abort())
     page.evaluate("window.dispatchEvent(new Event('online'))")
-    page.get_by_text("Связь прервана",exact=True).wait_for(timeout=16000)
+    page.locator('.workshopStatusDot[data-state="stale"]').wait_for(timeout=16000)
     page.unroute("**/api/agent-ops/status")
     page.evaluate("window.dispatchEvent(new Event('online'))")
-    page.get_by_text("SnarkRoute на связи",exact=True).wait_for(timeout=16000)
+    page.locator('.workshopStatusDot[data-state="ready"]').wait_for(timeout=16000)
     page.evaluate("localStorage.setItem('snarkroute.ownerSession','preview.invalid')")
     second.get_by_role("button",name="Войти как владелец").wait_for(timeout=15000)
     page.get_by_role("button",name="Войти как владелец").wait_for(timeout=15000)
     summary["checked"] = ["anonymous protected reads", "local login", "cross-tab login", "invalidated session", "draft reload", "manual handoff", "catalog", "project registry", "Ctrl+K", "browser back", "outage recovery"]
     page.goto(origin + "/#today")
-    page.get_by_text("SnarkRoute на связи",exact=True).wait_for()
     second.close()
+    # The previous check deliberately invalidated the session. Count an authenticated owner only.
+    page.get_by_role("button",name="Войти как владелец").click()
+    def wait_for_owner(tab):
+        tab.locator(".opsModeSelect select:enabled").wait_for(timeout=15000)
+        tab.locator(".secretaryTabCount").wait_for(timeout=15000)
+        assert tab.get_by_role("button",name="Свернуть табло").get_attribute("aria-expanded") == "true"
+        tab.wait_for_timeout(1600)
+    wait_for_owner(page)
     traffic.clear()
     page.wait_for_timeout(60_000)
     summary["single"] = sum(traffic.values())
+    summary["single_paths"] = {path:n for (_,path),n in sorted(traffic.items())}
+    assert page.locator(".opsModeSelect select").is_enabled()
     second = context.new_page()
     observe(second, "second")
     second.goto(origin + "/#today")
-    second.get_by_text("SnarkRoute на связи",exact=True).wait_for()
+    wait_for_owner(second)
     summary["visibility"] = [page.evaluate("document.visibilityState"), second.evaluate("document.visibilityState")]
     traffic.clear()
     second.wait_for_timeout(60_000)
@@ -105,3 +110,4 @@ with sync_playwright() as pw:
     print(json.dumps(summary,ensure_ascii=True),flush=True)
     assert not errors, errors
     assert not geometry, geometry
+    assert summary["single"] <= 20, summary["single_paths"]

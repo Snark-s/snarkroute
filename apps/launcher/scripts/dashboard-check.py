@@ -15,6 +15,13 @@ from playwright.sync_api import expect, sync_playwright
 LAUNCHER = Path(__file__).resolve().parents[1]
 ORIGIN = "http://127.0.0.1:4518"
 STATUS = "/api/agent-ops/status"
+POLICY = "/api/agent-ops/automation-policy"
+SYSTEM_READS = {
+    "/api/agent-ops/mode/profiles", "/api/agent-ops/workshop-performance",
+    "/api/system/apps/snarkdeploy/status", "/api/system/model-exposure",
+    "/api/system/snarkbridge", "/api/system/snarkbridge/y-access",
+    "/api/snarkbrowser/status", "/api/agent-ops/provider-money",
+}
 RUNTIMES = "/api/system/local-runtimes"
 MODE = "/api/system/park"
 COZY = "/api/system/apps/cozyclay/status"
@@ -69,6 +76,7 @@ class Stand:
             "/api/health": dict(service="workshop-preview", apiVersion=1, snarkBrowserLiveVersion=2,
                                 backendVersion="preview", startedAt=now(), preview=True),
             "/api/system/apps": dict(apps=[]),
+            POLICY: dict(policy=sample["owner"]["automationPolicy"]),
             "/api/libraries/projects": dict(projects=[]),
             "/api/system/snarkbridge/pending": dict(pending=[]),
             "/api/system/secretary/questions": dict(pending=0, questions=[], checkedAt=now()),
@@ -152,6 +160,30 @@ def display_check(page, stand):
     expect(page.locator(".opsModeSelect select")).to_be_enabled()
     assert not stand.errors, stand.errors
     print("Five viewports, tabs, logo, collapse arrow, navigation and draft reload passed", flush=True)
+
+
+def inactive_check(page, stand):
+    # Keep the settings panel mounted. The preview has no real backup, browser or bridge services.
+    stand.failures.update(SYSTEM_READS)
+    page.set_viewport_size({"width": 1366, "height": 768})
+    page.get_by_role("tab", name="Система", exact=True).click()
+    expect(page.locator(".opsQuotaControls")).to_be_visible()
+    page.wait_for_timeout(700)
+    assert stand.calls[POLICY] and not stand.errors, (stand.calls, stand.errors)
+    page.get_by_role("tab", name="Сегодня", exact=True).click()
+    expect(page.locator(".opsQuotaControls")).to_be_hidden()
+    page.wait_for_timeout(300)
+    stand.calls.clear()
+    page.wait_for_timeout(16_000)
+    extra = {path: n for path, n in stand.calls.items() if path in SYSTEM_READS or path == POLICY}
+    assert not extra, ("Inactive settings", extra)
+    page.get_by_role("tab", name="Система", exact=True).click()
+    expect(page.locator(".opsQuotaControls")).to_be_visible()
+    page.wait_for_timeout(700)
+    assert stand.calls[POLICY] == 1, stand.calls
+    page.get_by_role("tab", name="Сегодня", exact=True).click()
+    stand.failures.difference_update(SYSTEM_READS)
+    print("Inactive System panel paused and resumed with a single policy read", flush=True)
 
 
 def readings_check(page, stand):
@@ -351,6 +383,7 @@ def run(browser, dist, sample, minutes):
         assert total <= 20 and collapsed <= 20 and hidden == 0, (total, collapsed, hidden)
     log_check(page, stand)
     display_check(page, stand)
+    inactive_check(page, stand)
     readings_check(page, stand)
     runtime_check(page, stand)
     assert not stand.errors, stand.errors
