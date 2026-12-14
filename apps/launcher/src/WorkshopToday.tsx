@@ -1,3 +1,5 @@
+import { TodayAttention } from "./AttentionBoard";
+import type { AttentionView } from "./attention";
 import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { AgentOpsStatus } from "./AgentOpsPanel";
 import { workshopRequest, useOwnerSession } from "./ownerSession";
@@ -121,7 +123,7 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
   owner: boolean;
   data: DataSnapshot<AgentOpsStatus>;
   taskLink: (id: string) => string;
-  attention: number | undefined;
+  attention: AttentionView;
   preset?: Preset;
 }) {
   const [draft, setDraft] = useState(readDraft);
@@ -326,7 +328,7 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
     </form>,
     attention: <section className="workshopDeskCard">
       <h2>{blockTitles.attention}</h2>
-      <a href="#secretary">{attention == null ? "Открыть Секретаря" : `Открыть Секретаря (${attention})`}</a>
+      {owner ? <TodayAttention view={attention} taskLink={taskLink} /> : <p>Вопросы доступны после входа.</p>}
     </section>,
     active: <section className="workshopDeskCard">
       <h2>{blockTitles.active}</h2>

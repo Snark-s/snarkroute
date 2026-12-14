@@ -1,0 +1,29 @@
+.attentionBoard, .attentionToday { overflow-wrap: anywhere; }
+.attentionBoard h3, .attentionToday h4, .attentionBoard h4 { margin: 0; }
+.attentionGroup > h3, .attentionReports > h3 { margin: 0 0 10px; font-size: 17px; }
+.attentionGrid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); }
+.attentionCard, .attentionFocus, .attentionReports, .attentionWarning {
+  display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 16px; background: #151726e8;
+  border: 1px solid #34384e; border-radius: 14px; line-height: 1.5;
+}
+.attentionBoard > *, .attentionGroup, .attentionTools > * { min-width: 0; max-width: 100%; }
+.attentionBoard .urgent .attentionCard, .attentionWarning { border-color: #996535; }
+.attentionWarning, .attentionBoard .urgent > h3 { color: #ffd08a; }
+.attentionBoard .technical > h3, .attentionBoard a { color: #9acafa; }
+.attentionCard p, .attentionFocus p, .attentionToday p { margin: 0; white-space: pre-wrap; }
+.attentionCard > p, .attentionToday article p { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.attentionConsequence, .attentionMeta, .attentionTools label { font-size: 13px; color: #b6bdd0; }
+.attentionTools { display: flex; flex-wrap: wrap; align-items: end; gap: 9px; margin-top: auto; }
+.attentionTools label { display: grid; gap: 4px; }
+.attentionTools input, .attentionTools select { background: #101321; border: 1px solid #424961; border-radius: 9px; color: #e9ecf7; font: inherit; min-width: 0; padding: 10px; }
+.attentionTools input { flex: 1 1 220px; }
+.attentionTools [aria-pressed=true] { border-color: #ac9bff; background: #433d72; }
+.attentionReports p { white-space: pre-wrap; max-height: 28rem; overflow: auto; }
+.attentionReports summary { cursor: pointer; }
+.attentionToday, .attentionToday article { display: grid; gap: 8px; min-width: 0; }
+.attentionToday article { padding-top: 12px; border-top: 1px solid #37394e; }
+.attentionToday article strong { color: #baaaff; font-size: 13px; }
+@media (max-width: 560px) {
+  .attentionTools label { width: 100%; }
+  .attentionBoard .secretaryHeader { min-width: 0; }
+}

@@ -200,7 +200,7 @@ export function AgentOpsPage({ apiBase }: { apiBase: string }) {
 }
 
 /** Visible in every section: mode, load, queue, locks, subscriptions. */
-export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: string; showResources?: boolean }) {
+export function AgentOpsStatusBar({ apiBase, showResources = true, ownerQuestions }: { apiBase: string; showResources?: boolean; ownerQuestions?: number | null }) {
   const { status, error } = useAgentOpsStatus(apiBase);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState("");
@@ -213,7 +213,6 @@ export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: 
   if (!status) return <div className="opsBar" title={error}>{error ? "Диспетчер задач недоступен" : "Диспетчер задач…"}</div>;
   const owner = (status as AgentOpsStatus & { identity?: { kind: string } }).identity?.kind === "owner";
   const waiting = (status.queue.counts.queued ?? 0) + (status.queue.counts.waiting_window ?? 0) + (status.queue.counts.waiting_resources ?? 0) + (status.queue.counts.waiting_executor ?? 0);
-  const attention = (status.queue.counts.blocked ?? 0) + (status.queue.counts.unknown_outcome ?? 0) + (status.queue.counts.awaiting_verification ?? 0);
   const gpu = status.resources?.gpu;
   const ownerWaits = status.tasks.filter(t => t.resourceOrigin === "owner" && ["waiting_resources","waiting_window","waiting_executor"].includes(t.state));
   return <div className={`opsBar mode-${error ? "offline" : status.mode.mode}`} title={localError || error || `${status.mode.reason} · ${status.mode.localTime} МСК`}>
@@ -230,7 +229,7 @@ export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: 
     {!error && showResources && gpu && memoryPercent(gpu) != null ? <span className="opsMetric" title={validPercent(gpu.utilizationPercent) == null ? "Загрузка GPU неизвестна" : `GPU загрузка ${gpu.utilizationPercent}%`}><Cpu /> VRAM {gb(gpu.usedMiB)}/{gb(gpu.totalMiB)}</span> : null}
     {!error && showResources && status.resources && memoryPercent(status.resources.memory) != null ? <span className="opsMetric">RAM {gb(status.resources.memory.usedMiB)}/{gb(status.resources.memory.totalMiB)}</span> : null}
     {error ? <span className="opsMetric warn">Нет свежих данных</span> : <>
-    <span className="opsMetric" title="Выполняются / ждут / нужен ответ"><ListChecks /> {status.queue.counts.running ?? 0} · {waiting}{attention ? <b className="opsAttention"> · {attention}!</b> : null}</span>
+    <span className="opsMetric" title="Выполняются / ждут"><ListChecks /> {status.queue.counts.running ?? 0} · {waiting}{ownerQuestions !== undefined && <a className="opsAttention" href="#secretary" title="Вопросы Секретаря"> · {ownerQuestions ?? "—"}</a>}</span>
     {ownerWaits.length ? <a href="/agent-ops" className="opsMetric warn" title={ownerWaits.map(t => t.title + ": " + t.reason).join("\n")}>Прямое поручение ждёт: {ownerWaits.length}</a> : null}
     {status.locks.length ? <span className="opsMetric" title={status.locks.map(lock => `${lock.key} → ${lock.ownerTaskId}`).join("\n")}><Lock /> {status.locks.length}</span> : null}
     {status.executors.filter(executor => ["codex_cli", "claude_code"].includes(executor.id)).map(executor => {

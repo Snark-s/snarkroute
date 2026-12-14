@@ -2,7 +2,7 @@ import { useWorkshopResource, useWorkshopActive } from "./workshopActivity";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, LoaderCircle, RefreshCw, ShieldCheck, X } from "lucide-react";
+import { LoaderCircle, RefreshCw, ShieldCheck, X } from "lucide-react";
 
 type Client = { id: string; accessLevel: number; level3ViaTunnel: boolean; scopes: number; roots: number };
 type Pending = { digest: string; client: string; operation: string; summary: string; reason: string; channel?: string; at: string };
@@ -22,14 +22,14 @@ export function useBridgeInbox(apiBase: string, enabled: boolean) {
 }
 
 /** B3: what SnarkBridge refused without the owner, and the access level of each bridge client. */
-export function BridgePanel({ apiBase }: { apiBase: string }) {
+export function BridgePanel({ apiBase, target }: { apiBase: string; target?: string }) {
   const { revision, hasToken } = useOwnerSession();
   const [policyOpen, setPolicyOpen] = useState(false);
   const queue = useBridgeInbox(apiBase, hasToken);
   const policy = useWorkshopResource(apiBase + "/api/system/snarkbridge/policy@" + revision,
     signal => workshopRequest<{ clients: Client[] }>(apiBase, "/api/system/snarkbridge/policy", { signal }, true),
     { enabled: hasToken && policyOpen, interval: 120_000 });
-  const pending = queue.value?.pending ?? [];
+  const pending = queue.state === "ready" ? queue.value?.pending.filter(op => target === "bridge:" + op.digest).slice(0, 1) ?? [] : [];
   const clients = policy.value?.clients;
   const fresh = queue.state === "ready" || queue.state === "empty";
   const [busy, setBusy] = useState("");
@@ -47,7 +47,7 @@ export function BridgePanel({ apiBase }: { apiBase: string }) {
     finally { if (mounted.current) setBusy(""); }
   }
   const decide = (item: Pending, decision: "approve" | "reject") => act(item.digest, async () => {
-    await call(apiBase, `/pending/${item.digest}/${decision}`, "POST");
+    await call(apiBase, `/pending/${encodeURIComponent(item.digest)}/${decision}`, "POST");
     return decision === "approve" ? `Разрешено один раз на 10 минут: ${item.client}, ${OPERATION[item.operation] ?? item.operation}. Агент повторит запрос сам.` : "Запрос отклонён.";
   });
   const setLevel = (client: Client, change: { accessLevel?: number; level3ViaTunnel?: boolean }) => act(`level-${client.id}`, async () => {
@@ -63,8 +63,6 @@ export function BridgePanel({ apiBase }: { apiBase: string }) {
     {error ? <div className="errorBanner" role="alert">{error}</div> : null}
     {notice ? <div className="successBanner" role="status">{notice}</div> : null}
     <WorkshopDataNotice data={hasToken ? queue : { state: "unauthorized" }} />
-    {fresh ? <p className="secretarySummary"><strong>{pending.length}</strong> ждут решения</p> : null}
-    {queue.state === "empty" ? <div className="secretaryEmpty"><CheckCircle2 /> Мост ничего не ждёт от тебя.</div> : null}
     {pending.map(item => <article className="secretaryQuestion" key={item.digest}>
       <div className="secretaryMeta"><strong>{item.client} · {OPERATION[item.operation] ?? item.operation}{item.channel === "tunnel" ? " · через туннель" : ""}</strong><span>{new Date(item.at).toLocaleString("ru-RU")}</span></div>
       <h3>{item.reason}</h3>

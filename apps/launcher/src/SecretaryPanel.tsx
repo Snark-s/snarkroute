@@ -2,9 +2,8 @@ import { useWorkshopResource } from "./workshopActivity";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import { useState } from "react";
-import { CheckCircle2, LoaderCircle, RefreshCw } from "lucide-react";
+import { LoaderCircle, RefreshCw } from "lucide-react";
 import { DecisionDialogue } from "./DecisionDialogue";
-import { TaskDiscussionArchive } from "./TaskDiscussionArchive";
 
 type Question = { id: string; date: string; agent: string; question: string; suggestions: string; answer: string; note: string; closed: boolean };
 type Inbox = { questions: Question[]; pending: number; checkedAt: string };
@@ -17,7 +16,7 @@ export function useSecretaryInbox(apiBase: string, enabled: boolean) {
     { enabled, interval: 60_000, empty: data => !data.questions.length, changeEvent: "snarkroute:apps-changed" });
 }
 
-export function SecretaryPanel({ apiBase, bridgePending = 0 }: { apiBase: string; bridgePending?: number }) {
+export function SecretaryPanel({ apiBase, target }: { apiBase: string; target?: string }) {
   const { hasToken } = useOwnerSession();
   const source = useSecretaryInbox(apiBase, hasToken);
   const inbox = source.value;
@@ -34,12 +33,12 @@ export function SecretaryPanel({ apiBase, bridgePending = 0 }: { apiBase: string
     finally { source.refresh(); setRefreshing(false); }
   }
 
-  const pending = inbox?.questions.filter(question => !question.answer && !question.closed) ?? [];
+  const pending = fresh ? inbox?.questions.filter(q => target === "sheet:" + q.id && !q.answer && !q.closed) ?? [] : [];
   const archived = inbox?.questions.filter(question => question.answer || question.closed) ?? [];
 
   return <div className="secretaryWorkspace">
     <header className="secretaryHeader">
-      <div><h2>Секретарь</h2><p>Обсуди вопрос, попроси пояснения и проверь источники. Окончательный ответ передаётся агенту после «Принять решение».</p></div>
+      <div><h2>Реестр вопросов</h2><p>Обсуди вопрос, попроси пояснения и проверь источники. Окончательный ответ передаётся агенту после «Принять решение».</p></div>
       <button type="button" className="secretaryButton" onClick={() => void refresh()} disabled={refreshing}>
         {refreshing ? <LoaderCircle className="spin" /> : <RefreshCw />} Обновить
       </button>
@@ -47,8 +46,6 @@ export function SecretaryPanel({ apiBase, bridgePending = 0 }: { apiBase: string
     {error ? <div className="errorBanner" role="alert">{error}</div> : null}
     <WorkshopDataNotice data={source} />
     {inbox ? <>
-      {fresh ? <p className="secretarySummary"><strong>{inbox.pending}</strong> ждут ответа{bridgePending ? <> · ещё <a href="#bridge-panel"><strong>{bridgePending}</strong> ждут решения в «Мосте» ниже</a></> : null}</p> : null}
-      {fresh && !pending.length ? <div className="secretaryEmpty"><CheckCircle2 /> Все вопросы разобраны. Новые появятся здесь автоматически.</div> : null}
       {pending.map((question, index) => <article className="secretaryQuestion" key={`${question.id}-${index}`}>
         <div className="secretaryMeta"><strong>№{question.id} · {question.agent || "Агент"}</strong><span>{question.date}</span></div>
         <DecisionDialogue apiBase={apiBase} questionKey={`sheet:${question.id}`} question={question.question} why={question.note} options={question.suggestions} onDecision={() => void refresh()} />
@@ -67,6 +64,5 @@ export function SecretaryPanel({ apiBase, bridgePending = 0 }: { apiBase: string
         </div>
       </details>
     </> : null}
-    <TaskDiscussionArchive apiBase={apiBase} />
   </div>;
 }

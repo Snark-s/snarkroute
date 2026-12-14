@@ -24,7 +24,9 @@ import { RestartSnarkRoute } from "./RestartSnarkRoute";
 import { ComputerResources } from "./ComputerResources";
 import { ProjectPublisherCard, ProjectPublisherControl } from "./ProjectPublisherControl";
 import { SmsGatewayPanel } from "./SmsGatewayPanel";
-import { OwnerQuestionsPanel, useOwnerQuestionsInbox } from "./OwnerQuestionsPanel";
+import { AttentionBoard } from "./AttentionBoard";
+import { useAttention } from "./useAttention";
+import { useOwnerQuestionsInbox } from "./OwnerQuestionsPanel";
 import { BeamishControl } from "./BeamishControl";
 import { AutonomousAppCard } from "./AutonomousAppCard";
 import { SnarkBridgeCard } from "./SnarkBridgeCard";
@@ -46,8 +48,8 @@ import { EmberWorkshopTile, EmberWorkshopPage } from "./EmberWorkshopCard";
 import { ModelCatalogCard } from "./ModelCatalogCard";
 import { ProviderMoneyCard } from "./ProviderMoneyCard";
 import { TechRadarCard } from "./TechRadarCard";
-import { SecretaryPanel, useSecretaryInbox } from "./SecretaryPanel";
-import { BridgePanel, useBridgeInbox } from "./BridgePanel";
+import { useSecretaryInbox } from "./SecretaryPanel";
+import { useBridgeInbox } from "./BridgePanel";
 import { GoalsPanel, OwnerMailPanel } from "./GoalsPanel";
 import { AgentOpsCard, AgentOpsPage, AgentOpsStatusBar, DesktopMemoryCard, DesktopMemoryPage, ownerHeaders, useAgentOpsStatus } from "./AgentOpsPanel";
 import { BuzhaPage } from "./BuzhaPanel";
@@ -179,15 +181,14 @@ function Launcher({ loginError }: { loginError: string }) {
   const secretaryInbox = useSecretaryInbox(apiBase, owner);
   const bridgeInbox = useBridgeInbox(apiBase, owner);
   const agentInbox = useOwnerQuestionsInbox(apiBase, owner);
-  const current = (data: { state: string }) => data.state === "ready" || data.state === "empty";
-  const secretaryCount = current(secretaryInbox) ? secretaryInbox.value?.pending : undefined;
-  const bridgePending = current(bridgeInbox) ? bridgeInbox.value?.pending.length : undefined;
-  const questions = current(agentInbox) && agentInbox.value;
-  const agentQuestions = questions ? questions.questions.length + (questions.goalQuestions?.length ?? 0) + (questions.grantRequests?.length ?? 0) : undefined;
+  const attention = useAttention({ agents: agentInbox, sheet: secretaryInbox, bridge: bridgeInbox });
+  function refreshAttention() {
+    agentInbox.refresh();
+    secretaryInbox.refresh();
+    bridgeInbox.refresh();
+  }
   const boojum = apps.find(app => app.id === "boojum");
   const livingCanvas = apps.find(app => app.id === "living-canvas");
-  const attention = owner && secretaryCount != null && bridgePending != null && agentQuestions != null
-    ? secretaryCount + bridgePending + agentQuestions : undefined;
   async function refresh() { appsData.refresh(); }
 
   function navigate(section: string, id?: string, query?: string) {
@@ -274,7 +275,7 @@ function Launcher({ loginError }: { loginError: string }) {
       <WorkshopDataNotice data={statusData} />
       <WorkshopPanelActivity.Provider value={diagnostics}>
         <div id="workshop-diagnostics" hidden={!diagnostics}>
-          <div className="workshopConsole"><ComputerResources apiBase={apiBase} /><div className="heroRuntimes"><AgentOpsStatusBar apiBase={apiBase} showResources={false} /><LocalRuntimeControl /></div></div>
+          <div className="workshopConsole"><ComputerResources apiBase={apiBase} /><div className="heroRuntimes"><AgentOpsStatusBar apiBase={apiBase} showResources={false} ownerQuestions={owner ? attention.count ?? null : undefined} /><LocalRuntimeControl /></div></div>
           <WorkshopVersions apiBase={apiBase} />
         </div>
       </WorkshopPanelActivity.Provider>
@@ -299,7 +300,7 @@ function Launcher({ loginError }: { loginError: string }) {
           event.preventDefault();
           navigate(workshopTabs[nextIndex].id);
           document.getElementById(`workshop-tab-${workshopTabs[nextIndex].id}`)?.focus();
-        }}><span className="workshopTabText">{tab.label}</span>{tab.id === "secretary" && attention != null ? <span className="secretaryTabCount">{attention}</span> : null}</button>)}
+        }}><span className="workshopTabText">{tab.label}</span>{tab.id === "secretary" && owner ? <span className="secretaryTabCount">{attention.count ?? "—"}</span> : null}</button>)}
     </div>
     <div className="workshopPane">
     {workshopTabs.filter(tab => visited.has(tab.id) || tab.id === activeTab).map(tab => <WorkshopPanelActivity.Provider key={tab.id} value={activeTab === tab.id}>
@@ -312,9 +313,11 @@ function Launcher({ loginError }: { loginError: string }) {
         onDraftTask={project => { setPreset(projectPreset(project)); navigate("today"); }}
         onOpenBoojum={boojum && !previewMode ? (project, file) => openBoojumRoute(ownerRequest, projectPreset(project), file, boojum.url) : undefined}
         onOpenCanvas={livingCanvas ? () => void openApp(livingCanvas) : undefined} /> : null}
-      {tab.id === "secretary" && owner ? <><OwnerQuestionsPanel apiBase={apiBase} /><SecretaryPanel apiBase={apiBase} bridgePending={bridgePending} /><BridgePanel apiBase={apiBase} /><SmsGatewayPanel apiBase={apiBase} /><OwnerMailPanel apiBase={apiBase} /></> : null}
+      {tab.id === "secretary" && owner ? <><AttentionBoard apiBase={apiBase} view={attention}
+        id={activeTab === "secretary" ? selection.get("id") ?? undefined : undefined} select={id => navigate("secretary", id)}
+        taskLink={taskLink} refresh={refreshAttention} /><SmsGatewayPanel apiBase={apiBase} /><OwnerMailPanel apiBase={apiBase} /></> : null}
       {tab.id === "secretary" && !owner ? <div className="workshopDeskCard"><h2>Секретарь</h2><p>Войдите как владелец, чтобы увидеть вопросы.</p></div> : null}
-      {tab.id === "goals" && owner ? <GoalsPanel apiBase={apiBase} secretaryPending={secretaryCount} bridgePending={bridgePending} onOpenSecretary={() => navigate("secretary")} /> : null}
+      {tab.id === "goals" && owner ? <GoalsPanel apiBase={apiBase} secretaryPending={attention.count} attentionRows={attention.rows} onOpenSecretary={() => navigate("secretary")} /> : null}
       {tab.id === "goals" && !owner ? <div className="workshopDeskCard"><h2>Задачи</h2><p>Войдите как владелец, чтобы увидеть поручения.</p></div> : null}
       {tab.id === "tools" ? <WorkshopToolsCatalog data={{ ...catalog, value: catalog.value?.entries }}
         selectedId={activeTab === "tools" ? selection.get("id") ?? undefined : undefined}
