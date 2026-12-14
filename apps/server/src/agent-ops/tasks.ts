@@ -2137,7 +2137,7 @@ export class AgentTaskService {
           this.deps.locks.confirm(task.id);
           await this.setState(task, "unknown_outcome", `SnarkRoute перезапущен во время выполнения; процесс ${attempt.pid} ещё работает. Жду его завершения, повторного запуска не будет.`, "restart");
         } else {
-          if (task.executor === "jabberwock" && typeof task.executorState?.jabberwock?.routeId === "string") {
+          if (!task.cancelRequestedAt && task.executor === "jabberwock" && typeof task.executorState?.jabberwock?.routeId === "string") {
             if (attempt) { attempt.endedAt ??= this.iso(); attempt.outcome = "unknown"; }
             this.deps.locks.releaseOwner(task.id);
             task.nextAttemptAt = undefined;

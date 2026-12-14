@@ -669,6 +669,31 @@ describe("delegated task queue", () => {
     await expect(service.cancel(task.id, stranger)).rejects.toMatchObject({ code: "NOT_OWNER" });
   });
 
+  it("honours a saved cancellation before restoring a Jabberwock route", async () => {
+    const first = await setup();
+    let release!: () => void;
+    first.adapters[1].next.push(() => new Promise(resolve => {
+      release = () => resolve({ ok: false, message: "lost" });
+    }));
+    const { task } = await first.service.submit(first.agent, codeTask(first.workspace));
+    await until(first.service, task.id, ["running"]);
+    await first.service.drain();
+    first.service.close();
+    const interrupted = structuredClone(first.service.get(task.id)!);
+    release();
+    interrupted.executor = "jabberwock";
+    interrupted.attempts.at(-1)!.executor = "jabberwock";
+    interrupted.executorState = { jabberwock: { routeId: "saved-route" } };
+    interrupted.cancelRequestedAt = new Date().toISOString();
+    await first.store.saveTask(interrupted);
+
+    const restored = await setup({ directory: first.directory, alive: false, locks: restoreLocks(first.locks) });
+    expect(restored.service.get(task.id)?.state).toBe("cancelled");
+    await restored.service.settle();
+    expect(restored.service.get(task.id)?.attempts).toHaveLength(1);
+    expect(restored.adapters.every(adapter => adapter.runs === 0)).toBe(true);
+  });
+
   it("keeps the queue across a restart and never reruns a live or finished execution blindly", async () => {
     const first = await setup();
     let release!: () => void;
