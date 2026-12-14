@@ -738,10 +738,34 @@ export class AgentTaskService {
     this.initialWrites.add(task);
     try {
       await this.persist(task, "submitted", `Поручение принято от ${identity.id}${parent ? ` (подзадача ${parent.id}, глубина ${depth})` : ""}.`, { spec });
+      // Cancellation cannot see children while their first manifest is being saved.
+      if (this.hasCancelledParent(task)) return await this.cancelBeforePublication(task);
       this.tasks.set(id, task);
     } finally { this.initialWrites.delete(task); }
     this.kick();
     return { task, deduplicated: false };
+  }
+
+  private hasCancelledParent(task: AgentTask): boolean {
+    let id = task.chain.parentTaskId;
+    if (!id) return false;
+    const visited = new Set<string>();
+    while (id && !visited.has(id)) {
+      visited.add(id);
+      const parent = this.tasks.get(id);
+      if (!parent) break;
+      if (parent.cancelRequestedAt || parent.state === "cancelled") return true;
+      id = parent.chain.parentTaskId;
+    }
+    return false;
+  }
+
+  private async cancelBeforePublication(task: AgentTask): Promise<never> {
+    task.cancelRequestedAt = this.iso();
+    task.pauseRequestedAt = undefined;
+    await this.finish(task, "cancelled", "Родительское поручение отменено во время регистрации подзадачи.");
+    this.tasks.set(task.id, task);
+    throw new AgentOpsError("PARENT_CANCELLED", "Родительское поручение отменено.", { taskId: task.id });
   }
 
   private async startCaller(task: AgentTask, caller: CallerRegistration) {
@@ -2127,6 +2151,14 @@ export class AgentTaskService {
 
   private async reconcileAfterRestart(): Promise<void> {
     for (const task of this.tasks.values()) {
+      // A crash can leave the first manifest on disk before the publication check.
+      // Never release a running attempt or discard its evidence through this path.
+      if (!task.attempts.length && (WAITING_STATES.has(task.state) || task.state === "paused") && this.hasCancelledParent(task)) {
+        task.cancelRequestedAt ??= this.iso();
+        task.pauseRequestedAt = undefined;
+        await this.finish(task, "cancelled", "При восстановлении обнаружена отмена родительского поручения.");
+        continue;
+      }
       // An unknown outcome whose attempt never ended is a run we were still watching before this restart.
       const unfinished = task.state === "unknown_outcome" && task.attempts.at(-1) && !task.attempts.at(-1)!.endedAt;
       const interruptedCaller = task.callerExecution && task.state === "paused" && !task.attempts.at(-1)?.endedAt;

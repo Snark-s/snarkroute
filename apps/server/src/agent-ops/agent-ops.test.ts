@@ -669,6 +669,45 @@ describe("delegated task queue", () => {
     await expect(service.cancel(task.id, stranger)).rejects.toMatchObject({ code: "NOT_OWNER" });
   });
 
+  it("does not launch a child when its parent is cancelled during the first save", async () => {
+    const { service, store, registry, workspace, adapters } = await setup();
+    const owner = registry.owner();
+    const parent = (await service.submit(owner, codeTask(workspace, { goal: "parent", dispatch: "manual" }))).task;
+    const save = store.saveTask.bind(store);
+    let notify!: (id: string) => void, resume!: () => void;
+    const started = new Promise<string>(resolve => { notify = resolve; });
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    vi.spyOn(store, "saveTask").mockImplementationOnce(async task => { notify(task.id); await gate; await save(task); });
+    const child = service.submit(owner, codeTask(workspace, { parentTaskId: parent.id }));
+    const id = await started;
+    try { await service.cancel(parent.id, owner); } finally { resume(); }
+    await expect(child).rejects.toMatchObject({ code: "PARENT_CANCELLED" });
+    await service.settle();
+    expect(service.get(id)?.state).toBe("cancelled");
+    expect(adapters.every(adapter => adapter.runs === 0)).toBe(true);
+  });
+
+  it.each([false, true])("keeps pending descendants of a cancelled task stopped after restart (nested=%s)", async nested => {
+    const first = await setup();
+    const owner = first.registry.owner();
+    const manual = { dispatch: "manual" as const };
+    const parent = (await first.service.submit(owner, codeTask(first.workspace, { goal: "parent", ...manual }))).task;
+    const middle = nested ? (await first.service.submit(owner, codeTask(first.workspace, {
+      goal: "middle", parentTaskId: parent.id, ...manual
+    }))).task : parent;
+    const child = (await first.service.submit(owner, codeTask(first.workspace, { parentTaskId: middle.id, ...manual }))).task;
+    await first.service.drain();
+    first.service.close();
+    await first.store.saveTask({ ...parent, state: "cancelled", cancelRequestedAt: new Date().toISOString() });
+    await first.store.saveTask({ ...child, state: "queued", spec: { ...child.spec, dispatch: undefined } });
+    const restored = await setup({ directory: first.directory });
+    await restored.service.settle();
+    expect(restored.service.get(child.id)?.state).toBe("cancelled");
+    expect(restored.service.get(middle.id)?.state).toBe("cancelled");
+    expect((await restored.store.loadTasks()).find(item => item.id === child.id)?.state).toBe("cancelled");
+    expect(restored.adapters.every(adapter => adapter.runs === 0)).toBe(true);
+  });
+
   it("honours a saved cancellation before restoring a Jabberwock route", async () => {
     const first = await setup();
     let release!: () => void;
