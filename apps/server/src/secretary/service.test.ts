@@ -99,6 +99,43 @@ describe("D2: Secretary", () => {
     expect(kinds[0]).toBe("goal_stalled");
   });
 
+  it("uses separate morning and local evening slots, including a restart and a missed service", async () => {
+    let now = Date.UTC(2031, 4, 17, 5, 59);
+    let mailCalls = 0;
+    const notified: string[] = [];
+    async function start() {
+      const secretary = new SecretaryService({ store: ops.store, tasks: ops.tasks, goals: ops.goals, registry: ops.registry,
+        sandbox: join(directory, "digest-slots"), dailyDigest: true, now: () => now,
+        workSummary: async () => { throw new Error("offline"); },
+        onReport: report => notified.push(report.kind),
+        mailDigest: async () => { mailCalls++; return { lines: ["утреннее письмо"], delivered: async () => {} }; } });
+      await secretary.init();
+      return secretary;
+    }
+    const service = await start();
+    expect(await service.maybeDigest()).toBeUndefined();
+    now += 60000;
+    expect((await service.maybeDigest())?.kind).toBe("daily_digest");
+    now = Date.UTC(2031, 4, 17, 16, 59);
+    expect(await service.maybeEveningDigest()).toBeUndefined();
+    now += 60000;
+    const [one, two] = await Promise.all([service.maybeEveningDigest(), service.maybeEveningDigest()]);
+    expect(one?.kind).toBe("evening_digest");
+    expect(one?.id).toBe(two?.id);
+    expect(one?.text).toContain("2031-05-17");
+    expect(one?.text).toContain("Внешний реестр недоступен");
+    expect(one?.text).not.toContain("утреннее письмо");
+    expect(notified).toEqual(["daily_digest"]);
+    expect(mailCalls).toBe(1);
+    const resumed = await start();
+    expect(await resumed.maybeEveningDigest()).toBeUndefined();
+    expect(await resumed.maybeDigest()).toBeUndefined();
+    expect(resumed.status().reports.filter(item => item.kind === "evening_digest" && item.at.startsWith("2031-05-17"))).toHaveLength(1);
+    now += 86400000;
+    expect((await resumed.maybeEveningDigest())?.text).toContain("2031-05-18");
+    expect(await ops.secretary.maybeEveningDigest()).toBeUndefined();
+  });
+
   it("writes the morning digest on demand without touching the event reports", async () => {
     const digest = await ops.secretary.maybeDigest(true);
     expect(digest?.kind).toBe("daily_digest");

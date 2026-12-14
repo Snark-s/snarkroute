@@ -25,9 +25,9 @@ export type SecretaryMessage = {
   goalId?: string; planTaskId?: string; planAttempts: number; stageIds?: Record<string, string>;
   state: "received" | "planning" | "dispatched" | "closed"; note?: string; resolved?: string[];
 };
-export type SecretaryReport = { id: string; at: string; goalId?: string; kind: "goal_received" | "plan_ready" | "stage_accepted" | "needs_owner" | "goal_accepted" | "goal_stalled" | "replanned" | "daily_digest" | "verification_changed"; text: string };
+export type SecretaryReport = { id: string; at: string; goalId?: string; kind: "goal_received" | "plan_ready" | "stage_accepted" | "needs_owner" | "goal_accepted" | "goal_stalled" | "replanned" | "daily_digest" | "evening_digest" | "verification_changed"; text: string };
 export type PlannedStage = { key: string; title: string; goal: string; acceptance: string[]; after: string[]; kind: TaskKind; network: boolean };
-type State = { messages: SecretaryMessage[]; reports: SecretaryReport[]; seen: string[]; lastDigest?: string; discussions?: DiscussionState };
+type State = { messages: SecretaryMessage[]; reports: SecretaryReport[]; seen: string[]; lastDigest?: string; lastEvening?: string; discussions?: DiscussionState };
 
 const SECRETARY = { id: "secretary", label: "Секретарь" } as const;
 const MAX_STAGES = 12;
@@ -80,7 +80,7 @@ export class SecretaryService {
 
   async init(): Promise<void> {
     const saved = await this.deps.store.readState<Partial<State>>("secretary", {});
-    this.state = { messages: saved.messages ?? [], reports: saved.reports ?? [], seen: saved.seen ?? [], lastDigest: saved.lastDigest, discussions: saved.discussions ?? {} };
+    this.state = { messages: saved.messages ?? [], reports: saved.reports ?? [], seen: saved.seen ?? [], lastDigest: saved.lastDigest, lastEvening: saved.lastEvening, discussions: saved.discussions ?? {} };
     this.discussions = new SecretaryDiscussions({ ...this.deps, save: () => this.save(), reports: () => this.state.reports }, this.state.discussions!);
     this.identity();
   }
@@ -99,7 +99,8 @@ export class SecretaryService {
   }
 
   status() {
-    return { id: `app:${SECRETARY.id}`, error: this.lastError || null, messages: this.state.messages.slice(-50).reverse(), reports: this.state.reports.slice(-100).reverse() };
+    const digests = this.state.reports.filter(r => r.kind === "daily_digest" || r.kind === "evening_digest").slice(-6).reverse();
+    return { id: `app:${SECRETARY.id}`, digests, error: this.lastError || null, messages: this.state.messages.slice(-50).reverse(), reports: this.state.reports.slice(-100).reverse() };
   }
 
   /** A goal said to the Secretary. Idempotent by requestKey (a dropped connection may resend). */
@@ -130,6 +131,44 @@ export class SecretaryService {
     this.state.reports.push(report);
     if (this.state.reports.length > 2000) this.state.reports.splice(0, this.state.reports.length - 2000);
     this.deps.onReport?.(report);
+  }
+
+  /** Evening recap is local. Never consume the morning mailbox or notify an external channel. */
+  private evening?: Promise<SecretaryReport | undefined>;
+  maybeEveningDigest(): Promise<SecretaryReport | undefined> {
+    this.evening ??= this.writeEvening().finally(() => { this.evening = undefined; });
+    return this.evening;
+  }
+
+  private async writeEvening(): Promise<SecretaryReport | undefined> {
+    const now = this.deps.now?.() ?? Date.now();
+    const moscow = new Date(now + 3 * 3600_000), day = moscow.toISOString().slice(0, 10);
+    if (!this.deps.dailyDigest || moscow.getUTCHours() < 20 || this.state.lastEvening === day) return;
+    const tasks = this.deps.tasks.list({ limit: Infinity });
+    const waiting = tasks.filter(task => task.state === "blocked" && task.ownerReason);
+    const external = await this.deps.workSummary?.().catch(() => undefined);
+    const lines = [
+      "Вечерняя сводка за " + day + " · последние 24 часа",
+      ...dayFactLines(dayFacts(tasks, now), () => undefined),
+      "Задачи в очереди, ожидающие владельца — " + waiting.length,
+      ...waiting.slice(0, 5).map(task => "• " + task.id + " · " + task.title + " · " + task.reason.slice(0, 180)),
+      ...(this.deps.tasks.startupIssues() ? ["Очередь загружена не полностью."] : []),
+      ...(this.deps.workSummary ? [external
+        ? "Другие агенты · в работе " + external.active + ", остановились " + external.stalled + ", требуют участия " + external.needsOwner
+        : "Внешний реестр недоступен. Данные других агентов не учтены."] : []),
+    ];
+    const report: SecretaryReport = { id: "evening-" + day, at: this.iso(), kind: "evening_digest", text: lines.join("\n") };
+    const previous = this.state.lastEvening;
+    this.state.lastEvening = day;
+    this.state.reports.push(report);
+    if (this.state.reports.length > 2000) this.state.reports.shift();
+    try { await this.save(); }
+    catch (error) {
+      this.state.lastEvening = previous;
+      this.state.reports = this.state.reports.filter(item => item.id !== report.id);
+      throw error;
+    }
+    return report;
   }
 
   /** A short morning report once a day (09:00 Moscow): goals in work, what waits for the owner, what is stuck elsewhere. */
@@ -172,9 +211,10 @@ export class SecretaryService {
       ...models].filter(Boolean).join("\n");
     this.state.lastDigest = day;
     this.report("daily_digest", text, undefined, `digest:${day}:${force ? Date.now() : ""}`);
+    const morning = this.state.reports.at(-1);
     await this.save();
     await letters?.delivered().catch(() => undefined); // a failure here only repeats the letters tomorrow
-    return this.state.reports.at(-1);
+    return morning;
   }
 
   private async advanceAll(): Promise<void> {

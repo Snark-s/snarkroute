@@ -452,6 +452,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     for (const job of ownerMail.jobs()) scheduler.register(job); // before the digest, which waits for a running pass
     scheduler.register({ id: "secretary.digest", title: "Секретарь: утренняя сводка владельцу", owner: "app:secretary", cadence: { dailyAt: "09:00" }, class: "light",
       note: "Одна сводка в день; после перезапуска пропущенная приходит один раз.", run: () => secretary.maybeDigest() });
+    scheduler.register({ id: "secretary.evening", title: "Секретарь · вечерняя сводка в Мастерской", owner: "app:secretary",
+      cadence: { dailyAt: "20:00" }, class: "light", note: "Итог дня без рассылки и повторной обработки почты.", run: () => secretary.maybeEveningDigest() });
     scheduler.register({ id: "local.wake", title: "Поднять Ollama в свободное окно, если подписки недоступны", owner: "system", cadence: { everyMs: 10 * 60_000 }, class: "light",
       note: "Только сервер Ollama; веса грузятся по резерву GPU задачи. Режим владельца и admission решают.", run: wakeLocal });
     // Tove pushes every goal: one next step per pass, to Buzha for the outside world or to a developer for code.
