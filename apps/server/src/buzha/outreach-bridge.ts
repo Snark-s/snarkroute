@@ -67,6 +67,8 @@ export function createOutreachBridge(deps: {
       .replace("Поиск — web_search {query}", "Поиск — твой собственный веб-поиск")
       .replace("чтение сайта — web_read {url}", "чтение сайта — web_read {url} SnarkBridge или твой браузер")
       .replace("Сначала outreach_status {} и outreach_examples {} одним пакетом", "outreach_claim уже вернул status и examples (свежий остаток — outreach_status {})")
+      .replace("и outreach_portfolio {} — публичное портфолио", "и portfolio — публичное портфолио")
+      .replace("только из outreach_portfolio:", "только из portfolio, который вернул outreach_claim:")
       .replace("outreach_send {to,subject,text,from?}", "outreach_send {to,subject,text,from?,model}")
       .replace(/6\. answer\.md:/, "6. Отчёт — один вызов outreach_report {report} в конце:"),
       "Отчёт обязателен и при нуле писем: только он закрывает день. Не вызывай outreach_report, пока не закончил работу."].join("\n");
@@ -94,8 +96,9 @@ export function createOutreachBridge(deps: {
         await write(state);
       } else if (record.by !== by) throw new OutreachBridgeRefused("claimed_by_other", `День ${day} закреплён за ${record.by}.`, 403);
       const api = outreach();
-      const [status, examples] = await Promise.all([api.status(), api.examples()]);
-      return { day, claim: state.days[day], status, examples, instructions: instructions(day) };
+      // 15.12.2026: the owner's public portfolio from his libraries comes with the day, so ChatGPT needs no new bridge tool.
+      const [status, examples, portfolio] = await Promise.all([api.status(), api.examples(), api.portfolio ? api.portfolio() : Promise.resolve(undefined)]);
+      return { day, claim: state.days[day], status, examples, ...(portfolio !== undefined ? { portfolio } : {}), instructions: instructions(day) };
     });
   }
 

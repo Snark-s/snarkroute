@@ -161,6 +161,7 @@ export class BuzhaTools {
     if (name === "outreach_status") return this.outreach.status();
     if (name === "outreach_history") return this.outreach.history(String(args.query ?? ""));
     if (name === "outreach_examples") return this.outreach.examples();
+    if (name === "outreach_portfolio") return this.outreach.portfolio();
     if (name === "outreach_send") {
       if (!this.deps.effect) throw new Error("Журнал внешних действий недоступен; письмо не отправлено.");
       let effectKey = "";
