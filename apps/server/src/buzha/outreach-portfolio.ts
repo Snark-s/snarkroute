@@ -46,11 +46,14 @@ function caseOf(value: unknown): PortfolioCase | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
-/** An achievement belongs to a work when one of its project names stands in the work's title or description. */
+/** An achievement belongs to a work when its project is the work's title («Lullaby (VR)» → «Lullaby»), the start of a
+ * longer title («Tokyo 2024» → «Tokyo 2024. Mapping on…»), or a name of two and more words in its description
+ * («Glass Horizons»). A one-word name matches only exactly: «Lullaby» is not «Lullaby for a Monster». */
 function belongs(achievement: Achievement, work: { title: string; summary: string }) {
-  const names = str(achievement.project).split("/").map(norm).filter(n => n.length >= 4 && !/^не уточнено|название не указано/.test(n));
-  const hay = norm(work.title + " " + work.summary);
-  return names.some(name => hay.includes(name) || norm(work.title).includes(name));
+  const title = norm(work.title), summary = norm(work.summary);
+  const names = str(achievement.project).split("/").flatMap(n => [norm(n), norm(n.replace(/\([^)]*\)/g, ""))])
+    .filter(n => n.length >= 4 && !/^не уточнено|название не указано/.test(n));
+  return names.some(name => title === name || (name.includes(" ") && (title.startsWith(name + " ") || ` ${summary} `.includes(` ${name} `))));
 }
 
 export function buildOutreachPortfolio(library: unknown, achievementsFile: unknown, now = new Date()): OutreachPortfolio {

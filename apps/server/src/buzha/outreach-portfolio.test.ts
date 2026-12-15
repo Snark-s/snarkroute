@@ -10,6 +10,7 @@ const library = { libraries_version: 1, entries: [
   { id: "work-lullaby", category: "works", title: "Lullaby", text: "A full-dome music film for planetarium, also created as a VR version.", tags: ["DOME CINEMA"], url: "https://kozintcev.art/works/lullaby/" },
   { id: "work-expo", category: "works", title: "Mapping to EXPO 2025 in Osaka", text: "Glass Horizons was presented at World Expo 2025 Osaka as part of the international video mapping program.", tags: ["PROJECTION MAPPING"], url: "https://kozintcev.art/works/mapping-to-expo-2025-in-osaka/",
     case: { task: "Мэппинг для международной программы EXPO", result: "Показ в программе World Expo 2025", competencies: ["архитектурный мэппинг"], audiences: ["организаторы фестивалей света"], extra: "x" } },
+  { id: "work-monster", category: "works", title: "Lullaby for a Monster", text: "AI film.", url: "https://kozintcev.art/works/lullaby-for-a-monster/" },
   { id: "work-space", category: "works", title: "Dreams about space", text: "Fulldome film.", url: "https://kozintcev.art/works/dreams-about-space/" },
   { id: "work-digital-step-2026", category: "works", title: "Город как игра", text: "Контент для LED-экрана «Гриб».", private: true },
   { id: "work-no-url", category: "works", title: "Без страницы", text: "Нет ссылки." },
@@ -26,7 +27,9 @@ const achievements = { achievements_version: 1, achievements: [
 describe("partner letters use the owner's libraries", () => {
   it("keeps only public works with a page; excluded and private ones stay out; achievements and cases are attached", () => {
     const p = buildOutreachPortfolio(library, achievements, new Date("2026-12-15T12:00:00Z"));
-    expect(p.works.map(w => w.title)).toEqual(["Mapping to EXPO 2025 in Osaka", "Lullaby"]); // the work with a case first
+    expect(p.works.map(w => w.title)).toEqual(["Mapping to EXPO 2025 in Osaka", "Lullaby", "Lullaby for a Monster"]);
+    expect(p.works[2]).toMatchObject({ achievements: [] }); // «Lullaby» is not «Lullaby for a Monster»
+    expect(p.works[2].free).toBeUndefined(); // the work with a case first
     expect(JSON.stringify(p)).not.toMatch(/Dreams about space|Город как игра|Гриб|единственный/);
     expect(p.works[1]).toMatchObject({ free: true, achievements: [{ title: "AI·Metaverse Festival GAMFF, Южная Корея", kind: "Гран-при" }] });
     expect(p.works[0].achievements.map(a => a.title)).toEqual(["World Expo 2025 Osaka"]);
@@ -38,7 +41,7 @@ describe("partner letters use the owner's libraries", () => {
   it("reads the canonical PersonaCore files, and a broken format is an error", async () => {
     const files: Record<string, unknown> = { "owner_libraries.json": library, "achievements.json": achievements };
     const runner = { home: () => "I:/PersonaCore", script: async () => "", readText: async (path: string) => "\uFEFF" + JSON.stringify(files[path.split(/[\\/]/).pop()!]) };
-    expect((await readOutreachPortfolio(runner)).works).toHaveLength(2);
+    expect((await readOutreachPortfolio(runner)).works).toHaveLength(3);
     files["achievements.json"] = { broken: true };
     await expect(readOutreachPortfolio(runner)).rejects.toThrow("формат");
     await expect(readOutreachPortfolio({ ...runner, home: () => undefined })).rejects.toThrow("PersonaCore");
@@ -73,7 +76,7 @@ describe("partner letters use the owner's libraries", () => {
     const base = { status: async () => ({ remainingToday: 3 }), examples: async () => ({ letters: [] }), journal: async () => ({ attemptsToday: [], remainingToday: 3 }), history: async () => ({}), send: async () => ({}) };
     const make = (portfolio: () => Promise<unknown>) => createOutreachBridge({ tasks: () => [], now: () => new Date("2026-12-15T09:00:00Z"), stateFile: join(dir, Math.random() + ".json"), reportDir: dir, cancel: async () => {}, outreach: () => ({ ...base, portfolio }) as never });
     const claim = await make(async () => buildOutreachPortfolio(library, achievements)).claim("mcp:snarkbridge-chatgpt");
-    expect((claim as { portfolio?: { works: unknown[] } }).portfolio?.works).toHaveLength(2);
+    expect((claim as { portfolio?: { works: unknown[] } }).portfolio?.works).toHaveLength(3);
     expect(claim.instructions).toContain("только из portfolio, который вернул outreach_claim");
     expect(claim.instructions).not.toContain("outreach_portfolio {}");
     const broken = createPartnerOutreach({ gmail: {} as never, portfolio: async () => { throw new Error("I: не подключён"); } });
