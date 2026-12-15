@@ -96,7 +96,7 @@ export class CouncilService {
         reservation = reserved.id;
       }
       try {
-        const result = await this.deps.runText(model, prompt, { allowPaid: model.tier === "paid", title: `Лестница · ${mode === "top" ? "верхняя ступень" : "консилиум"} · ${task.id}`, maxTokens: 1200 });
+        const result = await this.deps.runText(model, prompt, { allowPaid: model.tier === "paid", title: `Лестница · ${mode === "top" ? "верхняя ступень" : "консилиум"} · ${task.id}`, maxTokens: 8000 }); // 1200 left reasoning advisors with no text (15.12.2026)
         if (reservation) await this.deps.spend.settle(reservation, result.ok ? "spent" : "released", result.costUsd);
         if (!result.ok || !result.text?.trim()) return { ...base, ok: false, reason: clip(result.error ?? "пустой ответ", 300) };
         return { ...base, ok: true, text: result.text.trim(), ...(model.tier === "paid" ? { usd: result.costUsd ?? model.estimateUsd } : {}) };

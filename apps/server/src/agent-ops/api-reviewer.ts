@@ -18,7 +18,8 @@ export type ApiSpend = {
   settle(id: string, outcome: "spent" | "released", actualUsd?: number): Promise<void>;
 };
 
-const MAX_OUTPUT_TOKENS = 4000;
+// Same reason as api-executor.ts: reasoning models return empty text under a 4 000 cap (bench 15.12.2026).
+const MAX_OUTPUT_TOKENS = 16_000;
 
 /** Price of one review call; undefined for a paid model without a trustworthy price (then it is not called). */
 export function reviewCostUsd(model: ApiReviewerModel, prompt: string): number | undefined {
