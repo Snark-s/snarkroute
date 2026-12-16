@@ -63,7 +63,8 @@ def run(browser, dist, queue):
     versions = page.locator(".workshopVersions").first
     expect(versions).to_contain_text("Сервер aaaaaaaaaaaa", timeout=20000)
     versions.get_by_text("Смотритель", exact=True).click()
-    for piece in ["Требуется перезапуск", "требует пересборки", "требуют проверки 1", "с ошибкой у 1"]:
+    for piece in ["Требуется перезапуск", "требует пересборки", "требуют проверки 1", "с ошибкой у 1",
+                  "Пакеты собраны раньше последней правки исходников: kie. Требуются сборка и перезапуск сервера."]:
         expect(versions).to_contain_text(piece)
     profile = page.locator("details").filter(has=page.get_by_text("Профили ресурсов", exact=True)).last
     profile.locator("summary").first.click()

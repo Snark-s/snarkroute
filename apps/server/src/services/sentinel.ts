@@ -65,6 +65,8 @@ export type SentinelDiagnostics = {
   schedules?: { state: DiagnosticState; failed?: number; total?: number };
   server?: { state: DiagnosticState; dirty?: boolean; revision?: string };
   frontend?: { state: DiagnosticState };
+  /** Workspace packages whose dist/ is older than their sources (names only). */
+  packages?: { state: DiagnosticState; stale?: string[]; checked?: number };
 };
 
 export type SentinelRunResult = {

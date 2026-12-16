@@ -17,6 +17,7 @@ type SentinelRun = {
   diagnostics?: {
     server?: { state: Health; dirty?: boolean; revision?: string };
     frontend?: { state: Health };
+    packages?: { state: Health; stale?: string[]; checked?: number };
     queue?: { state: Health; running?: number; stalled?: number; uncertain?: number; incomplete?: boolean };
     locks?: { state: Health; suspect?: number; total?: number };
     schedules?: { state: Health; failed?: number; total?: number };
@@ -50,6 +51,10 @@ function WorkshopSentinel({ apiBase }: { apiBase: string }) {
             {info.server.revision ? " Git " + info.server.revision : ""}{info.server.dirty ? " · есть локальные правки" : ""}</li> : null}
           {info.frontend ? <li>{info.frontend.state === "warning" ? "Интерфейс требует пересборки."
             : info.frontend.state === "ok" ? "Сборка интерфейса соответствует исходникам." : "Сведения о сборке интерфейса неполны."}</li> : null}
+          {info.packages ? <li>{info.packages.state === "warning"
+            ? `Пакеты собраны раньше последней правки исходников: ${(info.packages.stale ?? []).join(", ")}. Требуются сборка и перезапуск сервера.`
+            : info.packages.state === "ok" ? `Сборки пакетов сервера не старше исходников · проверено ${info.packages.checked ?? 0}`
+              : "Сверить сборки пакетов сервера не удалось."}</li> : null}
           {info.queue ? <li>{info.queue.state === "unknown" ? "Очередь недоступна" :
             `В работе ${info.queue.running} · без прогресса 30 минут или дольше ${info.queue.stalled} · исход неизвестен ${info.queue.uncertain}`}
             {info.queue.incomplete ? " · часть поручений не прочитана" : ""}</li> : null}
