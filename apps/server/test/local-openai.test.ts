@@ -12,6 +12,9 @@ import {
   localOpenAiRuntimeSnapshot
 } from "../src/providers/local-openai";
 import { assertLocalRuntimeAdmission } from "../src/services/local-runtime-supervisor";
+import { localServiceUrl } from "../src/services/local-service-endpoints";
+// Bonsai moved to its registered port in October 2026; tests follow the same registry as the provider.
+const BONSAI = localServiceUrl("bonsai_inference", "/v1");
 vi.mock("../src/services/local-runtime-supervisor", () => ({ assertLocalRuntimeAdmission: vi.fn(async () => undefined), localRuntimeForOnDemandModel: vi.fn(() => undefined), ensureLocalModelReady: vi.fn(async () => { throw new Error("Unexpected on-demand local start in this test"); }) }));
 const registryFixtures: string[] = [];
 
@@ -39,7 +42,7 @@ afterEach(async () => {
 
 describe.sequential("generic local OpenAI-compatible model route", () => {
   it("uses an inference-sized default timeout for local models", () => {
-    expect(localOpenAiConfig({}).baseUrl).toBe("http://127.0.0.1:8081/v1");
+    expect(localOpenAiConfig({}).baseUrl).toBe(BONSAI);
     expect(localOpenAiConfig({}).timeoutMs).toBe(600_000);
     expect(localOpenAiConfig({}).maxConcurrency).toBe(1);
   });
@@ -120,7 +123,7 @@ describe.sequential("generic local OpenAI-compatible model route", () => {
   });
 
   it("executes an ordinary local chat request and records zero API cost", async () => {
-    process.env.LOCAL_LLM_BASE_URL = "http://127.0.0.1:8081/v1";
+    process.env.LOCAL_LLM_BASE_URL = BONSAI;
     const fetchMock = mockLocalFetch(new Response(JSON.stringify({
       choices: [{ message: { role: "assistant", content: "local answer" } }],
       usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 }
@@ -134,14 +137,14 @@ describe.sequential("generic local OpenAI-compatible model route", () => {
       context: {}
     } as Parameters<typeof runner>[0]);
 
-    expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:8081/v1/chat/completions", expect.objectContaining({ method: "POST" }));
+    expect(fetchMock).toHaveBeenCalledWith(`${BONSAI}/chat/completions`, expect.objectContaining({ method: "POST" }));
     expect(assertLocalRuntimeAdmission).toHaveBeenCalledWith("bonsai", "actual-local-id");
     expect(result.output).toMatchObject({ text: "local answer", provider: "local_openai", model: "actual-local-id", estimatedCost: 0, actualCost: 0 });
     expect(result.providerUsage).toMatchObject({ provider: "local_openai", providerModel: "actual-local-id", actualCost: 0, finalCredits: 0 });
   });
 
   it("uses the canvas model id as the physical local model route", async () => {
-    process.env.LOCAL_LLM_BASE_URL = "http://127.0.0.1:8081/v1";
+    process.env.LOCAL_LLM_BASE_URL = BONSAI;
     const fetchMock = mockLocalFetch(new Response(JSON.stringify({
       choices: [{ message: { role: "assistant", content: "canvas local answer" } }]
     }), { status: 200, headers: { "content-type": "application/json" } }));
@@ -162,7 +165,7 @@ describe.sequential("generic local OpenAI-compatible model route", () => {
   });
 
   it("moves and coalesces system messages for strict Jinja chat templates", async () => {
-    process.env.LOCAL_LLM_BASE_URL = "http://127.0.0.1:8081/v1";
+    process.env.LOCAL_LLM_BASE_URL = BONSAI;
     const fetchMock = mockLocalFetch(new Response(JSON.stringify({
       choices: [{ message: { role: "assistant", content: "normalized" } }]
     }), { status: 200, headers: { "content-type": "application/json" } }));
@@ -194,7 +197,7 @@ describe.sequential("generic local OpenAI-compatible model route", () => {
   });
 
   it("adds a user turn when a generated text route supplies only a system prompt", async () => {
-    process.env.LOCAL_LLM_BASE_URL = "http://127.0.0.1:8081/v1";
+    process.env.LOCAL_LLM_BASE_URL = BONSAI;
     const fetchMock = mockLocalFetch(new Response(JSON.stringify({
       choices: [{ message: { role: "assistant", content: "hello" } }]
     }), { status: 200, headers: { "content-type": "application/json" } }));

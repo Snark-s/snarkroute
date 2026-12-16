@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildServer } from "../src/app";
+import { localServiceUrl } from "../src/services/local-service-endpoints";
+// Bonsai moved to its registered port in October 2026; tests follow the same registry as the provider.
+const BONSAI = localServiceUrl("bonsai_inference", "/v1");
 
 vi.mock("../src/services/local-runtime-supervisor", () => ({ assertLocalRuntimeAdmission: vi.fn(async () => undefined), localRuntimeForOnDemandModel: vi.fn(() => undefined), ensureLocalModelReady: vi.fn(async () => { throw new Error("Unexpected on-demand local start in this test"); }) }));
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 beforeEach(() => {
   vi.stubEnv("APP_MODE", "local");
-  vi.stubEnv("LOCAL_LLM_BASE_URL", "http://127.0.0.1:8081/v1");
+  vi.stubEnv("LOCAL_LLM_BASE_URL", BONSAI);
   vi.stubEnv("LOCAL_LLM_ADDITIONAL_ENDPOINTS_JSON", "");
   for (const key of ["GEMINI_API_KEY", "POLZA_AI_API_KEY", "OPENROUTER_API_KEY", "KIE_API_KEY", "RUTRONIX_API_KEY", "EXPERIENTIAL_API_KEY", "EXPERIENTIAL_API_BASE_URL", "FAL_KEY", "H3_WORKER_URL"]) vi.stubEnv(key, "");
 });
@@ -19,8 +22,8 @@ function route(params: Record<string, unknown>, type = "ai.text") {
 describe.sequential("model routing API integration without real paid requests", () => {
   it("A: chooses and executes an available local route without any cloud generation POST", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-      if (String(url) === "http://127.0.0.1:8081/v1/models") return json({ object: "list", data: [{ id: "bonsai-fixture.gguf", object: "model" }] });
-      if (String(url) === "http://127.0.0.1:8081/v1/chat/completions") return json({ choices: [{ message: { content: "fixture plan" } }] });
+      if (String(url) === `${BONSAI}/models`) return json({ object: "list", data: [{ id: "bonsai-fixture.gguf", object: "model" }] });
+      if (String(url) === `${BONSAI}/chat/completions`) return json({ choices: [{ message: { content: "fixture plan" } }] });
       return json({ error: "unavailable fixture" }, 503);
     });
     const app = buildServer();
@@ -32,7 +35,7 @@ describe.sequential("model routing API integration without real paid requests", 
       expect(response.nodeResults.llm.output).toMatchObject({ text: "fixture plan", actualCost: 0 });
       const posts = fetchMock.mock.calls.filter(call => call[1]?.method === "POST");
       expect(posts).toHaveLength(1);
-      expect(posts[0][0]).toBe("http://127.0.0.1:8081/v1/chat/completions");
+      expect(posts[0][0]).toBe(`${BONSAI}/chat/completions`);
     } finally { await app.close(); }
   });
 
