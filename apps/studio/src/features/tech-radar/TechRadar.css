@@ -38,4 +38,4 @@
 .techRadar .trFoldTitle { list-style: none; display: flex; align-items: center; gap: 8px; color: inherit; font-size: inherit; user-select: none; } .techRadar .trFoldTitle::-webkit-details-marker { display: none; }
 .techRadar .trFoldTitle::before { content: '\25B8'; color: var(--accent, #7ccf9f); display: inline-block; transition: transform .15s; } .techRadar details.trFold[open] > .trFoldTitle::before { transform: rotate(90deg); }
 .techRadar .trFoldTitle h2, .techRadar .trFoldTitle h3 { margin: 0; } .techRadar .trFoldTitle:hover h2, .techRadar .trFoldTitle:hover h3 { color: var(--accent, #7ccf9f); }
-.trDecision { padding-top: 14px; } .trCurrentDecision { font-size: 13px; color: var(--muted, #98a79c); } .techRadar .trDecision button[aria-pressed=true] { border-color: var(--accent, #7ccf9f); }
+.trDecision { padding-top: 14px; } .trTestTask { margin: 0 0 10px; } .trTestTask small { display: inline; margin-left: 6px; } .trCurrentDecision { font-size: 13px; color: var(--muted, #98a79c); } .techRadar .trDecision button[aria-pressed=true] { border-color: var(--accent, #7ccf9f); }

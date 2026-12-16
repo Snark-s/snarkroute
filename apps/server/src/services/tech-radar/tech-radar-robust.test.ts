@@ -106,4 +106,20 @@ describe("research becomes a prepared integration task", () => {
       expect(spec.acceptance).toEqual(analysis.testPlan.success);
     } finally { await radar.close(); }
   });
+  it("«Испытать» prepares a separate test task: stand and estimate first, install only after the owner's yes", async () => {
+    const radar = new TechRadarService({ directory: await directory(), collect: vi.fn(async () => structuredClone(snapshot)), analyse: vi.fn(async () => structuredClone(analysis)), inventory: async () => [] });
+    try {
+      await radar.enqueue("https://github.com/demo/studio"); await radar.drain();
+      const project = (await radar.catalog()).projects[0], research = project.research.at(-1)!;
+      const spec = preparedTaskSpec(radarIntegrationTask(project, research, undefined, "test"));
+      expect(spec).toMatchObject({ dispatch: "manual", isolation: "worktree", idempotencyKey: `tech-radar:test:${project.id}:${research.id}` });
+      expect(spec.handoff?.card?.title).toContain("испытать по плану проверки");
+      expect(spec.handoff?.prompt).toContain("# Технорадар → испытание: studio");
+      expect(spec.handoff?.prompt).toContain("Без ответа «да» дальше не идти.");
+      expect(spec.handoff?.prompt).not.toContain("build/<дата>-<тема>");
+      const saved = await radar.recordHandoff(project.id, "task-1", research.id, "test");
+      expect(saved.testHandoff).toMatchObject({ taskId: "task-1", researchId: research.id });
+      expect(saved.handoff).toBeUndefined();
+    } finally { await radar.close(); }
+  });
 });

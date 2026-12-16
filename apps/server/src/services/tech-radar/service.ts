@@ -341,9 +341,9 @@ export class TechRadarService {
     });
   }
 
-  async recordHandoff(id: string, taskId: string, researchId: string) {
+  async recordHandoff(id: string, taskId: string, researchId: string, purpose: "integration" | "test" = "integration") {
     await this.init();
-    return this.change(state => { const project = this.project(state, id); project.handoff = { taskId, researchId, at: this.timestamp() }; return project; });
+    return this.change(state => { const project = this.project(state, id); project[purpose === "test" ? "testHandoff" : "handoff"] = { taskId, researchId, at: this.timestamp() }; return project; });
   }
 
   async decide(id: string, status: Decision, note = "") {

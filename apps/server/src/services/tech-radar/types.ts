@@ -36,6 +36,8 @@ export type Project = {
   mentions?: Array<{ source: string; at: string; note?: string }>;
   /** The integration task prepared from this research in the shared queue (D-28: waits for the owner's dispatch). */
   handoff?: { taskId: string; researchId: string; at: string };
+  /** The test task the owner's «Испытать» put into the shared queue (prepared, the owner dispatches it). */
+  testHandoff?: { taskId: string; researchId: string; at: string };
 };
 export type RadarChoice = { provider: "codex-subscription" | "claude-subscription"; model: string; effort?: string; updatedAt: string };
 export type Catalog = { schemaVersion: 1; projects: Project[]; jobs: Job[]; inventory: InventoryTool[]; telegram?: import("./telegram").TelegramSource[]; groupMigrationV1?: boolean;
