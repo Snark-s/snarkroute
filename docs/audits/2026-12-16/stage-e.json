@@ -1,0 +1,279 @@
+{
+  "stage": "Е",
+  "title": "Профили ресурсов, эффективность, Смотритель, согласованность версий, обновление и откат",
+  "date": "2026-12-16",
+  "timezone": "Europe/Moscow",
+  "executor": "Claude, напрямую через Desktop Commander в worktree, без делегирования",
+  "branch": "workshop-modernization",
+  "git": {
+    "before": {
+      "workshop-modernization": "cd6ef8ea",
+      "main": "9bd3c9bf",
+      "aheadBehind": "0/13"
+    },
+    "integration": "Ветка была предком main. Перемотка fast-forward на 9bd3c9bf, без повторного слияния. main и рабочая копия Y: не изменялись.",
+    "codeRevision": "9d3e6ae46cbddf7fb35897f44cfc0bc488eff586",
+    "commits": [
+      "f2e7c17c",
+      "b336c85c",
+      "9d3e6ae4"
+    ]
+  },
+  "preflight": {
+    "status": "PREFLIGHT_OK",
+    "catalogEntries": 71,
+    "note": "Только GET каталога рабочего API 4317 и чтение документов"
+  },
+  "defects": [
+    {
+      "symptom": "RuntimeError: UI failed: ['Blocked external /project-publisher/status']",
+      "cause": "VITE_LAUNCHER_CONTROL_PORT=4519. ownerSession.ts строит адрес управления по этому порту, поэтому запрос Publisher уходил мимо стенда 4518.",
+      "fix": "Порт и адрес API берутся из ORIGIN стенда dashboard-check",
+      "commit": "f2e7c17c",
+      "regression": "deploy/snarkdeploy/test_workshop_release_check.py"
+    },
+    {
+      "symptom": "Обе ревизии проверялись на одних и тех же packages/*/dist рабочего дерева. У kie исходники от 16.12, сборка от 12.12.",
+      "cause": "Сервер подключает рабочие пакеты через dist, которого нет в git. Старая проверка запрещала только изменение lock-файла.",
+      "fix": "Каждой ревизии своё временное окружение: pnpm install --frozen-lockfile --offline --ignore-scripts из собственного lock-файла и сборка её пакетов. Ссылки вне окружения отклоняются, release.json привязан к отпечатку зависимостей.",
+      "commit": "f2e7c17c",
+      "regression": "deploy/snarkdeploy/test_workshop_release_check.py"
+    },
+    {
+      "symptom": "pnpm молча пропускал tsx и vite",
+      "cause": "В окружении владельца задано NODE_ENV=production",
+      "fix": "Изолированная установка не передаёт NODE_ENV",
+      "commit": "f2e7c17c"
+    },
+    {
+      "symptom": "Версии выглядели согласованными при устаревшем dist пакета",
+      "cause": "Отпечаток сервера хеширует packages/*/src, а исполняется dist",
+      "fix": "Смотритель сравнивает самый свежий файл в src и в dist пакетов, от которых зависит сервер. Это только предупреждение, без сборки и перезапуска.",
+      "commit": "9d3e6ae4",
+      "regression": "apps/server/src/services/workshop-version.test.ts; apps/launcher/scripts/systems-check.py",
+      "liveTrees": {
+        "worktree": "ok, 21 пакет, kie пересобран в тестовом дереве",
+        "workingCopyReadOnly": "ok, 21 пакет"
+      }
+    },
+    {
+      "symptom": "dashboard-check: ожидалось 8 вкладок, получено 10. Unknown read /api/system/apps/dk-neuro/status",
+      "cause": "Из main пришли вкладки «Студия», «Библиотеки» и карточка DK-Neuro",
+      "fix": "Сценарии сверяют упорядоченный список из десяти вкладок, DK-Neuro на стенде отвечает «не установлено»",
+      "commit": "b336c85c"
+    }
+  ],
+  "release": {
+    "script": "deploy/snarkdeploy/workshop_release_check.py",
+    "verifiedAt": "9d3e6ae4",
+    "baseline": {
+      "revision": "cbaa6a850140",
+      "frontend": "53e604b03d86",
+      "lockSha256": "d9fcf4998c5c"
+    },
+    "candidate": {
+      "revision": "9d3e6ae46cbd",
+      "frontend": "2f860266f51f",
+      "lockSha256": "b2f29017c4d1"
+    },
+    "dependencyDelta": [
+      "packages/adapters/kie/src/index.ts",
+      "packages/adapters/kie/test/kie.test.ts",
+      "packages/video-director/package.json",
+      "packages/video-director/src/index.test.ts",
+      "packages/video-director/src/index.ts",
+      "packages/video-director/tsconfig.json",
+      "pnpm-lock.yaml"
+    ],
+    "install": "Офлайн, --frozen-lockfile, скачиваний 0, окружения удалены после прогона",
+    "components": 34,
+    "serviceMappings": 8,
+    "external": [
+      "ollama"
+    ],
+    "files": 403,
+    "candidateFiles": 380,
+    "activeWorkBlocked": true,
+    "explicit": {
+      "status": "applied",
+      "events": [
+        "preflight",
+        "verified",
+        "activated",
+        "accepted",
+        "restored"
+      ],
+      "after": {
+        "revision": "9d3e6ae46cbd",
+        "frontend": "2f860266f51f",
+        "tasks": 3,
+        "states": [
+          "blocked",
+          "paused",
+          "verified"
+        ],
+        "goals": 1,
+        "profile": "regular",
+        "browserTab": true,
+        "lockSha256": "b2f29017c4d1"
+      },
+      "restored": {
+        "revision": "cbaa6a850140",
+        "frontend": "53e604b03d86",
+        "tasks": 3,
+        "states": [
+          "blocked",
+          "paused",
+          "verified"
+        ],
+        "goals": 1,
+        "profile": "regular",
+        "browserTab": true,
+        "lockSha256": "d9fcf4998c5c"
+      },
+      "archiveSha256": "6134c54d77474e9036a52c07bfc1dc0e1b07b0c61d769c41f297295ccad6826b"
+    },
+    "fault": {
+      "injected": [
+        "snarkroute/build/launcher/index.html",
+        "personacore/fixture.json"
+      ],
+      "status": "rolled_back",
+      "events": [
+        "preflight",
+        "verified",
+        "activated",
+        "failed",
+        "restored"
+      ],
+      "restored": {
+        "revision": "cbaa6a850140",
+        "frontend": "53e604b03d86",
+        "tasks": 3,
+        "states": [
+          "blocked",
+          "paused",
+          "verified"
+        ],
+        "goals": 1,
+        "profile": "regular",
+        "browserTab": true,
+        "lockSha256": "d9fcf4998c5c"
+      },
+      "archiveSha256": "b6e220a572549a2f07507f36cb59cae4d93de47d73fc79b0f3ddc804ab8ed65b"
+    }
+  },
+  "browser": {
+    "engine": "Chromium (Google Chrome, Playwright)",
+    "scripts": {
+      "dashboard-check.py --measure": "пройден",
+      "systems-check.py": "пройден, включая предупреждение о пакетах",
+      "command-check.py": "пройден, 0 запусков исполнителей"
+    },
+    "apiPerMinute": {
+      "expanded": 15,
+      "collapsed": 8,
+      "hidden": 0
+    },
+    "requestsPerMinuteWithPublisherAndVersion": 17,
+    "tabs": [
+      "Секретарь",
+      "Задачи",
+      "Агенты",
+      "Инструменты",
+      "Студия",
+      "Библиотеки",
+      "Система",
+      "Сегодня",
+      "Проекты",
+      "Исследования"
+    ],
+    "widths": [
+      390,
+      1280,
+      1366,
+      1440,
+      1920
+    ]
+  },
+  "tests": {
+    "snarkdeploy": {
+      "ran": 44,
+      "skipped": 1,
+      "failed": 0,
+      "command": "python -B -m unittest discover -s deploy/snarkdeploy -p \"test_*.py\""
+    },
+    "launcher": {
+      "passed": 139,
+      "files": 27,
+      "command": "npx vitest run",
+      "cwd": "apps/launcher"
+    },
+    "launcherScripts": {
+      "passed": 21,
+      "skipped": 1,
+      "command": "node --test scripts/launcher-control.test.mjs scripts/launcher-frontend.test.mjs"
+    },
+    "serverTargeted": {
+      "passed": 18,
+      "files": [
+        "workshop-version",
+        "sentinel-runtime",
+        "sentinel"
+      ]
+    },
+    "serverFull": {
+      "passed": 1737,
+      "failed": 71,
+      "skipped": 2,
+      "files": 291,
+      "failedFiles": 23,
+      "command": "npx vitest run",
+      "cwd": "apps/server",
+      "assessment": "Падения вне этапа Е. Моки без localRuntimeForOnDemandModel, каталог из 15 приложений, синтаксическая ошибка foreman-cli.test.ts, путь Y:\\Приложения\\Бужа, общий data/ и catalog.lock. На 23 файлах с правками и без них 39 и 47 отказов, повтор четырёх файлов дал 14 и 4."
+    },
+    "typecheck": {
+      "server": "ok",
+      "launcher": "ok"
+    },
+    "passport": {
+      "version": "2026-12-16.2",
+      "decisions": 50,
+      "errors": 0,
+      "warnings": 0
+    }
+  },
+  "sideEffects": [
+    "Полный серверный набор переписал updatedAt в apps/server/data/model-exposure.json. Файл возвращён git checkout, в коммиты не входит.",
+    "В тестовом дереве пересобран packages/adapters/kie/dist. Каталог игнорируется git."
+  ],
+  "realVersusTest": {
+    "realCode": [
+      "Сборка интерфейса и серверные обработчики SnarkRoute обеих ревизий",
+      "SnarkDeploy archive и restore",
+      "Офлайн-установка из lock-файлов",
+      "Обработчики AgentOps и Смотрителя на временных очередях",
+      "Chromium"
+    ],
+    "testData": [
+      "33 компонента из 34 представлены файлами fixture.json",
+      "Задачи, цель, профиль и телеметрия стенда",
+      "Журналы для отчёта эффективности",
+      "Дерево с устаревшим kie для браузерной проверки"
+    ],
+    "notVerified": [
+      "Перезапуск и откат действующих служб и приложений",
+      "Применение к рабочей Мастерской",
+      "Данные и секреты рабочей установки",
+      "Выгрузка локальных моделей при нагрузке и восстановление выгруженных приложений на реальных процессах",
+      "Отчёт эффективности на рабочей истории в браузере"
+    ]
+  },
+  "untouched": [
+    "main",
+    "Y:/Процесс/SnarkRoute",
+    "рабочие службы и порты 4317 и 5172",
+    "реальные задания, настройки, блокировки и расписания",
+    "внешние сообщения и платные API"
+  ]
+}
