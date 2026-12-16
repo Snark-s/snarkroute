@@ -1,0 +1,11 @@
+{
+  "version": "video-director.plan.v1",
+  "language": "ru",
+  "id": "bal-flowers-dandelion-v1",
+  "brief": "Одуванчик выпускает пушинки на фоне вечернего сада.",
+  "deliverable": { "aspect": "custom", "fps": 24, "durationSeconds": 2, "projection": "flat", "mapping": "none", "width": 768, "height": 768, "safeAreas": { "top": 0.05, "bottom": 0.05, "left": 0.05, "right": 0.05 } },
+  "continuityBible": { "subject": "один жёлтый одуванчик", "environment": "синий вечерний сад", "style": "поэтичная макросъёмка", "invariants": ["фон не меняется", "один стебель", "без новых цветов"] },
+  "shots": [{ "id": "shot-dandelion", "frameStart": 0, "frameEnd": 47, "camera": { "framing": "macro close-up", "lens": "85mm equivalent", "trajectory": "медленный push-in" }, "subjectAction": "пушинки мягко разлетаются вправо", "lighting": "мягкий контровой свет", "style": "живописный, естественный motion blur", "referenceRoles": { "subject": [], "style": [] }, "startConstraints": ["цветок цел", "стебель неподвижен"], "endConstraints": ["пушинки в воздухе", "фон и цветовая палитра сохранены"], "negative": ["flicker", "warping", "extra flowers", "camera jump"], "qualityChecks": ["technical ffprobe", "start/end identity", "motion", "flicker", "style"], "adapter": "h3" }],
+  "provenance": { "createdAt": "2026-12-11T00:00:00Z", "source": "synthetic fixture; no input image available", "notes": ["originals are not modified", "Tela capability is unverified", "no paid call is implied"] },
+  "budget": { "maxCredits": 0, "currency": "USD", "maxWallTimeSeconds": 120, "maxVramMiB": 0, "maxRamMiB": 2048, "manualApprovalRequired": true }
+}
