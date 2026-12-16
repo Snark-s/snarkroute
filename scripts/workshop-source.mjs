@@ -6,7 +6,10 @@ import { promisify } from "node:util";
 import { launcherSourceVersion } from "./launcher-frontend.mjs";
 
 const gitAsync = promisify(execFile);
-const runtimeInputs = ["apps/server/src", "apps/server/package.json", "packages", "pnpm-lock.yaml", "service-endpoints.json"];
+const runtimeInputs = [
+  "apps/server/src", "apps/server/package.json", "packages", "pnpm-lock.yaml", "service-endpoints.json",
+  "config/yue2.local.json", "scripts/foreman-registry.mjs", "scripts/workshop-source.mjs", "scripts/launcher-frontend.mjs",
+];
 
 export async function serverLaunchSource(root) {
   const git = (...args) => gitAsync("git", ["--no-optional-locks", ...args], {

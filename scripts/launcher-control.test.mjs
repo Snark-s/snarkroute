@@ -132,6 +132,13 @@ test("server launch stamp distinguishes dirty code at the same Git revision", as
     assert.equal(dirty?.revision, clean?.revision);
     assert.equal(dirty?.dirty, true);
     assert.notEqual(dirty?.sourceHash, clean?.sourceHash);
+    await mkdir(join(root, "config"));
+    await writeFile(join(root, "config/yue2.local.json"), "{}");
+    const configured = await serverLaunchSource(root);
+    assert.notEqual(configured?.sourceHash, dirty?.sourceHash);
+    await mkdir(join(root, "scripts"));
+    await writeFile(join(root, "scripts/workshop-source.mjs"), "export {};");
+    assert.notEqual((await serverLaunchSource(root))?.sourceHash, configured?.sourceHash);
   } finally {
     if (dirname(root) === temporary) await rm(root, { recursive: true, force: true });
   }
