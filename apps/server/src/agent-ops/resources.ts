@@ -16,6 +16,7 @@ export type ResourceRequest = {
   holder: string;
   agentId: string;
   purpose: string;
+  taskId?: string;
   class: ResourceClass;
   origin: "owner" | "agent";
   /** Priority inherited by an executor does not authorize runtime conflicts. */
@@ -37,6 +38,8 @@ export type Lease = Required<Pick<ResourceRequest, "holder" | "agentId" | "purpo
   cpuSlots: number;
   diskHeavy: boolean;
   runtimeId?: string;
+  modelId?: string;
+  taskId?: string;
   profileKey?: string;
   estimateSource: "measured" | "declared" | "default" | "none";
   grantedAt: string;
@@ -97,6 +100,13 @@ const LIGHT_RAM_FLOOR_MiB = 2048;
 
 export class ResourceDispatcher {
   private leases = new Map<string, Lease>();
+  private recentResourceEvents: Array<{ at: string; kind: "acquired" | "released"; lease: Lease }> = [];
+  /** Bounded, session-local observation of real leases, not another scheduler or task ledger. */
+  recentEvents() { return this.recentResourceEvents.map(event => ({ ...event, lease: { ...event.lease } })); }
+  private recordResourceEvent(kind: "acquired" | "released", lease: Lease) {
+    this.recentResourceEvents.unshift({ at: new Date(this.now()).toISOString(), kind, lease: { ...lease } });
+    this.recentResourceEvents.length = Math.min(60, this.recentResourceEvents.length);
+  }
   private profiles = new Map<string, ResourceProfile>();
   private ownerTurns = new Map<string, { purpose: string; blockers: Set<string>; until: number }>();
   private lastHeavyRuntime?: { runtimeId: string; releasedAt: number };
@@ -202,11 +212,12 @@ export class ResourceDispatcher {
     const lease: Lease = {
       id: randomUUID(), holder: request.holder, agentId: request.agentId, purpose: request.purpose, class: request.class, origin: request.origin,
       vramMiB: Math.max(0, estimate.vramMiB - resident), residentVramMiB: resident, ramMiB: estimate.ramMiB, cpuSlots: request.cpuSlots ?? (request.class === "heavy" ? 2 : 1), diskHeavy: request.diskHeavy ?? false,
-      runtimeId: request.runtimeId, profileKey: estimate.profileKey, estimateSource: estimate.source, grantedAt: at, heartbeatAt: at,
+      runtimeId: request.runtimeId, modelId: request.modelId, taskId: request.taskId, profileKey: estimate.profileKey, estimateSource: estimate.source, grantedAt: at, heartbeatAt: at,
       ttlMs: request.ttlMs ?? DEFAULT_TTL_MS, state: "active",
       baselineVramMiB: telemetry.gpu?.usedMiB, baselineRamUsedMiB: telemetry.memory.usedMiB, peakVramDeltaMiB: 0, peakRamDeltaMiB: 0
     };
     this.leases.set(lease.id, lease);
+    this.recordResourceEvent("acquired", lease);
     if (request.origin === "owner") this.clearOwnerTurn(request.holder);
     void this.save();
     return { granted: true, lease };
@@ -305,6 +316,7 @@ export class ResourceDispatcher {
     const lease = this.leases.get(id);
     if (!lease) return undefined;
     this.leases.delete(id);
+    this.recordResourceEvent("released", lease);
     if (lease.class === "heavy" && lease.runtimeId) this.lastHeavyRuntime = { runtimeId: lease.runtimeId, releasedAt: this.now() };
     if (options.measured !== false && lease.profileKey && lease.peakVramDeltaMiB > 256) {
       const previous = this.profiles.get(lease.profileKey);

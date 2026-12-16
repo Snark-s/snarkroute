@@ -39,12 +39,12 @@ class TestWorker(unittest.TestCase):
             if key: headers["X-SnarkCompute-Key"]=key
             return urlopen(Request(url,data=json.dumps({"op":"mesh_box","size":[1,2,3]}).encode(),headers=headers),timeout=5)
         try:
-            with patch.dict(os.environ,{"SNARKCOMPUTE_JOB_KEY":"test-only"}):
+            with patch.dict(os.environ,{"SNARKCOMPUTE_JOB_KEY":("a"*64)}):
                 with self.assertRaises(HTTPError) as e: post()
                 self.assertEqual(e.exception.code,403)
-                with post("test-only") as r: self.assertTrue(json.load(r)["ok"])
+                with post(("a"*64)) as r: self.assertTrue(json.load(r)["ok"])
             with patch.dict(os.environ,{"SNARKCOMPUTE_JOB_KEY":""}):
-                with self.assertRaises(HTTPError) as e: post("test-only")
+                with self.assertRaises(HTTPError) as e: post(("a"*64))
                 self.assertEqual(e.exception.code,403)
         finally:
             server.shutdown()

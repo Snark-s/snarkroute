@@ -12,7 +12,9 @@ type Review = { at: string; attempt: number; decision: string; reason: string; n
 type ChainBudget = { subscriptionRunsUsed: number; subscriptionRunsLeft: number; wallMinutesUsed: number; wallMinutesLeft: number };
 type TaskBudget = { wallMinutesUsed: number; wallMinutesLeft: number; wallMinutesLimit: number; subscriptionRunsUsed: number; subscriptionRunsLimit: number; attemptsUsed: number; attemptsLimit: number; providerCost: number };
 type TaskSummary = { id: string; title: string; state: string; reason: string; executor?: string; agentId: string; priority: number; resourceOrigin?: "owner" | "agent"; depth: number; createdAt: string; updatedAt: string; workdir?: string; attempts: number; nextStep?: string; nextAttemptAt?: string; lastDecision?: Review; criteria?: Criterion[]; chainBudget?: ChainBudget; taskBudget?: TaskBudget; actualModel?: string; actualProvider?: string; launchMethod?: string; handoff?: { status: { code: string; label: string }; manual: boolean; last: { executor: string; model: string; state: string } | null }; routing?: { checkedAt: string; preference: string; resourceReason?: string; candidates: Array<{ executorId: string; label: string; suitable: boolean; available?: boolean; reasons: string[]; availabilityReason?: string; model?: string; runtimeId?: string }> } };
-type Lease = { id: string; purpose: string; class: "heavy" | "light"; vramMiB: number; agentId: string; state: string; estimateSource: string };
+type Lease = { id: string; holder?: string; taskId?: string; runtimeId?: string; modelId?: string; purpose: string; class: "heavy" | "light"; vramMiB: number; residentVramMiB?: number; ramMiB?: number; cpuSlots?: number; diskHeavy?: boolean; agentId: string; state: string; estimateSource: string; grantedAt?: string };
+type ResourceEvent = { at: string; kind: "acquired" | "released"; lease: Lease };
+type RuntimeOccupancy = { id: string; label: string; state: string; resourceClaim: "none" | "resident" | "active" | "unknown"; residentModelIds?: string[]; residentVramMiB?: Record<string,number>; residentRamMiB?: Record<string,number>; detail?: string };
 type LockRecord = { key: string; ownerTaskId: string; ownerAgentId: string; state: "held" | "suspect" };
 type Coverage = {
   measuredBySnarkRoute: { delegatedRuns: number; chatTurns: number; inputTokens: number; outputTokens: number; lastAt?: string; scope: string };
@@ -35,6 +37,7 @@ export type AgentOpsStatus = {
   ownerActivity?: OwnerActivity;
   resources: { gpu?: { totalMiB: number; usedMiB: number; utilizationPercent: number }; memory: { totalMiB: number; usedMiB: number }; cpuCount: number } | null;
   leases: Lease[];
+  resourceEvents?: ResourceEvent[];
   locks: LockRecord[];
   queue: { counts: Record<string, number>; active: number };
   executors: ExecutorStatus[];
@@ -270,11 +273,64 @@ export function DesktopMemoryCard({ apiBase }: { apiBase: string }) {
   </button></div>;
 }
 
+function leaseDescription(lease: Lease, tasks: TaskSummary[]) {
+  const task = tasks.find(t => t.id === (lease.taskId ?? lease.holder));
+  return [lease.agentId || "Источник не установлен", task?.title ?? lease.purpose, task?.title && lease.purpose !== task.title ? lease.purpose : "", lease.modelId ?? lease.runtimeId].filter(Boolean).join(" · ");
+}
+function LeaseDetails({ lease, tasks }: { lease: Lease; tasks: TaskSummary[] }) {
+  return <div className="secretaryContext" style={{margin:"6px 0"}}>
+    <strong>{leaseDescription(lease,tasks)}</strong>
+    <div>Резерв: RAM {gb(lease.ramMiB ?? 0)} ГиБ · VRAM {gb(lease.vramMiB)} ГиБ{lease.residentVramMiB ? " + "+gb(lease.residentVramMiB)+" ГиБ уже загружено" : ""} · CPU {lease.cpuSlots ?? "?"} слот(а){lease.diskHeavy ? " · интенсивная работа с диском" : ""}</div>
+    <small>{lease.taskId ?? lease.holder ?? "Задача не указана"}{lease.grantedAt ? " · с "+new Date(lease.grantedAt).toLocaleTimeString("ru-RU") : ""}{lease.state !== "active" ? " · требует сверки" : ""} · оценка резерва, не замер процесса</small>
+  </div>;
+}
+function ResourceUsagePanel({apiBase,status}: {apiBase:string;status:AgentOpsStatus}) {
+  const [runtime,setRuntime]=useState<{rows:RuntimeOccupancy[];at:string}>();
+  const [error,setError]=useState("");
+  useEffect(()=>{
+    if(status.identity?.kind !== "owner")return;
+    let active=true,pending=false;
+    const refresh=async()=>{
+      if(pending)return;pending=true;
+      try {
+        const r=await fetch(apiBase+"/api/system/local-runtimes",{signal:AbortSignal.timeout(12000)});
+        if(!r.ok)throw Error("HTTP "+r.status);
+        const j=await r.json() as {runtimes:RuntimeOccupancy[];capturedAt:string};
+        if(!Array.isArray(j.runtimes))throw Error("Нет списка рантаймов");
+        if(active){setRuntime({rows:j.runtimes,at:j.capturedAt});setError("");}
+      }catch(e){if(active)setError(String(e));}finally{pending=false;}
+    };
+    void refresh();const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},15000);
+    return()=>{active=false;window.clearInterval(timer);};
+  },[apiBase,status.identity?.kind]);
+  if(status.identity?.kind !== "owner")return null;
+  const resident=runtime?.rows.filter(r=>r.resourceClaim!=="none")??[];
+  const latest=status.resourceEvents??[];
+  return <details className="opsTask" style={{margin:"12px 0",padding:14}}>
+    <summary style={{cursor:"pointer"}}><strong>Кто и зачем занял ресурсы</strong> <small style={{opacity:.8}}> · активных резервов: {status.leases.length} · рантаймы: {runtime && !error ? resident.length : "?"} · событий: {latest.length}</small></summary>
+    <p className="secretaryContext">Активные резервы диспетчера. Это заявки на ресурсы, а не точное потребление каждого процесса.</p>
+    {status.leases.length ? status.leases.map(lease=><LeaseDetails key={lease.id} lease={lease} tasks={status.tasks}/>) : <p>Активных резервов нет.</p>}
+    <h4>Загруженные рантаймы</h4>
+    {error?<p role="status">Не удалось обновить рантаймы: {error}. Последние данные могут быть устаревшими.</p>:null}
+    {!runtime?<p>Нет свежего снимка рантаймов.</p>:<><small>Снимок: {new Date(runtime.at).toLocaleTimeString("ru-RU")}</small>{resident.length ? resident.map(r=>{
+      const leases=status.leases.filter(l=>l.runtimeId===r.id);
+      return <div className="secretaryContext" key={r.id}><strong>{r.label}</strong> · {r.resourceClaim==="unknown"?"занятость не установлена":r.resourceClaim==="resident"?"модель в памяти": "рантайм сообщает об активности"}{r.residentModelIds?.length ? " · "+r.residentModelIds.join(", ") : ""}
+      <div>{leases.length ? leases.map(l=>leaseDescription(l,status.tasks)).join("; ") : "Связанного активного резерва нет; кто запустил и выполняется ли внешний запрос, не установлено."}</div>
+      {r.residentVramMiB? <small>VRAM по данным рантайма: {Object.entries(r.residentVramMiB).map(([m,v])=>m+" "+gb(v)+" ГиБ").join("; ")}</small>:null}
+      {r.detail?<div><small>{r.detail}</small></div>:null}</div>;
+    }):<p>Рантаймы не заявляют занятых ресурсов.</p>}</>}
+    <h4>Недавние события резервирования</h4><small>Последние события с запуска сервера, включая короткие задачи. Это не постоянный архив.</small>
+    {latest.length?latest.slice(0,20).map((e,i)=><div className="secretaryContext" key={e.lease.id+e.kind+i}><small>{new Date(e.at).toLocaleTimeString("ru-RU")} · {e.kind==="acquired"?"Получен резерв":"Резерв освобождён"}</small><LeaseDetails lease={e.lease} tasks={status.tasks}/></div>):<p>Событий пока нет.</p>}
+    <p className="secretaryContext">Внешние процессы смотри в таблице ниже: без подтверждённой связи с задачей их владельца или цель не угадываем.</p>
+  </details>;
+}
+
 export function DesktopMemoryPage({ apiBase }: { apiBase: string }) {
   const { status, error } = useAgentOpsStatus(apiBase);
   return <main className="launcherPage"><header className="hero"><a className="secretaryButton" href="/#system"><ArrowLeft /> Мастерская · Система</a><AgentOpsStatusBar apiBase={apiBase} /></header>
     <div className="opsWorkspace">
       <header className="secretaryHeader"><div><h2>Память компьютера</h2><p>Использование RAM и VRAM, процессы и профили освобождения памяти.</p></div></header>
+      {status ? <ResourceUsagePanel apiBase={apiBase} status={status}/> : null}
       {status ? <DesktopMemoryPanel owner={status.identity?.kind === "owner"} request={(path, init) => call(apiBase, path, init)} onChanged={changed} /> : <p role="status">{error || "Загрузка…"}</p>}
     </div>
   </main>;
@@ -313,6 +369,7 @@ export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: 
     {owner ? <a className="opsMetric" href="/desktop-memory" title="Настройка профилей RAM и VRAM">Память</a> : null}
     {showResources && gpu ? <span className="opsMetric" title={`GPU загрузка ${gpu.utilizationPercent}%`}><Cpu /> VRAM {gb(gpu.usedMiB)}/{gb(gpu.totalMiB)}</span> : null}
     {showResources && status.resources ? <span className="opsMetric">RAM {gb(status.resources.memory.usedMiB)}/{gb(status.resources.memory.totalMiB)}</span> : null}
+    {owner && status.leases.length ? <a href="/desktop-memory" className="opsMetric" aria-live="polite" title={status.leases.map(l=>leaseDescription(l,status.tasks)).join("\n")}>Ресурсы: {leaseDescription(status.leases[0],status.tasks).slice(0,90)}{status.leases.length>1?" +"+(status.leases.length-1):""}</a> : null}
     <span className="opsMetric" title="Выполняются / ждут / нужен ответ"><ListChecks /> {status.queue.counts.running ?? 0} · {waiting}{attention ? <b className="opsAttention"> · {attention}!</b> : null}</span>
     {ownerWaits.length ? <a href="/agent-ops" className="opsMetric warn" title={ownerWaits.map(t => t.title + ": " + t.reason).join("\n")}>Прямое поручение ждёт: {ownerWaits.length}</a> : null}
     {status.locks.length ? <span className="opsMetric" title={status.locks.map(lock => `${lock.key} → ${lock.ownerTaskId}`).join("\n")}><Lock /> {status.locks.length}</span> : null}
@@ -464,7 +521,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
         </> : null}
         <h3>Резервы и блокировки</h3>
         {!status.leases.length && !status.locks.length ? <p className="secretaryContext">Нет активных резервов ресурсов и блокировок.</p> : null}
-        {status.leases.map(lease => <p key={lease.id} className="secretaryContext"><Cpu /> {lease.class === "heavy" ? "тяжёлая" : "лёгкая"} · {lease.purpose}{lease.vramMiB ? ` · ${gb(lease.vramMiB)} ГБ VRAM (${lease.estimateSource})` : ""}{lease.state !== "active" ? " · сверяется" : ""}</p>)}
+        {status.leases.map(lease => <LeaseDetails key={lease.id} lease={lease} tasks={status.tasks}/>)}
         {status.locks.map(lock => <p key={lock.key} className="secretaryContext"><Lock /> {lock.key} → {lock.ownerTaskId}{lock.state === "suspect" ? " · ждёт сверки после сбоя" : ""}</p>)}
 
         <h3>Расписание (Europe/Moscow)</h3>

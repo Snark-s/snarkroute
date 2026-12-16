@@ -152,7 +152,7 @@ describe("durable research queue", () => {
     const radar = service(root, { now: () => now }); await radar.init();
     const result = await radar.enqueue(snapshot.canonicalUrl); await radar.drain(); await radar.decide(result.projectId, "watch");
     now = new Date("2026-10-10T00:00:00Z"); await radar.checkDue(); await radar.drain(); expect((await radar.catalog()).jobs).toHaveLength(1);
-    await radar.watch(result.projectId, true, 7); await radar.checkDue(); await radar.drain(); expect((await radar.catalog()).jobs).toHaveLength(2);
+    await radar.watch(result.projectId, true, 7); await radar.decide(result.projectId, "test"); await radar.checkDue(); await radar.drain(); expect((await radar.catalog()).jobs).toHaveLength(2);
     await radar.checkDue(); await radar.drain(); expect((await radar.catalog()).jobs).toHaveLength(2); await radar.close();
   });
 });

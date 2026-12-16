@@ -35,7 +35,7 @@ export class GithubSources {
   constructor(private readonly options: Options) { this.fetchImpl = options.fetchImpl ?? fetch; this.now = options.now ?? Date.now; }
 
   async request(path: string, fresh = false): Promise<unknown> {
-    if (!/^\/repos\/[a-z\d-]+\/[\w.-]+(?:[/?][\w./?=&%+-]*)?$/i.test(path) || path.includes("..") || path.includes("//")) throw new Error("Недопустимый путь GitHub API.");
+    if (!/^\/search\/issues\?q=repo%3A[a-z\d-]+%2F[\w.-]+%20%22[a-z\d%.-]+%22&per_page=10$/i.test(path) && !/^\/repos\/[a-z\d-]+\/[\w.-]+(?:[/?][\w./?=&%+-]*)?$/i.test(path) || path.includes("..") || path.includes("//")) throw new Error("Недопустимый путь GitHub API.");
     const cachePath = join(this.options.directory, `${createHash("sha256").update(path).digest("hex")}.json`);
     let cached: Cache | undefined;
     try { cached = JSON.parse(await readFile(cachePath, "utf8")); } catch { /* A cache miss is safe. */ }
@@ -83,6 +83,30 @@ export class GithubSources {
     await this.cache(cachePath, { value, fetchedAt: this.now(), etag: response.headers.get("etag") ?? undefined });
     if (response.headers.get("x-ratelimit-remaining") === "0") this.blockedUntil = Number(response.headers.get("x-ratelimit-reset")) * 1000 || this.now() + 3_600_000;
     return value;
+  }
+
+  async inspectUpstream(input:string, candidate:string): Promise<{sources:Source[];version:string|null;error?:string}> {
+    const link=normalizeGithubUrl(input); const base=`/repos/${link.owner}/${link.repo}`;
+    const sources:Source[]=[]; const errors:string[]=[]; let version:string|null=null;
+    const fetchOne=async(id:string,kind:Source["kind"],path:string,url:string,transform:(value:unknown)=>string)=>{
+      try {const value=await this.request(path);sources.push({id,kind,title:id,url,text:transform(value).slice(0,45000)});return value;}
+      catch(error){errors.push(error instanceof Error?error.message:String(error));return null;}
+    };
+    await fetchOne("README","readme",base+"/readme",link.canonicalUrl+"#readme",decodeFile);
+    const releases=await fetchOne("Releases","releases",base+"/releases?per_page=3",link.canonicalUrl+"/releases",v=>Array.isArray(v)?v.map(e=>String(record(e).body??"")).join("\n"): "");
+    if(Array.isArray(releases)&&typeof record(releases[0]).tag_name==="string")version=String(record(releases[0]).tag_name);
+    const term=candidate.replace(/[^a-zA-Z0-9 ._-]/g," ").replace(/[_-]+/g," ").trim().slice(0,100);
+    if(term.length>=5){
+      const q=encodeURIComponent(`repo:${link.owner}/${link.repo} "${term}"`);
+      const found=await fetchOne("Issues / PR","issues",`/search/issues?q=${q}&per_page=10`,link.canonicalUrl+"/issues",()=> "");
+      const items=record(found).items;
+      if(Array.isArray(items))for(const item of items.slice(0,10)){
+        const r=record(item);
+        if(typeof r.html_url!=="string"||!r.html_url.toLowerCase().startsWith(link.canonicalUrl+"/"))continue;
+        sources.push({id:`issue:${r.number}`,kind:"issues",title:String(r.title??"Issue / PR"),url:r.html_url,text:`${r.title??""}\n${String(r.body??"").slice(0,4000)}`});
+      }
+    }
+    return {sources,version,...(errors.length?{error:errors.join("; ").slice(0,500)}:{})};
   }
 
   async collect(input: string, fresh = false): Promise<Snapshot> {

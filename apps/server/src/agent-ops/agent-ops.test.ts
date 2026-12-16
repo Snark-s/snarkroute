@@ -1,4 +1,4 @@
-﻿import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, beforeAll, afterAll } from "vitest";
@@ -56,6 +56,24 @@ describe("computer mode", () => {
 
 describe("resource dispatcher", () => {
   const modeOf = (mode: "owner_busy" | "background" | "free") => async () => effectiveComputerMode({ ...defaultComputerModeState(), manual: { mode, setAt: "", by: "t" } });
+
+  it("reports actual resource lease lifecycle with the requesting agent, model and task", async () => {
+    const dispatcher = new ResourceDispatcher({ telemetry: async () => telemetry(), mode: modeOf("free"), ownerActivity: async () => ({ busy: false, confidence: "measured" as const, reasons: [], signals: [] }) });
+    const request = { holder: "inline:run", taskId: "t-example", agentId: "buzha", purpose: "extract document", class: "light" as const, origin: "agent" as const, runtimeId: "ollama", modelId: "qwen3:8b", vramMiB: GiB, ramMiB: 512 };
+    await dispatcher.preview(request);
+    expect(dispatcher.recentEvents()).toEqual([]);
+    const decision = await dispatcher.acquire(request);
+    expect(decision.granted).toBe(true);
+    if (!decision.granted) throw Error("test admission failed");
+    expect(dispatcher.recentEvents()[0]).toMatchObject({ kind: "acquired", lease: { taskId: "t-example", agentId: "buzha", modelId: "qwen3:8b", purpose: "extract document" } });
+    dispatcher.release(decision.lease.id);
+    expect(dispatcher.list()).toHaveLength(0);
+    expect(dispatcher.recentEvents().map(e => e.kind)).toEqual(["released","acquired"]);
+    dispatcher.release(decision.lease.id);
+    expect(dispatcher.recentEvents()).toHaveLength(2);
+    const copy = dispatcher.recentEvents();copy[0].lease.purpose="changed";
+    expect(dispatcher.recentEvents()[0].lease.purpose).toBe("extract document");
+  });
 
   it("never lets two agents count the same free VRAM", async () => {
     const dispatcher = new ResourceDispatcher({ telemetry: async () => telemetry(2 * GiB), mode: modeOf("free"), ownerActivity: async () => ({ busy: false, confidence: "measured" as const, reasons: [], signals: [] }) });

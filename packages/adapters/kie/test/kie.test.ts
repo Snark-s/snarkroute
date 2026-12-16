@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+﻿import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -33,6 +33,18 @@ describe("KIE adapter", () => {
     expect(() => buildKieTaskInput(models[0]!.id, { prompt: "move" }, { duration: 31 }, empty)).toThrow(KieError);
     expect(() => buildKieTaskInput(models[2]!.id, { prompt: "move" }, {}, empty)).toThrow(KieError);
     expect(() => buildKieTaskInput(models[1]!.id, { prompt: "move" }, {}, empty)).toThrow(KieError);
+  });
+
+  it("registers PixVerse V7 and builds documented text, image and reference requests", () => {
+    const models = listDocumentedKieModels().filter((m) => m.id.startsWith("pixverse-v7/"));
+    expect(models.map((m) => m.id)).toEqual(["pixverse-v7/text-to-video", "pixverse-v7/image-to-video", "pixverse-v7/reference-to-video"]);
+    const empty = { images: [], videos: [], audios: [] };
+    expect(buildKieTaskInput(models[0]!.id, { prompt: "dance" }, { duration: "60", quality: "2k", generate_audio_switch: false }, empty)).toMatchObject({ prompt: "dance", duration: 60, quality: "2k", generate_audio_switch: false });
+    expect(buildKieTaskInput(models[1]!.id, {}, {}, { ...empty, images: ["frame.png"] })).toMatchObject({ image_urls: ["frame.png"], duration: 10, quality: "1080p" });
+    expect(buildKieTaskInput(models[2]!.id, { prompt: "@image 1 follows @video 1 " }, {}, { images: ["ref.png"], videos: ["move.mp4"], audios: ["beat.mp3"] })).toMatchObject({ prompt: "@image1 follows @video1 ", image_references: [{ image_url: "ref.png", ref_name: "image1" }], video_references: [{ video_url: "move.mp4", ref_name: "video1" }], audio_references: [{ audio_url: "beat.mp3", ref_name: "audio1" }] });
+    expect(() => buildKieTaskInput(models[2]!.id, { prompt: "dance" }, {}, { ...empty, audios: ["beat.mp3"] })).toThrow(KieError);
+    expect(() => buildKieTaskInput(models[0]!.id, { prompt: "dance" }, { duration: 61 }, empty)).toThrow(KieError);
+    expect(() => buildKieTaskInput(models[1]!.id, {}, {}, empty)).toThrow(KieError);
   });
 
   it("removes canvas image references from Kling first/last-frame prompts", () => {

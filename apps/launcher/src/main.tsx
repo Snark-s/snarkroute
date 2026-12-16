@@ -20,6 +20,7 @@ import { PatchyCard } from "./PatchyCard";
 import { ImageLabCard, ImageLabPage } from "./ImageLabCard";
 import { FreehandCard, FreehandPage } from "./FreehandCard";
 import { DkNeuroCard } from "./DkNeuroCard";
+import { DkNeuroLivePage } from "./DkNeuroLivePage";
 import { FormaCard, FormaPage } from "./FormaCard";
 import { WvyCard, WvyPage } from "./WvyCard";
 import { AnymoveCard, AnymovePage } from "./AnymoveCard";
@@ -32,6 +33,7 @@ import { ModelCatalogCard } from "./ModelCatalogCard";
 import { ProviderMoneyCard } from "./ProviderMoneyCard";
 import { TechRadarCard } from "./TechRadarCard";
 import { SecretaryPanel } from "./SecretaryPanel";
+import { OwnerLibraries } from "./OwnerLibraries";
 import { BridgePanel } from "./BridgePanel";
 import { GoalsPanel, OwnerMailPanel } from "./GoalsPanel";
 import { AgentOpsCard, AgentOpsPage, AgentOpsStatusBar, DesktopMemoryCard, DesktopMemoryPage, ownerHeaders, useAgentOpsStatus } from "./AgentOpsPanel";
@@ -65,10 +67,12 @@ const workshopTabs = [
   { id: "goals", label: "Задачи", appIds: [] },
   { id: "agents", label: "Агенты", appIds: ["tove", "factory", "buzha", "persona"] },
   { id: "tools", label: "Инструменты", appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "stable_diffusion", "beamish", "cozyclay", "snarksculpt", "dance2music"] },
+  { id: "libraries", label: "Библиотеки", appIds: [] },
   { id: "system", label: "Система", appIds: ["snarkroute"] }
 ];
 
 function App() {
+  if (location.pathname === "/dk-neuro") return <DkNeuroLivePage apiBase={apiBase} />;
   if (location.pathname === "/image-lab") return <ImageLabPage apiBase={apiBase} />;
   if (location.pathname === "/snarksculpt" || location.pathname.startsWith("/snarksculpt/")) return <SnarkSculptPage apiBase={apiBase} />;
   if (location.pathname.startsWith("/logs")) return <TerminalPage apiBase={apiBase} />;
@@ -90,7 +94,7 @@ function App() {
 
 function Launcher() {
   const [apps, setApps] = useState<AppCard[]>([]);
-  const [activeTab, setActiveTab] = useState(location.hash === "#system" ? "system" : "agents");
+  const [activeTab, setActiveTab] = useState(location.hash === "#system" ? "system" : location.hash === "#libraries" ? "libraries" : "agents");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const livingCanvas = apps.find(app => app.id === "living-canvas");
@@ -174,9 +178,10 @@ function Launcher() {
       hidden={activeTab !== tab.id}>
       {tab.id === "secretary" ? <><OwnerQuestionsPanel apiBase={apiBase} onPendingChange={setAgentQuestions} /><SecretaryPanel apiBase={apiBase} onPendingChange={updateSecretaryPending} bridgePending={bridgePending} /><BridgePanel apiBase={apiBase} onPendingChange={setBridgePending} /><SmsGatewayPanel apiBase={apiBase} /><OwnerMailPanel apiBase={apiBase} /></> : null}
       {tab.id === "goals" ? <GoalsPanel apiBase={apiBase} secretaryPending={secretary?.pending ?? undefined} bridgePending={bridgePending} onOpenSecretary={() => setActiveTab("secretary")} /> : null}
+      {tab.id === "libraries" ? <OwnerLibraries apiBase={apiBase} active={activeTab === "libraries"} /> : null}
       {tab.id === "tools" ? <EmberWorkshopTile /> : null}
       {tab.id === "tools" ? <FreehandCard /> : null}
-      {tab.id === "tools" ? <DkNeuroCard apiBase={apiBase} /> : null}
+      {tab.id === "system" ? <DkNeuroCard apiBase={apiBase} /> : null}
       {tab.id === "tools" ? <ImageLabCard /> : null}
       {tab.id === "tools" ? <PatchyCard apiBase={apiBase} /> : null}
       {tab.id === "tools" ? <FormaCard /> : null}

@@ -1,4 +1,4 @@
-import { existsSync, statSync, readFileSync, mkdirSync, openSync, closeSync } from "node:fs";
+import { existsSync, statSync, readFileSync, mkdirSync, openSync, closeSync, appendFile } from "node:fs";
 import { join, dirname } from "node:path";
 import { freemem } from "node:os";
 import { createHash } from "node:crypto";
@@ -37,15 +37,29 @@ export function qwen4InferenceVerified(): boolean {
   catch { return false; }
 }
 
-/** Conservative text-only launch. Vision is unverified; native tool round trip was simulated. */
-export function qwen4Args(port: string) {
-  return ["--host","127.0.0.1","--port",port,"--alias",QWEN4_MODEL_ID,
-    "-m","Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf","--load-mode","mmap","--lazy-mode","on",
-    "--fit","on","--fit-target","2048","-c","4096","--parallel","1","--no-mmproj","--jinja","--no-warmup"];
+/** Experimental streaming profile: normal tensor loads use bounded reads rather than a global mmap.
+ * Lazy PLE is mapped independently by the loader (upstream llama.cpp #27837).
+ * Actual startup is still protected by the physical RAM watchdog. Old profiles remain available. */
+export function qwen4MemoryProfile(env: NodeJS.ProcessEnv = process.env) {
+  const name = env.QWEN4_MEMORY_PROFILE?.trim() || "stream-gpu";
+  if(name === "conservative") return {name,ramMiB:12288,vramMiB:12288} as const;
+  if(name !== "mapped-gpu" && name !== "stream-gpu") throw new Error("Unknown QWEN4_MEMORY_PROFILE");
+  return {name,ramMiB:4096,vramMiB:12288} as const;
 }
-/** Hash all memory-affecting launch arguments, plus the verified runtime build. */
-export function qwen4ResourceProfileRevision() {
-  return createHash("sha256").update(JSON.stringify(["llama.cpp-b13004-cuda12.4", ...qwen4Args("8095")])).digest("hex").slice(0,16);
+export function qwen4MinimumFreeRamMiB(reserveMiB:number,env: NodeJS.ProcessEnv = process.env) {
+  return Math.max(4096,reserveMiB)+qwen4MemoryProfile(env).ramMiB;
+}
+/** Text only. Vision is unverified; native tool round trip was simulated. */
+export function qwen4Args(port: string,env: NodeJS.ProcessEnv = process.env) {
+  const profile=qwen4MemoryProfile(env);
+  return ["--host","127.0.0.1","--port",port,"--alias",QWEN4_MODEL_ID,
+    "-m","Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf","--load-mode",profile.name==="stream-gpu"?"none":"mmap","--lazy-mode","on",
+    ...(profile.name==="conservative"?["--fit","on","--fit-target","2048"]:["--fit","off","--gpu-layers","all","--override-tensor","per_layer_token_embd=CPU","--batch-size","512","--ubatch-size","128",...(profile.name==="stream-gpu"?["--cache-ram","0"]:[]),"-lv","4"]),
+    "-c","4096","--parallel","1","--no-mmproj","--jinja","--no-warmup"];
+}
+/** Hash all memory-affecting launch arguments and budget, plus the verified runtime build. */
+export function qwen4ResourceProfileRevision(env: NodeJS.ProcessEnv = process.env) {
+  return createHash("sha256").update(JSON.stringify(["llama.cpp-b13004-cuda12.4",qwen4MemoryProfile(env), ...qwen4Args("8095",env)])).digest("hex").slice(0,16);
 }
 let child: ChildProcess | undefined;
 let active = 0;
@@ -56,10 +70,27 @@ let modeWatch: NodeJS.Timeout | undefined;
 const MiB=1048576;
 export function qwen4RamReserveBreached(freeMiB:number,reserveMiB:number) { return !Number.isFinite(freeMiB) || freeMiB < Math.max(4096,reserveMiB)+256; }
 function clearRamWatch(){ if(ramWatch)clearInterval(ramWatch); if(modeWatch)clearInterval(modeWatch); ramWatch=undefined;modeWatch=undefined; }
-function watchRam(p:ChildProcess, initialReserve:number, readReserve:()=>Promise<number>){
+/** Durable, best-effort startup measurements; logging cannot disable or delay the guard. */
+function watchRam(p:ChildProcess, initialReserve:number, readReserve:()=>Promise<number>, logPath:string){
   clearRamWatch();let reserve=initialReserve;
-  ramWatch=setInterval(()=>{if(child!==p||!owned()){clearRamWatch();return;}const free=freemem()/MiB;if(qwen4RamReserveBreached(free,reserve)){lastError=`Qwen4 stopped: free RAM ${Math.floor(free)} MiB approaches owner reserve ${Math.max(4096,reserve)} MiB`;p.kill();clearRamWatch();}},200);ramWatch.unref();
-  modeWatch=setInterval(()=>{void readReserve().then(value=>{if(child===p&&Number.isFinite(value))reserve=value;}).catch(()=>{if(child===p&&owned()){lastError="Qwen4 stopped: RAM reserve policy unavailable";p.kill();clearRamWatch();}});},2000);modeWatch.unref();
+  const started=Date.now();let minFree=freemem()/MiB, lastSample=started;
+  const record=(event:string,detail?:string)=>{
+    const free=freemem()/MiB;minFree=Math.min(minFree,free);
+    appendFile(logPath,JSON.stringify({source:"qwen4-ram-guard",at:new Date().toISOString(),pid:p.pid,event,seconds:(Date.now()-started)/1000,freeRamMiB:Math.floor(free),minFreeRamMiB:Math.floor(minFree),reserveMiB:Math.max(4096,reserve),detail})+"\n",()=>{});
+  };
+  record("spawn");
+  p.once("exit",(code,signal)=>record("exit",JSON.stringify({code,signal})));
+  p.once("error",e=>record("process-error",e.message));
+  ramWatch=setInterval(()=>{
+    if(child!==p||!owned()){clearRamWatch();return;}
+    const free=freemem()/MiB;minFree=Math.min(minFree,free);
+    if(qwen4RamReserveBreached(free,reserve)){
+      lastError=`Qwen4 stopped: free RAM ${Math.floor(free)} MiB approaches owner reserve ${Math.max(4096,reserve)} MiB`;
+      p.kill();clearRamWatch();record("reserve-breached",lastError);return;
+    }
+    if(Date.now()-lastSample>=2000){lastSample=Date.now();record("sample");}
+  },200);ramWatch.unref();
+  modeWatch=setInterval(()=>{void readReserve().then(value=>{if(child===p&&Number.isFinite(value))reserve=value;}).catch(()=>{if(child===p&&owned()){lastError="Qwen4 stopped: RAM reserve policy unavailable";p.kill();clearRamWatch();record("reserve-policy-error",lastError);}});},2000);modeWatch.unref();
 }
 function owned() { return Boolean(child && child.exitCode === null && !child.killed); }
 function armIdle() {
@@ -100,16 +131,17 @@ export async function startQwen4() {
   if(!qwen4Enabled()||!qwen4Installed())throw new Error("Qwen4 is not enabled or verified files are missing");
   if(owned())return;
   if(await qwen4Health())throw new Error("Qwen4 port already occupied by an unmanaged process");
-  if(freemem()<16*1024**3)throw new Error("Qwen4 startup requires at least 16 GiB free system RAM for initial validation");
   const { withLocalRuntimeLease, agentOpsInstance } = await import("../agent-ops");
   const readReserve=async()=>{const ops=await agentOpsInstance();if(!ops)throw new Error("AgentOps must be running for guarded Qwen4 RAM admission");return (await ops.mode()).limits.reserveRamMiB;};
   const reserve=await readReserve();
   await withLocalRuntimeLease(QWEN4_RUNTIME_ID,QWEN4_MODEL_ID,async()=>{
     if(owned())return;
+    const minimum=qwen4MinimumFreeRamMiB(reserve);
+    if(!Number.isFinite(reserve)||freemem()/MiB<minimum)throw new Error(`Qwen4 ${qwen4MemoryProfile().name} startup needs ${minimum/1024} GiB free RAM including the owner reserve`);
     if(qwen4RamReserveBreached(freemem()/MiB,reserve))throw new Error("Qwen4 RAM reserve unavailable");
     const c=qwen4Config();mkdirSync(dirname(c.logPath),{recursive:true});const fd=openSync(c.logPath,"a");
     lastError=undefined;
-    try{const p=spawn(c.executable,qwen4Args(c.port),{cwd:c.home,windowsHide:true,stdio:["ignore",fd,fd]});child=p;watchRam(p,reserve,readReserve);
+    try{const p=spawn(c.executable,qwen4Args(c.port),{cwd:c.home,windowsHide:true,stdio:["ignore",fd,fd]});child=p;watchRam(p,reserve,readReserve,c.logPath);
       p.once("error",e=>{lastError=e.message;if(child===p){child=undefined;clearRamWatch();}});
       p.once("exit",code=>{if(child===p){child=undefined;clearRamWatch();if(!lastError&&code!==0&&code!==null)lastError="llama-server exited "+code;}});
     }finally{closeSync(fd);}

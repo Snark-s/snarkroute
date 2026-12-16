@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, lstat, realpath, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, lstat, realpath, readFile, readdir, writeFile, copyFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { currentOpsContext } from "../agent-ops/context";
+import { telaStatus, TELA_MODEL, TELA_PROVIDER } from "../providers/tela-local";
+import { modelGatewayJobService } from "../model-gateway-jobs/service";
 
 const run = promisify(execFile);
 const home = "Y:/Приложения/AnyMove";
@@ -57,12 +59,13 @@ async function creatureInfo(id: string) {
 export async function anymoveStatus() {
   const installed = [python, blender].every(existsSync);
   const ready = depsReady();
+  const tela = await telaStatus();
   const creatures = existsSync(assetsDir) ? await Promise.all((await readdir(assetsDir, { withFileTypes: true })).filter(e => e.isDirectory() && existsSync(join(assetsDir, e.name, "creature.json"))).map(e => creatureInfo(e.name))) : [];
   return {
     installed, pythonDepsReady: ready, busy, workspace,
     device: "cpu",
     creatures: creatures.map(({ rigInfoPath, riggedBlendPath, ...rest }) => rest),
-    video: { available: false, reason: "Video generation is only allowed through the existing Model Gateway; no provider admission was verified in this process." },
+    video: { available: tela.available, reason: tela.reason ?? "Локальная Tela через Model Gateway; запуск после допуска GPU/RAM.", models: [{ id: TELA_MODEL, name: "Tela · H3 FL2VA INT4", available: tela.available, version: tela.version }] },
     readerTraining: { available: installed && ready, reason: installed && ready ? "Requires an explicit GPU lease/admission; no fallback bypass." : "Python/torch is not ready." },
     capture: { available: installed && ready, reason: installed && ready ? "Capture requires an existing trained reader and an absolute video path under AnyMove." : "Python/torch is not ready." }
   };
@@ -98,14 +101,14 @@ function absoluteInput(path: string, suffixes: string[]) {
 }
 
 async function detectWithCodecFallback(video: string, model: string, ref: string, out: string, overlay: string, dir: string, creature: string) {
-  const env = { ...process.env, MOCAP_CREATURE: join(assetsDir, creature), ANYMOVE_BATCH: "8", ANYMOVE_DEVICE: "cpu", TORCHINDUCTOR_CACHE_DIR: join(home, "cache", "torchinductor"), PYTHONUTF8: "1" };
+  const env = { ...process.env, MOCAP_CREATURE: join(assetsDir, creature), ANYMOVE_BATCH: "1", ANYMOVE_DEVICE: "cpu", CUDA_VISIBLE_DEVICES: "-1", ANYMOVE_BACKBONE_CONFIG: join(home, "cache", "dinov2-config"), TORCHINDUCTOR_CACHE_DIR: join(home, "cache", "torchinductor"), PYTHONUTF8: "1" };
   const args = ["-m", "mocap.detect", video, model, ref, out, overlay];
   try {
     await run(python, args, { cwd: home, env, timeout: 30 * 60 * 1000, windowsHide: true });
     return { video, codecFallback: false as const };
   } catch (nativeError) {
-    const normalized = join(dir, "input-ffmpeg.mp4");
-    await run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", "-i", video, "-map", "0:v:0", "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", normalized], { cwd: home, timeout: 10 * 60 * 1000, windowsHide: true });
+    const normalized = join(dir, "input-ffmpeg.avi");
+    await run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", "-i", video, "-map", "0:v:0", "-an", "-c:v", "mjpeg", "-q:v", "3", normalized], { cwd: home, timeout: 10 * 60 * 1000, windowsHide: true });
     await checked(normalized, false);
     try {
       await run(python, ["-m", "mocap.detect", normalized, model, ref, out, overlay], { cwd: home, env, timeout: 30 * 60 * 1000, windowsHide: true });
@@ -170,7 +173,7 @@ export async function anymoveSolve(input: { creature: string; example?: string; 
     const dir = join(workspace, job);
     await mkdir(dir);
     const motionPath = join(dir, "motion.json");
-    await run(python, ["-m", "mocap.solve", detPath, info.rigInfoPath, motionPath], { cwd: home, env: { ...process.env, MOCAP_CREATURE: join(assetsDir, creature), PYTHONUTF8: "1" }, timeout: 150000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+    await run(python, ["-m", "mocap.solve", detPath, info.rigInfoPath, motionPath], { cwd: home, env: { ...process.env, MOCAP_CREATURE: join(assetsDir, creature), PYTHONUTF8: "1", ANYMOVE_DEVICE: "cpu", CUDA_VISIBLE_DEVICES: "-1", TORCHINDUCTOR_CACHE_DIR: join(home, "cache", "torchinductor") }, timeout: 600000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
     await checked(motionPath, false);
     const motion = JSON.parse(await readFile(motionPath, "utf8"));
     return { job, creature, example: input.example, captureJob: input.captureJob, frames: Array.isArray(motion.euler) ? motion.euler.length : 0, bones: Array.isArray(motion.bones) ? motion.bones.length : 0, sync: motion.sync ?? null };
@@ -237,4 +240,55 @@ export async function anymoveArtifact(job: string, file: ArtifactName) {
   const stat = await checked(path, false);
   if (stat.size > 128 * 1024 * 1024) throw new Error("Artifact exceeds 128 MiB");
   return readFile(path);
+}
+
+
+/** The existing generation-job service owns the video job and its cancellation/cost accounting. */
+export async function anymoveGenerateVideo(input: { creature: string; action: string; model?: string; idempotencyKey: string }) {
+  const creature = validateCreatureId(input.creature);
+  const action = typeof input.action === "string" ? input.action.trim() : "";
+  if (!action || action.length > 2000) throw new Error("Опиши движение (1–2000 символов)");
+  if (input.model !== undefined && input.model !== TELA_MODEL) throw new Error("Неизвестный видеогенератор AnyMove");
+  if (!/^[a-zA-Z0-9-]{16,80}$/.test(input.idempotencyKey)) throw new Error("Invalid generation key");
+  const info = await creatureInfo(creature);
+  if (!info.rigged || !info.readerTrained || !info.referenceReady) throw new Error("Сначала подготовь скелет, референс и обученный reader");
+  const reference = join(home, "runs", creature, "ref", "ref.png");
+  await checked(reference, false);
+  const status = await telaStatus();
+  if (!status.available) throw new Error(status.reason ?? "Tela недоступна");
+  const generated = await run(python, [join(home, "tools", "make_prompt.py"), join(assetsDir, creature), action], { cwd: home, env: { ...process.env, PYTHONUTF8: "1" }, timeout: 15000, windowsHide: true });
+  const prompt = generated.stdout.trim();
+  if (!prompt) throw new Error("AnyMove prompt generator returned no text");
+  const job = await modelGatewayJobService.create({
+    capability: "video.generate", nodeType: "ai.video.generate", outputMediaType: "video",
+    modelId: TELA_PROVIDER + ":" + TELA_MODEL, provider: TELA_PROVIDER, providerModelId: TELA_MODEL, prompt,
+    inputs: [{ kind: "image", role: "firstFrame", assetId: "anymove-" + creature, path: reference }],
+    parameters: { inferenceSteps: 12 }, routingPolicy: { allowPaid: false },
+    idempotencyKey: "anymove-" + input.idempotencyKey, sourceContext: { anymoveCreature: creature, ...(currentOpsContext().origin === "agent" ? { client: "mcp" } : {}) }
+  });
+  return { job: job.id, status: job.status, prompt };
+}
+
+export async function anymoveVideoJob(id: string) {
+  if (!/^gen_[0-9a-f-]{36}$/i.test(id)) throw new Error("Invalid video job");
+  const job = await modelGatewayJobService.get(id);
+  if (!job || job.request.provider !== TELA_PROVIDER || typeof job.request.sourceContext?.anymoveCreature !== "string") throw new Error("Unknown AnyMove video job");
+  const creature = validateCreatureId(job.request.sourceContext.anymoveCreature);
+  let video: string | undefined;
+  if (job.status === "completed") {
+    const source = job.outputs?.find(o => o.kind === "video")?.path ?? job.result?.path;
+    if (!source) throw new Error("Generation completed without video");
+    const dir = join(home, "runs", creature, "results");
+    await mkdir(dir, { recursive: true }); await checked(dir, true);
+    video = join(dir, id + ".mp4");
+    if (!existsSync(video)) await copyFile(source, video);
+    await checked(video, false);
+  }
+  return { job: id, creature, status: job.status, progress: job.progress, error: job.error, video };
+}
+
+export async function anymoveCancelVideo(id: string) {
+  const job = await anymoveVideoJob(id);
+  if (job.status !== "completed") await modelGatewayJobService.cancel(id);
+  return anymoveVideoJob(id);
 }

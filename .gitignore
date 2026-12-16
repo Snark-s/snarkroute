@@ -126,3 +126,6 @@ research/mirage-tesseract-2026-11-09/
 .worktrees/
 .snarkroute/
 apps/launcher/dist-forma-check/
+apps/launcher/dist-freehand-check/
+apps/launcher/dist-snarkcompute-check/
+apps/server/data/snarkdeploy/backup-status.json

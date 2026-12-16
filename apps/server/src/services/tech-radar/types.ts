@@ -5,7 +5,7 @@ export type Source = { id: string; url: string; title: string; kind: "metadata" 
 export type Citation = { sourceId: string; quote: string };
 export type Finding = { text: string; kind: "fact" | "claim" | "inference" | "unknown"; citations: Citation[] };
 export type Capability = { id: string; name: string; finding: Finding; evidence: EvidenceLevel };
-export type InventoryTool = { id: string; name: string; capabilityIds: string[]; evidence: EvidenceLevel; source: string; availability: "unverified" };
+export type InventoryTool = { id: string; name: string; capabilityIds: string[]; evidence: EvidenceLevel; source: string; availability: "unverified"; upstreamUrl?: string };
 export type Snapshot = {
   canonicalUrl: string; name: string; description: string; branch: string; version: string | null;
   updatedAt: string | null; archived: boolean; license: string | null; sources: Source[]; warnings: string[]; fetchedAt: string;
@@ -18,9 +18,10 @@ export type Analysis = {
 };
 export type AnalysisResult = { analysis: Analysis; model: { provider: string; model: string; requested?: string; effort?: string; providerCost: number; baseCost: number }; warnings?: string[] };
 export type Comparison = { capabilityId: string; name: string; newToCatalog: boolean; overlaps: Array<{ id: string; name: string; evidence: EvidenceLevel; source: string; local: boolean }> };
+export type UpstreamCheck = {toolId:string; name:string; url:string; version:string|null; checkedAt:string; status:"supported"|"announced"|"discussed"|"unknown"; evidence:Array<{url:string;quote:string;title:string}>; error?:string};
 export type Research = {
   id: string; completedAt: string; snapshot: Snapshot; analysis: Analysis; comparison: Comparison[];
-  recommendation: { status: Recommendation; reason: string }; changes: string[];
+  recommendation: { status: Recommendation; reason: string }; changes: string[]; upstream?: UpstreamCheck[];
   model: { provider: string; model: string; requested?: string; effort?: string; providerCost: number; baseCost: number };
 };
 export type Job = { id: string; projectId: string; status: "queued" | "fetching" | "analysing" | "completed" | "failed"; createdAt: string; updatedAt: string; error?: string; snapshot?: Snapshot;
@@ -29,7 +30,7 @@ export type Job = { id: string; projectId: string; status: "queued" | "fetching"
 export type Project = {
   id: string; sourceType: "github"; sourceKey: string; canonicalUrl: string; name: string; createdAt: string;
   research: Research[]; decisions: Array<{ status: Decision; note: string; at: string }>;
-  watch: { enabled: boolean; intervalDays: number; lastQueuedAt?: string };
+  watch: { enabled: boolean; intervalDays: number; lastQueuedAt?: string; configuredByOwner?: boolean };
   notification?: { at: string; changes: string[]; seen: boolean };
   /** Where the link came from (owner, Telegram channel, agent); deduplicated by source key, newest last. */
   mentions?: Array<{ source: string; at: string; note?: string }>;
@@ -37,7 +38,7 @@ export type Project = {
   handoff?: { taskId: string; researchId: string; at: string };
 };
 export type RadarChoice = { provider: "codex-subscription" | "claude-subscription"; model: string; effort?: string; updatedAt: string };
-export type Catalog = { schemaVersion: 1; projects: Project[]; jobs: Job[]; inventory: InventoryTool[]; telegram?: import("./telegram").TelegramSource[];
+export type Catalog = { schemaVersion: 1; projects: Project[]; jobs: Job[]; inventory: InventoryTool[]; telegram?: import("./telegram").TelegramSource[]; groupMigrationV1?: boolean;
   /** Messages waiting for White Rabbit, his last run and the tools he picked (owner, 09.12.2026). */
   rabbitPending?: import("./rabbit").RabbitMessage[];
   /** Owner's choice of the analysis model (09.12.2026); absent = old order: Codex default, then Claude. */

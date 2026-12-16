@@ -169,6 +169,20 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", `${what}: только владелец (сессия Мастерской).`, { identity: identity.id }, identity.kind === "anonymous" ? 401 : 403);
   };
   registerWhiteRabbitRoutes(app, handle, ownerOnly);
+  // DK NEURO live telemetry: owner-only, read-only projection of the real task ledger.
+  app.get(`${ROOT}/dk-neuro/snapshot`, handle(async (ops, identity, _request, reply) => {
+    ownerOnly(identity, "DK NEURO telemetry");
+    reply.header("Cache-Control", "no-store");
+    const { projectSnapshot } = await import("../agent-ops/dk-neuro-telemetry");
+    return projectSnapshot(ops.tasks.list({ limit: 1000 }).filter(task => ops.tasks.canRead(task, identity)));
+  }));
+  app.get(`${ROOT}/dk-neuro/tasks/:id`, handle(async (ops, identity, request, reply) => {
+    ownerOnly(identity, "DK NEURO replay");
+    reply.header("Cache-Control", "no-store");
+    const { projectTask, projectEvents } = await import("../agent-ops/dk-neuro-telemetry");
+    const task = ops.tasks.requireReadable((request.params as { id: string }).id, identity);
+    return { ok:true, task:projectTask(task), events:projectEvents(await ops.tasks.events(task.id)) };
+  }));
   app.get(`${ROOT}/unreal`, handle(async (_ops, identity) => {
     ownerOnly(identity, "Unreal Engine");
     return { ok: true, ...await unrealWorkshopStatus() };
@@ -250,7 +264,8 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     const tasks = ops.tasks.list({ limit: 200 }).filter(task => ops.tasks.canRead(task, identity)).slice(0, 60);
     return { ok: true, ...status, identity: { id: identity.id, kind: identity.kind },
       // Other agents' leases and locks are visible as occupancy, not as their task details.
-      leases: identity.kind === "owner" ? status.leases : status.leases.map(lease => ({ ...lease, purpose: lease.agentId === identity.id ? lease.purpose : "занято другим агентом" })),
+      leases: identity.kind === "owner" ? status.leases : status.leases.map(lease => ({ ...lease, taskId: lease.agentId === identity.id ? lease.taskId : undefined, purpose: lease.agentId === identity.id ? lease.purpose : "занято другим агентом" })),
+      resourceEvents: identity.kind === "owner" ? ops.dispatcher.recentEvents() : [],
       locks: identity.kind === "owner" ? status.locks : status.locks.map(lock => ({ ...lock, ownerTaskId: tasks.some(task => task.id === lock.ownerTaskId) ? lock.ownerTaskId : "другая задача" })),
       tasks: tasks.map(task => ({ id: task.id, title: task.title, state: task.state, reason: task.reason, executor: task.executor, agentId: task.agentId,
         priority: task.priority, resourceOrigin: ops.tasks.resourceOriginForTask(task.id), depth: task.chain.depth, createdAt: task.createdAt, updatedAt: task.updatedAt, workdir: task.workdir, attempts: task.attempts.length,

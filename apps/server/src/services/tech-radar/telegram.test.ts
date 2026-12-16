@@ -20,6 +20,10 @@ describe("telegram parsing", () => {
     expect(() => parseTelegramSource("https://t.me/+invitehash")).toThrow();
   });
 
+  it("recognizes private group message links without using the message id as a cursor",()=>{
+    expect(parseTelegramSource("https://t.me/c/2210543990/91412")).toEqual({kind:"group",handle:"c/2210543990"});
+    expect(()=>parseTelegramSource("https://t.me/c/2210543990/91412","channel")).toThrow();
+  });
   it("takes external links from channel posts, not Telegram's own", () => {
     const html = channelPage("cg", [post("cg", 10, "2026-12-09T10:00:00+00:00", `<a href="https://github.com/a/b">repo</a> <a href="https://t.me/cg/9">old</a> <a href="https://x.com/y?a=1&amp;b=2">x</a>`)]);
     const parsed = parseChannelPage(html, "cg");
@@ -88,7 +92,7 @@ describe("telegram sources in the service", () => {
     await service.pollTelegram("tg_channel_cgnews", true);
     expect(calls.length).toBe(1);
     const health = await service.health();
-    expect(health.telegram[0]).toMatchObject({ handle: "cgnews", lastError: null, intervalMinutes: 360, stats: { messages: 1 } });
+    expect(health.telegram[0]).toMatchObject({ handle: "cgnews", lastError: null, intervalMinutes: 360, stats: { messages: 1 }, lastPoll: {newMessages:0,newLinks:0} });
     expect(health.rabbit).toMatchObject({ pending: 0, ok: true, model: "mock", tools: 2 });
     expect(health.rabbit.findings.map(item => [item.url, item.verdict, item.researched])).toEqual([["https://hf.co/m", "watch", false], ["https://github.com/new/two", "research", true]]);
   });

@@ -10,6 +10,7 @@ import { isGithubRepositoryLink, parseTelegramSource, readTelegramSource, type T
 import type { RadarPick } from "./analysis";
 import type { RadarChoice } from "./types";
 import { RABBIT_BATCH, RABBIT_PENDING_LIMIT, runRabbitTriage, type RabbitFinding, type RabbitMessage, type RabbitTriage } from "./rabbit";
+import { matchUpstream, upstreamChanges } from "./upstream";
 import type { Analysis, AnalysisResult, Catalog, Decision, InventoryTool, Job, Snapshot } from "./types";
 
 /** Before a model call: which subscription may analyse now, or why the job must wait (quota ledger, owner's automation limits). */
@@ -49,6 +50,7 @@ export class TechRadarService {
   private readonly triage: RabbitTriage;
   private rabbitRunning?: Promise<unknown>;
   private readonly collect: NonNullable<Options["collect"]>;
+  private readonly inspectUpstream: GithubSources["inspectUpstream"];
   private readonly analyse: NonNullable<Options["analyse"]>;
   private readonly inventory: NonNullable<Options["inventory"]>;
   private readonly now: () => Date;
@@ -56,6 +58,7 @@ export class TechRadarService {
     this.directory = options.directory ?? join(radarDataRoot(), "tech-radar");
     const github = new GithubSources({ directory: join(this.directory, "github-cache") });
     this.collect = options.collect ?? ((url, fresh) => github.collect(url, fresh));
+    this.inspectUpstream = (url, candidate) => github.inspectUpstream(url, candidate);
     this.analyse = options.analyse ?? ((snapshot, catalog, provider, pick) => analyseProject(snapshot, catalog, undefined, provider, pick));
     this.gate = options.gate;
     this.telegramFetch = options.telegramFetch ?? fetch;
@@ -85,11 +88,20 @@ export class TechRadarService {
     const inventory = await this.inventory();
     await this.change(state => {
       state.inventory = inventory;
+      if(!state.groupMigrationV1){
+        const old=(state.telegram??[]).find(s=>s.kind==="comments"&&s.handle.toLowerCase()==="aironically"&&s.enabled);
+        if(old&&!state.telegram!.some(s=>s.kind==="group"&&(s.handle.toLowerCase()==="aironicallychat"||s.handle==="c/2210543990"))){
+          state.telegram!.push({id:"tg_group_aironicallychat",kind:"group",handle:"c/2210543990",title:"Нейронично (чат)",enabled:true,addedAt:this.timestamp(),intervalMinutes:old.intervalMinutes,cursor:{},stats:{messages:0,links:0,github:0,other:0},recentOther:[]});
+        }
+        state.groupMigrationV1=true;
+      }
+      const oldGroup=state.telegram?.find(s=>s.id==="tg_group_aironicallychat"&&s.kind==="group"&&s.handle.toLowerCase()==="aironicallychat");
+      if(oldGroup){oldGroup.handle="c/2210543990"; oldGroup.cursor={}; oldGroup.stats={messages:0,links:0,github:0,other:0};oldGroup.recentOther=[]; delete oldGroup.lastCheckedAt;delete oldGroup.lastOkAt;delete oldGroup.lastError;delete oldGroup.lastPoll;delete oldGroup.overflow;}
       // Comparison is derived from the current workshop catalog; research and decisions stay intact.
       for (const project of state.projects) {
         const latest = project.research.at(-1); if (!latest) continue;
         latest.comparison = compareCapabilities(latest.analysis, state, project.id);
-        latest.recommendation = recommend(latest.analysis, latest.comparison, latest.snapshot);
+        latest.recommendation = recommend(latest.analysis, latest.comparison, latest.snapshot, latest.upstream);
       }
       for (const job of state.jobs) if (["fetching", "analysing"].includes(job.status)) { job.status = "queued"; job.updatedAt = this.timestamp(); }
     });
@@ -159,7 +171,7 @@ export class TechRadarService {
       queued: queued.length, waiting: waiting[0] ? { project: name(waiting[0]), reason: waiting[0].waiting!.reason, until: waiting[0].waiting!.until, count: waiting.length } : null,
       completed24h: recent("completed").length, failed24h: failed.length,
       lastFailure: failed[0] ? { project: name(failed[0]), error: failed[0].error ?? "", at: failed[0].updatedAt } : null, lastCompletedAt,
-      telegram: (state.telegram ?? []).map(source => ({ id: source.id, handle: source.handle, kind: source.kind, title: source.title ?? null, enabled: source.enabled, intervalMinutes: source.intervalMinutes, lastCheckedAt: source.lastCheckedAt ?? null, lastOkAt: source.lastOkAt ?? null, lastError: source.lastError ?? null, overflow: source.overflow ?? null, stats: source.stats })),
+      telegram: (state.telegram ?? []).map(source => ({ id: source.id, handle: source.handle, kind: source.kind, title: source.title ?? null, enabled: source.enabled, intervalMinutes: source.intervalMinutes, lastCheckedAt: source.lastCheckedAt ?? null, lastOkAt: source.lastOkAt ?? null, lastError: source.lastError ?? null, overflow: source.overflow ?? null, stats: source.stats, lastPoll: source.lastPoll ?? null })),
       rabbit: { pending: (state.rabbitPending ?? []).length, ...(state.rabbit ?? {}), findings: (state.rabbitFindings ?? []).slice(-20).reverse() },
       unseenChanges: state.projects.filter(project => project.notification && !project.notification.seen).length
     };
@@ -171,10 +183,10 @@ export class TechRadarService {
   async addTelegramSource(url: string, kind?: TelegramKind, intervalMinutes = 360) {
     const parsed = parseTelegramSource(url, kind); await this.init();
     if (!Number.isInteger(intervalMinutes) || intervalMinutes < 10 || intervalMinutes > 1440) throw new Error("Интервал опроса: от 10 до 1440 минут.");
-    const id = `tg_${parsed.kind}_${parsed.handle.toLowerCase()}`;
+    const id = `tg_${parsed.kind}_${parsed.handle.toLowerCase().replace("/", "_")}`;
     const source = await this.change(state => {
       state.telegram ??= [];
-      const existing = state.telegram.find(item => item.id === id);
+      const existing = state.telegram.find(item => item.id === id || (item.kind===parsed.kind&&item.handle.toLowerCase()===parsed.handle.toLowerCase()));
       if (existing) { existing.enabled = true; existing.intervalMinutes = intervalMinutes; return existing; }
       const created: TelegramSource = { id, kind: parsed.kind, handle: parsed.handle, enabled: true, addedAt: this.timestamp(), intervalMinutes, cursor: {}, stats: { messages: 0, links: 0, github: 0, other: 0 }, recentOther: [] };
       state.telegram.push(created); return created;
@@ -272,29 +284,31 @@ export class TechRadarService {
       const interval = (source: TelegramSource) => (source.overflow ? Math.min(60, source.intervalMinutes) : source.intervalMinutes) * 60_000;
       const due = ((await this.catalog()).telegram ?? []).filter(source => (only ? source.id === only : source.enabled) && (force || !source.lastCheckedAt || now - Date.parse(source.lastCheckedAt) >= interval(source)));
       for (const source of due) {
-        let error: string | undefined, title: string | undefined, cursor = source.cursor, overflow: number[] = [];
+        let error: string | undefined, title: string | undefined, cursor = source.cursor, overflow: number[] = [], lastPoll: TelegramSource["lastPoll"];
         const stats = { messages: 0, links: 0, github: 0, other: 0 }, other: TelegramSource["recentOther"] = [], queue: RabbitMessage[] = [];
         try {
           const read = await readTelegramSource(source, this.telegramFetch, now);
-          title = read.title; cursor = read.cursor; overflow = read.overflow;
+          title = read.title; cursor = read.cursor; overflow = read.overflow; lastPoll = read.diagnostics;
           const origin = `telegram:${source.handle}${source.kind === "comments" ? ":чат" : ""}`;
           for (const message of read.messages) {
             stats.messages++; stats.links += message.links.length;
             const github = message.links.filter(isGithubRepositoryLink);
             stats.github += github.length; stats.other += message.links.length - github.length;
             for (const url of message.links.filter(link => !isGithubRepositoryLink(link))) other.push({ url, at: message.date ?? this.timestamp(), post: `https://t.me/${message.key}` });
-            if (message.text.trim() || message.links.length) queue.push({ key: `tg:${message.key}`, url: `https://t.me/${message.key}`, source: origin, date: message.date, text: message.text, links: message.links, addedAt: this.timestamp() });
+            if ((source.kind !== "group" && message.text.trim()) || message.links.length) queue.push({ key: `tg:${message.key}`, url: `https://t.me/${message.key}`, source: origin, date: message.date, text: message.text, links: message.links, addedAt: this.timestamp() });
           }
+          if(source.kind==="group"&&((await this.catalog()).rabbitPending??[]).length+queue.length>RABBIT_PENDING_LIMIT)throw new Error("Очередь Белого Кролика заполнена; курсор группы сохранён.");
           await this.queueForRabbit(queue);
         } catch (failure) { error = errorMessage(failure).slice(0, 500); }
         await this.change(state => {
           const saved = (state.telegram ?? []).find(item => item.id === source.id); if (!saved) return;
           const at = this.timestamp();
-          saved.lastCheckedAt = at; saved.cursor = cursor; if (title) saved.title = title;
-          if (error) saved.lastError = error; else { saved.lastOkAt = at; delete saved.lastError; }
+          saved.lastCheckedAt = at; if(!error || source.kind!=="group")saved.cursor = cursor; if (title) saved.title = title;
+          if (error) saved.lastError = error; else { saved.lastOkAt = at; saved.lastPoll = lastPoll; delete saved.lastError; }
           if (!error) { if (overflow.length) saved.overflow = { at, posts: overflow }; else delete saved.overflow; }
-          for (const key of Object.keys(stats) as Array<keyof typeof stats>) saved.stats[key] += stats[key];
-          saved.recentOther = [...saved.recentOther, ...other].slice(-30);
+          if(!error || source.kind!=="group")for (const key of Object.keys(stats) as Array<keyof typeof stats>) saved.stats[key] += stats[key];
+          if(!error || source.kind!=="group")saved.recentOther = [...saved.recentOther, ...other].slice(-30);
+          if(!error&&!source.lastOkAt&&source.kind==="group"&&source.handle==="c/2210543990"){const old=state.telegram?.find(s=>s.kind==="comments"&&s.handle.toLowerCase()==="aironically");if(old)old.enabled=false;}
         });
       }
       await this.runRabbit();
@@ -340,7 +354,7 @@ export class TechRadarService {
   async watch(id: string, enabled: boolean, intervalDays = 7) {
     if (typeof enabled !== "boolean" || !Number.isInteger(intervalDays) || intervalDays < 1 || intervalDays > 365) throw new Error("Интервал проверки: целое число от 1 до 365 дней.");
     await this.init();
-    return this.change(state => { const project = this.project(state, id); project.watch = { ...project.watch, enabled, intervalDays }; return project; });
+    return this.change(state => { const project = this.project(state, id); project.watch = { ...project.watch, enabled, intervalDays, configuredByOwner: true }; return project; });
   }
   async acknowledge(id: string) {
     await this.init(); return this.change(state => { const p = this.project(state, id); if (p.notification) p.notification.seen = true; return p; });
@@ -393,9 +407,20 @@ export class TechRadarService {
     await this.recoverGithubLinks();
     await this.pollTelegram().catch(() => undefined);
     const state = await this.catalog();
-    for (const project of state.projects) {
-      const status = project.decisions.at(-1)?.status ?? project.research.at(-1)?.recommendation.status;
-      if (project.watch.enabled && status === "watch" && this.now().getTime() - Date.parse(project.watch.lastQueuedAt ?? project.createdAt) >= project.watch.intervalDays * 86_400_000) await this.enqueue(project.canonicalUrl, true);
+    for (const tool of state.inventory.filter(t=>t.upstreamUrl)) {
+      const link=normalizeGithubUrl(tool.upstreamUrl!);
+      const existing=state.projects.find(p=>p.sourceKey===link.sourceKey);
+      if(!existing){
+        if(this.state.jobs.filter(j=>ACTIVE_JOB.includes(j.status)).length>=20)break;
+        const added=await this.enqueue(link.canonicalUrl);
+        await this.change(s=>{const p=this.project(s,added.projectId);if(!p.watch.configuredByOwner)p.watch={...p.watch,enabled:true,intervalDays:7};});
+      } else if(!existing.watch.enabled&&!existing.watch.configuredByOwner&&!existing.decisions.length){
+        await this.change(s=>{const p=this.project(s,existing.id);if(!p.watch.configuredByOwner)p.watch.enabled=true;});
+      }
+    }
+    for (const project of (await this.catalog()).projects) {
+      if(this.state.jobs.filter(j=>ACTIVE_JOB.includes(j.status)).length>=20)break;
+      if (project.watch.enabled && this.now().getTime() - Date.parse(project.watch.lastQueuedAt ?? project.createdAt) >= project.watch.intervalDays * 86_400_000) await this.enqueue(project.canonicalUrl, true);
     }
   }
   startScheduler() {
@@ -439,13 +464,17 @@ export class TechRadarService {
         const pick = choice && choice.provider === (gate?.provider ?? choice.provider) ? { model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}) } : undefined;
         const analysed = await this.analyse(snapshot, structuredClone(this.state), gate?.provider ?? choice?.provider, pick);
         const analysis = validateAnalysis("analysis" in analysed ? analysed.analysis : analysed, snapshot);
+        const hosts = this.state.inventory.filter(t=>t.upstreamUrl && normalizeGithubUrl(t.upstreamUrl).sourceKey!==project.sourceKey && analysis.capabilities.some(c=>t.capabilityIds.includes(c.id))).slice(0,3);
+        const upstream: import("./types").UpstreamCheck[] = [];
+        for(const host of hosts){const result=await this.inspectUpstream(host.upstreamUrl!,snapshot.name);upstream.push(matchUpstream(host,snapshot.name,result.sources,this.timestamp(),result.version,result.error));}
         const model = "analysis" in analysed ? analysed.model : { provider: "injected", model: "injected", providerCost: 0, baseCost: 0 };
         if ("analysis" in analysed && analysed.warnings) snapshot.warnings.push(...analysed.warnings);
         await this.change(state => {
           const p = this.project(state, job.projectId); const comparison = compareCapabilities(analysis, state, p.id);
-          const changes = meaningfulChanges(p.research.at(-1), snapshot, analysis); const now = this.timestamp();
+          const changes = [...meaningfulChanges(p.research.at(-1), snapshot, analysis), ...upstreamChanges(p.research.at(-1)?.upstream,upstream)]; const now = this.timestamp();
           p.name = snapshot.name;
-          p.research.push({ id: job.id, completedAt: now, snapshot, analysis, comparison, recommendation: recommend(analysis, comparison, snapshot), changes, model });
+          if(upstream.length&&!p.watch.configuredByOwner&&!p.decisions.length)p.watch.enabled=true;
+          p.research.push({ id: job.id, completedAt: now, snapshot, analysis, comparison, upstream, recommendation: recommend(analysis, comparison, snapshot, upstream), changes, model });
           if (changes.length) p.notification = { at: now, changes, seen: false };
           const j = this.job(state, job.id); j.status = "completed"; j.updatedAt = now; delete j.snapshot; delete j.waiting; delete j.error;
         });

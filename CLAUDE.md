@@ -33,7 +33,7 @@ Tesseract: `tesseract_status`, `tesseract_project`, `tesseract_render` (editable
 
 What you can drive right now through the `snarkroute` MCP server
 
-SnarkCompute: `tools:snarkcompute`, `snarkcompute_status` (registered in source, live service not yet verified). Read-only free private ModelScope Studio status. Job dispatch is disabled; see `docs/modelscope-compute.md`.
+SnarkCompute: `tools:snarkcompute`, `snarkcompute_status`, explicit shared-queue `executor:snarkcompute_cpu` (live queue acceptance verified: t-20261212-a3756621). Free Protected ModelScope v3, verified synthetic PNG resize and STL; structured inputs, sole allowed executor, network/file-write permissions and independent artifact checks required. Image Lab v1 same CPU core deployed, live 4 MP pixel parity verified. Owner-only Image Lab UI/HTTP dispatch permits the exact selected image after per-run consent, through shared queue; no agent-initiated owner asset upload, no paid fallback. New owner-asset UI/queue needs live verification after reload; see `docs/modelscope-compute.md`.
 
 SnarkSculpt: `snarksculpt_status`, `snarksculpt_run`, `snarksculpt_inspect`, `snarksculpt_prepare_brush`, `snarksculpt_prepare_fit`; `tools:snarksculpt`. CPU geometric fallback, calibrated silhouette fitting, no vision LLM. See `docs/snarksculpt.md`.
 
@@ -160,3 +160,5 @@ Merge → restart → verify (R-06) without asking the owner. Never kill process
 using paid APIs; `tech_radar_catalog` reads results and the workshop capability map.
 Open `/tech-radar` in SnarkRoute or BoojumRoute for research, decisions and history.
 Catalog declarations never prove local readiness. Installations need a separate request.
+
+C++ 3D Styles · tools:cpp-3d-styles · MCP cpp_3d_styles (find/show/code), 630 рецептов. Y:/Приложения/code-to-video-cpp. Копии и рендер через рабочую среду агента с допуском ресурсов.

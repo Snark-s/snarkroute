@@ -473,6 +473,9 @@ button:disabled { opacity: .5; cursor: wait; } .spin { animation: spin 1s linear
 .dialReading > strong { margin:3px 0 1px; color:#edf7ff; font-size:33px; line-height:1.1; font-weight:400; font-variant-numeric:tabular-nums; }
 .dialReading small { padding-left:2px; color:#76c9f5; font-size:15px; }
 .dialReading em { color:#758ba9; font-size:9px; font-style:normal; letter-spacing:.05em; }
+.computerResources { display:block; color:inherit; text-decoration:none; cursor:pointer; }
+.computerResources:hover { border-color:#6893c0; }
+.computerResources:focus-visible { outline:2px solid #69a9e6; outline-offset:3px; }
 .computerResources.stale .resourcesHeading > small { color:#e8b96b; }
 .computerResources.stale .resourcesInstruments { opacity:.5; }
 @media (max-width:1150px) {

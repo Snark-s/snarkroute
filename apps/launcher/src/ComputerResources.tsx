@@ -24,7 +24,7 @@ export function ComputerResources({ apiBase }: { apiBase: string }) {
   const rawLoad = resources?.gpu?.utilizationPercent;
   const load = rawLoad != null && Number.isFinite(rawLoad) ? Math.max(0, Math.min(100, rawLoad)) : undefined;
   const point = (angle: number, radius: number) => ({ x: 80 + Math.sin(angle * Math.PI / 180) * radius, y: 80 - Math.cos(angle * Math.PI / 180) * radius });
-  return <section className={`computerResources${error ? " stale" : ""}`} aria-label="Ресурсы компьютера" title={error || "Загрузка GPU и занятая память · данные диспетчера"}>
+  return <a href="/desktop-memory" className={`computerResources${error ? " stale" : ""}`} aria-label="Ресурсы компьютера — открыть подробности по процессам" title={error ? `${error} · открыть подробности` : "Нажми, чтобы увидеть, кто и зачем занимает ресурсы"}>
     <div className="resourcesHeading"><span><Cpu /> Ресурсы компьютера</span><small>{error ? "нет связи" : !resources ? "ожидание" : "онлайн"}</small></div>
     <div className="resourcesInstruments">
       <MemoryMeter label="RAM" memory={resources?.memory} />
@@ -41,5 +41,5 @@ export function ComputerResources({ apiBase }: { apiBase: string }) {
       </div>
       <MemoryMeter label="VRAM" memory={resources?.gpu} />
     </div>
-  </section>;
+  </a>;
 }

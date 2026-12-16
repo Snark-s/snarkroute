@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { createDefaultRadarModelInvoker, type RadarModelInvoker } from "../radar";
 import { CAPABILITIES } from "./inventory";
-import type { Analysis, AnalysisResult, Catalog, Comparison, Finding, Research, Snapshot } from "./types";
+import type { Analysis, AnalysisResult, Catalog, Comparison, Finding, Research, Snapshot, UpstreamCheck } from "./types";
 
 const text = z.string().trim().min(1).max(4000);
 const finding = z.object({ text, kind: z.enum(["fact", "claim", "inference", "unknown"]), citations: z.array(z.object({ sourceId: z.string().max(300), quote: z.string().min(8).max(600) })).max(5) });
@@ -72,7 +72,7 @@ export async function analyseProject(snapshot: Snapshot, state: Catalog, invoker
 Цитата — короткая ТОЧНАЯ подстрока переданного источника, от 8 до 600 символов. Не выдумывай URL и цитаты. Для unknown citations:[], text начинается с «Неизвестно».
 README подтверждает лишь заявление автора. Код/документация не доказывают локальную работоспособность. Не утверждай превосходство без сравнительного теста.
 Отдельно проверь лицензии кода, весов и сторонних моделей, включая ограничения коммерческого использования. Не делай юридического заключения.
-Не путай новые генераторы с новыми возможностями. Выдели наиболее полезный рабочий процесс, например режиссёрское планирование, если это подтверждено источниками.
+Сопоставь новинку с уже установленными приложениями; отдельная интеграция не нужна, если подтверждена поддержка в существующем интерфейсе. Не путай новую модель с предыдущей версией. Не путай новые генераторы с новыми возможностями. Выдели наиболее полезный рабочий процесс, например режиссёрское планирование, если это подтверждено источниками.
 Требования, интеграция/API, лицензии, зрелость, ограничения: массивы Finding от 1 до 14 элементов, неизвестное помечай unknown. Неизвестное не означает отсутствие.
 practicalValue и rationale — Finding с обоснованием для мастерской; superiority — Finding, обычно unknown без тестов. Для интерпретации kind=inference.
 capabilities: до 30 объектов {id,name,finding}. Используй существующие id словаря; новый id добавляй только для другой функции. Без unknown возможностей.
@@ -80,7 +80,7 @@ suggestedStatus: skip|watch|test|implement. implement недопустим до 
 Всегда подготовь конкретный testPlan с goal, steps, success, resources, risks, cleanup. Это план, а не исполнение.
 Схема результата (все пустые поля и массивы необходимо заполнить): ${JSON.stringify(schemaExample)}.
 Словарь возможностей: ${JSON.stringify(CAPABILITIES)}.`;
-  const publicInventory = state.inventory.map(t => ({ name: t.name, capabilityIds: t.capabilityIds, evidence: t.evidence, availability: t.availability }));
+  const publicInventory = state.inventory.map(t => ({ name: t.name, capabilityIds: t.capabilityIds, evidence: t.evidence, availability: t.availability, upstreamUrl: t.upstreamUrl }));
   const knownCapabilities = state.projects.flatMap(p => p.research.at(-1)?.analysis.capabilities.map(c => ({ id: c.id, name: c.name })) ?? []);
   const provider = chosen ?? preferredRadarProvider();
   const prompt = JSON.stringify({ sources: snapshot.sources, warnings: snapshot.warnings, inventory: publicInventory, knownCapabilities });
@@ -128,10 +128,14 @@ export function compareCapabilities(analysis: Analysis, state: Catalog, projectI
     return { capabilityId: capability.id, name: capability.name, newToCatalog: !local.length && !known.length, overlaps: [...local, ...known] };
   });
 }
-export function recommend(analysis: Analysis, comparison: Comparison[], snapshot: Snapshot): Research["recommendation"] {
+export function recommend(analysis: Analysis, comparison: Comparison[], snapshot: Snapshot, upstream: UpstreamCheck[] = []): Research["recommendation"] {
   if (!snapshot.sources.some(s => s.kind === "readme") || (analysis.description.kind === "unknown" && !analysis.capabilities.length)) return { status: "watch", reason: "Недостаточно первоисточников для содержательного решения. Неизвестные возможности не считаются отсутствующими; повторите исследование после восстановления доступа." };
+  const supported = upstream.find(c=>c.status==="supported"&&!c.error);
+  const announced = upstream.find(c=>c.status==="announced"&&!c.error);
+  if(supported) return {status:"watch",reason:`Документация ${supported.name} подтверждает поддержку: сначала проверьте/обновите существующий инструмент; локальная версия не проверена.`};
+  if(announced) return {status:"watch",reason:`В ${announced.name} заявлена будущая поддержка; наблюдать, не дублировать интеграцию до релиза.`};
   const novel = comparison.some(c => c.newToCatalog);
-  const canTest = novel && !snapshot.archived && analysis.practicalValue.kind !== "unknown";
+  const canTest = (novel || (analysis.superiority.kind !== "unknown" && analysis.superiority.citations.length > 0)) && !snapshot.archived && analysis.practicalValue.kind !== "unknown";
   const status = analysis.suggestedStatus === "implement" ? (canTest ? "test" : "watch") : analysis.suggestedStatus === "test" && !canTest ? "watch" : analysis.suggestedStatus;
   return { status, reason: `${analysis.rationale.text}${analysis.suggestedStatus === "implement" ? " Внедрение невозможно рекомендовать до локальной проверки." : ""}${!novel ? " Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки." : " Новизна оценена относительно текущего, неполного каталога мастерской."}` };
 }

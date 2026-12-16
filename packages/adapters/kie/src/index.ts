@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+﻿import { randomUUID } from "node:crypto";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { ModelGateway, unknownPricingQuote, type ModelCapability, type ModelInfo, type ModelInvokeResult, type ModelPricingInput, type PricingQuote, type ProviderAdapter } from "@snarkroute/core";
@@ -55,6 +55,9 @@ const documentedModels: DocumentedKieModel[] = [
   kieModel("bytedance/seedance-2", "seedance-2.0", "Seedance 2.0", ["video.generate"], ["text", "image", "video", "audio"], ["video"], [select("image_mode", ["first_last", "reference"], "first_last"), select("resolution", ["480p", "720p", "1080p"], "720p"), select("aspect_ratio", ["16:9", "9:16", "1:1"], "16:9"), select("duration", ["5", "10", "15"], "5"), bool("return_last_frame", false), bool("generate_audio", false), bool("web_search", false)], { firstLastFrame: true, referenceImages: true, referenceVideo: true, referenceAudio: true, audio: true, mutuallyExclusiveImageModes: true, maxImageInputs: 2 }),
   kieModel("wan/2-6-text-to-video", "wan-2.6", "Wan 2.6 Text to Video", ["video.generate"], ["text"], ["video"], [select("resolution", ["720p", "1080p"], "1080p"), select("duration", ["5", "10", "15"], "5"), bool("multi_shots", false), bool("nsfw_checker", false)]),
   kieModel("wan/2-6-image-to-video", "wan-2.6", "Wan 2.6 Image to Video", ["video.generate"], ["text", "image"], ["video"], [select("resolution", ["720p", "1080p"], "1080p"), select("duration", ["5", "10", "15"], "5"), bool("multi_shots", false), bool("nsfw_checker", false)], { requiredImageInputs: 1, maxImageInputs: 1 }),
+  kieModel("pixverse-v7/text-to-video", "pixverse-v7", "PixVerse V7 Text to Video", ["video.generate"], ["text"], ["video"], [number("duration", 3, 60, 10), select("quality", ["480p", "720p", "1080p", "2k"], "1080p"), bool("generate_audio_switch", true), select("aspect_ratio", ["16:9", "4:3", "3:2", "21:9", "1:1", "9:16", "3:4", "2:3"], "16:9")], { audio: true }),
+  kieModel("pixverse-v7/image-to-video", "pixverse-v7", "PixVerse V7 Image to Video", ["video.generate"], ["text", "image"], ["video"], [number("duration", 3, 60, 10), select("quality", ["480p", "720p", "1080p", "2k"], "1080p"), bool("generate_audio_switch", true)], { requiredImageInputs: 1, maxImageInputs: 1, audio: true }),
+  kieModel("pixverse-v7/reference-to-video", "pixverse-v7", "PixVerse V7 Reference to Video", ["video.generate"], ["text", "image", "video", "audio"], ["video"], [number("duration", 3, 60, 10), select("quality", ["480p", "720p", "1080p", "2k"], "1080p"), bool("generate_audio_switch", true), select("aspect_ratio", ["auto", "16:9", "4:3", "3:2", "21:9", "1:1", "9:16", "3:4", "2:3"], "16:9")], { referenceImages: true, referenceVideo: true, referenceAudio: true, maxImageInputs: 30, maxVideoInputs: 5, maxAudioInputs: 5, audio: true }),
   kieModel("magi-2/text-to-video", "magi-2", "MAGI-2 Text to Video", ["video.generate"], ["text"], ["video"], [number("duration", 4, 30, 5), select("resolution", ["1080p"], "1080p"), select("aspect_ratio", ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"], "16:9"), bool("generate_audio", true)]),
   kieModel("magi-2/image-to-video", "magi-2", "MAGI-2 Image to Video", ["video.generate"], ["text", "image"], ["video"], [number("duration", 4, 30, 5), select("resolution", ["1080p"], "1080p"), bool("generate_audio", true)], { requiredImageInputs: 1, maxImageInputs: 2, firstLastFrame: true }),
   kieModel("magi-2/reference-to-video", "magi-2", "MAGI-2 Reference to Video", ["video.generate"], ["text", "image", "video", "audio"], ["video"], [number("duration", 4, 30, 5), select("resolution", ["1080p"], "1080p"), select("aspect_ratio", ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"], "16:9"), bool("generate_audio", true)], { referenceImages: true, referenceVideo: true, referenceAudio: true, maxImageInputs: 10, maxVideoInputs: 5, maxAudioInputs: 5 }),
@@ -207,6 +210,30 @@ export function buildKieTaskInput(model: string, input: Record<string, unknown>,
     result.reference_audio_urls = uploaded.audios;
     delete result.image_mode;
   }
+  else if (model.startsWith("pixverse-v7/")) {
+    const imageMode = model === "pixverse-v7/image-to-video";
+    const refMode = model === "pixverse-v7/reference-to-video";
+    if ((!imageMode && !prompt) || (prompt?.length ?? 0) > 20000) throw new KieError("invalid_request", "PixVerse V7 requires a prompt (optional for image-to-video) of up to 20000 characters.", false);
+    const duration = Number(result.duration ?? 10);
+    if (!Number.isInteger(duration) || duration < 3 || duration > 60) throw new KieError("invalid_request", "PixVerse V7 duration must be an integer from 3 to 60.", false);
+    result.duration = duration;
+    result.quality = String(result.quality ?? "1080p").toLowerCase();
+    if (!["480p", "720p", "1080p", "2k"].includes(String(result.quality))) throw new KieError("invalid_request", "Unsupported PixVerse V7 quality.", false);
+    result.generate_audio_switch = result.generate_audio_switch ?? true;
+    if (imageMode) {
+      if (uploaded.images.length !== 1 || uploaded.videos.length || uploaded.audios.length) throw new KieError("invalid_request", "PixVerse V7 image-to-video requires exactly one image.", false);
+      result.image_urls = uploaded.images;
+      delete result.aspect_ratio;
+    } else if (refMode) {
+      if (!(uploaded.images.length + uploaded.videos.length) || uploaded.images.length > 30 || uploaded.videos.length > 5 || uploaded.audios.length > 5) throw new KieError("invalid_request", "PixVerse V7 requires at least one image or video; max 30 images, 5 videos, 5 audio references.", false);
+      result.image_references = uploaded.images.map((image_url, i) => ({ image_url, ref_name: "image" + (i + 1) }));
+      result.video_references = uploaded.videos.map((video_url, i) => ({ video_url, ref_name: "video" + (i + 1) }));
+      result.audio_references = uploaded.audios.map((audio_url, i) => ({ audio_url, ref_name: "audio" + (i + 1) }));
+      result.prompt = prompt?.replace(/@(image|video|audio)\s+(\d+)/gi, (_, kind: string, index: string) => "@" + kind.toLowerCase() + index).replace(/@(image|video|audio)(\d+)(?=$|[^\w\s])/gi, "@$1$2 ");
+    } else if (uploaded.images.length || uploaded.videos.length || uploaded.audios.length) {
+      throw new KieError("invalid_request", "PixVerse V7 text-to-video accepts only text.", false);
+    }
+  }
   else if (model.startsWith("magi-2/")) {
     if (!prompt || prompt.length > 15000) throw new KieError("invalid_request", "MAGI-2 requires a prompt of up to 15000 characters.", false);
     const duration = Number(result.duration ?? 5);
@@ -242,6 +269,14 @@ export function kieResultUrls(resultJson: unknown): string[] {
 }
 
 export function estimateKiePricingQuote(input: ModelPricingInput): PricingQuote {
+  if (input.providerModel.startsWith("pixverse-v7/")) {
+    const rates: Record<string, number> = { "480p": 0.036, "720p": 0.071, "1080p": 0.142, "2k": 0.267 };
+    const rate = rates[String(input.params.quality ?? "1080p").toLowerCase()];
+    const duration = Number(input.params.duration ?? 10);
+    if (!rate || !Number.isInteger(duration) || duration < 3 || duration > 60) return unknownPricingQuote(input, "kie_public_pricing", "Invalid PixVerse V7 pricing parameters.");
+    const reference = input.providerModel.endsWith("/reference-to-video");
+    return { logicalModel: input.logicalModel, provider: "kie", providerModel: input.providerModel, capability: input.capability, estimatedCost: Math.round(rate * (duration + (reference ? 30 : 0)) * 1000000) / 1000000, currency: "USD", pricingSource: "kie_public_pricing", confidence: reference ? "estimated" : "exact", warnings: reference ? ["Upper bound: includes up to 30 seconds of reference video."] : [] };
+  }
   if (input.providerModel === "nano-banana-pro") {
     const resolution = String(input.params.resolution ?? "1K").toUpperCase();
     const microusd = resolution === "4K" ? 120_000 : 90_000;

@@ -233,6 +233,23 @@ export async function registerSystemRoutes(app: FastifyInstance) {
     try { const { anymoveTrain } = await import("../services/anymove-workshop"); return await anymoveTrain({ ...body, creature: body.creature }); }
     catch (e) { return reply.code(400).send({ ok: false, error: errorMessage(e) }); }
   });
+  app.post("/api/system/apps/anymove/generate-video", async (request, reply) => {
+    if (!local(request) || !ownerAuthorized(request.headers.authorization)) return reply.code(403).send({ ok: false });
+    const body = request.body as { creature?: string; action?: string; model?: string; idempotencyKey?: string } | undefined;
+    if (!body || typeof body.creature !== "string" || typeof body.action !== "string" || typeof body.idempotencyKey !== "string") return reply.code(400).send({ ok: false, error: "Invalid request" });
+    try { const { anymoveGenerateVideo } = await import("../services/anymove-workshop"); return await anymoveGenerateVideo({ creature: body.creature, action: body.action, model: body.model, idempotencyKey: body.idempotencyKey }); }
+    catch (e) { return reply.code(400).send({ ok: false, error: errorMessage(e) }); }
+  });
+  app.get<{ Params: { job: string } }>("/api/system/apps/anymove/video/:job", async (request, reply) => {
+    if (!local(request) || !ownerAuthorized(request.headers.authorization)) return reply.code(403).send({ ok: false });
+    try { const { anymoveVideoJob } = await import("../services/anymove-workshop"); return await anymoveVideoJob(request.params.job); }
+    catch (e) { return reply.code(400).send({ ok: false, error: errorMessage(e) }); }
+  });
+  app.post<{ Params: { job: string } }>("/api/system/apps/anymove/video/:job/cancel", async (request, reply) => {
+    if (!local(request) || !ownerAuthorized(request.headers.authorization)) return reply.code(403).send({ ok: false });
+    try { const { anymoveCancelVideo } = await import("../services/anymove-workshop"); return await anymoveCancelVideo(request.params.job); }
+    catch (e) { return reply.code(400).send({ ok: false, error: errorMessage(e) }); }
+  });
   app.post("/api/system/apps/anymove/capture", async (request, reply) => {
     if (!local(request) || !ownerAuthorized(request.headers.authorization)) return reply.code(403).send({ ok: false });
     const body = request.body as { creature?: string; video?: string; reference?: string } | undefined;

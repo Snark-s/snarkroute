@@ -26,6 +26,7 @@ import { registerSettingsRoutes } from "./routes/settings";
 import { registerSystemRoutes } from "./routes/system";
 import { registerSnarksculptRoutes } from "./routes/snarksculpt";
 import { registerPersonaAgentRoutes } from "./routes/persona-agent";
+import { registerOwnerLibraryRoutes } from "./routes/owner-libraries";
 import { registerJabberwockSupervisorRoutes } from "./routes/jabberwock-supervisor";
 import { JabberwockMemoryService } from "./jabberwock-memory/service";
 import { SupervisorBridge } from "./jabberwock-memory/supervisor-bridge";
@@ -82,6 +83,7 @@ export function buildServer() {
   // Unit tests that build the whole server do not start background probes and schedulers.
   if (appMode() === "local" && process.env.AGENT_OPS_DISABLED !== "1" && (!process.env.VITEST || process.env.AGENT_OPS_IN_TESTS === "1")) registerAgentOpsRoutes(app);
   void registerPersonaAgentRoutes(app);
+  if (appMode() === "local") registerOwnerLibraryRoutes(app);
   const routeRunner = jabberwockMemory && supervisorBridge ? registerJabberwockSupervisorRoutes(app, jabberwockMemory, supervisorBridge) : null;
   // D5: the agent-ops queue can hand a task to the Supervisor (opt-in executor "jabberwock").
   registerJabberwockRuntime(jabberwockMemory && routeRunner ? { memory: jabberwockMemory, runner: routeRunner } : undefined);

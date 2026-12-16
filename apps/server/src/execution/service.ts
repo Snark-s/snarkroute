@@ -1,9 +1,10 @@
-﻿import { createExecutor } from "@snarkroute/executor";
+import { createExecutor } from "@snarkroute/executor";
 import { createGeminiLlmNodeRunner, createNanoBanana2NodeRunner } from "@snarkroute/gemini";
 import { createH3HostedNodeRunner, createH3NodeRunner, parseH3ModelVariant } from "@snarkroute/h3";
 import { createLocalUpscaleNodeRunner } from "@snarkroute/local-upscale";
 import { createNativeFlux3NodeRunner } from "../providers/flux3-native";
 import { createHfZeroGpuRunner } from "../providers/hf-zerogpu";
+import { createTelaVideoRunner, TELA_PROVIDER } from "../providers/tela-local";
 import { createProductionVideoUpscaleNodeRunner } from "../services/video-upscale";
 import { registerBuiltInNodeRunners } from "@snarkroute/nodes";
 import { createClarityUpscalerNodeRunner, createReplicate3DNodeRunner, createReplicateNodeRunner } from "@snarkroute/replicate";
@@ -76,6 +77,7 @@ export async function createRouteExecutor() {
   const segmindVideoRunner = guardProviderRunner("segmind", createSegmindNodeRunner("video"));
   const h3VideoRunner = productionH3Runner;
   const hfZeroGpuVideoRunner = guardProviderRunner("hf_zerogpu", createHfZeroGpuRunner("video"));
+  const telaVideoRunner = guardProviderRunner(TELA_PROVIDER, createTelaVideoRunner());
   executor.registerNodeRunner("ai.video.generate", (input) => {
     const executionProvider = String(input.params.executionProvider ?? input.params.provider ?? "openrouter");
     const providerModelId = String(input.params.providerModelId ?? input.params.model ?? "");
@@ -85,6 +87,7 @@ export async function createRouteExecutor() {
     if (executionProvider === "polza") return polzaVideoRunner(forwarded);
     if (executionProvider === "minimax-h3") return h3VideoRunner({ ...forwarded, params: { ...forwarded.params, modelVariant: providerModelId } });
     if (executionProvider === "hf_zerogpu") return hfZeroGpuVideoRunner(forwarded);
+    if (executionProvider === TELA_PROVIDER) return telaVideoRunner(forwarded);
     return openRouterVideoRunner(forwarded);
   });
   return executor;

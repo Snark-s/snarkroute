@@ -1,0 +1,27 @@
+import { describe, expect, it } from "vitest";
+import { readOwnerLibraries } from "./owner-libraries";
+import type { PersonaRunner } from "../mcp/persona-tools";
+describe("owner libraries", () => {
+  const ideas=[{idea_id:"i",title:"Idea",idea:"Text"}], achievements=[{id:"a",title:"Review",visibility:"private"}];
+  const fileData:Record<string,unknown>={
+    "achievements.json":{achievements_version:1,achievements},
+    "owner_libraries.json":{libraries_version:1,entries:[{id:"w",category:"works",title:"Work",text:"Text",date:"",tags:[]}]},
+    "owner-profile.json":{version:1,entries:[],documents:[{id:"d",title:"Passport",status:"pending",source:"source",note:"note",number:"MUST_NOT_EXPOSE"}]},
+    "contact_book.json":{contacts:[{contact_id:"c",display_name:"Contact",relationship_summary:"Summary",privacy:"local_only",relationship_tags:["tag"]}]},
+    "registry.json":{projects:[{project_id:"p",name:"Project",resources:[]}]}
+  };
+  const runner:PersonaRunner={
+    home:()=>"persona",
+    script:async(_home,name,args)=>{expect(name).toBe("ideas.py");expect(args).toEqual(["list"]);return JSON.stringify({ideas})},
+    readText:async path=>{const name=path.split(/[/\\]/).at(-1)!;return "\uFEFF"+JSON.stringify(fileData[name])}
+  };
+  it("reads canonical sources and preserves existing ideas and achievements",async()=>{
+    const d=await readOwnerLibraries(runner);expect(d.ideas).toEqual(ideas);expect(d.achievements).toEqual(achievements);
+    expect(d.entries.map(e=>e.category)).toEqual(["works","contacts","projects"]);expect(d.entries[1].private).toBe(true);
+  });
+  it("returns document metadata separately and omits document numbers",async()=>{
+    const d=await readOwnerLibraries(runner);expect(d.documents).toHaveLength(1);expect(JSON.stringify(d)).not.toContain("MUST_NOT_EXPOSE");expect(d.entries.some(e=>e.id==="d")).toBe(false);
+  });
+  it("fails without PersonaCore",async()=>{await expect(readOwnerLibraries({...runner,home:()=>undefined})).rejects.toThrow("PersonaCore")});
+  it("rejects wrong format instead of fabricating records",async()=>{await expect(readOwnerLibraries({...runner,readText:async()=>"{}"})).rejects.toThrow("формат")});
+});

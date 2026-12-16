@@ -15,7 +15,7 @@ import { readSnarkBridgeStatus, snarkBridgeConfig, snarkBridgeLogSources, startS
 import { registerServiceLogProvider } from "./service-logs";
 import { writeEnvValue } from "./env";
 import { localOpenAiConfigs } from "../providers/local-openai";
-import { QWEN4_MODEL_ID, QWEN4_RUNTIME_ID, qwen4Enabled, qwen4Config, qwen4InferenceVerified, qwen4ResourceProfileRevision, readQwen4Status, startQwen4, stopQwen4 } from "./qwen4-local";
+import { QWEN4_MODEL_ID, QWEN4_RUNTIME_ID, qwen4Enabled, qwen4Config, qwen4InferenceVerified, qwen4MemoryProfile, qwen4ResourceProfileRevision, readQwen4Status, startQwen4, stopQwen4 } from "./qwen4-local";
 import { localServiceUrl } from "./local-service-endpoints";
 import { registerAutonomousApps } from "./autonomous-apps";
 import {
@@ -445,7 +445,7 @@ function ensureRuntimeRegistrations(): void {
 
   if (qwen4Enabled()) {
     const qwen4 = qwen4Config();
-    registerLocalRuntimeEndpoint({ id: QWEN4_RUNTIME_ID, label: "Qwen4 35B (experimental)", endpoint: qwen4.endpoint, provider: "local_openai", demand: "heavy", claimsOnStart: true, recommendedFreeVramMiB: 12288, recommendedRamMiB: 12288, guardedRamBudget: true, resourceProfileRevision: qwen4ResourceProfileRevision(), source: "builtin", modelIds: [QWEN4_MODEL_ID] });
+    registerLocalRuntimeEndpoint({ id: QWEN4_RUNTIME_ID, label: "Qwen4 35B (experimental)", endpoint: qwen4.endpoint, provider: "local_openai", demand: "heavy", claimsOnStart: true, recommendedFreeVramMiB: qwen4MemoryProfile().vramMiB, recommendedRamMiB: qwen4MemoryProfile().ramMiB, guardedRamBudget: true, resourceProfileRevision: qwen4ResourceProfileRevision(), source: "builtin", modelIds: [QWEN4_MODEL_ID] });
     registerLocalRuntimeController(QWEN4_RUNTIME_ID, { start: startQwen4, stop: stopQwen4, status: readQwen4Status, canStartModel: id => id === QWEN4_MODEL_ID && qwen4Enabled() && qwen4InferenceVerified() });
     registerServiceLogProvider({ id: QWEN4_RUNTIME_ID, label: "Qwen4", sources: () => [{ id: "runtime", title: "llama-server", path: qwen4.logPath, owner: "managed" as const }] });
   }

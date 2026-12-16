@@ -1,3 +1,4 @@
+import { CPP_GUIDE, registerCppStyles } from "./cpp-styles-tools";
 import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -77,7 +78,7 @@ async function handleExisting(request: FastifyRequest, reply: FastifyReply): Pro
 }
 
 export function createAeMcpServer(bridge: AeBridgeService = aeBridgeService, jabberwock?: JabberwockMcpContext): McpServer {
-  const server = new McpServer({ name: "snarkroute-after-effects", version: "0.1.0" }, { capabilities: { logging: {} }, instructions: instructions + buzhaInstructions + IMAGE_TOOL_INSTRUCTIONS + MODEL_EXPOSURE_INSTRUCTIONS + COZYCLAY_TOOL_INSTRUCTIONS + TESSERACT_TOOL_INSTRUCTIONS + TECH_RADAR_INSTRUCTIONS + HF_ZEROGPU_INSTRUCTIONS + SNARKBROWSER_INSTRUCTIONS + PATCHY_INSTRUCTIONS + FORMA_INSTRUCTIONS + " SnarkCompute: snarkcompute_status checks the private free ModelScope CPU Studio; job dispatch is disabled until end-to-end verification." + DESIGNOS_INSTRUCTIONS + WVY_INSTRUCTIONS + YUE2_STUDIO_INSTRUCTIONS + BLENDER_WORKFLOWS_INSTRUCTIONS + AGENT_OPS_INSTRUCTIONS + SNARKSCULPT_INSTRUCTIONS + ANYMOVE_INSTRUCTIONS + PERSONA_INSTRUCTIONS + (jabberwock ? " Jabberwock routes use the jabberwock_* tools and persistent Supervisor API. Create one route; it runs without per-step client calls. Never transport route operations or results through a ChatGPT web composer." : "") });
+  const server = new McpServer({ name: "snarkroute-after-effects", version: "0.1.0" }, { capabilities: { logging: {} }, instructions: instructions + buzhaInstructions + IMAGE_TOOL_INSTRUCTIONS + MODEL_EXPOSURE_INSTRUCTIONS + COZYCLAY_TOOL_INSTRUCTIONS + TESSERACT_TOOL_INSTRUCTIONS + TECH_RADAR_INSTRUCTIONS + HF_ZEROGPU_INSTRUCTIONS + SNARKBROWSER_INSTRUCTIONS + PATCHY_INSTRUCTIONS + FORMA_INSTRUCTIONS + " SnarkCompute: snarkcompute_status checks the Protected free ModelScope CPU Studio. For synthetic image operations and box OBJ/STL, use agent_delegate_submit with explicit executor snarkcompute_cpu, its sole allowedExecutors entry, kind agent_tool, approved network/file-write, structured inputs and independent artifact checks. Do not upload owner files or use paid fallback." + DESIGNOS_INSTRUCTIONS + WVY_INSTRUCTIONS + YUE2_STUDIO_INSTRUCTIONS + CPP_GUIDE + BLENDER_WORKFLOWS_INSTRUCTIONS + AGENT_OPS_INSTRUCTIONS + SNARKSCULPT_INSTRUCTIONS + ANYMOVE_INSTRUCTIONS + PERSONA_INSTRUCTIONS + (jabberwock ? " Jabberwock routes use the jabberwock_* tools and persistent Supervisor API. Create one route; it runs without per-step client calls. Never transport route operations or results through a ChatGPT web composer." : "") });
   registerAeTools(server, bridge);
   registerSnarksculptTools(server);
   registerLocalRuntimeTools(server);
@@ -96,6 +97,7 @@ export function createAeMcpServer(bridge: AeBridgeService = aeBridgeService, jab
   registerTechRadarTools(server);
   registerYue2StudioTools(server);
   registerBlenderWorkflowTools(server);
+  registerCppStyles(server);
   registerPersonaTools(server);
   // D-24: the owner's power of attorney belongs to this MCP session (this server instance), never to a client name.
   const grantSession = `${randomUUID()}${randomUUID()}`;

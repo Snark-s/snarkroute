@@ -23,6 +23,7 @@ import { ApiAgentExecutor } from "./api-executor";
 import { freeModelHealth } from "./free-model-health";
 import { JabberwockExecutor } from "./jabberwock-executor";
 import { ChatgptShiftExecutor } from "./chatgpt-shift";
+import { SnarkComputeExecutor, PortableCpuLocalExecutor } from "./snarkcompute-executor";
 import { localWorkspaceProofs } from "./local-workspace-proof";
 import { routingPreference } from "./router";
 import { agentOpsDataDirectory, sharedQuotaLedgerReady } from "./ledger-instance";
@@ -183,6 +184,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     new FreehandExecutor(),
     new JabberwockExecutor({ pickModel: () => pickLocalTextModel("Scoped local agent: read files, patch code, run package tests"), proof: workspaceProofs.read, saveProof: workspaceProofs.save }),
     // 29.11.2026: ChatGPT's hourly shift through SnarkBridge takes text and analysis while Codex and Claude are closed.
+    new SnarkComputeExecutor(),
+    new PortableCpuLocalExecutor(),
     new ChatgptShiftExecutor()
   ];
   const buzhaTools = new BuzhaTools({ observerFile: buzhaObserverFile(), effect: (task, key, phase, tool, reason) => { if (!tasks) throw new Error("Общая очередь ещё не подключена."); return tasks.toolEffect(task.id, tool, key, phase, reason); }, delegate: async (task, args) => {
@@ -499,7 +502,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   async function acquireAgentLease(identity: AgentIdentity, request: Omit<ResourceRequest, "holder" | "agentId" | "origin">): Promise<Decision> {
     if (identity.kind === "anonymous") return { granted: false, waitFor: "resources", reason: "Резервы выдаются только агенту с токеном или владельцу." };
     if (request.class === "heavy" && !identity.policy.canUseHeavyGpu) return { granted: false, waitFor: "resources", reason: "Политика агента не разрешает тяжёлую работу с GPU." };
-    return dispatcher.acquire({ ...request, holder: `agent-lease:${identity.id}:${randomUUID().slice(0, 8)}`, agentId: identity.id, origin: identity.kind === "owner" ? "owner" : taskService.resourceOriginForTask(identity.taskId), requiresExplicitRuntimeConfirmation: identity.kind !== "owner", ttlMs: Math.min(request.ttlMs ?? 15 * 60_000, 2 * 60 * 60_000) });
+    return dispatcher.acquire({ ...request, holder: `agent-lease:${identity.id}:${randomUUID().slice(0, 8)}`, taskId: identity.taskId, agentId: identity.id, origin: identity.kind === "owner" ? "owner" : taskService.resourceOriginForTask(identity.taskId), requiresExplicitRuntimeConfirmation: identity.kind !== "owner", ttlMs: Math.min(request.ttlMs ?? 15 * 60_000, 2 * 60 * 60_000) });
   }
 
   function releaseAgentLease(identity: AgentIdentity, leaseId: string): boolean {
@@ -521,7 +524,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     }
     const demand = registryModule.getRegisteredLocalRuntime(runtimeId)?.demand ?? "unknown";
     const holder = `inline:${randomUUID()}`;
-    const decision = await dispatcher.acquire({ holder, agentId: context.agentId, origin: context.taskId ? taskService.resourceOriginForTask(context.taskId) : context.resourceOrigin ?? context.origin, requiresExplicitRuntimeConfirmation: context.origin !== "owner", purpose: `${runtimeId}${modelId ? ` · ${modelId}` : ""} (${context.agentId})`,
+    const decision = await dispatcher.acquire({ holder, taskId: context.taskId, agentId: context.agentId, origin: context.taskId ? taskService.resourceOriginForTask(context.taskId) : context.resourceOrigin ?? context.origin, requiresExplicitRuntimeConfirmation: context.origin !== "owner", purpose: `${runtimeId}${modelId ? ` · ${modelId}` : ""} (${context.agentId})`,
       class: demand === "none" || demand === "light" ? "light" : "heavy", runtimeId, modelId, ramMiB: registryModule.getRegisteredLocalRuntime(runtimeId)?.recommendedRamMiB, ttlMs: 30 * 60_000 });
     if (!decision.granted) throw new ResourceLeaseDeniedError(decision.reason, decision.waitFor, runtimeId);
     inlineHolders.add(holder);
@@ -892,10 +895,11 @@ async function loadAgentApps() {
 function defaultToolGroups(): ToolGroup[] {
   return [
     { id: "dk-neuro", title: "DK NEURO · 3D-визуализация LLM", summary: "Локальный браузерный режим: демонстрационные трассы (не измеренные активации), WASM/GGUF. Native Bridge и запуск кода на хосте отключены. Мастерская → Инструменты.", cost: "local", resources: "CPU/RAM; WebGL браузера, без выделения CUDA контейнеру", tools: [], available: async () => (await (await import("../services/dk-neuro-workshop")).dkNeuroStatus()).running },
-    { id: "snarkcompute", title: "SnarkCompute · ModelScope", summary: "Приватный облачный CPU; диагностика тарифа и состояния. Вычислительные задания выключены до сквозной проверки.", cost: "free", resources: "Удалённые 2 CPU / 16 ГиБ RAM, без локальной GPU", tools: ["snarkcompute_status"], available: async () => false, probe: async () => (await import("../services/snarkcompute-workshop")).snarkcomputeCatalogStatus() },
+    { id: "snarkcompute", title: "SnarkCompute · ModelScope", summary: "Бесплатный облачный CPU; переносимое ядро Image Lab, синтетические операции и OBJ/STL. Избранный файл — только через авторизованный запуск владельца с отдельным согласием. Автовыбор узла в Лаборатории.", cost: "free", resources: "Удалённые 2 CPU / 16 ГиБ RAM, без локальной GPU", tools: ["snarkcompute_status"], available: async () => false, probe: async () => (await import("../services/snarkcompute-workshop")).snarkcomputeCatalogStatus() },
     { id: "wvy", title: "WVY · Blender 5m", summary: "Локальные редактируемые процедурные сцены Blender из английского текста и последовательных правок; лицензия не указана.", cost: "local", resources: "CPU/RAM; одна сцена одновременно", tools: ["wvy_status","wvy_generate"], available: async () => { const { wvyStatus } = await import("../services/wvy-workshop"); return wvyStatus().installed; } },
     { id: "patchy", title: "Patchy · PSD/PSB", summary: "Изолированное редактирование копий PSD, векторные слои и превью; рабочая папка Y:/Приложения/Patchy-1.45/workspace, без произвольных скриптов.", cost: "local", resources: "CPU/RAM, одно задание одновременно", tools: ["patchy_info", "patchy_help", "patchy_process"], available: async () => { const { patchyStatus } = await import("../services/patchy-workshop"); return patchyStatus().installed; } },
     { id: "designos", title: "Design:OS · Blender", summary: "База знаний Blender, спецификации деталей, диагностика STL/BLEND, фиксированный CPU smoke; без произвольных скриптов.", cost: "local", resources: "CPU/RAM; одна операция одновременно", tools: ["designos_status","designos_knowledge","designos_validate_spec","designos_inspect","designos_smoke"], available: async () => { const { designosStatus } = await import("../services/designos-workshop"); return designosStatus().installed; } },
+    { id: "cpp-3d-styles", title: "C++ 3D Styles · стили и анимация", summary: "630 рецептов, поиск, исходники, адаптация и рендер через рабочую среду агента", cost: "local", resources: "CPU/RAM", tools: ["cpp_3d_styles"], available: async () => (await import("../services/cpp-styles")).installed() },
     { id: "blender-workflows", title: "Blender / Unreal · моделирование, WebGL и процедурные миры", summary: "Blender-by-parts: многoагентная сборка и проверка 3D по секциям; Blender-to-web: GLB/Three.js, запекание, оптимизация, проверка в браузере. Общие инструкции и локальные скрипты; Unreal: живой MCP, чтение сцены, безопасное создание/перемещение/удаление тестовых акторов, viewport и поиск инструментов UEAgent/Epic. Статус редактора проверять unreal_status.", cost: "local", resources: "CPU/RAM; тяжёлый рендер только через допуск GPU", tools: ["blender_workflows_status", "blender_workflow_guide", "world_building_status", "world_building_guide", "unreal_status", "unreal_find_tools", "unreal_describe_tool", "unreal_get_current_level", "unreal_find_actors", "unreal_spawn_actor", "unreal_move_actor", "unreal_delete_actor", "unreal_capture_viewport", "unreal_epic_toolsets", "unreal_advanced_catalog", "unreal_call_tool"], available: async () => { const { blenderWorkflowsStatus } = await import("../services/blender-workflows"); const s = blenderWorkflowsStatus(); return s.installed && s.webDependenciesPresent; } },
     { id: "forma", title: "Forma · процедурное 3D", summary: "Локальное моделирование Forma-Pipe: строгая замкнутая геометрия, STL/3MF/GLB/STEP/OBJ, превью; CPU WASM без доступа к произвольным файлам.", cost: "local", resources: "CPU/RAM, одно задание одновременно", tools: ["forma_status","forma_generate"], available: async () => { const { formaStatus } = await import("../services/forma-workshop"); return formaStatus().installed; } },
     { id: "snarksculpt", title: "SnarkSculpt · Blender sculpt", summary: "CPU geometric brushes and multi-view binary silhouette fitting; editable BLEND, STL, GLB, previews. No native sculpt brushes or vision LLM yet.", cost: "local", resources: "CPU: 2 threads; shared resource dispatcher", tools: ["snarksculpt_status", "snarksculpt_run", "snarksculpt_inspect", "snarksculpt_prepare_brush", "snarksculpt_prepare_fit"], available: async () => (await import("../services/snarksculpt-workshop")).snarksculptStatus().installed },
