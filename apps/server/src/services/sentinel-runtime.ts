@@ -82,7 +82,8 @@ export function runPassportCheck(root = repoRoot()): Promise<PassportCheckResult
     execFile(process.execPath, [join(root, "scripts", "passport-check.mjs"), "--git", "--json"],
       { cwd: root, timeout: 60_000, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => {
         try {
-          const parsed = JSON.parse(String(stdout || "{}"));
+          const parsed = JSON.parse(String(stdout));
+          if (!Array.isArray(parsed.errors) || !Array.isArray(parsed.warnings)) throw new Error("Invalid passport report");
           resolve({ version: parsed.version, errors: parsed.errors ?? [], warnings: parsed.warnings ?? [] });
         } catch {
           resolve({ errors: [`passport-check не запустился: ${error?.message ?? "нет вывода"}`], warnings: [] });
@@ -120,32 +121,49 @@ export function attachSentinel(app: FastifyInstance, options: {
     await appendFile(join(dir, "tickets.jsonl"), JSON.stringify(ticket) + "\n", "utf8")
       .catch(error => app.log.warn({ error }, "sentinel ticket write failed"));
   };
-  const sentinel = options.sentinel ?? new Sentinel({
-    pulseSink: pulse => write("pulse.json", pulse).catch(error => app.log.warn({ error }, "sentinel pulse write failed")),
-    ticketSink: appendTicket
-  });
+  const sentinel = options.sentinel ?? new Sentinel({ ticketSink: appendTicket });
+  let passportWarning = false;
   const passport = async (): Promise<SentinelTicket | undefined> => {
     const at = now();
     if (lastPassportAt !== undefined && at.getTime() - lastPassportAt < PASSPORT_CHECK_INTERVAL_MS) return undefined;
-    lastPassportAt = at.getTime();
     const result = await (options.passportCheck ?? runPassportCheck)();
+    lastPassportAt = at.getTime();
     await write("passport.json", { checkedAt: at.toISOString(), ...result }).catch(error => app.log.warn({ error }, "sentinel passport write failed"));
     const ticket = passportTicket(result, at);
+    passportWarning = !!ticket;
     if (ticket) await appendTicket(ticket);
     return ticket;
   };
-  const runNow = async () => {
+  const collect = async () => {
     const [result, diagnostics] = await Promise.all([
       sentinel.runOnce((options.tiles ?? sentinelTiles)()),
-      options.diagnostics?.().catch(error => { app.log.warn({ error }, "sentinel diagnostics failed"); return undefined; }),
+      Promise.resolve().then(() => options.diagnostics?.()).catch(error => {
+        app.log.warn({ error }, "sentinel diagnostics failed");
+        return undefined;
+      }),
     ]);
     if (diagnostics) result.diagnostics = diagnostics;
-    const drift = await passport().catch(error => { app.log.warn({ error }, "sentinel passport check failed"); return undefined; });
+    const drift = await passport().catch(error => {
+      passportWarning = true;
+      app.log.warn({ error }, "sentinel passport check failed");
+      return undefined;
+    });
     if (drift) result.tickets = [...result.tickets, drift];
+    const issues = diagnostics ? Object.entries(diagnostics).filter(([, item]) => item.state !== "ok").map(([key]) => key)
+      : options.diagnostics ? ["diagnostics"] : [];
+    if (passportWarning) issues.push("passport");
+    if (result.status === "ok" && issues.length) {
+      result.status = "degraded";
+      result.pulse = { ...result.pulse, status: "ждёт", result: "ждёт", reason: issues.join(", ") };
+    }
     latest = result;
+    await write("pulse.json", result.pulse).catch(error => app.log.warn({ error }, "sentinel pulse write failed"));
     await write("latest.json", result).catch(error => app.log.warn({ error }, "sentinel latest write failed"));
     return result;
   };
+
+  let pending: Promise<SentinelRunResult> | undefined;
+  const runNow = () => pending ??= collect().finally(() => { pending = undefined; });
 
   app.get("/api/sentinel", async () => ({ ok: true, enabled: process.env.SNARKROUTE_SENTINEL !== "0", latest }));
 

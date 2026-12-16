@@ -3,6 +3,9 @@ import type { FastifyInstance } from "fastify";
 import { localServicePort } from "./services/local-service-endpoints";
 import { attachSentinel, workshopDiagnostics } from "./services/sentinel-runtime";
 import { agentOpsInstance } from "./agent-ops";
+import { operationDiagnostics } from "./services/sentinel-operations";
+import { versionDiagnostics } from "./services/workshop-version";
+import { repoRoot } from "./services/system-update";
 import { partnerOutreachJob } from "./buzha/partner-outreach-schedule";
 import { outreachMode, sharedPartnerOutreach } from "./buzha/partner-outreach";
 import { outreachBridgeOf } from "./routes/buzha-agent";
@@ -20,7 +23,16 @@ export const host = "127.0.0.1";
 export function startServer() {
   const app = buildServer();
   if (!attachLauncherLifetime(app)) return app;
-  attachSentinel(app, { diagnostics: workshopDiagnostics, clock: async job => {
+  attachSentinel(app, { diagnostics: async () => {
+    const [health, versions, ops] = await Promise.all([
+      workshopDiagnostics(), versionDiagnostics(repoRoot()), agentOpsInstance()?.catch(() => undefined),
+    ]);
+    const operations = operationDiagnostics(ops && {
+      tasks: ops.tasks.list({ limit: Infinity }), incomplete: !!ops.tasks.startupIssues(),
+      locks: ops.locks.list(), jobs: ops.scheduler.list().jobs,
+    });
+    return { ...health, ...versions, ...operations };
+  }, clock: async job => {
     // E2: the Sentinel pulse runs on the Workshop clock (agent_schedules: sentinel).
     const ops = await agentOpsInstance()?.catch(() => undefined);
     if (!ops) return false;

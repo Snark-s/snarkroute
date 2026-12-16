@@ -7,18 +7,8 @@ import { appCapabilities, appMode, deleteEnvValue, isElevenLabsEnabled, isGemini
 import { errorMessage } from "../services/errors";
 import { openRouterSettingsStatus } from "../providers/openrouter";
 import { normalizeSeedanceBackend, seedanceSettingsStatus, SEEDANCE_BACKENDS } from "../providers/seedance";
+import { launchSource } from "../services/workshop-version";
 const processStartedAt = new Date(Date.now() - process.uptime() * 1000).toISOString();
-
-function launchSource() {
-  try {
-    const source = JSON.parse(process.env.SNARKROUTE_LAUNCH_SOURCE ?? "");
-    if (typeof source.revision === "string" && /^[a-f0-9]{40}$/.test(source.revision) &&
-        typeof source.sourceHash === "string" && /^[a-f0-9]{64}$/.test(source.sourceHash) && typeof source.dirty === "boolean") {
-      return { revision: source.revision, dirty: source.dirty, sourceHash: source.sourceHash };
-    }
-  } catch { /* process was launched without a source stamp */ }
-  return undefined;
-}
 
 export async function registerSettingsRoutes(app: FastifyInstance) {
 const backendVersion = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
