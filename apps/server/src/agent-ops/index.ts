@@ -913,6 +913,11 @@ function defaultToolGroups(): ToolGroup[] {
       tools: ["web_read", "snarkbrowser_read", "snarkbrowser_sessions", "snarkbrowser_fill", "snarkbrowser_act", "snarkbrowser_status", "snarkbrowser_form", "snarkbrowser_screenshot", "snarkbrowser_dom", "snarkbrowser_links", "snarkbrowser_evaluate"],
       available: async () => { const { snarkBrowser } = await import("../services/snarkbrowser/service"); return snarkBrowser().config.enabled; } },
     { id: "tech_radar", title: "Техрадар", summary: "Исследование публичных репозиториев без запуска чужого кода.", cost: "none", tools: ["tech_radar_research", "tech_radar_catalog"], available: async () => true },
+    { id: "dk-neuro", title: "DK NEURO · локальный bridge (пилот)", summary: "Изолированный loopback-only статус/смоук для DK NEURO. Demo/симуляция и измеряемые тензоры должны быть явно маркированы; веса и внешний API не включаются автоматически.", cost: "local", resources: "CPU/RAM; GPU только через общий диспетчер", tools: ["dk_neuro_status"], available: async () => {
+      const endpoint = process.env.DK_NEURO_LOCAL_URL?.trim();
+      if (!endpoint || !/^https?:\\/\\/127\\.0\\.0\\.1(?::\\d+)?(?:\\/|$)/.test(endpoint)) return false;
+      return fetch(new URL("/health", endpoint), { signal: AbortSignal.timeout(1000) }).then(response => response.ok, () => false);
+    } },
     { id: "models", title: "Каталог моделей", summary: "Какие модели владелец открыл для других сетей.", cost: "none", tools: ["models_list"], available: async () => true }
   ];
 }

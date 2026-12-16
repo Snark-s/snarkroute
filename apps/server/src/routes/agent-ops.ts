@@ -24,6 +24,7 @@ import { handoffStatus } from "../agent-ops/handoff";
 import { DesktopMemoryProfile } from "../agent-ops/desktop-memory-profile";
 import { readPassportVersion } from "../agent-ops/passport";
 import { routePreviewFor, runWorkshopPreflight } from "../agent-ops/preflight";
+import { AgentOpsObservability } from "../agent-ops/observability";
 
 const ROOT = "/api/agent-ops";
 const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
@@ -236,6 +237,13 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
         // D-28: the owner-facing dispatch status and the last dispatch (executor, model, effort, receipt).
         handoff: { status: handoffStatus(task), manual: task.spec.dispatch === "manual", last: task.handoff?.dispatches.at(-1) ?? null },
         chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task) })) };
+  }));
+
+  app.get(`${ROOT}/observability`, handle(async (ops, identity, request) => {
+    const query = (request.query ?? {}) as { taskId?: string; agentId?: string; state?: string; limit?: string };
+    return { ok: true, ...(await new AgentOpsObservability(ops.store).snapshot(identity, {
+      taskId: query.taskId, agentId: query.agentId, state: query.state, limit: query.limit ? Number(query.limit) : undefined
+    })) };
   }));
 
   app.get(`${ROOT}/whoami`, handle(async (ops, identity) => ({ ok: true, identity: { id: identity.id, kind: identity.kind, policy: identity.policy, taskId: identity.taskId },
