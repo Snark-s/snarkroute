@@ -16,7 +16,9 @@ import { freeModelHealth } from "./free-model-health";
  *             the provider's weekly limit: every model turn is reserved in ProviderSpendService before and settled after.
  *             An unknown price means no call (D-17).
  */
-const MAX_OUTPUT_TOKENS = 4000, MODEL_CACHE_MS = 10 * 60_000, MAX_ROUNDS = 30, MAX_CONTEXT = 128_000;
+// 16 000, not 4 000: reasoning models (DeepSeek V4.1 Flash, Kimi K3.1) spend thousands of tokens thinking
+// and return no text at all under a small cap (bench 15.12.2026). The money reserve is an upper bound, settled to actual.
+const MAX_OUTPUT_TOKENS = 16_000, MODEL_CACHE_MS = 10 * 60_000, MAX_ROUNDS = 30, MAX_CONTEXT = 128_000;
 const plan = z.object({ actions: z.array(z.object({ tool: z.string(), arguments: z.record(z.unknown()).default({}) })).max(8).default([]), done: z.boolean(), summary: z.string().max(20_000).default("") });
 
 export function parsePlan(text: string): z.infer<typeof plan> | undefined {
