@@ -1,7 +1,18 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AnalysisModelPanel, FeedsPanel, TechRadar } from "./TechRadar";
+import { AnalysisModelPanel, FeedsPanel, Fold, TechRadar } from "./TechRadar";
+
+describe("Tech Radar collapsible blocks", () => {
+  it("renders every big block of the start screen as a foldable block, open by default", () => {
+    const markup = renderToStaticMarkup(createElement(TechRadar, { apiBase: "http://127.0.0.1:4317" }));
+    for (const title of ["Ссылки", "Очередь исследований", "Каталог проектов"]) expect(markup).toMatch(new RegExp(`<details class="trFold" open=""><summary class="trFoldTitle"><h2>${title}</h2></summary>`));
+  });
+  it("can start folded", () => {
+    const markup = renderToStaticMarkup(createElement(Fold, { id: "t", title: "Блок", defaultOpen: false, children: "текст" }));
+    expect(markup).toContain('<details class="trFold"><summary'); expect(markup).toContain("<h2>Блок</h2>");
+  });
+});
 
 describe("Tech Radar initial screen", () => {
   it("renders a Russian intake and catalog while no project or detail is selected", () => {
@@ -22,7 +33,7 @@ describe("Tech Radar initial screen", () => {
       telegram: [{ id: "tg_comments_aironically", handle: "Aironically", kind: "comments", title: "Нейронично", enabled: true, intervalMinutes: 360, lastCheckedAt: "2026-12-09T12:00:00Z", lastError: null, overflow: { at: "2026-12-09T12:00:00Z", posts: [782] }, stats: { messages: 4, github: 1, other: 2 } }],
       rabbit: { pending: 2, lastAt: "2026-12-09T12:01:00Z", ok: true, model: "gpt", messages: 4, opportunities: 1, tools: 1, findings: [{ url: "https://github.com/a/b", name: "b", verdict: "research", why: "локальная модель", source_url: "https://t.me/Aironically/782?comment=1", at: "2026-12-09T12:01:00Z", researched: true }] }
     } }));
-    expect(markup).toContain("Чат «Нейронично»"); expect(markup).toContain("раз в 6 ч"); expect(markup).toContain("больше 100 комментариев под постом 782");
+    expect(markup).toContain("Комментарии «Нейронично»"); expect(markup).toContain("раз в 6 ч"); expect(markup).toContain("больше 100 комментариев под постом 782");
     expect(markup).toContain("ждут разбора 2"); expect(markup).toContain("опенколлов 1"); expect(markup).toContain("на исследовании"); expect(markup).toContain("локальная модель");
   });
 });
