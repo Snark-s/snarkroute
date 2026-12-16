@@ -1,3 +1,11 @@
+import { gaugeWindows, memoryPercent, validPercent, type QuotaReading } from "./dashboardReadings";
+import { ProgressNote, TaskLinks } from "./TaskLinks";
+import type { TaskRelations } from "./tasksModel";
+import { WorkshopDataNotice } from "./WorkshopDataNotice";
+import { useWorkshopResource } from "./workshopActivity";
+import { useOwnerSession, workshopRequest } from "./ownerSession";
+export { OwnerLoginRequired, ownerHeaders, redeemOwnerCode, requestOwnerLogin } from "./ownerSession";
+import { requestOwnerLogin } from "./ownerSession";
 import { useCallback, useEffect, useState } from "react";
 import { AutomationPolicyPanel, type AutomationPolicy } from "./AutomationPolicyPanel";
 import { DesktopMemoryPanel } from "./DesktopMemoryPanel";
@@ -11,11 +19,11 @@ type Criterion = { id: string; description: string; required?: boolean; review: 
 type Review = { at: string; attempt: number; decision: string; reason: string; nextStep: string; criteria: Array<{ criterionId: string; status: string; reason: string; evidenceIds: string[] }>; reviewer?: { executor: string; model?: string; level: string } };
 type ChainBudget = { subscriptionRunsUsed: number; subscriptionRunsLeft: number; wallMinutesUsed: number; wallMinutesLeft: number };
 type TaskBudget = { wallMinutesUsed: number; wallMinutesLeft: number; wallMinutesLimit: number; subscriptionRunsUsed: number; subscriptionRunsLimit: number; attemptsUsed: number; attemptsLimit: number; providerCost: number };
-type TaskSummary = { id: string; title: string; state: string; reason: string; executor?: string; agentId: string; priority: number; resourceOrigin?: "owner" | "agent"; depth: number; createdAt: string; updatedAt: string; workdir?: string; attempts: number; nextStep?: string; nextAttemptAt?: string; lastDecision?: Review; criteria?: Criterion[]; chainBudget?: ChainBudget; taskBudget?: TaskBudget; actualModel?: string; actualProvider?: string; launchMethod?: string; handoff?: { status: { code: string; label: string }; manual: boolean; last: { executor: string; model: string; state: string } | null }; routing?: { checkedAt: string; preference: string; resourceReason?: string; candidates: Array<{ executorId: string; label: string; suitable: boolean; available?: boolean; reasons: string[]; availabilityReason?: string; model?: string; runtimeId?: string }> } };
+type TaskSummary = { clientBound?: boolean; id: string; title: string; state: string; reason: string; executor?: string; agentId: string; priority: number; resourceOrigin?: "owner" | "agent"; depth: number; createdAt: string; updatedAt: string; lastProgress?: { at: string; kind: string }; archivedAt?: string; workdir?: string; attempts: number; nextStep?: string; nextAttemptAt?: string; lastDecision?: Review; criteria?: Criterion[]; chainBudget?: ChainBudget; taskBudget?: TaskBudget; actualModel?: string; actualProvider?: string; launchMethod?: string; handoff?: { status: { code: string; label: string }; manual: boolean; last: { executor: string; model: string; state: string } | null }; routing?: { checkedAt: string; preference: string; resourceReason?: string; candidates: Array<{ executorId: string; label: string; suitable: boolean; available?: boolean; reasons: string[]; availabilityReason?: string; model?: string; runtimeId?: string }> } };
 type Lease = { id: string; holder?: string; taskId?: string; runtimeId?: string; modelId?: string; purpose: string; class: "heavy" | "light"; vramMiB: number; residentVramMiB?: number; ramMiB?: number; cpuSlots?: number; diskHeavy?: boolean; agentId: string; state: string; estimateSource: string; grantedAt?: string };
 type ResourceEvent = { at: string; kind: "acquired" | "released"; lease: Lease };
 type RuntimeOccupancy = { id: string; label: string; state: string; resourceClaim: "none" | "resident" | "active" | "unknown"; residentModelIds?: string[]; residentVramMiB?: Record<string,number>; residentRamMiB?: Record<string,number>; detail?: string };
-type LockRecord = { key: string; ownerTaskId: string; ownerAgentId: string; state: "held" | "suspect" };
+type LockRecord = { key: string; ownerTaskId: string; ownerAgentId: string; state: "held" | "suspect"; acquiredAt?: string; heartbeatAt?: string; reconciliation?: { checkedAt: string; reason: string } };
 type Coverage = {
   measuredBySnarkRoute: { delegatedRuns: number; chatTurns: number; inputTokens: number; outputTokens: number; lastAt?: string; scope: string };
   providerReport: { state: string; usedPercent?: number; resetsAt?: string; source?: string; observedAt?: string; stale: boolean; scope: string } | null;
@@ -23,7 +31,7 @@ type Coverage = {
   ourLimits: { concurrent: number; sharedSubscriptionConcurrent: number; dailyRuns: number | null; activeRuns: number };
 };
 type ExecutorStatus = { id: string; label: string; tier: string; probe: { installed: boolean; authenticated: boolean | null; detail?: string; checkedAt: string } | null;
-  ledger: { quota: { state: string; usedPercent?: number; source?: string; observedAt?: string; simulated?: boolean }; nextAttemptAt?: string; lastVerifiedAt?: string; activeRuns: number };
+  ledger: { quota: QuotaReading; nextAttemptAt?: string; lastVerifiedAt?: string; activeRuns: number };
   coverage?: Coverage;
   availability: { usable: boolean; reason?: string } };
 type OwnerActivity = { busy: boolean; confidence: "measured" | "unknown"; reasons: string[]; signals: string[]; sampledAt?: string };
@@ -48,7 +56,9 @@ type TaskDetail = { task: TaskSummary & { contract?: { originalGoal: string; exp
   effects?: Array<{ key: string; state: string; detail?: string }>; reviewRuns?: Array<{ executor: string; model?: string; level: string; outcome?: string; error?: string }>;
   result?: { summary: string; changedFiles: string[]; checks: Array<{ ok: boolean; detail: string; check: { type: string; command?: string; path?: string } }>; branch?: string; artifactPath?: string } };
   chainBudget?: ChainBudget;
-  events: Array<{ at: string; type: string; message: string }> };
+  relations?: TaskRelations;
+  eventIssues?: { invalid?: number; unreadable?: boolean };
+  events: Array<{ at: string; type: string; message: string }>; summary?: TaskSummary };
 
 export const MODE_LABELS: Record<Mode, string> = { owner_busy: "Компьютер нужен мне", background: "Можно работать в фоне", free: "Компьютер свободен" };
 const STATE_LABELS: Record<string, string> = {
@@ -60,78 +70,9 @@ const VERDICTS: Record<string, string> = { confirmed: "подтверждён", 
 const DAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const TERMINAL = new Set(["verified", "failed", "cancelled"]);
 
-/**
- * Owner session of the Workshop. It is obtained only by redeeming a one-time code that the launcher
- * (the owner's own process, holding the launcher token) puts into the URL fragment; browser headers
- * grant nothing. The code is removed from the address bar right after the exchange.
- */
-const SESSION_KEY = "snarkroute.ownerSession";
-const controlBase = `http://127.0.0.1:${import.meta.env.VITE_LAUNCHER_CONTROL_PORT || 5176}`;
-let ownerSession: Promise<string> | undefined;
-
-function storedSession(): string | undefined {
-  try { return localStorage.getItem(SESSION_KEY) ?? undefined; } catch { return undefined; }
-}
-function storeSession(value: string | undefined): void {
-  try { if (value) localStorage.setItem(SESSION_KEY, value); else localStorage.removeItem(SESSION_KEY); } catch { /* private mode: session lives in memory only */ }
-}
-
-/** Runs once on load: exchange `#owner-code=` for a session and drop the code from the URL and history. */
-export async function redeemOwnerCode(apiBase: string): Promise<void> {
-  const match = /(?:^#|&)owner-code=([^&]+)/.exec(location.hash);
-  if (!match) return;
-  history.replaceState(null, "", location.pathname + location.search);
-  const response = await fetch(`${apiBase}/api/agent-ops/owner-session`, { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: decodeURIComponent(match[1]) }), signal: AbortSignal.timeout(10_000) });
-  const body = await response.json().catch(() => ({})) as { session?: string; error?: string };
-  if (!response.ok || !body.session) throw new Error(body.error || "Код входа не принят");
-  storeSession(body.session);
-  ownerSession = Promise.resolve(body.session);
-  window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
-}
-
-/** Asks the launcher to open a signed-in Workshop tab; this tab picks the session up through localStorage. */
-export async function requestOwnerLogin(): Promise<void> {
-  const response = await fetch(`${controlBase}/owner-login`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(10_000) });
-  if (!response.ok) throw new Error("Лаунчер не открыл вход: перезапустите его ярлыком Мастерской");
-}
-
-if (typeof window !== "undefined") {
-  window.addEventListener("storage", event => {
-    if (event.key !== SESSION_KEY) return;
-    ownerSession = event.newValue ? Promise.resolve(event.newValue) : undefined;
-    window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
-  });
-}
-
-function session(_apiBase: string, renew = false): Promise<string> {
-  if (renew) { ownerSession = undefined; storeSession(undefined); }
-  const stored = storedSession();
-  ownerSession ??= stored ? Promise.resolve(stored) : Promise.reject(new OwnerLoginRequired());
-  return ownerSession.catch(error => { ownerSession = undefined; throw error; });
-}
-
-/** Owner session header for other Workshop pages (Бужа); empty when not signed in. */
-export async function ownerHeaders(): Promise<Record<string, string>> {
-  return session("").then(value => ({ "x-snarkroute-owner-session": value }), () => ({}));
-}
-
-export class OwnerLoginRequired extends Error {
-  constructor() { super("Нужен вход владельца: нажмите «Войти как владелец»."); this.name = "OwnerLoginRequired"; }
-}
-
-export async function call<T>(apiBase: string, path: string, init?: RequestInit, retry = true): Promise<T> {
-  const headers: Record<string, string> = {};
-  const signedIn = await session(apiBase).then(value => { headers["x-snarkroute-owner-session"] = value; return true; }, () => false);
-  // Without a session the Workshop still reads the public status; actions answer 401 and ask for login.
-  if (!signedIn && (init?.method ?? "GET") !== "GET") throw new OwnerLoginRequired();
-  if (init?.body) headers["content-type"] = "application/json";
+export async function call<T>(apiBase: string, path: string, init?: RequestInit): Promise<T> {
   const modeTransition = ["/mode", "/desktop-memory/release", "/desktop-memory/restore"].includes(path);
-  const response = await fetch(`${apiBase}/api/agent-ops${path}`, { ...init, headers, signal: AbortSignal.timeout(modeTransition ? 90_000 : 20_000) });
-  const body = await response.json().catch(() => ({})) as T & { ok?: boolean; error?: string; code?: string };
-  if (response.status === 401 && signedIn && retry) { storeSession(undefined); ownerSession = undefined; throw new OwnerLoginRequired(); }
-  if (!response.ok || body.ok === false) throw new Error(body.error || `HTTP ${response.status}`);
-  return body;
+  return workshopRequest<T>(apiBase, "/api/agent-ops" + path, init, (init?.method ?? "GET") !== "GET", modeTransition ? 90_000 : 20_000);
 }
 
 export function AdditionalAttemptControl({apiBase,task,onDone}:{apiBase:string;task:{id:string;state:string;executor?:string;taskBudget?:{attemptsUsed:number;attemptsLimit:number;subscriptionRunsUsed:number;subscriptionRunsLimit:number}};onDone:()=>void}) {
@@ -150,31 +91,15 @@ export function AdditionalAttemptControl({apiBase,task,onDone}:{apiBase:string;t
   </details>;
 }
 
-/** One poller shared by the top bar and the Agents panel. */
-const listeners = new Set<(status: AgentOpsStatus | undefined, error: string) => void>();
-let pollTimer: number | undefined;
-let lastStatus: AgentOpsStatus | undefined;
-function startPolling(apiBase: string) {
-  if (pollTimer) return;
-  void redeemOwnerCode(apiBase).catch(reason => listeners.forEach(listener => listener(lastStatus, reason instanceof Error ? reason.message : String(reason))));
-  const poll = async () => {
-    if (document.hidden && lastStatus) return;
-    try { lastStatus = await call<AgentOpsStatus>(apiBase, "/status"); listeners.forEach(listener => listener(lastStatus, "")); }
-    catch (reason) { listeners.forEach(listener => listener(lastStatus, reason instanceof Error ? reason.message : String(reason))); }
-  };
-  void poll();
-  pollTimer = window.setInterval(poll, 3000);
-  window.addEventListener("snarkroute:agent-ops-changed", () => void poll());
-}
+/** Shared by the header, resources and task views, with cache isolation per owner session. */
 export function useAgentOpsStatus(apiBase: string) {
-  const [state, setState] = useState<{ status?: AgentOpsStatus; error: string }>({ status: lastStatus, error: "" });
-  useEffect(() => {
-    const listener = (status: AgentOpsStatus | undefined, error: string) => setState({ status, error });
-    listeners.add(listener);
-    startPolling(apiBase);
-    return () => { listeners.delete(listener); };
-  }, [apiBase]);
-  return state;
+  const { revision } = useOwnerSession();
+  const data = useWorkshopResource(
+    apiBase + "/api/agent-ops/status?" + revision,
+    signal => call<AgentOpsStatus>(apiBase, "/status", { signal }),
+    { interval: status => status?.queue.counts.running || status?.queue.counts.awaiting_verification ? 3000 : 15_000, changeEvent: "snarkroute:agent-ops-changed" },
+  );
+  return { status: data.value, error: data.detail ?? "", data };
 }
 const changed = () => window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
 
@@ -198,47 +123,36 @@ function executorHint(executor: ExecutorStatus, usable: boolean): string {
   return "";
 }
 
-type QuotaWindowView = { id: string; label: string; usedPercent: number; resetsAt?: string; observedAt?: string };
-type GaugeWindow = QuotaWindowView & { left: number; stale: boolean; resetSince: boolean };
-const QUOTA_FRESH_MS = 30 * 60_000;
-
-/** The plan's windows (5 h and week) as the header shows them: what is left, and whether the data is fresh. */
-function gaugeWindows(executor: ExecutorStatus, now = Date.now()): GaugeWindow[] {
-  const quota = executor.ledger.quota as { state?: string; usedPercent?: number; observedAt?: string; resetsAt?: string; windows?: QuotaWindowView[] };
-  const windows: QuotaWindowView[] = quota.windows?.length ? quota.windows
-    : typeof quota.usedPercent === "number" ? [{ id: "plan", label: "квота", usedPercent: quota.usedPercent, resetsAt: quota.resetsAt, observedAt: quota.observedAt }] : [];
-  return windows.map(window => {
-    // A window whose reset time has passed is back to full — but that is our inference, not a fresh report.
-    const resetSince = Boolean(window.resetsAt && Date.parse(window.resetsAt) <= now);
-    const stale = resetSince || !window.observedAt || now - Date.parse(window.observedAt) > QUOTA_FRESH_MS;
-    return { ...window, left: resetSince ? 100 : Math.max(0, Math.min(100, 100 - window.usedPercent)), stale, resetSince };
-  });
-}
-
 const WINDOW_SHORT: Record<string, string> = { five_hour: "5ч", week: "нед", plan: "" };
-function QuotaGauge({ executor }: { executor: ExecutorStatus }) {
-  const windows = gaugeWindows(executor);
-  if (!windows.length) return <span className="quotaUnknown" title="Квота неизвестна: данных ещё не было">?</span>;
-  const stale = windows.some(window => window.stale);
-  return <span className={`quotaGauge${stale ? " stale" : ""}`}><span className="quotaRows">
+type GaugeWindows = ReturnType<typeof gaugeWindows>;
+
+function QuotaGauge({ windows, simulated }: { windows: GaugeWindows; simulated?: boolean }) {
+  if (simulated) return <span className="quotaUnknown">симуляция</span>;
+  if (!windows.length) return <span className="quotaUnknown" title="Нет актуальных данных о квоте">?</span>;
+  return <span className="quotaGauge"><span className="quotaRows">
     {windows.map(window => <span key={window.id} className="quotaRow">
       {WINDOW_SHORT[window.id] !== "" ? <span className="quotaLabel">{WINDOW_SHORT[window.id] ?? window.label}</span> : null}
-      <span className="quotaTrack"><span className={`quotaFill ${window.stale ? "stale" : window.left > 50 ? "ok" : window.left > 20 ? "mid" : "low"}`} style={{ width: `${Math.max(window.left, 4)}%` }} /></span>
+      {window.left == null ? <span className="quotaQ" aria-label="Нет актуальных данных">?</span> :
+        <span className="quotaTrack" role="meter" aria-label={`Остаток · ${window.label}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={window.left}>
+          <span className={`quotaFill ${window.left > 50 ? "ok" : window.left > 20 ? "mid" : "low"}`} style={{ width: `${window.left}%` }} />
+        </span>}
     </span>)}</span>
-    {stale ? <span className="quotaQ">?</span> : null}
   </span>;
 }
 
-function executorTitle(executor: ExecutorStatus, reason: string): string {
-  const quota = executor.ledger.quota as { source?: string };
+function executorTitle(executor: ExecutorStatus, reason: string, windows: GaugeWindows): string {
+  const quota = executor.ledger.quota;
   const when = (iso?: string) => iso ? new Date(iso).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "?";
   const lines = [`${executor.label}: ${reason}`];
-  const windows = gaugeWindows(executor);
-  if (!windows.length) lines.push("Квота неизвестна: данных ещё не было.");
+  if (quota.simulated) lines.push("Симуляция квоты.");
+  else if (!windows.length) lines.push("Нет актуальных данных о квоте.");
   for (const window of windows) {
     const name = window.id === "five_hour" ? "5-часовое окно" : window.id === "week" ? "Неделя" : "Квота";
-    const freshness = window.resetSince ? `сброс уже прошёл (${when(window.resetsAt)}), свежих данных нет` : window.stale ? `данные от ${when(window.observedAt)} — устарели` : `данные от ${when(window.observedAt)}`;
-    lines.push(`${name}: осталось ${window.left}%${window.resetsAt && !window.resetSince ? `, сброс ${when(window.resetsAt)}` : ""} · ${freshness}`);
+    if (window.left == null) {
+      lines.push(`${name}: ${window.resetSince ? `сброс уже прошёл (${when(window.resetsAt)}), ` : ""}нет актуальных данных`);
+    } else {
+      lines.push(`${name}: осталось ${window.left}%${window.resetsAt ? `, сброс ${when(window.resetsAt)}` : ""} · данные от ${when(window.observedAt)}`);
+    }
   }
   if (quota.source) lines.push(`Источник: ${quota.source}`);
   return lines.join("\n");
@@ -264,12 +178,13 @@ export function AgentOpsCard({ apiBase }: { apiBase: string }) {
 
 export function DesktopMemoryCard({ apiBase }: { apiBase: string }) {
   const { status, error } = useAgentOpsStatus(apiBase);
-  const ram = status?.resources?.memory;
-  const gpu = status?.resources?.gpu;
+  const resources = !error ? status?.resources : undefined;
+  const ram = memoryPercent(resources?.memory) != null ? resources?.memory : undefined;
+  const gpu = memoryPercent(resources?.gpu) != null ? resources?.gpu : undefined;
   return <div className="appCard cyan"><button type="button" className="cardMain" onClick={() => { location.href = "/desktop-memory"; }}>
     <span className="cardGlow" /><span className="appIcon"><MemoryStick /></span>
     <span className="appCopy"><strong>Память компьютера</strong><small>RAM / VRAM · процессы и профили освобождения</small></span>
-    <span className="cardFooter"><span className={ram ? "status on" : "status"}>{ram ? `RAM ${gb(ram.usedMiB)}/${gb(ram.totalMiB)} ГБ${gpu ? ` · VRAM ${gb(gpu.usedMiB)}/${gb(gpu.totalMiB)} ГБ` : ""}` : error ? "Недоступна" : "Загрузка…"}</span><ArrowUpRight /></span>
+    <span className="cardFooter"><span className={ram ? "status on" : "status"}>{ram ? `RAM ${gb(ram.usedMiB)}/${gb(ram.totalMiB)} ГБ${gpu ? ` · VRAM ${gb(gpu.usedMiB)}/${gb(gpu.totalMiB)} ГБ` : ""}` : error ? "Недоступна" : status ? "Нет данных" : "Загрузка…"}</span><ArrowUpRight /></span>
   </button></div>;
 }
 
@@ -341,7 +256,7 @@ export function AgentOpsPage({ apiBase }: { apiBase: string }) {
 }
 
 /** Visible in every section: mode, load, queue, locks, subscriptions. */
-export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: string; showResources?: boolean }) {
+export function AgentOpsStatusBar({ apiBase, showResources = true, ownerQuestions }: { apiBase: string; showResources?: boolean; ownerQuestions?: number | null }) {
   const { status, error } = useAgentOpsStatus(apiBase);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState("");
@@ -354,23 +269,24 @@ export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: 
   if (!status) return <div className="opsBar" title={error}>{error ? "Диспетчер задач недоступен" : "Диспетчер задач…"}</div>;
   const owner = (status as AgentOpsStatus & { identity?: { kind: string } }).identity?.kind === "owner";
   const waiting = (status.queue.counts.queued ?? 0) + (status.queue.counts.waiting_window ?? 0) + (status.queue.counts.waiting_resources ?? 0) + (status.queue.counts.waiting_executor ?? 0);
-  const attention = (status.queue.counts.blocked ?? 0) + (status.queue.counts.unknown_outcome ?? 0) + (status.queue.counts.awaiting_verification ?? 0);
   const gpu = status.resources?.gpu;
   const ownerWaits = status.tasks.filter(t => t.resourceOrigin === "owner" && ["waiting_resources","waiting_window","waiting_executor"].includes(t.state));
-  return <div className={`opsBar mode-${status.mode.mode}`} title={localError || error || `${status.mode.reason} · ${status.mode.localTime} МСК`}>
+  return <div className={`opsBar mode-${error ? "offline" : status.mode.mode}`} title={localError || error || `${status.mode.reason} · ${status.mode.localTime} МСК`}>
     {!owner ? <button type="button" className="opsLogin" onClick={() => void requestOwnerLogin().catch(reason => setLocalError(reason instanceof Error ? reason.message : String(reason)))}>Войти как владелец</button> : null}
     <label className="opsModeSelect">
       <span className="opsDot" />
-      <select aria-label="Режим компьютера" value={status.manual ? status.manual.mode : "schedule"} disabled={busy || !owner} title={owner ? undefined : "Переключает только владелец: войдите"} onChange={event => void setMode(event.target.value)}>
-        <option value="schedule">Авто: {status.mode.source === "schedule" ? MODE_LABELS[status.mode.mode] : "фон (по умолчанию)"}</option>
+      <select aria-label="Режим компьютера" value={error ? "offline" : status.mode.source === "manual" ? status.mode.mode : "schedule"} disabled={busy || !owner || Boolean(error)} title={owner ? undefined : "Переключает только владелец: войдите"} onChange={event => void setMode(event.target.value)}>
+        {error ? <option value="offline">Нет связи</option> : null}
+        <option value="schedule">{status.mode.source === "manual" ? "Автоматически" : status.mode.source === "schedule" ? `Авто: ${MODE_LABELS[status.mode.mode]}` : "Авто: фон (по умолчанию)"}</option>
         {(Object.keys(MODE_LABELS) as Mode[]).map(mode => <option key={mode} value={mode}>{MODE_LABELS[mode]}</option>)}
       </select>
     </label>
     {owner ? <a className="opsMetric" href="/desktop-memory" title="Настройка профилей RAM и VRAM">Память</a> : null}
-    {showResources && gpu ? <span className="opsMetric" title={`GPU загрузка ${gpu.utilizationPercent}%`}><Cpu /> VRAM {gb(gpu.usedMiB)}/{gb(gpu.totalMiB)}</span> : null}
-    {showResources && status.resources ? <span className="opsMetric">RAM {gb(status.resources.memory.usedMiB)}/{gb(status.resources.memory.totalMiB)}</span> : null}
+    {!error && showResources && gpu && memoryPercent(gpu) != null ? <span className="opsMetric" title={validPercent(gpu.utilizationPercent) == null ? "Загрузка GPU неизвестна" : `GPU загрузка ${gpu.utilizationPercent}%`}><Cpu /> VRAM {gb(gpu.usedMiB)}/{gb(gpu.totalMiB)}</span> : null}
+    {!error && showResources && status.resources && memoryPercent(status.resources.memory) != null ? <span className="opsMetric">RAM {gb(status.resources.memory.usedMiB)}/{gb(status.resources.memory.totalMiB)}</span> : null}
+    {error ? <span className="opsMetric warn">Нет свежих данных</span> : <>
     {owner && status.leases.length ? <a href="/desktop-memory" className="opsMetric" aria-live="polite" title={status.leases.map(l=>leaseDescription(l,status.tasks)).join("\n")}>Ресурсы: {leaseDescription(status.leases[0],status.tasks).slice(0,90)}{status.leases.length>1?" +"+(status.leases.length-1):""}</a> : null}
-    <span className="opsMetric" title="Выполняются / ждут / нужен ответ"><ListChecks /> {status.queue.counts.running ?? 0} · {waiting}{attention ? <b className="opsAttention"> · {attention}!</b> : null}</span>
+    <span className="opsMetric" title="Выполняются / ждут"><ListChecks /> {status.queue.counts.running ?? 0} · {waiting}{ownerQuestions !== undefined && <a className="opsAttention" href="#secretary" title="Вопросы Секретаря"> · {ownerQuestions ?? "—"}</a>}</span>
     {ownerWaits.length ? <a href="/agent-ops" className="opsMetric warn" title={ownerWaits.map(t => t.title + ": " + t.reason).join("\n")}>Прямое поручение ждёт: {ownerWaits.length}</a> : null}
     {status.locks.length ? <span className="opsMetric" title={status.locks.map(lock => `${lock.key} → ${lock.ownerTaskId}`).join("\n")}><Lock /> {status.locks.length}</span> : null}
     {status.executors.filter(executor => ["codex_cli", "claude_code"].includes(executor.id)).map(executor => {
@@ -378,40 +294,43 @@ export function AgentOpsStatusBar({ apiBase, showResources = true }: { apiBase: 
       const family = executor.id === "codex_cli" ? "codex" : "claude";
       const paused = (status as AgentOpsStatus & { ledgerLimits?: { ownerPaused?: Record<string, { since: string }> } }).ledgerLimits?.ownerPaused?.[family];
       const label = family === "codex" ? "Codex" : "Claude";
-      const title = `${executorTitle(executor, state.reason)}\nУправление: Система → Диспетчер задач агентов → Лимиты подписочных агентов.`;
-      const content = <>{label} {paused ? "⛔" : state.usable ? null : "⏸"}{paused ? " выкл." : executorHint(executor, state.usable)} <QuotaGauge executor={executor} /></>;
+      const windows = gaugeWindows(executor.ledger.quota);
+      const title = `${executorTitle(executor, state.reason, windows)}\nУправление: Система → Диспетчер задач агентов → Лимиты подписочных агентов.`;
+      const content = <>{label} {paused ? "⛔" : state.usable ? null : "⏸"}{paused ? " выкл." : executorHint(executor, state.usable)} <QuotaGauge windows={windows} simulated={executor.ledger.quota.simulated} /></>;
       return <a href="/agent-ops#automation-policy" key={executor.id} className={`opsMetric ${paused ? "paused" : state.usable ? "" : "warn"}`} title={title}>{content}</a>;
     })}
     {status.ownerActivity?.busy ? <span className="opsMetric warn" title={[...status.ownerActivity.reasons, status.mode.mode === "free" ? `Режим «${status.mode.label}» включён, но тяжёлые локальные задачи (GPU) ждут, пока нагрузка спадёт. Облачные Codex/Claude работают.` : "Тяжёлые локальные задачи ждут, пока нагрузка спадёт."].join("\n")}>{status.ownerActivity.confidence === "unknown" ? "нагрузка ?" : status.mode.mode === "free" ? loadLabel(status.ownerActivity.reasons) : "компьютер занят"}</span>
       : status.ownerActivity?.signals.length ? <span className="opsMetric" title={status.ownerActivity.signals.join("\n")}>приложения простаивают</span> : null}
+    </>}
   </div>;
 }
 
 export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
   const { status, error } = useAgentOpsStatus(apiBase);
-  const [open, setOpen] = useState<string>();
+  const directTask = new URLSearchParams(location.search).get("task") ?? undefined;
+  const [open, setOpen] = useState(directTask);
   const [handoffOpen, setHandoffOpen] = useState<string>();
   const request = useCallback(<T,>(path: string, init?: RequestInit) => call<T>(apiBase, path, init), [apiBase]);
-  const [detail, setDetail] = useState<TaskDetail>();
-  const [log, setLog] = useState("");
+  const [openLog, setOpenLog] = useState<string>();
   const [action, setAction] = useState("");
   const [notice, setNotice] = useState("");
   const [rule, setRule] = useState<ScheduleRule>({ id: "", days: [1, 2, 3, 4, 5], from: "10:00", to: "19:00", mode: "owner_busy", label: "" });
 
-  const loadDetail = useCallback(async (id: string) => {
-    const [next, logs] = await Promise.all([call<TaskDetail>(apiBase, `/tasks/${encodeURIComponent(id)}`), call<{ log: string }>(apiBase, `/tasks/${encodeURIComponent(id)}/log`)]);
-    setDetail(next); setLog(logs.log);
-  }, [apiBase]);
-  useEffect(() => {
-    if (!open) return;
-    void loadDetail(open).catch(reason => setNotice(String(reason)));
-    const timer = window.setInterval(() => void loadDetail(open).catch(() => undefined), 4000);
-    return () => window.clearInterval(timer);
-  }, [open, loadDetail]);
+  const { revision, hasToken } = useOwnerSession();
+  const taskPath = "/tasks/" + encodeURIComponent(open ?? "");
+  const activeTask = status?.tasks.find(task => task.id === open);
+  const detailSource = useWorkshopResource(apiBase + taskPath + "@" + revision,
+    signal => call<TaskDetail>(apiBase, taskPath, { signal }),
+    { enabled: Boolean(hasToken && open), interval: activeTask?.state === "running" ? 4000 : 30_000, changeEvent: "snarkroute:agent-ops-changed" });
+  const detail = detailSource.value;
+  const logPath = taskPath + "/log";
+  const logSource = useWorkshopResource(apiBase + logPath + "@" + revision,
+    signal => call<{ log: string }>(apiBase, logPath, { signal }),
+    { enabled: Boolean(hasToken && open && openLog === open), interval: activeTask?.state === "running" ? 4000 : 60_000 });
 
   async function act(key: string, run: () => Promise<unknown>, done?: string) {
     setAction(key); setNotice("");
-    try { await run(); if (done) setNotice(done); changed(); if (open) await loadDetail(open).catch(() => undefined); }
+    try { await run(); if (done) setNotice(done); changed(); }
     catch (reason) { setNotice(reason instanceof Error ? reason.message : String(reason)); }
     finally { setAction(""); }
   }
@@ -420,18 +339,21 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
 
   if (!status) return <div className="opsWorkspace"><p className="secretarySummary">{error ? `Диспетчер задач недоступен: ${error}` : <><LoaderCircle className="spin" /> Загружаю диспетчер задач…</>}</p></div>;
   const active = status.tasks.filter(task => !TERMINAL.has(task.state)).sort((a,b) => Number(b.resourceOrigin === "owner") - Number(a.resourceOrigin === "owner"));
-  const finished = status.tasks.filter(task => TERMINAL.has(task.state));
+  const finished = status.tasks.filter(task => TERMINAL.has(task.state) && !task.archivedAt);
+  const archived = status.tasks.filter(task => TERMINAL.has(task.state) && task.archivedAt);
 
   const taskRow = (task: TaskSummary) => <article key={task.id} className={`opsTask state-${task.state}`}>
     <div className="opsTaskHead">
       <strong>{task.title}{task.resourceOrigin === "owner" ? " · Прямое поручение" : ""}</strong>
       <span className="opsState">{task.handoff?.manual ? task.handoff.status.label : STATE_LABELS[task.state] ?? task.state}</span>
     </div>
-    <p className="opsReason">{task.reason}</p>
+    {task.clientBound ? <p className="secretaryContext">Продолжение только в исходном чате.</p> : null}
+    <p className="opsReason">{task.handoff?.status.code === "sending" ? "Исполнитель ещё не подтвердил приём." : task.reason}</p>
+    <ProgressNote task={task} />
     {task.lastDecision ? <p className="secretaryContext"><strong>Приёмщик: {DECISIONS[task.lastDecision.decision] ?? task.lastDecision.decision}</strong> · попытка {task.lastDecision.attempt} · {task.lastDecision.criteria.filter(c => c.status === "confirmed").length}/{task.criteria?.length ?? task.lastDecision.criteria.length} критериев подтверждено</p> : null}
     {task.nextStep ? <p className="secretaryContext">Следующий шаг: {task.nextStep}</p> : null}
     <p className="secretaryContext">{task.taskBudget ? `Попыток исполнения: ${task.taskBudget.attemptsUsed}/${task.taskBudget.attemptsLimit} · подписочные запуски: ${task.taskBudget.subscriptionRunsUsed}/${task.taskBudget.subscriptionRunsLimit} · время: ${task.taskBudget.wallMinutesUsed}/${task.taskBudget.wallMinutesLimit} мин · расходы API: ${task.taskBudget.providerCost}` : `Попыток: ${task.attempts}`}{task.nextAttemptAt && !TERMINAL.has(task.state) ? ` · повтор не раньше ${new Date(task.nextAttemptAt).toLocaleTimeString("ru-RU")}` : ""}</p>
-    <div className="secretaryMeta"><span>{task.id} · {task.agentId}{task.executor ? ` → ${task.executor === "chatgpt_interactive" ? "ChatGPT: интерактивное поручение" : task.executor === "chatgpt_shift" ? "ChatGPT: фоновая смена" : task.executor}` : ""}{task.depth > 1 ? ` · глубина ${task.depth}` : ""}</span><span>{new Date(task.updatedAt).toLocaleString("ru-RU")}</span></div>
+    <div className="secretaryMeta"><span>{task.id} · {task.agentId}{task.executor ? ` → ${task.executor === "chatgpt_interactive" ? "ChatGPT: интерактивное поручение" : task.executor === "chatgpt_shift" ? "ChatGPT: фоновая смена" : task.executor}` : ""}{task.depth > 1 ? ` · глубина ${task.depth}` : ""}</span><span>Обновлено {new Date(task.updatedAt).toLocaleString("ru-RU")}</span></div>
     {task.actualModel ? <p className="secretaryContext">Фактическая модель: {task.actualProvider ? `${task.actualProvider} · ` : ""}{task.actualModel}{task.launchMethod ? ` · ${task.launchMethod}` : ""}</p> : null}
     {task.routing ? <details className="opsRouting"><summary>Выбор исполнителя · {new Date(task.routing.checkedAt).toLocaleTimeString("ru-RU")}</summary>
       <p>Предпочтение: {task.routing.preference === "local" ? "локально" : "подписка"}{task.routing.resourceReason ? ` · ${task.routing.resourceReason}` : ""}</p>
@@ -440,7 +362,10 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
     <div className="opsActions">
       {status.identity?.kind === "owner" && !TERMINAL.has(task.state) && task.resourceOrigin !== "owner" ? <button type="button" className="secretaryButton" disabled={Boolean(action)} onClick={() => void act("owner-priority:" + task.id, () => call(apiBase, "/tasks/" + task.id + "/owner-priority", { method: "POST", body: "{}" }))}>Приоритет владельца</button> : null}
       <button type="button" className="secretaryButton" onClick={() => setOpen(open === task.id ? undefined : task.id)}><FileText /> {open === task.id ? "Скрыть" : "Результат и журнал"}</button>
-      {!["verified", "cancelled"].includes(task.state) || task.handoff?.manual ? <button type="button" className={`secretaryButton ${task.handoff?.manual && task.state === "paused" ? "primary" : ""}`} aria-expanded={handoffOpen === task.id} onClick={() => setHandoffOpen(handoffOpen === task.id ? undefined : task.id)}><ArrowUpRight /> {handoffOpen === task.id ? "Скрыть передачу" : "Передать исполнителю"}</button> : null}
+      {!task.clientBound && (!["verified", "cancelled"].includes(task.state) || task.handoff?.manual) ? <button type="button" className={`secretaryButton ${task.handoff?.manual && task.state === "paused" ? "primary" : ""}`} aria-expanded={handoffOpen === task.id} onClick={() => setHandoffOpen(handoffOpen === task.id ? undefined : task.id)}><ArrowUpRight /> {handoffOpen === task.id ? "Скрыть передачу" : "Передать исполнителю"}</button> : null}
+      {status.identity?.kind === "owner" && TERMINAL.has(task.state) ? <button type="button" className="secretaryButton" disabled={Boolean(action)}
+        onClick={() => void act("archive:" + task.id, () => call(apiBase, "/tasks/" + encodeURIComponent(task.id) + "/archive", { method: "PUT", body: JSON.stringify({ archived: !task.archivedAt }) }))}>
+        {task.archivedAt ? "Вернуть из архива" : "Архивировать"}</button> : null}
       {!TERMINAL.has(task.state) ? <button type="button" className="secretaryButton" disabled={action === `cancel:${task.id}`} onClick={() => void act(`cancel:${task.id}`, () => call(apiBase, `/tasks/${task.id}/cancel`, { method: "POST", body: "{}" }))}><Ban /> Отменить</button> : null}
       {!TERMINAL.has(task.state) ? <button type="button" className="secretaryButton" disabled={Boolean(action)} onClick={() => void act(`pause:${task.id}`, () => call(apiBase, `/tasks/${task.id}/${task.state === "paused" ? "resume" : "pause"}`, { method: "POST", body: "{}" }))}>{task.state === "paused" ? "Возобновить" : "Приостановить"}</button> : null}
       {["blocked", "unknown_outcome"].includes(task.state) ? <>
@@ -450,8 +375,10 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
       {["awaiting_verification", "unknown_outcome"].includes(task.state) ? <button type="button" className="secretaryButton" onClick={() => void act(`resolve:${task.id}`, () => call(apiBase, `/tasks/${task.id}/resolve`, { method: "POST", body: JSON.stringify({ action: "mark_verified", note: "проверено владельцем в Мастерской" }) }))}>Я проверил: принять</button> : null}
     </div>
     {handoffOpen === task.id ? <AdvancedDispatchPanel taskId={task.id} request={request} owner={status.identity?.kind === "owner"} onChanged={changed} /> : null}
-    <AdditionalAttemptControl apiBase={apiBase} task={task} onDone={()=>{changed();if(open===task.id)void loadDetail(task.id).catch(reason=>setNotice(String(reason)));}} />
+    <AdditionalAttemptControl apiBase={apiBase} task={task} onDone={changed} />
+    {open === task.id && hasToken ? <WorkshopDataNotice data={detailSource} /> : null}
     {open === task.id && detail?.task.id === task.id ? <div className="opsDetail">
+      <TaskLinks relations={detail.relations} labels={STATE_LABELS} />
       {detail.task.contract ? <>
         <p className="secretaryContext"><strong>Ожидаемый результат:</strong> {detail.task.contract.expectedResult} · версия {detail.task.contract.revision}</p>
         <ul className="opsChecks">{detail.task.contract.criteria.map(criterion => { const verdict = detail.task.reviews?.at(-1)?.criteria.find(v => v.criterionId === criterion.id); return <li key={criterion.id} className={verdict?.status === "confirmed" ? "ok" : "bad"}>
@@ -472,8 +399,16 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
         {detail.task.result.changedFiles.length ? <p className="secretaryContext">Изменены: {detail.task.result.changedFiles.slice(0, 30).join(", ")}</p> : null}
         {detail.task.result.branch ? <p className="secretaryContext">Ветка: {detail.task.result.branch}</p> : null}
       </> : null}
-      <details><summary><ScrollText /> События ({detail.events.length})</summary><ol className="opsEvents">{detail.events.slice(-40).map((event, index) => <li key={index}><time>{new Date(event.at).toLocaleTimeString("ru-RU")}</time> {event.message}</li>)}</ol></details>
-      <details><summary><ScrollText /> Журнал исполнителя</summary><pre className="opsLog">{log || "пусто"}</pre></details>
+      {detail.eventIssues ? <p className="errorBanner" role="status">
+        {detail.eventIssues.unreadable ? "Журнал событий задачи недоступен." :
+          `Журнал событий неполный. Пропущено повреждённых строк — ${detail.eventIssues.invalid}.`}
+      </p> : null}
+      <details><summary><ScrollText /> События ({detail.events.length > 40 ? `последние 40 из ${detail.events.length}` : detail.events.length})</summary><ol className="opsEvents">{detail.events.slice(-40).map((event, index) => <li key={index}><time>{new Date(event.at).toLocaleTimeString("ru-RU")}</time> {event.message}</li>)}</ol></details>
+      <details onToggle={event => setOpenLog(event.currentTarget.open ? task.id : undefined)}>
+        <summary><ScrollText /> Журнал исполнителя</summary>
+        <WorkshopDataNotice data={logSource} />
+        {logSource.value ? <pre className="opsLog">{logSource.value.log || (logSource.state === "ready" ? "пусто" : "")}</pre> : null}
+      </details>
     </div> : null}
   </article>;
 
@@ -482,19 +417,21 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
       <div><h2>Диспетчер задач агентов</h2><p>Поручения, которые агенты передают Codex, Claude Code и локальным моделям. Ресурсы выдаются только в разрешённом режиме; результат принимается по проверкам, а не по словам исполнителя.</p></div>
       <div className="opsModeButtons" role="group" aria-label="Режим компьютера">
         {(Object.keys(MODE_LABELS) as Mode[]).map(mode => <button type="button" key={mode} className={`secretaryButton ${status.mode.mode === mode ? "primary" : ""}`} disabled={Boolean(action)} onClick={() => void setManual(mode)}>{MODE_LABELS[mode]}</button>)}
-        <button type="button" className="secretaryButton" disabled={!status.manual || Boolean(action)} onClick={() => void setManual(null)}><CalendarClock /> По расписанию</button>
+        <button type="button" className="secretaryButton" disabled={status.mode.source !== "manual" || Boolean(action)} onClick={() => void setManual(null)}><CalendarClock /> По расписанию</button>
       </div>
     </header>
     <p className="secretarySummary">Сейчас: <strong className="opsModeNow">{status.mode.label}</strong> · {status.mode.reason} · {status.mode.localTime} МСК
-      {status.manual ? <> · <button type="button" className="secretaryButton" onClick={() => void setManual(status.manual!.mode, 60)}>на 1 час</button><button type="button" className="secretaryButton" onClick={() => void setManual(status.manual!.mode, 240)}>на 4 часа</button></> : null}</p>
+      {status.mode.source === "manual" && status.manual ? <> · <button type="button" className="secretaryButton" onClick={() => void setManual(status.manual!.mode, 60)}>на 1 час</button><button type="button" className="secretaryButton" onClick={() => void setManual(status.manual!.mode, 240)}>на 4 часа</button></> : null}</p>
     {notice ? <div className="errorBanner" role="status">{notice}</div> : null}
+    {open && !activeTask ? (detail?.summary ? taskRow(detail.summary) : <WorkshopDataNotice data={hasToken ? detailSource : { state: "unauthorized" }} />) : null}
 
     <AutomationPolicyPanel apiBase={apiBase} owner={status.identity?.kind === "owner"} initialPolicy={status.automationPolicy} />
     <section className="opsColumns">
       <div className="opsColumn">
         <h3>Активные ({active.length})</h3>
         {!active.length ? <div className="secretaryEmpty">Активных поручений нет.</div> : active.map(taskRow)}
-        <details className="secretaryArchive"><summary>Завершённые ({finished.length})</summary><div className="secretaryArchiveList">{finished.map(taskRow)}</div></details>
+        <details className="secretaryArchive" open={finished.some(task => task.id === open) || undefined}><summary>Завершённые ({finished.length})</summary><div className="secretaryArchiveList">{finished.map(taskRow)}</div></details>
+        {archived.length ? <details className="secretaryArchive" open={archived.some(task => task.id === open) || undefined}><summary>Последние архивные ({archived.length})</summary><div className="secretaryArchiveList">{archived.map(taskRow)}</div></details> : null}
       </div>
       <div className="opsColumn">
         <h3>Продвинутые исполнители</h3>
@@ -522,7 +459,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
         <h3>Резервы и блокировки</h3>
         {!status.leases.length && !status.locks.length ? <p className="secretaryContext">Нет активных резервов ресурсов и блокировок.</p> : null}
         {status.leases.map(lease => <LeaseDetails key={lease.id} lease={lease} tasks={status.tasks}/>)}
-        {status.locks.map(lock => <p key={lock.key} className="secretaryContext"><Lock /> {lock.key} → {lock.ownerTaskId}{lock.state === "suspect" ? " · ждёт сверки после сбоя" : ""}</p>)}
+        {status.locks.map(lock => <p key={lock.key} className="secretaryContext" title={lock.acquiredAt ? "Установлена " + new Date(lock.acquiredAt).toLocaleString("ru-RU") : undefined}><Lock /> {lock.key} → {lock.ownerTaskId}{lock.state === "suspect" ? " · ждёт сверки после сбоя" : ""}{lock.reconciliation ? <><br />{lock.reconciliation.reason} · {new Date(lock.reconciliation.checkedAt).toLocaleString("ru-RU")}</> : null}{lock.heartbeatAt ? <><br />Последний сигнал {new Date(lock.heartbeatAt).toLocaleString("ru-RU")}</> : null}</p>)}
 
         <h3>Расписание (Europe/Moscow)</h3>
         <p className="secretaryContext">Ручной режим важнее расписания. Без подходящего окна действует «Можно работать в фоне».</p>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { executorPerformanceReport, shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
+import { executorPerformanceReport, shadowRoutingRecommendation, summarizeExecutorPerformance, taskProgress, workshopPerformanceReport } from "./executor-performance";
 import type { AgentTask, Attempt, TaskState } from "./types";
 import type { RouteCandidate } from "./router";
 
@@ -126,5 +126,140 @@ describe("shadowRoutingRecommendation (shadow mode: predicts, never selects)", (
   it("reports no recommendation when nothing is suitable", () => {
     const recommendation = shadowRoutingRecommendation([candidate("nemotron", { suitable: false })], [], "text");
     expect(recommendation).toMatchObject({ recommendedExecutorId: undefined, agreesWithActual: false });
+  });
+});
+
+describe("workshopPerformanceReport", () => {
+  const now = Date.parse("2026-11-18T00:00:00.000Z");
+
+  it("counts completed tasks separately from retries, returns, smoke tests and cancellations", () => {
+    const accepted = task("verified", [
+      attempt("first", { n: 1, outcome: "failed", failureClass: "process", endedAt: "2026-11-17T00:05:00.000Z" }),
+      attempt("second", { n: 2, model: "selected-model", startedAt: "2026-11-17T00:10:00.000Z", outcome: "succeeded", endedAt: "2026-11-17T00:15:00.000Z" }),
+    ]);
+    const failed = task("failed", [attempt("first", { outcome: "failed", failureClass: "timeout", endedAt: "2026-11-17T00:06:00.000Z" })], "code_edit");
+    const smoke = { ...failed, id: "smoke-task", spec: { ...failed.spec, idempotencyKey: "smoke-auto-42" } };
+    const cancelled = { ...failed, id: "cancelled-task", state: "cancelled" as const };
+    const old = { ...failed, id: "old-task", finishedAt: "2026-10-17T00:00:00.000Z" };
+    const report = workshopPerformanceReport([accepted, failed, smoke, cancelled, old], { period: "day", now, projectFor: task => task.id === accepted.id ? "Demo project" : undefined });
+    expect(report.overall).toMatchObject({ tasks: 2, verified: 1, failed: 1, attempts: 3, retries: 1, successRate: 0.5, firstAttemptSuccessRate: 0, averageWorkMinutes: 8 });
+    expect(report).toMatchObject({ cancelledTasks: 1, testTasks: 1, failureCauses: { timeout: 1 } });
+    expect(report.byExecutor).toContainEqual(expect.objectContaining({ key: "second", stats: expect.objectContaining({ verified: 1 }) }));
+    expect(report.byProject).toContainEqual(expect.objectContaining({ key: "Demo project", stats: expect.objectContaining({ verified: 1 }) }));
+    expect(report.byModel).toContainEqual(expect.objectContaining({ key: "selected-model", stats: expect.objectContaining({ verified: 1 }) }));
+    expect(report.overall.averageQuotaWaitMinutes).toBeUndefined();
+    expect(report.overall.acceptedCostUsd).toBeUndefined();
+  });
+
+
+  it("recognizes explicit task and chain budget stops independently of stale reviewer messages", () => {
+    const failed = (reason: string) => ({ ...task("failed", [
+      attempt("runner", { outcome: "succeeded", endedAt: "2026-11-17T00:06:00.000Z" }),
+    ]), reason });
+    const report = workshopPerformanceReport([
+      failed("Исчерпаны все способы (3) без принятого результата: Технический бюджет задачи исчерпан: нет времени."),
+      failed("Исчерпаны все способы (1) без принятого результата: Технический бюджет подписочных шагов исчерпан; владельцу решение не требуется."),
+      failed("Исчерпаны все способы (2) без принятого результата: Исчерпан автоматический потолок подписочных запусков цепочки; защита от повторов сохранена."),
+      failed("Исчерпаны все способы (2) без принятого результата: проверка не завершена."),
+      failed("Входное описание содержит пример: Технический бюджет задачи исчерпан"),
+    ], { period: "day", now });
+    expect(report.failureHistory.byCause).toEqual({ budget: 3, unknown: 2 });
+    expect(report.failureCauses).toEqual(report.failureHistory.byCause);
+  });
+
+  it("requires the final diagnosis to match an inconclusive review of this attempt", () => {
+    const reason = "Проверка не подтвердила результат";
+    const failed = task("failed", [attempt("runner", { outcome: "succeeded", endedAt: "2026-11-17T00:06:00.000Z" })]);
+    failed.reason = "Исчерпаны все способы (2) без принятого результата: " + reason + ". Нужна диагностика.";
+    const review = { decision: "continue", attempt: 1, reason, criteria: [{ criterionId: "answer", status: "unverifiable" }] } as NonNullable<AgentTask["reviews"]>[number];
+    const report = workshopPerformanceReport([
+      { ...failed, reviews: [review] },
+      { ...failed, reviews: [{ ...review, attempt: 0 }] },
+      { ...failed, reviews: [{ ...review, decision: "wait_resource" }] },
+      { ...failed, reviews: [review], reason: "Отмечено как ошибка" },
+    ], { period: "day", now });
+    expect(report.failureHistory.byCause).toEqual({ verification: 1, unknown: 3 });
+  });
+
+  it("reports all available failures separately from the selected period", () => {
+    const failure = task("failed", [attempt("runner", { outcome: "failed", failureClass: "timeout", endedAt: "2026-11-17T00:06:00.000Z" })]);
+    const historical = {
+      ...failure,
+      id: "old-failure",
+      finishedAt: "2026-01-17T00:00:00.000Z",
+      attempts: [
+        attempt("runner", { outcome: "failed", failureClass: "auth" }),
+        attempt("runner", { n: 2, outcome: "unknown", resourceWait: true }),
+        attempt("runner", { n: 3, outcome: "failed", failureClass: "auth" }),
+      ],
+    };
+    const undated = { ...failure, id: "undated", finishedAt: undefined, attempts: [attempt("runner", { outcome: "failed" })] };
+    const smoke = { ...failure, id: "smoke-failure", spec: { ...failure.spec, idempotencyKey: "local-smoke-before-2026" } };
+    const cancelled = { ...failure, id: "cancelled", state: "cancelled" as const };
+    const report = workshopPerformanceReport([failure, historical, undated, smoke, cancelled], { period: "day", now });
+
+    expect(report.failureCauses).toEqual({ timeout: 1 });
+    expect(report.failureHistory).toEqual({
+      totalFailures: 4, testFailures: 1, undatedFailures: 1,
+      failuresWithRetries: 1, retries: 1,
+      byCause: { authorization: 1, timeout: 1, unknown: 1 },
+    });
+  });
+
+  it("does not publish a partial paid bill as the full price or unresolved waits as measured zero", () => {
+    const call = { at: "2026-11-17T01:00:00Z", provider: "recorded", model: "M", ok: true, tier: "paid" as const };
+    const item = task("verified", [attempt("runner", { endedAt: "2026-11-17T01:20:00Z", modelCalls: [{ ...call, costUsd: 0.25 }, call] })]);
+    const eventsByTaskId = new Map([[item.id, [
+      { type: "submitted", at: item.createdAt, message: "" },
+      { type: "blocked", at: "2026-11-17T00:10:00Z", message: "", data: { state: "blocked" } },
+      { type: "finished", at: "2026-11-17T01:20:00Z", message: "", data: { state: "verified" } },
+    ]]]);
+    const { overall } = workshopPerformanceReport([item], { period: "week", now, eventsByTaskId });
+    expect(overall.acceptedCostUsd).toBeUndefined();
+    expect(overall.acceptedCostSamples).toBe(0);
+    expect(overall.averageOwnerWaitMinutes).toBeUndefined();
+    expect(overall.quotaWaitSamples).toBe(1);
+  });
+
+  it("uses recorded waiting intervals and costs, leaving missing history out of averages", () => {
+    const item = task("verified", [attempt("runner", {
+      endedAt: "2026-11-17T01:20:00.000Z", startedAt: "2026-11-17T01:00:00.000Z",
+      modelCalls: [{ at: "2026-11-17T01:10:00.000Z", provider: "recorded", model: "recorded", ok: true, tier: "paid", costUsd: 0.12 }]
+    })]);
+    const eventsByTaskId = new Map([[item.id, [
+      { type: "submitted", at: item.createdAt, message: "" },
+      { type: "waiting", at: "2026-11-17T00:10:00.000Z", message: "Исчерпана квота", data: { state: "waiting_executor" } },
+      { type: "acceptor_blocked", at: "2026-11-17T00:35:00.000Z", message: "", data: { state: "blocked", ownerReason: "owner_decision" } },
+      { type: "started", at: "2026-11-17T01:00:00.000Z", message: "", data: { state: "running" } },
+      { type: "finished", at: "2026-11-17T01:20:00.000Z", message: "", data: { state: "verified" } },
+    ]]]);
+    const { overall } = workshopPerformanceReport([item], { period: "week", now, eventsByTaskId });
+    expect(overall).toMatchObject({ averageWorkMinutes: 20, quotaWaitSamples: 1, averageQuotaWaitMinutes: 25, averageOwnerWaitMinutes: 25, acceptedCostUsd: 0.12, acceptedCostSamples: 1, firstAttemptSuccessRate: 1 });
+  });
+});
+
+describe("taskProgress", () => {
+  it("does not move progress forward when a waiting review only rechecks the same file", () => {
+    const pending = task("awaiting_verification", [attempt("runner")]);
+    const first = { id: "a", criterionId: "published", attempt: 1, revision: 1, checkIndex: 0,
+      observedAt: "2026-11-17T00:00:10.000Z", ok: true, independent: true as const, source: "file", detail: "ok", digest: "same" };
+    const later = { ...first, id: "b", observedAt: "2026-11-17T00:10:10.000Z" };
+    pending.evidence = [first, later];
+    expect(taskProgress(pending)?.at).toBe(first.observedAt);
+    for (const changed of [{ digest: "new" }, { source: "other" }, { attempt: 2 }, { revision: 2 }, { criterionId: "second" }]) {
+      pending.evidence = [first, { ...later, ...changed }];
+      expect(taskProgress(pending)?.at).toBe(later.observedAt);
+    }
+    pending.evidence = [first, { ...first, ok: false }, later];
+    expect(taskProgress(pending)?.at).toBe(later.observedAt);
+  });
+
+  it("ignores mutable timestamps, failed calls and mere process existence, then uses verified tool evidence", () => {
+    const running = task("running", [attempt("runner", { pid: 40 })]);
+    running.updatedAt = "2026-11-17T01:10:00.000Z";
+    running.attempts[0]!.toolCalls = [{ id: "receipt", attempt: 1, at: "2026-11-17T00:00:10.000Z", tool: "fixture", arguments: {}, ok: false, result: {} }];
+    expect(taskProgress(running)).toBeUndefined();
+    running.attempts[0]!.toolCalls[0]!.ok = true;
+    expect(taskProgress(running)).toEqual({ kind: "tool_result", at: "2026-11-17T00:00:10.000Z" });
   });
 });

@@ -324,9 +324,10 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
     inputSchema: { taskId: z.string().min(1).max(80), grantToken }, annotations: readOnly
   }, async input => run(async (ops, identity) => {
     const task = ops.tasks.requireReadable(input.taskId, granted(ops, identity, input.grantToken));
+    const history = await ops.tasks.eventHistory(task.id);
     return { id: task.id, title: task.title, state: task.state, reason: task.reason, executor: task.executor ?? null, priority: task.priority, chain: task.chain,
       attempts: task.attempts.map(attempt => ({ n: attempt.n, executor: attempt.executor, outcome: attempt.outcome ?? "running", failureClass: attempt.failureClass, changedFiles: attempt.changedFiles?.length ?? 0, startedAt: attempt.startedAt, endedAt: attempt.endedAt })),
-      taskBudget: ops.tasks.budgetUsage(task), chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), lastDecision: task.reviews?.at(-1), nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, events: (await ops.tasks.events(task.id)).slice(-12) };
+      taskBudget: ops.tasks.budgetUsage(task), chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), lastDecision: task.reviews?.at(-1), nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, ...history, events: history.events.slice(-12) };
   })());
 
   server.registerTool("agent_delegate_result", {

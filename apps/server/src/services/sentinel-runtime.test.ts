@@ -1,10 +1,10 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Sentinel, SentinelRunResult, SentinelTile } from "./sentinel";
-import { attachSentinel, passportTicket, sentinelTiles } from "./sentinel-runtime";
+import { attachSentinel, passportTicket, sentinelTiles, workshopDiagnostics } from "./sentinel-runtime";
 
 const result = (): SentinelRunResult => ({
   checkedAt: "2026-10-20T14:00:00.000Z", tiles: [], tickets: [], status: "ok",
@@ -15,6 +15,64 @@ const clean = async () => ({ errors: [], warnings: [] });
 describe("attachSentinel", () => {
   const dirs: string[] = [];
   afterEach(async () => { await Promise.all(dirs.map(dir => rm(dir, { recursive: true, force: true }))); delete process.env.SNARKROUTE_SENTINEL; });
+
+  it("records disk pressure and the age of the verified archive without logging its path", async () => {
+    process.env.SNARKROUTE_SENTINEL = "0";
+    const dir = await mkdtemp(join(tmpdir(), "sentinel-")); dirs.push(dir);
+    const at = new Date("2026-12-13T00:00:00Z");
+    const path = join(dir, "backup-status.json");
+    await writeFile(path, JSON.stringify({
+      state: "failed", bundle: { name: "archive.zip", sha256: "a".repeat(64) },
+      steps: [{ id: "verify", state: "done", at: "2026-12-04T00:00:00Z" }],
+    }));
+    const readDisk = async () => ({ blocks: 3_000_000, bavail: 500_000, bsize: 4096 });
+    const diagnostics = () => workshopDiagnostics(dir, path, at, readDisk);
+    const app = Fastify();
+    const fake = { runOnce: async () => result(), stop: () => {} } as unknown as Sentinel;
+    const wired = attachSentinel(app, { dataDir: dir, sentinel: fake, tiles: () => [], passportCheck: clean, diagnostics });
+    const run = await wired.runNow();
+    expect(run.diagnostics).toEqual({
+      disk: { state: "warning", freeBytes: 2_048_000_000 },
+      backup: { state: "warning", verifiedAt: "2026-12-04T00:00:00Z" },
+    });
+    const served = (await app.inject({ method: "GET", url: "/api/sentinel" })).json().latest;
+    expect(served.diagnostics).toEqual(run.diagnostics);
+    const persisted = await readFile(join(dir, "latest.json"), "utf8");
+    expect(JSON.parse(persisted).diagnostics).toEqual(run.diagnostics);
+    expect(persisted).not.toContain("archive.zip");
+    await app.close();
+  });
+
+  it("publishes a single combined pulse, coalesces overlapping checks and recovers", async () => {
+    process.env.SNARKROUTE_SENTINEL = "0";
+    const dir = await mkdtemp(join(tmpdir(), "sentinel-")); dirs.push(dir);
+    const app = Fastify();
+    let count = 0;
+    const fake = { runOnce: async () => { count++; return result(); }, stop: () => {} } as unknown as Sentinel;
+    const wired = attachSentinel(app, { dataDir: dir, sentinel: fake, tiles: () => [], passportCheck: clean,
+      diagnostics: async () => {
+        if (count === 2) throw new Error("probe unavailable");
+        return { disk: { state: count === 1 ? "warning" : "ok" }, backup: { state: "ok" } };
+      } });
+    const [a, b] = await Promise.all([wired.runNow(), wired.runNow()]);
+    expect(count).toBe(1);
+    expect(b).toBe(a);
+    expect(a.status).toBe("degraded");
+    expect(JSON.parse(await readFile(join(dir, "pulse.json"), "utf8"))).toMatchObject({ status: "ждёт", result: "ждёт" });
+    expect((await wired.runNow()).status).toBe("degraded");
+    expect((await wired.runNow()).pulse.status).toBe("ok");
+    await app.close();
+  });
+
+  it("reports missing or unverified backup evidence and inaccessible disk as unknown", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sentinel-")); dirs.push(dir);
+    const path = join(dir, "backup-status.json");
+    await writeFile(path, JSON.stringify({
+      state: "done", bundle: { sha256: "a".repeat(64) }, steps: [{ id: "verify", state: "failed" }],
+    }));
+    const result = await workshopDiagnostics(dir, path, new Date(), async () => { throw new Error("unavailable"); });
+    expect(result).toEqual({ disk: { state: "unknown" }, backup: { state: "unknown" } });
+  });
 
   it("serves the latest run and writes latest.json without starting timers when disabled", async () => {
     process.env.SNARKROUTE_SENTINEL = "0";
@@ -42,7 +100,9 @@ describe("attachSentinel", () => {
       passportCheck: async () => { checks += 1; return { errors: [], warnings: ["tove: в рабочей копии build/x, main = abc"] }; } });
     expect((await wired.runNow()).tickets.map(t => t.reason)).toEqual(["passport_drift"]);
     clock += 60 * 60_000;
-    expect((await wired.runNow()).tickets).toEqual([]);
+    const unchanged = await wired.runNow();
+    expect(unchanged.tickets).toEqual([]);
+    expect(unchanged.status).toBe("degraded");
     clock += 24 * 60 * 60_000;
     expect((await wired.runNow()).tickets.map(t => t.reason)).toEqual(["passport_drift"]);
     expect(checks).toBe(2);

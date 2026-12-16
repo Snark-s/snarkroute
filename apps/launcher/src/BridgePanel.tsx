@@ -1,6 +1,8 @@
+import { useWorkshopResource, useWorkshopActive } from "./workshopActivity";
+import { useOwnerSession, workshopRequest } from "./ownerSession";
+import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, LoaderCircle, RefreshCw, ShieldCheck, X } from "lucide-react";
-import { ownerHeaders } from "./AgentOpsPanel";
+import { LoaderCircle, RefreshCw, ShieldCheck, X } from "lucide-react";
 
 type Client = { id: string; accessLevel: number; level3ViaTunnel: boolean; scopes: number; roots: number };
 type Pending = { digest: string; client: string; operation: string; summary: string; reason: string; channel?: string; at: string };
@@ -8,36 +10,34 @@ const LEVELS = ["0 · наблюдатель", "1 · работник", "2 · а
 const OPERATION: Record<string, string> = { process_start: "запуск программы", job_submit: "фоновая задача", start_managed_service: "запуск службы", yandex_mail_send: "отправка письма" };
 
 async function call<T>(apiBase: string, path: string, method = "GET", body?: unknown): Promise<T> {
-  const response = await fetch(`${apiBase}/api/system/snarkbridge${path}`, {
-    method, headers: { ...await ownerHeaders(), ...(body ? { "Content-Type": "application/json" } : {}) },
-    body: body ? JSON.stringify(body) : method === "POST" ? "{}" : undefined, signal: AbortSignal.timeout(20_000)
-  });
-  const data = await response.json() as T & { ok: boolean; error?: string };
-  if (!response.ok || !data.ok) throw new Error(data.error || (response.status === 401 ? "Нужен вход владельца в Мастерской." : "Мост не ответил."));
-  return data;
+  return workshopRequest<T>(apiBase, "/api/system/snarkbridge" + path, { method, body: body ? JSON.stringify(body) : method === "POST" ? "{}" : undefined }, true);
+}
+
+export function useBridgeInbox(apiBase: string, enabled: boolean) {
+  const { revision } = useOwnerSession();
+  const path = "/api/system/snarkbridge/pending";
+  return useWorkshopResource(apiBase + path + "@" + revision,
+    signal => workshopRequest<{ pending: Pending[] }>(apiBase, path, { signal }, true),
+    { enabled, interval: 60_000, empty: data => !data.pending.length });
 }
 
 /** B3: what SnarkBridge refused without the owner, and the access level of each bridge client. */
-export function BridgePanel({ apiBase, onPendingChange }: { apiBase: string; onPendingChange?: (pending: number) => void }) {
-  const [clients, setClients] = useState<Client[]>();
-  const [pending, setPending] = useState<Pending[]>([]);
+export function BridgePanel({ apiBase, target }: { apiBase: string; target?: string }) {
+  const { revision, hasToken } = useOwnerSession();
+  const [policyOpen, setPolicyOpen] = useState(false);
+  const queue = useBridgeInbox(apiBase, hasToken);
+  const policy = useWorkshopResource(apiBase + "/api/system/snarkbridge/policy@" + revision,
+    signal => workshopRequest<{ clients: Client[] }>(apiBase, "/api/system/snarkbridge/policy", { signal }, true),
+    { enabled: hasToken && policyOpen, interval: 120_000 });
+  const pending = queue.state === "ready" ? queue.value?.pending.filter(op => target === "bridge:" + op.digest).slice(0, 1) ?? [] : [];
+  const clients = policy.value?.clients;
+  const fresh = queue.state === "ready" || queue.state === "empty";
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const mounted = useRef(false);
-
-  const refresh = useCallback(async () => {
-    try {
-      const [policy, queue] = await Promise.all([call<{ clients: Client[] }>(apiBase, "/policy"), call<{ pending: Pending[] }>(apiBase, "/pending")]);
-      if (mounted.current) { setClients(policy.clients); setPending(queue.pending); setError(""); onPendingChange?.(queue.pending.length); }
-    } catch (reason) { if (mounted.current) setError(reason instanceof Error ? reason.message : "Не удалось прочитать мост."); }
-  }, [apiBase, onPendingChange]);
-
-  useEffect(() => {
-    mounted.current = true; void refresh();
-    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 30_000);
-    return () => { mounted.current = false; window.clearInterval(timer); };
-  }, [refresh]);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  function refresh() { queue.refresh(); if (policyOpen) policy.refresh(); }
 
   async function act(key: string, run: () => Promise<string>) {
     if (busy) return;
@@ -47,7 +47,7 @@ export function BridgePanel({ apiBase, onPendingChange }: { apiBase: string; onP
     finally { if (mounted.current) setBusy(""); }
   }
   const decide = (item: Pending, decision: "approve" | "reject") => act(item.digest, async () => {
-    await call(apiBase, `/pending/${item.digest}/${decision}`, "POST");
+    await call(apiBase, `/pending/${encodeURIComponent(item.digest)}/${decision}`, "POST");
     return decision === "approve" ? `Разрешено один раз на 10 минут: ${item.client}, ${OPERATION[item.operation] ?? item.operation}. Агент повторит запрос сам.` : "Запрос отклонён.";
   });
   const setLevel = (client: Client, change: { accessLevel?: number; level3ViaTunnel?: boolean }) => act(`level-${client.id}`, async () => {
@@ -62,21 +62,21 @@ export function BridgePanel({ apiBase, onPendingChange }: { apiBase: string; onP
     </header>
     {error ? <div className="errorBanner" role="alert">{error}</div> : null}
     {notice ? <div className="successBanner" role="status">{notice}</div> : null}
-    <p className="secretarySummary"><strong>{pending.length}</strong> ждут решения</p>
-    {!pending.length ? <div className="secretaryEmpty"><CheckCircle2 /> Мост ничего не ждёт от тебя.</div> : null}
+    <WorkshopDataNotice data={hasToken ? queue : { state: "unauthorized" }} />
     {pending.map(item => <article className="secretaryQuestion" key={item.digest}>
       <div className="secretaryMeta"><strong>{item.client} · {OPERATION[item.operation] ?? item.operation}{item.channel === "tunnel" ? " · через туннель" : ""}</strong><span>{new Date(item.at).toLocaleString("ru-RU")}</span></div>
       <h3>{item.reason}</h3>
       <pre className="secretaryContext bridgeSummary">{item.summary}</pre>
       <div className="secretaryForm">
-        <button type="button" className="secretaryButton primary" disabled={Boolean(busy)} onClick={() => void decide(item, "approve")}>
+        <button type="button" className="secretaryButton primary" disabled={!fresh || Boolean(busy)} onClick={() => void decide(item, "approve")}>
           {busy === item.digest ? <LoaderCircle className="spin" /> : <ShieldCheck />} Одобрить один раз
         </button>
-        <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void decide(item, "reject")}><X /> Отказать</button>
+        <button type="button" className="secretaryButton" disabled={!fresh || Boolean(busy)} onClick={() => void decide(item, "reject")}><X /> Отказать</button>
       </div>
     </article>)}
-    <details className="secretaryArchive">
-      <summary>Уровни клиентов моста ({clients?.length ?? 0})</summary>
+    <details className="secretaryArchive" onToggle={event => setPolicyOpen(event.currentTarget.open)}>
+      <summary>Уровни клиентов моста{clients ? " (" + clients.length + ")" : ""}</summary>
+      <WorkshopDataNotice data={policy} />
       <div className="secretaryArchiveList">
         {(clients ?? []).map(client => <article className="secretaryQuestion" key={client.id}>
           <div className="secretaryMeta"><strong>{client.id}</strong><span>{client.roots} корней · {client.scopes} прав</span></div>
@@ -98,6 +98,8 @@ type Secret = { ref: string; origins: string[]; updated?: string };
 
 /** P-04: passwords agents may type into a bound site without ever seeing them. Values only go in. */
 function SecretsSection({ apiBase }: { apiBase: string }) {
+  const active = useWorkshopActive();
+  const [open, setOpen] = useState(false);
   const [secrets, setSecrets] = useState<Secret[]>();
   const [ref, setRef] = useState("");
   const [origins, setOrigins] = useState("");
@@ -108,7 +110,7 @@ function SecretsSection({ apiBase }: { apiBase: string }) {
     try { setSecrets((await call<{ secrets: Secret[] }>(apiBase, "/secrets")).secrets); }
     catch (reason) { setMessage({ error: reason instanceof Error ? reason.message : "Хранилище не ответило." }); }
   }, [apiBase]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { if (active && open) void load(); }, [load, active, open]);
   async function run(action: () => Promise<string>) {
     if (busy) return;
     setBusy(true); setMessage({});
@@ -125,8 +127,8 @@ function SecretsSection({ apiBase }: { apiBase: string }) {
     await call(apiBase, `/secrets/${encodeURIComponent(secret.ref)}`, "DELETE");
     return `Пароль «${secret.ref}» удалён.`;
   });
-  return <details className="secretaryArchive">
-    <summary>Пароли для агентов ({secrets?.length ?? 0})</summary>
+  return <details className="secretaryArchive" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Пароли для агентов{secrets ? " (" + secrets.length + ")" : ""}</summary>
     <div className="secretaryArchiveList">
       <p className="secretaryContext">Пароль хранится в мосте зашифрованным (Windows DPAPI). Агент может только вписать его в поле входа на привязанном сайте — увидеть, прочитать или отправить его куда-то ещё он не может.</p>
       {message.error ? <div className="errorBanner" role="alert">{message.error}</div> : null}

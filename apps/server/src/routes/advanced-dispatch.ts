@@ -3,7 +3,11 @@
  * routes only translate. Preparing a task is open to any identified agent (ChatGPT via SnarkBridge, Buzha, Tech Radar);
  * sending it to an executor, and the executor settings, are the owner's.
  */
+import { relative } from "node:path";
+import { parseManualInputs } from "../agent-ops/handoff-files";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { projectContext, projectRoute } from "../agent-ops/project-context";
+import type { ProjectCatalog } from "../libraries/project-sources";
 import type { AgentOps } from "../agent-ops";
 import { AgentOpsError, type DispatchRequest } from "../agent-ops/tasks";
 import type { AgentIdentity, HandoffCard, TaskSpec } from "../agent-ops/types";
@@ -12,7 +16,7 @@ type Handler = (fn: (ops: AgentOps, identity: AgentIdentity, request: FastifyReq
 type OwnerOnly = (identity: AgentIdentity, what: string) => void;
 const ROOT = "/api/agent-ops";
 
-export type PrepareInput = { title?: unknown; summary?: unknown; why?: unknown; benefit?: unknown; expectedResult?: unknown; doneCriteria?: unknown; priority?: unknown; prompt?: unknown; workspace?: unknown; source?: unknown; idempotencyKey?: unknown; kind?: unknown; isolation?: unknown };
+export type PrepareInput = { deadline?: unknown; title?: unknown; summary?: unknown; why?: unknown; benefit?: unknown; expectedResult?: unknown; doneCriteria?: unknown; priority?: unknown; prompt?: unknown; workspace?: unknown; source?: unknown; idempotencyKey?: unknown; kind?: unknown; isolation?: unknown };
 
 const text = (value: unknown, max: number) => typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined;
 
@@ -22,6 +26,13 @@ export function preparedTaskSpec(input: PrepareInput): TaskSpec {
   const prompt = typeof input.prompt === "string" ? input.prompt : undefined;
   if (!title) throw new AgentOpsError("BAD_SPEC", "Нужно краткое название задачи (title).", {}, 400);
   if (!prompt?.trim()) throw new AgentOpsError("BAD_SPEC", "Нужен готовый промпт для исполнителя (prompt).", {}, 400);
+  if (input.deadline !== undefined && (typeof input.deadline !== "string" ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(input.deadline) || !Number.isFinite(Date.parse(input.deadline)))) {
+    throw new AgentOpsError("BAD_SPEC", "Проверьте срок поручения.", {}, 400);
+  }
+  if (Array.isArray(input.doneCriteria) && (input.doneCriteria.length > 30 || input.doneCriteria.some(item => typeof item !== "string" || item.trim().length > 1000))) {
+    throw new AgentOpsError("BAD_SPEC", "Укажите до 30 критериев длиной до 1 000 символов каждый.", {}, 400);
+  }
   const doneCriteria = Array.isArray(input.doneCriteria) ? input.doneCriteria.map(item => text(item, 1000)).filter((item): item is string => Boolean(item)).slice(0, 30) : undefined;
   const priority = ["low", "normal", "high", "urgent"].includes(String(input.priority)) ? input.priority as HandoffCard["priority"] : undefined;
   const card: HandoffCard = { title, summary: text(input.summary, 4000), why: text(input.why, 4000), benefit: text(input.benefit, 4000), expectedResult: text(input.expectedResult, 4000),
@@ -30,6 +41,7 @@ export function preparedTaskSpec(input: PrepareInput): TaskSpec {
   return {
     title, goal: [title, card.summary].filter(Boolean).join("\n\n"), expectedResult: card.expectedResult, acceptance: doneCriteria,
     dispatch: "manual", handoff: { card, prompt },
+    ...(typeof input.deadline === "string" ? { deadline: input.deadline } : {}),
     requirements: { kind, quality: "high" }, permissions: { fileWrite: kind === "code_edit", shell: "tests", network: false },
     priority: priority === "urgent" ? 90 : priority === "high" ? 70 : priority === "low" ? 30 : 50,
     ...(text(input.workspace, 1000) ? { workspace: text(input.workspace, 1000) } : {}),
@@ -50,7 +62,8 @@ export function parseDispatchRequest(body: Record<string, unknown>): DispatchReq
     timeoutMinutes: typeof body.timeoutMinutes === "number" && Number.isFinite(body.timeoutMinutes) ? body.timeoutMinutes : undefined };
 }
 
-export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Handler, ownerOnly: OwnerOnly) {
+export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Handler, ownerOnly: OwnerOnly,
+  projectCatalog: ProjectCatalog = async () => (await import("../libraries/service")).projectLocations()) {
   const identified = (identity: AgentIdentity) => { if (identity.kind === "anonymous") throw new AgentOpsError("UNAUTHENTICATED", "Нужна идентичность агента или сессия владельца.", {}, 401); };
   const id = (request: FastifyRequest) => (request.params as { id: string }).id;
   const body = (request: FastifyRequest) => (request.body ?? {}) as Record<string, unknown>;
@@ -81,10 +94,41 @@ export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Han
   app.post(`${ROOT}/tasks/:id/dispatch/withdraw`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.withdrawDispatch(id(request), identity)) })));
   app.post(`${ROOT}/tasks/:id/dispatch/stop`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.stopDispatch(id(request), identity)) })));
 
+  app.post(`${ROOT}/project-route`, handle(async (ops, identity, request, reply) => {
+    reply.header("Cache-Control", "no-store");
+    return { ok: true, ...await projectRoute(ops, identity, body(request), projectCatalog) };
+  }));
+
+  app.post(`${ROOT}/project-context`, handle(async (ops, identity, request) => {
+    return { ok: true, context: await projectContext(ops, identity, body(request), projectCatalog) };
+  }));
+
   /** ChatGPT (SnarkBridge), agents and Tech Radar put a ready prompt in the shared queue for the owner. */
-  app.post(`${ROOT}/handoff/prepare`, handle(async (ops, identity, request, reply) => {
+  app.post(`${ROOT}/handoff/prepare`, { bodyLimit: 12 * 1024 * 1024 }, handle(async (ops, identity, request, reply) => {
     identified(identity);
-    const { task, deduplicated } = await ops.tasks.submit(identity, preparedTaskSpec(body(request)));
+    const input = body(request);
+    const spec = preparedTaskSpec(input);
+    if (input.attachments !== undefined || input.links !== undefined) ownerOnly(identity, "Материалы поручения");
+    const materials = parseManualInputs(input.attachments, input.links);
+    if (materials) spec.handoff!.inputDigest = materials.digest;
+    if (input.projectId !== undefined) ownerOnly(identity, "Контекст проекта");
+    // A retry can arrive after the folder has gone offline. The receipt belongs to the original submission.
+    const previous = spec.idempotencyKey ? ops.tasks.submissionFor(identity, spec.idempotencyKey) : undefined;
+    if (!previous && input.projectId !== undefined) {
+      const context = await projectContext(ops, identity, input, projectCatalog);
+      spec.projectId = context.project.id;
+      spec.workspace = context.project.path;
+      spec.handoff!.prompt += "\n\n" + context.prompt;
+    }
+    const { task, deduplicated } = previous ? { task: previous, deduplicated: true } : await ops.tasks.submit(identity, spec, { prepareInputs: materials?.prepare });
+    if (deduplicated && task.spec.handoff?.inputDigest !== materials?.digest) {
+      throw new AgentOpsError("INPUT_CONFLICT", "С этим ключом уже сохранён другой набор материалов.", {}, 409);
+    }
+    // Also covers two simultaneous submissions that shared the in-flight request.
+    if (deduplicated && (task.spec.projectId !== input.projectId || (task.spec.projectId && (!task.spec.workspace ||
+        typeof input.workspace !== "string" || relative(task.spec.workspace, input.workspace))))) {
+      throw new AgentOpsError("PROJECT_CONFLICT", "Этот черновик уже связан с другим проектом.", {}, 409);
+    }
     return reply.code(deduplicated ? 200 : 201).send({ ok: true, deduplicated, taskId: task.id, state: task.state, reason: task.reason, status: ops.tasks.handoffView(task).status });
   }));
 }

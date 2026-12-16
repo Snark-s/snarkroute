@@ -1,3 +1,18 @@
+import { ComputerProfiles } from "./ComputerProfiles";
+import { WorkshopCommand } from "./WorkshopCommand";
+import { openBoojumRoute } from "./boojumProject";
+import { projectPreset, type ProjectLink } from "./projectLinks";
+import { WorkshopProjects, type WorkshopProject } from "./WorkshopProjects";
+import { WorkshopToolsCatalog, type CatalogEntry } from "./WorkshopToolsCatalog";
+import { WorkshopPerformance } from "./WorkshopPerformance";
+import { BookOpen, ChevronDown, FolderOpen, Home, Library, ListTodo, Search, Settings, Wrench } from "lucide-react";
+import { useOwnerSession, redeemOwnerCode, requestOwnerLogin, workshopRequest } from "./ownerSession";
+import { useDeckReading } from "./useDeckReading";
+import { WorkshopPanelActivity, useWorkshopResource } from "./workshopActivity";
+import { readWorkshopJson } from "./workshopResource";
+import { WorkshopToday } from "./WorkshopToday";
+import { WorkshopDataNotice } from "./WorkshopDataNotice";
+import "./workshopDesk.css";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowLeft, ArrowRight, ArrowUpRight, Brain, CheckCircle2, Circle, Clock3, Hexagon, LoaderCircle, Music, Paperclip, Pause, Play, Plus, RotateCcw, Route, Send, Sparkles, Square, SquareTerminal, Trash2, Wand2, X } from "lucide-react";
@@ -9,7 +24,9 @@ import { RestartSnarkRoute } from "./RestartSnarkRoute";
 import { ComputerResources } from "./ComputerResources";
 import { ProjectPublisherCard, ProjectPublisherControl } from "./ProjectPublisherControl";
 import { SmsGatewayPanel } from "./SmsGatewayPanel";
-import { OwnerQuestionsPanel } from "./OwnerQuestionsPanel";
+import { AttentionBoard } from "./AttentionBoard";
+import { useAttention } from "./useAttention";
+import { useOwnerQuestionsInbox } from "./OwnerQuestionsPanel";
 import { BeamishControl } from "./BeamishControl";
 import { AutonomousAppCard } from "./AutonomousAppCard";
 import { SnarkBridgeCard } from "./SnarkBridgeCard";
@@ -32,9 +49,9 @@ import { EmberWorkshopTile, EmberWorkshopPage } from "./EmberWorkshopCard";
 import { ModelCatalogCard } from "./ModelCatalogCard";
 import { ProviderMoneyCard } from "./ProviderMoneyCard";
 import { TechRadarCard } from "./TechRadarCard";
-import { SecretaryPanel } from "./SecretaryPanel";
+import { useSecretaryInbox } from "./SecretaryPanel";
 import { OwnerLibraries } from "./OwnerLibraries";
-import { BridgePanel } from "./BridgePanel";
+import { useBridgeInbox } from "./BridgePanel";
 import { GoalsPanel, OwnerMailPanel } from "./GoalsPanel";
 import { AgentOpsCard, AgentOpsPage, AgentOpsStatusBar, DesktopMemoryCard, DesktopMemoryPage, ownerHeaders, useAgentOpsStatus } from "./AgentOpsPanel";
 import { BuzhaPage } from "./BuzhaPanel";
@@ -58,20 +75,66 @@ type LocalRuntime = { id: string; label: string; state: "stopped" | "starting" |
 type CozyClayControl = { ok: boolean; status: string; running: boolean; managed: boolean; error?: string };
 type LocalRuntimeSnapshot = { capturedAt: string; gpu?: { name: string; totalMiB: number; usedMiB: number; freeMiB: number; utilizationPercent: number }; memory: { totalMiB: number; usedMiB: number; freeMiB: number }; runtimes: LocalRuntime[]; pressure: { level: "idle" | "busy" | "critical"; summary: string } };
 type LocalRuntimeDecision = { allowed: boolean; requiresConfirmation: boolean; blockers: string[]; warnings: string[]; summary: string };
-type RuntimeCatalogSummary = { total: number; available: number };
 
 const iconMap = { sparkles: Sparkles, route: Route, wand: Wand2, hexagon: Hexagon, brain: Brain, music: Music };
 
 const workshopTabs = [
-  { id: "secretary", label: "Секретарь", appIds: [] },
-  { id: "goals", label: "Задачи", appIds: [] },
-  { id: "agents", label: "Агенты", appIds: ["tove", "factory", "buzha", "persona"] },
-  { id: "tools", label: "Инструменты", appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "stable_diffusion", "beamish", "cozyclay", "snarksculpt", "dance2music"] },
-  { id: "libraries", label: "Библиотеки", appIds: [] },
-  { id: "system", label: "Система", appIds: ["snarkroute"] }
+  { id: "secretary", label: "Секретарь", icon: BookOpen, appIds: [] },
+  { id: "goals", label: "Задачи", icon: ListTodo, appIds: [] },
+  { id: "agents", label: "Агенты", icon: Brain, appIds: ["tove", "factory", "buzha", "persona"] },
+  { id: "tools", label: "Инструменты", icon: Wrench, appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "stable_diffusion", "beamish", "cozyclay", "snarksculpt", "dance2music"] },
+  { id: "studio", label: "Студия", icon: Sparkles, appIds: [] },
+  { id: "libraries", label: "Библиотеки", icon: Library, appIds: [] },
+  { id: "system", label: "Система", icon: Settings, appIds: ["snarkroute"] },
+  { id: "today", label: "Сегодня", icon: Home, appIds: [] },
+  { id: "projects", label: "Проекты", icon: FolderOpen, appIds: [] },
+  { id: "research", label: "Исследования", icon: Search, appIds: [] }
 ];
 
+const previewMode = import.meta.env.VITE_WORKSHOP_PREVIEW === "1";
+const tabStorageKey = "snarkroute.workshop.section";
+function sectionFromUrl(useSaved = false): string {
+  const section = location.hash.slice(1).split(/[?&]/, 1)[0];
+  if (section === "bridge-panel") return "secretary";
+  if (workshopTabs.some(tab => tab.id === section)) return section;
+  if (useSaved) {
+    try {
+      const saved = localStorage.getItem(tabStorageKey);
+      if (saved && workshopTabs.some(tab => tab.id === saved)) return saved;
+    } catch { /* private browsing */ }
+  }
+  return "today";
+}
+function useWorkshopScroll(section: string, item?: string) {
+  const positions = useRef<Record<string, number>>({});
+  useEffect(() => {
+    const key = "snarkroute.workshop.scroll";
+    try { positions.current = JSON.parse(sessionStorage.getItem(key) || "{}") ?? {}; } catch { /* private browsing */ }
+    const previousRestoration = history.scrollRestoration;
+    history.scrollRestoration = "manual";
+    const save = () => {
+      try { sessionStorage.setItem(key, JSON.stringify(positions.current)); } catch { /* private browsing */ }
+    };
+    window.addEventListener("pagehide", save);
+    return () => { window.removeEventListener("pagehide", save); save(); history.scrollRestoration = previousRestoration; };
+  }, []);
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      if (!item && location.hash !== "#bridge-panel") {
+        const previous = positions.current[section];
+        window.scrollTo(0, typeof previous === "number" && Number.isFinite(previous) ? previous : 0);
+      }
+    });
+    const read = () => { positions.current[section] = Math.max(0, window.scrollY); };
+    window.addEventListener("scroll", read, { passive: true });
+    return () => { window.cancelAnimationFrame(frame); window.removeEventListener("scroll", read); };
+  }, [section, item]);
+}
+function taskLink(id: string) { return "/agent-ops?task=" + encodeURIComponent(id); }
+
 function App() {
+  const [loginError, setLoginError] = useState("");
+  useEffect(() => { void redeemOwnerCode(apiBase).catch(reason => setLoginError(message(reason))); }, []);
   if (location.pathname === "/dk-neuro") return <DkNeuroLivePage apiBase={apiBase} />;
   if (location.pathname === "/image-lab") return <ImageLabPage apiBase={apiBase} />;
   if (location.pathname === "/snarksculpt" || location.pathname.startsWith("/snarksculpt/")) return <SnarkSculptPage apiBase={apiBase} />;
@@ -89,36 +152,91 @@ function App() {
   if (location.pathname === "/wvy" || location.pathname.startsWith("/wvy/")) return <WvyPage apiBase={apiBase} />;
   if (location.pathname === "/anymove" || location.pathname.startsWith("/anymove/")) return <AnymovePage apiBase={apiBase} />;
   if (location.pathname === "/ember" || location.pathname.startsWith("/ember/")) return <EmberWorkshopPage apiBase={apiBase} />;
-  return location.pathname.startsWith("/persona") ? <PersonaAgent /> : <Launcher />;
+  return location.pathname.startsWith("/persona") ? <PersonaAgent /> : <Launcher loginError={loginError} />;
 }
 
-function Launcher() {
-  const [apps, setApps] = useState<AppCard[]>([]);
-  const [activeTab, setActiveTab] = useState(location.hash === "#system" ? "system" : location.hash === "#libraries" ? "libraries" : "agents");
+function Launcher({ loginError }: { loginError: string }) {
+  const [activeTab, setActiveTab] = useState(() => sectionFromUrl(true));
+  const readSelection = () => new URLSearchParams(location.hash.split("?")[1] ?? "");
+  const [selection, setSelection] = useState(readSelection);
+  const [commandOpen, setCommandOpen] = useState(false);
+  const [preset, setPreset] = useState<ProjectLink & { text?: string }>();
+  useWorkshopScroll(activeTab, selection.get("id") ?? undefined);
+  const [visited, setVisited] = useState(() => new Set([activeTab]));
+  const [diagnostics, setDiagnostics] = useState(true);
+  const [localLoginError, setLocalLoginError] = useState("");
+  const { hasToken, revision } = useOwnerSession();
+  const { status, data: statusData } = useAgentOpsStatus(apiBase);
+  const owner = hasToken && status?.identity?.kind === "owner";
+  const appsData = useWorkshopResource(apiBase + "/api/system/apps", signal => readWorkshopJson<{ apps: AppCard[] }>(apiBase + "/api/system/apps", { signal }),
+    { interval: 60_000, changeEvent: "snarkroute:apps-changed", empty: data => data.apps.length === 0 });
+  const apps = appsData.value?.apps ?? [];
+  const projectPath = "/api/libraries/projects";
+  const catalogPath = "/api/agent-ops/catalog";
+  const projects = useWorkshopResource(apiBase + projectPath + "@" + revision,
+    signal => workshopRequest<{ projects: WorkshopProject[] }>(apiBase, projectPath, { signal }, true),
+    { enabled: owner && (activeTab === "projects" || commandOpen), interval: 120_000, empty: data => !data.projects.length });
+  const catalog = useWorkshopResource(apiBase + catalogPath + "@" + revision,
+    signal => workshopRequest<{ entries: CatalogEntry[] }>(apiBase, catalogPath, { signal }),
+    { enabled: activeTab === "tools" || commandOpen, interval: 120_000, empty: data => !data.entries.length });
+  const readRequest = useCallback(<T,>(path: string, init?: RequestInit) => workshopRequest<T>(apiBase, path, init), []);
+  const ownerRequest = useCallback(<T,>(path: string, init?: RequestInit) => workshopRequest<T>(apiBase, path, init, true), []);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const secretaryInbox = useSecretaryInbox(apiBase, owner);
+  const bridgeInbox = useBridgeInbox(apiBase, owner);
+  const agentInbox = useOwnerQuestionsInbox(apiBase, owner);
+  const attention = useAttention({ agents: agentInbox, sheet: secretaryInbox, bridge: bridgeInbox });
+  function refreshAttention() {
+    agentInbox.refresh();
+    secretaryInbox.refresh();
+    bridgeInbox.refresh();
+  }
+  const boojum = apps.find(app => app.id === "boojum");
   const livingCanvas = apps.find(app => app.id === "living-canvas");
-  const secretary = apps.find(app => app.id === "secretary");
-  const [bridgePending, setBridgePending] = useState(0);
-  const [agentQuestions, setAgentQuestions] = useState(0);
-  const updateSecretaryPending = useCallback((pending: number) => setApps(current => current.map(app => app.id === "secretary" ? { ...app, pending } : app)), []);
-  const refresh = async () => setApps((await api<{ apps: AppCard[] }>("/api/system/apps")).apps);
+  async function refresh() { appsData.refresh(); }
+
+  function navigate(section: string, id?: string, query?: string) {
+    if (section === "tasks" && id) { location.href = taskLink(id); return; }
+    const target = section === "tasks" ? "goals" : section;
+    const parameters = new URLSearchParams();
+    if (id) parameters.set("id", id);
+    if (query) parameters.set("q", query);
+    const address = "#" + target + (parameters.size ? "?" + parameters.toString() : "");
+    if (location.hash !== address) history.pushState(null, "", address);
+    setSelection(parameters);
+    setActiveTab(target);
+  }
+
   useEffect(() => {
     document.title = "Мастерская";
     const link = ensureFavicon();
     link.type = "image/png";
     link.href = "/launcher-icon.png";
+    const changed = () => { setActiveTab(sectionFromUrl()); setSelection(readSelection()); };
+    window.addEventListener("popstate", changed);
+    window.addEventListener("hashchange", changed);
+    return () => {
+      window.removeEventListener("popstate", changed);
+      window.removeEventListener("hashchange", changed);
+    };
   }, []);
-  useEffect(() => { void refresh().catch((reason) => setError(message(reason))); }, []);
   useEffect(() => {
-    const changed = () => void refresh().catch((reason) => setError(message(reason)));
-    window.addEventListener("snarkroute:apps-changed", changed);
-    // Keeps live card data (e.g. the Секретарь's open-question count) current without a page reload.
-    const timer = window.setInterval(() => { if (!document.hidden) changed(); }, 60_000);
-    return () => { window.removeEventListener("snarkroute:apps-changed", changed); window.clearInterval(timer); };
-  }, []);
+    setVisited(previous => previous.has(activeTab) ? previous : new Set([...previous, activeTab]));
+    try { localStorage.setItem(tabStorageKey, activeTab); } catch { /* private browsing */ }
+  }, [activeTab]);
+  useEffect(() => {
+    if (owner) setLocalLoginError("");
+  }, [owner]);
+
+  async function login() {
+    setLocalLoginError("");
+    try { await requestOwnerLogin(); }
+    catch (reason) { setLocalLoginError(message(reason)); }
+  }
 
   async function openApp(app: AppCard, section?: "/tech-radar") {
+    if (previewMode) { setError("Запуск приложений недоступен в тестовой Мастерской."); return; }
     // A page outside this computer (Секретарь on claude.ai): just open it, nothing to start.
     if (app.external) { window.open(app.url, `snarkroute-${app.id}`, "noopener"); return; }
     const cardId = section ? "tech-radar" : app.id;
@@ -147,37 +265,83 @@ function Launcher() {
     <header className="workshopHeader">
       <div className="workshopMasthead">
         <div className="launcherBrand"><img src="/launcher-icon.png" alt="" /><h1>Локальная мастерская</h1></div>
-        <div className="workshopServer"><div className="runtimePill"><span className="pulse" /> SnarkRoute работает</div><RestartSnarkRoute apiPort={Number(new URL(apiBase).port||80)} onHealthy={()=>void refresh().catch(reason=>setError(message(reason)))}/></div>
+        <div className="workshopServer" style={{flexWrap:"wrap"}}>
+          {previewMode ? <div className="workshopPreviewFlag">Тестовый контур</div> : null}
+          <div className="runtimePill"><i className="workshopStatusDot" data-state={statusData.state} />{statusData.state === "ready" ? "SnarkRoute работает" : statusData.state === "stale" ? "Связь прервана" : statusData.state === "unavailable" ? "SnarkRoute недоступен"
+            : statusData.state === "unauthorized" || statusData.state === "forbidden" ? "Нет доступа"
+            : statusData.state === "error" ? "Состояние неизвестно" : "Проверяю связь"}</div>
+          {!diagnostics && !owner ? <button className="secretaryButton" type="button" onClick={() => void login()}>Войти как владелец</button> : null}
+          <button className="secretaryButton" type="button" aria-label="Командная палитра" title="Ctrl+K" onClick={() => setCommandOpen(true)}><Search size={16} /></button>
+          <button className="secretaryButton" type="button" aria-label={diagnostics ? "Свернуть табло" : "Развернуть табло"} aria-controls="workshop-diagnostics" aria-expanded={diagnostics} onClick={() => setDiagnostics(value => !value)}><ChevronDown size={16} style={{transform: diagnostics ? "rotate(180deg)" : undefined}} /></button>
+          {!previewMode ? <RestartSnarkRoute apiPort={Number(new URL(apiBase).port || 80)} onHealthy={() => statusData.refresh()} /> : null}
+        </div>
       </div>
-      <div className="workshopConsole">
-        <ComputerResources apiBase={apiBase} />
-        <div className="heroRuntimes"><AgentOpsStatusBar apiBase={apiBase} showResources={false} /><LocalRuntimeControl /></div>
-      </div>
-      <WorkshopVersions apiBase={apiBase} />
+      {loginError || localLoginError ? <p className="errorBanner" role="alert">{localLoginError || loginError}</p> : null}
+      <WorkshopDataNotice data={statusData} />
+      <WorkshopPanelActivity.Provider value={diagnostics}>
+        <div id="workshop-diagnostics" hidden={!diagnostics}>
+          <div className="workshopConsole"><ComputerResources apiBase={apiBase} /><div className="heroRuntimes"><AgentOpsStatusBar apiBase={apiBase} showResources={false} ownerQuestions={owner ? attention.count ?? null : undefined} /><LocalRuntimeControl /></div></div>
+          <WorkshopVersions apiBase={apiBase} />
+        </div>
+      </WorkshopPanelActivity.Provider>
     </header>
     <TerminalPanel apiBase={apiBase} />
-    {error ? <div className="errorBanner">{error}</div> : null}
-    <div className="workshopTabs" role="tablist" aria-label="Разделы мастерской">
+    <WorkshopCommand apiBase={apiBase} open={commandOpen} onOpenChange={setCommandOpen} apps={apps} projects={owner ? projects.value?.projects : undefined}
+      tools={catalog.value?.entries} tasks={owner ? status?.tasks : undefined} onNavigate={navigate}
+      onDraftTask={(text, project) => { setPreset({ text, ...(project ? projectPreset(project) : {}) }); navigate("today"); }}
+      onOpenApp={id => { const app = apps.find(item => item.id === id); if (app) void openApp(app); }} />
+    {error ? <div className="errorBanner" role="alert">{error}</div> : null}
+    <div>
+    <div id="workshop-navigation" className="workshopTabs" role="tablist" aria-orientation="horizontal" aria-label="Разделы мастерской">
       {workshopTabs.map((tab, index) => <button type="button" key={tab.id} id={`workshop-tab-${tab.id}`}
         role="tab" aria-selected={activeTab === tab.id} aria-controls={`workshop-panel-${tab.id}`}
-        aria-label={tab.id === "secretary" ? `Секретарь, ждут ответа: ${secretary?.pending ?? "загрузка"}` : undefined}
-        tabIndex={activeTab === tab.id ? 0 : -1} onClick={() => setActiveTab(tab.id)}
+        title={tab.label} aria-label={tab.label}
+        tabIndex={activeTab === tab.id ? 0 : -1} onClick={() => navigate(tab.id)}
         onKeyDown={event => {
-          const nextIndex = event.key === "ArrowRight" ? (index + 1) % workshopTabs.length
-            : event.key === "ArrowLeft" ? (index + workshopTabs.length - 1) % workshopTabs.length
+          const nextIndex = ["ArrowRight", "ArrowDown"].includes(event.key) ? (index + 1) % workshopTabs.length
+            : ["ArrowLeft", "ArrowUp"].includes(event.key) ? (index + workshopTabs.length - 1) % workshopTabs.length
             : event.key === "Home" ? 0 : event.key === "End" ? workshopTabs.length - 1 : undefined;
           if (nextIndex === undefined) return;
           event.preventDefault();
-          setActiveTab(workshopTabs[nextIndex].id);
+          navigate(workshopTabs[nextIndex].id);
           document.getElementById(`workshop-tab-${workshopTabs[nextIndex].id}`)?.focus();
-        }}>{tab.label}{tab.id === "secretary" ? <span className={`secretaryTabCount ${secretary?.pending === 0 && bridgePending === 0 && agentQuestions === 0 ? "empty" : ""}`} aria-hidden="true" title={secretary?.error}>{secretary?.pending == null ? "…" : secretary.pending + bridgePending + agentQuestions}</span> : null}</button>)}
+        }}><span className="workshopTabText">{tab.label}</span>{tab.id === "secretary" && owner ? <span className="secretaryTabCount">{attention.count ?? "—"}</span> : null}</button>)}
     </div>
-    {/* Keep panels mounted so card state and status polling survive tab changes. */}
-    {workshopTabs.map(tab => <section key={tab.id} className="appGrid workshopPanel"
-      id={`workshop-panel-${tab.id}`} role="tabpanel" aria-labelledby={`workshop-tab-${tab.id}`}
-      hidden={activeTab !== tab.id}>
-      {tab.id === "secretary" ? <><OwnerQuestionsPanel apiBase={apiBase} onPendingChange={setAgentQuestions} /><SecretaryPanel apiBase={apiBase} onPendingChange={updateSecretaryPending} bridgePending={bridgePending} /><BridgePanel apiBase={apiBase} onPendingChange={setBridgePending} /><SmsGatewayPanel apiBase={apiBase} /><OwnerMailPanel apiBase={apiBase} /></> : null}
-      {tab.id === "goals" ? <GoalsPanel apiBase={apiBase} secretaryPending={secretary?.pending ?? undefined} bridgePending={bridgePending} onOpenSecretary={() => setActiveTab("secretary")} /> : null}
+    <div className="workshopPane">
+    {workshopTabs.filter(tab => visited.has(tab.id) || tab.id === activeTab).map(tab => <WorkshopPanelActivity.Provider key={tab.id} value={activeTab === tab.id}>
+      <section className="appGrid workshopPanel" id={`workshop-panel-${tab.id}`} role="tabpanel" aria-labelledby={`workshop-tab-${tab.id}`} hidden={activeTab !== tab.id}>
+      {tab.id === "today" ? <WorkshopToday apiBase={apiBase} data={statusData} owner={owner} taskLink={taskLink} attention={attention} preset={preset} /> : null}
+      {tab.id === "projects" ? <WorkshopProjects apiBase={apiBase} data={owner ? { ...projects, value: projects.value?.projects } : { state: "unauthorized" }}
+        selectedId={activeTab === "projects" ? selection.get("id") ?? undefined : undefined} onSelect={id => navigate("projects", id)}
+        onRefresh={projects.refresh} request={ownerRequest} canEdit={owner} active={activeTab === "projects"} tasks={owner ? status?.tasks : undefined}
+        onOpenTask={id => { location.href = taskLink(id); }}
+        onDraftTask={project => { setPreset(projectPreset(project)); navigate("today"); }}
+        onOpenBoojum={boojum && !previewMode ? (project, file) => openBoojumRoute(ownerRequest, projectPreset(project), file, boojum.url) : undefined}
+        onOpenCanvas={livingCanvas ? () => void openApp(livingCanvas) : undefined} /> : null}
+      {tab.id === "secretary" && owner ? <><AttentionBoard apiBase={apiBase} view={attention}
+        id={activeTab === "secretary" ? selection.get("id") ?? undefined : undefined} select={id => navigate("secretary", id)}
+        taskLink={taskLink} refresh={refreshAttention} /><SmsGatewayPanel apiBase={apiBase} /><OwnerMailPanel apiBase={apiBase} /></> : null}
+      {tab.id === "secretary" && !owner ? <div className="workshopDeskCard"><h2>Секретарь</h2><p>Войдите как владелец, чтобы увидеть вопросы.</p></div> : null}
+      {tab.id === "goals" && owner ? <GoalsPanel apiBase={apiBase} secretaryPending={attention.count} attentionRows={attention.rows} onOpenSecretary={() => navigate("secretary")} /> : null}
+      {tab.id === "goals" && !owner ? <div className="workshopDeskCard"><h2>Задачи</h2><p>Войдите как владелец, чтобы увидеть поручения.</p></div> : null}
+      {tab.id === "tools" ? <WorkshopToolsCatalog data={{ ...catalog, value: catalog.value?.entries }}
+        selectedId={activeTab === "tools" ? selection.get("id") ?? undefined : undefined}
+        onSelect={id => navigate("tools", id, selection.get("q") ?? undefined)} request={readRequest} onRefresh={catalog.refresh}
+        active={activeTab === "tools"} search={activeTab === "tools" ? selection.get("q") ?? undefined : undefined} /> : null}
+      {tab.id === "studio" ? <>
+        {[
+          ["Этюд", "10–30 секунд: пластика, силуэт, эксперимент", "Создай короткий художественный этюд. Сначала проверь движение и силуэт, затем материалы и свет. Используй Three.js для процедурной графики, если подходит."],
+          ["Раскадровка", "Ключевые кадры и аниматик", "Подготовь раскадровку, ключевые позы, композицию и черновой аниматик."],
+          ["Производство", "Законченное произведение", "Выбери технологию под художественную задачу, создай произведение, проверь отрендеренные кадры и исправь дефекты."],
+          ["Доработка", "Точечные художественные правки", "Сохрани исходную версию. Измени только запрошенное, сравни результат с исходником."],
+          ["Пространство", "Интерактивные трёхмерные миры", "Создай интерактивное пространство. Проверь геометрию, свет, звук и навигацию. Рассмотри Three.js/WebGPU."]
+        ].map(([title, description, instruction]) => <div className="appCard" key={title}>
+          <button className="cardMain" onClick={() => { setPreset({ text: "Творческий режим: " + title + "\\n" + instruction + "\\nЗадача: " }); navigate("today"); }}>
+            <span className="appIcon"><Sparkles /></span><span className="appCopy"><strong>{title}</strong><small>{description}</small></span><span className="cardFooter">Создать задачу <ArrowUpRight /></span>
+          </button>
+        </div>)}
+        <div className="workshopDeskCard"><h2>Творческие инструменты</h2><p>Three.js / WebGPU · Blender / Cycles · Python / NumPy · FFmpeg · TouchDesigner · Unreal Engine</p><p>Оригинальные навыки Astra: импорт ожидается.</p></div>
+      </> : null}
       {tab.id === "libraries" ? <OwnerLibraries apiBase={apiBase} active={activeTab === "libraries"} /> : null}
       {tab.id === "tools" ? <EmberWorkshopTile /> : null}
       {tab.id === "tools" ? <FreehandCard /> : null}
@@ -190,11 +354,14 @@ function Launcher() {
       {tab.id === "tools" ? <UnrealCard /> : null}
       {tab.id === "tools" ? <DesignosCard /> : null}
       {tab.id === "tools" ? <UnlimitedSVGCard apiBase={apiBase} /> : null}
+      {tab.id === "system" ? <ComputerProfiles apiBase={apiBase} owner={owner} resources={statusData.state === "ready" ? status?.resources ?? null : null} /> : null}
+      {tab.id === "system" ? <WorkshopPerformance apiBase={apiBase} owner={owner} /> : null}
       {tab.id === "system" ? <BackupCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <DesktopMemoryCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <AgentOpsCard apiBase={apiBase} /> : null}
       {tab.id === "agents" ? <WhiteRabbitCard /> : null}
-      {tab.id === "agents" && livingCanvas ? <TechRadarCard apiBase={apiBase} running={livingCanvas.running} busy={busy === "tech-radar"} index={0} onOpen={() => void openApp(livingCanvas, "/tech-radar")} /> : null}
+      {tab.id === "research" && livingCanvas ? <TechRadarCard apiBase={apiBase} running={livingCanvas.running} busy={busy === "tech-radar"} index={0} onOpen={() => void openApp(livingCanvas, "/tech-radar")} /> : null}
+      {tab.id === "research" && !livingCanvas ? <WorkshopDataNotice data={appsData} /> : null}
       {tab.appIds.flatMap(id => apps.filter(app => app.id === id)).map((app, appIndex) => {
         const index = appIndex + (tab.id === "agents" ? 1 : 0);
         if (app.controllable) return <AutonomousAppCard key={app.id} app={app.id === "buzha" ? { ...app, description: "Поручения, постоянная память, инструменты и Приёмщик" } : app} apiBase={apiBase} index={index} openPath={app.id === "buzha" ? "/buzha" : undefined} />;
@@ -215,8 +382,9 @@ function Launcher() {
       {tab.id === "system" ? <ModelCatalogCard apiBase={apiBase} index={tab.appIds.length} /> : null}
       {tab.id === "system" ? <SnarkBridgeCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <SnarkBrowserCard apiBase={apiBase} /> : null}
-      {tab.id === "system" ? <ProviderMoneyCard apiBase={apiBase} /> : null}
-    </section>)}
+      {tab.id === "system" && owner ? <ProviderMoneyCard apiBase={apiBase} /> : null}
+    </section></WorkshopPanelActivity.Provider>)}
+    </div></div>
   </main>;
 }
 
@@ -233,40 +401,38 @@ function yueStatus(app: AppCard) {
 }
 
 function LocalRuntimeControl() {
-  const [snapshot, setSnapshot] = useState<LocalRuntimeSnapshot>();
-  const [parkState, setParkState] = useState<{ parked: boolean; runtimes: string[]; tasks: string[] }>();
-  const [catalogs, setCatalogs] = useState<Record<string, RuntimeCatalogSummary>>({});
   const [action, setAction] = useState("");
   const [localError, setLocalError] = useState("");
   const { alerts } = useServiceLogs(apiBase);
   const terminalMenu = useTerminalContextMenu();
-  const agentOps = useAgentOpsStatus(apiBase).status;
-  const [cozyClay, setCozyClay] = useState<CozyClayControl>();
+  const { status: agentOps, data: dispatch } = useAgentOpsStatus(apiBase);
   const [cozyClayBusy, setCozyClayBusy] = useState(false);
   const [cozyClayError, setCozyClayError] = useState("");
-
-  async function refreshCozyClay() {
-    const next = await api<CozyClayControl>("/api/system/apps/cozyclay/status");
-    setCozyClay(next);
-    setCozyClayError("");
-  }
-
-  // CozyClay is a local Studio, not a GPU model. Poll its separate service status.
-  useEffect(() => {
-    let disposed = false;
-    const poll = async () => {
-      try {
-        const next = await api<CozyClayControl>("/api/system/apps/cozyclay/status");
-        if (!disposed) { setCozyClay(next); setCozyClayError(""); }
-      } catch (reason) { if (!disposed) setCozyClayError(message(reason)); }
-    };
-    void poll();
-    const timer = window.setInterval(() => { if (!document.hidden) void poll(); }, 3_000);
-    return () => { disposed = true; window.clearInterval(timer); };
-  }, []);
+  const cozy = useDeckReading<CozyClayControl>(apiBase, "/api/system/apps/cozyclay/status", cozyClayBusy,
+    value => value.status === "starting");
+  const cozyClay = cozy.value;
+  const hosts = useDeckReading<LocalRuntimeSnapshot>(apiBase, "/api/system/local-runtimes", Boolean(action),
+    value => value.runtimes.some(item => item.busy || ["busy", "starting", "loading"].includes(item.state)));
+  const snapshot = hosts.value;
+  const parking = useDeckReading<{ parked: boolean; runtimes: string[]; tasks: string[] }>(apiBase, "/api/system/park", Boolean(action));
+  const parkState = parking.value;
+  const hasUpscale = snapshot?.runtimes.some(item => item.id === "upscale") ?? false;
+  const catalogPath = "/api/models/for-node/local_video_upscale";
+  const catalogData = useWorkshopResource(apiBase + catalogPath, async signal => {
+    const result = await workshopRequest<{ modelCount?: number; models?: Array<{ availability?: { status?: string } }> }>(
+      apiBase, catalogPath, { signal }, false, 15_000);
+    if (!Array.isArray(result.models)) throw new Error("Нет сведений о моделях");
+    return { total: result.modelCount ?? result.models.length,
+      available: result.models.filter(model => model.availability?.status === "available").length };
+  }, { enabled: hasUpscale, interval: 120_000, changeEvent: "snarkroute:apps-changed" });
+  const unavailable = [!hosts.ready && hosts.error && "службы", !parking.ready && parking.error && "парковка",
+    !cozy.ready && cozy.error && "CozyClay", hasUpscale && catalogData.detail && "модели"].filter(Boolean);
+  const warning = localError || cozyClayError || (unavailable.length ? "Нет свежих данных · " + unavailable.join(", ") : "");
+  const activeTasks = dispatch.state === "ready" && Boolean(agentOps?.queue.active);
+  const canStopRuntime = hosts.ready && snapshot?.runtimes.some(runtime => runtime.control.canStop);
 
   async function changeCozyClay() {
-    if (!cozyClay || cozyClayBusy) return;
+    if (!cozyClay || !cozy.ready) return;
     const stop = cozyClay.running;
     if (stop && !cozyClay.managed && !window.confirm(
       "CozyClay запущен вручную. Сохрани сцену перед остановкой: процесс будет завершён, несохранённые изменения могут пропасть. Остановить?"
@@ -279,7 +445,6 @@ function LocalRuntimeControl() {
           ? { headers: { "content-type": "application/json" }, body: JSON.stringify({ confirmExternalStop: true }) }
           : {})
       });
-      await refreshCozyClay();
       window.dispatchEvent(new Event("snarkroute:apps-changed"));
     } catch (reason) {
       setCozyClayError(message(reason));
@@ -287,20 +452,12 @@ function LocalRuntimeControl() {
     } finally { setCozyClayBusy(false); }
   }
 
-  async function refresh() {
-    const next = await api<LocalRuntimeSnapshot & { ok: boolean }>("/api/system/local-runtimes");
-    setSnapshot(next);
-    setLocalError("");
-    api<{ parked: boolean; runtimes: string[]; tasks: string[] }>("/api/system/park").then(setParkState).catch(() => undefined);
-  }
-
   async function togglePark() {
-    if (action) return;
+    if (action || !parking.ready) return;
     const unpark = Boolean(parkState?.parked);
     setAction(unpark ? "all:unpark" : "all:park"); setLocalError("");
     try {
       const result = await api<{ results: Array<{ id: string; ok: boolean; error?: string }>; tasks?: Array<{ id: string; ok: boolean; error?: string }> }>(unpark ? "/api/system/unpark" : "/api/system/park", { method: "POST" });
-      await refresh();
       window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
       const failures = [...result.results, ...(result.tasks ?? [])].filter(item => !item.ok);
       if (failures.length) setLocalError(failures.map(item => `${item.id}: ${item.error}`).join(" · "));
@@ -308,40 +465,6 @@ function LocalRuntimeControl() {
     } catch (reason) { setLocalError(message(reason)); }
     finally { setAction(""); }
   }
-
-  useEffect(() => {
-    let disposed = false;
-    const poll = async () => {
-      try { if (!disposed) await refresh(); }
-      catch (reason) { if (!disposed) setLocalError(message(reason)); }
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 2_000);
-    return () => { disposed = true; window.clearInterval(timer); };
-  }, []);
-
-  useEffect(() => {
-    let disposed = false;
-    const pollCatalogs = async () => {
-      try {
-        const videoUpscale = await api<{ modelCount?: number; models?: Array<{ availability?: { status?: string } }> }>("/api/models/for-node/local_video_upscale");
-        if (disposed) return;
-        const models = videoUpscale.models ?? [];
-        setCatalogs(current => ({
-          ...current,
-          upscale: {
-            total: videoUpscale.modelCount ?? models.length,
-            available: models.filter(model => model.availability?.status === "available").length
-          }
-        }));
-      } catch {
-        if (!disposed) setCatalogs(current => ({ ...current, upscale: { total: 0, available: 0 } }));
-      }
-    };
-    void pollCatalogs();
-    const timer = window.setInterval(() => void pollCatalogs(), 30_000);
-    return () => { disposed = true; window.clearInterval(timer); };
-  }, []);
 
   async function change(runtime: LocalRuntime, nextAction: "start" | "stop") {
     setAction(`${runtime.id}:${nextAction}`); setLocalError("");
@@ -358,10 +481,8 @@ function LocalRuntimeControl() {
       } else {
         await api(`/api/system/local-runtimes/${runtime.id}/stop`, { method: "POST", headers: jsonHeaders, body: "{}" });
       }
-      await refresh();
     } catch (reason) {
       setLocalError(message(reason));
-      await refresh().catch(() => undefined);
     } finally {
       setAction("");
     }
@@ -372,7 +493,6 @@ function LocalRuntimeControl() {
     setAction("all:stop"); setLocalError("");
     try {
       const result = await api<{ results: Array<{ id: string; ok: boolean; error?: string }>; tasks?: Array<{ id: string; ok: boolean; error?: string }> }>("/api/system/local-runtimes/stop-all", { method: "POST" });
-      await refresh();
       window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
       const failures = [...result.results, ...(result.tasks ?? [])].filter(item => !item.ok);
       if (failures.length) setLocalError(failures.map(item => `${item.id}: ${item.error}`).join(" · "));
@@ -383,13 +503,13 @@ function LocalRuntimeControl() {
 
   return <div className={`runtimeDeck ${snapshot?.pressure.level ?? "idle"}`} title={localError || snapshot?.pressure.summary || "Локальные процессы"}>
     <span className="runtimeDeckItems" onContextMenu={terminalMenu.onContextMenu}>
-      <span className={`runtimeMini ${cozyClay?.running ? "ready" : cozyClay?.status === "error" || cozyClay?.status === "occupied" ? "error" : "stopped"}`}
+      <span className={`runtimeMini ${!cozy.ready ? "stale" : cozyClay?.status === "starting" ? "starting" : cozyClay?.running ? "ready" : cozyClay?.status === "error" || cozyClay?.status === "occupied" ? "error" : "stopped"}`}
         data-service-id="cozyclay" data-service-label="CozyClay" data-log-alert={alerts.has("cozyclay") || undefined}
-        title={`${cozyClayError || cozyClay?.error || (cozyClay?.running ? "CozyClay работает" : "CozyClay не запущен")} · правый клик: терминал`}>
+        title={`${cozyClayError || cozy.error || cozyClay?.error || (!cozy.ready ? "Проверяю CozyClay" : cozyClay?.running ? "CozyClay работает" : "CozyClay не запущен")} · правый клик: терминал`}>
         <span className="runtimeMiniDot" />
         <span>CozyClay</span>
         <button type="button" onClick={() => void changeCozyClay()}
-          disabled={!cozyClay || cozyClayBusy || (!cozyClay.running && !["stopped", "error"].includes(cozyClay.status))}
+          disabled={!cozyClay || !cozy.ready || (!cozyClay.running && !["stopped", "error"].includes(cozyClay.status))}
           aria-label={cozyClay?.running ? "Остановить CozyClay" : "Запустить CozyClay"}
           title={cozyClay?.running && !cozyClay.managed ? "Ручной запуск: остановить после подтверждения и сохранения сцены"
             : cozyClay?.running ? "Остановить CozyClay" : "Запустить CozyClay"}>
@@ -400,17 +520,18 @@ function LocalRuntimeControl() {
       <BeamishControl apiBase={apiBase} logAlert={alerts.has("beamish")} />
       {(snapshot?.runtimes ?? []).map((runtime) => {
         const working = action === "all:stop" || action.startsWith(`${runtime.id}:`);
-        const catalog = catalogs[runtime.id];
-        const catalogText = catalog?.total ? `${catalog.available}/${catalog.total}` : "";
-        const detail = [runtime.detail || runtime.state, catalog?.total ? `${catalog.available} из ${catalog.total} моделей готовы` : ""].filter(Boolean).join(" · ");
+        const catalog = runtime.id === "upscale" && catalogData.state === "ready" ? catalogData.value : undefined;
+        const catalogText = runtime.id === "upscale" ? catalog ? `${catalog.available}/${catalog.total}` : "?" : "";
+        const detail = [hosts.error && "Нет свежих данных", runtime.detail || runtime.state,
+          catalog ? `${catalog.available} из ${catalog.total} моделей готовы` : catalogText && "Нет данных о моделях"].filter(Boolean).join(" · ");
         const nextAction: "start" | "stop" = runtime.control.canStop || runtime.online ? "stop" : "start";
-        const canAct = nextAction === "stop" ? runtime.control.canStop : runtime.control.canStart;
+        const canAct = hosts.ready && (nextAction === "stop" ? runtime.control.canStop : runtime.control.canStart);
         const actionLabel = nextAction === "stop" ? "Остановить" : "Запустить";
-        return <span className={`runtimeMini ${runtime.state}`} key={runtime.id} title={`${detail} · правый клик: терминал`} data-service-id={runtime.id} data-service-label={runtime.label} data-log-alert={alerts.has(runtime.id) || undefined}>
+        return <span className={`runtimeMini ${hosts.ready ? runtime.state : "stale"}`} key={runtime.id} title={`${detail} · правый клик: терминал`} data-service-id={runtime.id} data-service-label={runtime.label} data-log-alert={alerts.has(runtime.id) || undefined}>
           <span className="runtimeMiniDot" />
           <span>{runtime.label}{runtime.discovered ? " · auto" : ""}</span>
-          {runtime.id === "stable_diffusion" && runtime.online ? <a href={runtime.endpoint} target="_blank" rel="noreferrer" title="Открыть Stable Diffusion">Открыть</a> : null}
-          {catalogText ? <span className="runtimeMiniCatalog">{catalogText}</span> : null}
+          {hosts.ready && runtime.id === "stable_diffusion" && runtime.online ? <a href={runtime.endpoint} target="_blank" rel="noreferrer" title="Открыть Stable Diffusion">Открыть</a> : null}
+          {catalogText ? <span className={`runtimeMiniCatalog${catalog ? "" : " unknown"}`}>{catalogText}</span> : null}
           <button type="button" aria-label={`${actionLabel} ${runtime.label}`} title={canAct ? `${actionLabel} ${runtime.label}` : `${actionLabel} ${runtime.label} сейчас недоступно`} onClick={() => void change(runtime, nextAction)} disabled={working || !canAct}>{working ? <LoaderCircle className="spin" /> : nextAction === "stop" ? <Square /> : <Play />}</button>
         </span>;
       })}
@@ -419,14 +540,14 @@ function LocalRuntimeControl() {
     <button type="button" className={`parkButton${parkState?.parked ? " parked" : ""}`}
       aria-label={parkState?.parked ? "Вернуть всё как было" : "Припарковать: освободить ресурсы на время"}
       onClick={() => void togglePark()}
-      disabled={Boolean(action) || (!parkState?.parked && !snapshot?.runtimes.some(runtime => runtime.control.canStop) && !agentOps?.queue.active)}
+      disabled={!parking.ready || (!parkState?.parked && !canStopRuntime && !activeTasks)}
       title={parkState?.parked
         ? `Вернуть как было: поднять ${parkState.runtimes.length} сервис(ов) и возобновить ${parkState.tasks.length} задач(и), припаркованных ранее.`
         : "Припарковать: поставить задачи агентов на паузу (ничего не отменяется) и остановить свои сервисы, запомнив их. Кнопка «Вернуть» поднимет всё как было."}>
       {action.startsWith("all:park") || action === "all:unpark" ? <LoaderCircle className="spin" /> : parkState?.parked ? <RotateCcw /> : <Pause />}
     </button>
-    <button type="button" className="stopAllButton" aria-label={action === "all:stop" ? "Останавливаю все задачи" : "Остановить все задачи"} onClick={() => void stopAll()} disabled={Boolean(action) || !snapshot?.runtimes.some(runtime => runtime.control.canStop) && !agentOps?.queue.active} title="Остановить все задачи: отменить управляемые поручения агентов и остановить локальные модели через их собственные обработчики. Посторонние процессы не затрагиваются.">{action === "all:stop" ? <LoaderCircle className="spin" /> : <Square />}</button>
-    {localError ? <span className="runtimeDeckError">{localError}</span> : null}
+    <button type="button" className="stopAllButton" aria-label={action === "all:stop" ? "Останавливаю все задачи" : "Остановить все задачи"} onClick={() => void stopAll()} disabled={Boolean(action) || (!canStopRuntime && !activeTasks)} title="Остановить все задачи: отменить управляемые поручения агентов и остановить локальные модели через их собственные обработчики. Посторонние процессы не затрагиваются.">{action === "all:stop" ? <LoaderCircle className="spin" /> : <Square />}</button>
+    {warning ? <span role="status" title={warning} className="runtimeDeckError">{warning}</span> : null}
     {terminalMenu.element}
   </div>;
 }

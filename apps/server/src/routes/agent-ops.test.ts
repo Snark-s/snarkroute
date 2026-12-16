@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -29,8 +29,13 @@ describe("agent-ops HTTP authorization", () => {
   const launcherOrigin = `http://127.0.0.1:${localServicePort("launcher")}`;
 
   beforeAll(async () => {
+    vi.stubEnv("SNARKROUTE_LAUNCHER_TOKEN", "launcher-secret-for-test");
     directory = await mkdtemp(join(tmpdir(), "agent-ops-http-"));
     await mkdir(join(directory, "sandbox", "p"), { recursive: true });
+    const broken = join(directory, "data", "tasks", "t-broken-fixture");
+    await mkdir(broken, { recursive: true });
+    await writeFile(join(broken, "task.json"), '{"private-test":');
+    await mkdir(join(directory, "data", "tasks", "t-missing-fixture"), { recursive: true });
     ops = await createAgentOps({ directory: join(directory, "data"), workspaceRoots: [join(directory, "sandbox")], adapters: [idleExecutor], tickMs: 60_000,
       activity: new ActivityMonitor(async () => ({ at: new Date().toISOString(), ok: true, totalCpuPercent: 5, processes: [], renders: [] }), 60_000),
       telemetry: async () => ({ gpu: { name: "RTX", totalMiB: 16384, usedMiB: 2048, freeMiB: 14336, utilizationPercent: 3 }, memory: { totalMiB: 65536, usedMiB: 8192, freeMiB: 57344 }, cpuCount: 16, capturedAt: new Date().toISOString() }) });
@@ -43,6 +48,7 @@ describe("agent-ops HTTP authorization", () => {
   });
 
   afterAll(async () => {
+    vi.unstubAllEnvs();
     await app.close();
     await ops.tasks.drain();
     ops.close();
@@ -60,6 +66,8 @@ describe("agent-ops HTTP authorization", () => {
     expect((await call("POST", "/leases", {}, { class: "heavy", vramMiB: 1024 })).statusCode).toBe(401);
     expect((await call("POST", "/simulate", {}, { executor: "codex_cli" })).statusCode).toBe(401);
     expect((await call("GET", "/agents")).statusCode).toBe(401);
+    expect((await call("GET", "/workshop-performance")).statusCode).toBe(401);
+    expect((await call("GET", "/workshop-performance", { "x-snarkroute-agent-token": tove })).statusCode).toBe(403);
     const status = await call("GET", "/status");
     expect(status.statusCode).toBe(200);
     expect(status.json().identity).toEqual({ id: "anonymous", kind: "anonymous" });
@@ -93,6 +101,10 @@ describe("agent-ops HTTP authorization", () => {
     expect(granted.statusCode).toBe(200);
     expect((await call("POST", "/owner-session", {}, { code })).statusCode).toBe(401);
     const session = granted.json().session as string;
+    const performance = await call("GET", "/workshop-performance?period=day", { "x-snarkroute-owner-session": session });
+    expect(performance.statusCode).toBe(200);
+    expect(performance.json()).toMatchObject({ ok: true, report: { period: "day", overall: { tasks: 0 } } });
+    expect((await call("GET", "/workshop-performance?period=invalid", { "x-snarkroute-owner-session": session })).statusCode).toBe(400);
     expect((await call("PUT", "/mode", { "x-snarkroute-owner-session": session }, { mode: "owner_busy", minutes: 5 })).statusCode).toBe(200);
     const preferences = { enabled: false, profile: "custom" as const, selected: [], excluded: [], backgroundSelected: [], highSelected: [], labels: {} };
     const release = vi.spyOn(DesktopMemoryProfile.prototype, "release");
@@ -128,6 +140,131 @@ describe("agent-ops HTTP authorization", () => {
     const next = codes.issue();
     expect(codes.redeem(next)).toBe(true);
     expect(codes.redeem(next)).toBe(false);
+  });
+
+  it("reports skipped task files only to the owner, without leaking file names or touching data", async () => {
+    const issued = await call("POST", "/owner-login/code", { authorization: "Bearer launcher-secret-for-test" });
+    const login = await call("POST", "/owner-session", {}, { code: issued.json().code });
+    const path = "/tasks?view=board";
+    const board = await call("GET", path, { "x-snarkroute-owner-session": login.json().session });
+    expect(board.json().loadIssues).toEqual({ invalid: 1, unreadable: 1, directory: 0 });
+    expect(board.body).not.toContain("t-broken-fixture");
+    expect(board.body).not.toContain("private-test");
+    expect(await readFile(join(directory, "data", "tasks", "t-broken-fixture", "task.json"), "utf8")).toBe('{"private-test":');
+    for (const headers of [{}, { "x-snarkroute-agent-token": factory }]) {
+      expect((await call("GET", path, headers as Record<string, string>)).json()).not.toHaveProperty("loadIssues");
+    }
+  });
+
+  it("keeps open tasks visible ahead of recent history and pages only readable board rows", async () => {
+    const agent = ops.registry.owner("board fixture");
+    const { task } = await ops.tasks.submit(agent, { goal: "Older task", dispatch: "manual", handoff: { prompt: "private prompt" } });
+    const { task: recent } = await ops.tasks.submit(agent, { goal: "Newer task", dispatch: "manual", handoff: { prompt: "private prompt" } }, { scheduleJobId: "partner.outreach" });
+    try {
+      await ops.tasks.cancel(recent.id, agent);
+      const issued = await call("POST", "/owner-login/code", { authorization: "Bearer launcher-secret-for-test" });
+      const login = await call("POST", "/owner-session", {}, { code: issued.json().code });
+      const owner = { "x-snarkroute-owner-session": login.json().session };
+      const path = "/tasks?view=board&limit=1";
+      const first = (await call("GET", path, owner)).json();
+      expect(first).toMatchObject({ total: 2, tasks: [{ id: task.id, state: "paused", handoffStatus: { code: "ready" } }] });
+      expect(first.tasks[0]).not.toHaveProperty("lastProgress");
+      expect(JSON.stringify(first)).not.toContain("private prompt");
+      const second = (await call("GET", path + "&offset=1", owner)).json();
+      expect(second.tasks[0].id).toBe(recent.id);
+      expect(second.revision).toMatch(/^[0-9a-f]{64}$/);
+      expect(second.revision).toEqual(first.revision);
+      const { id: goalId } = await ops.goals.create(agent, { title: "Доступная цель" });
+      recent.spec.goalId = goalId;
+      await ops.goals.close(goalId, agent, "done");
+      const next = (await call("GET", path + "&offset=1", owner)).json();
+      expect(next.tasks[0]).toMatchObject({ id: recent.id, goalState: "done", scheduleJobId: "partner.outreach" });
+      expect(next.revision).not.toEqual(first.revision);
+      expect((await call("GET", path, { "x-snarkroute-agent-token": factory })).json()).toMatchObject({ tasks: [], total: 0 });
+      expect((await call("GET", "/tasks?limit=1", owner)).json().tasks[0].spec.handoff.prompt).toBe("private prompt");
+      expect(first.tasks[0]).not.toHaveProperty("reviewRetryAt");
+      task.state = "awaiting_verification";
+      task.reviewPending = true;
+      task.nextAttemptAt = new Date(Date.now() + 60_000).toISOString();
+      task.waiting = { reason: "executor", since: task.updatedAt, minutes: 0, pausedMinutes: 0, resourceMinutes: 0 };
+      const waiting = (await call("GET", path, owner)).json();
+      expect(waiting.tasks[0].reviewRetryAt).toBe(task.nextAttemptAt);
+    } finally {
+      await ops.tasks.cancel(task.id, agent);
+      await ops.tasks.cancel(recent.id, agent);
+    }
+  });
+
+  it("includes direct readable relatives across board pages and in detail without forwarding prompts", async () => {
+    const agent = ops.registry.owner("relations");
+    const manual = { dispatch: "manual" as const, handoff: { prompt: "do not project this" } };
+    const { task: parent } = await ops.tasks.submit(agent, { goal: "Original task", ...manual });
+    const { task: child } = await ops.tasks.submit(agent, { goal: "Delegated task", parentTaskId: parent.id, ...manual });
+    const { task: nested } = await ops.tasks.submit(agent, { goal: "Nested task", parentTaskId: child.id, ...manual });
+    const issued = await call("POST", "/owner-login/code", { authorization: "Bearer launcher-secret-for-test" });
+    const login = await call("POST", "/owner-session", {}, { code: issued.json().code });
+    const owner = { "x-snarkroute-owner-session": login.json().session };
+    const link = ({ id, title, state }: typeof parent) => ({ id, title, state });
+    const details = async (id: string, credentials = owner as Record<string, string>) =>
+      (await call("GET", "/tasks/" + id, credentials)).json();
+    try {
+      const expected = { parent: link(parent), children: [link(nested)] };
+      expect((await details(child.id)).relations).toEqual(expected);
+      expect((await details(parent.id)).relations).toEqual({ children: [link(child)] });
+      const page = async (offset: number) => (await call("GET", "/tasks?view=board&limit=1&offset=" + offset, owner)).json().tasks[0];
+      const pages = await Promise.all([page(0), page(1), page(2)]);
+      expect(pages.find(row => row.id === child.id).relations).toEqual(expected);
+      expect(JSON.stringify(pages)).not.toContain(manual.handoff.prompt);
+      // A task reassigned to an agent must not reveal the owner's adjacent tasks.
+      const original = child.agentId;
+      try {
+        child.agentId = "app:tove";
+        const headers = { "x-snarkroute-agent-token": tove };
+        const visible = await details(child.id, headers);
+        expect(visible.task.id).toBe(child.id);
+        expect(visible.relations).toEqual({ children: [] });
+        const board = (await call("GET", "/tasks?view=board", headers)).json();
+        expect(board.tasks).toHaveLength(1);
+        expect(board.tasks[0].relations).toEqual({ children: [] });
+      } finally { child.agentId = original; }
+    } finally { await ops.tasks.cancel(parent.id, agent); }
+  });
+
+  it("keeps the readable event tail when an interior line and the final write are broken", async () => {
+    const agent = ops.registry.owner("journal fixture");
+    const { task } = await ops.tasks.submit(agent, { goal: "Journal fixture", dispatch: "manual", handoff: { prompt: "test" } });
+    await ops.tasks.cancel(task.id, agent);
+    const issued = await call("POST", "/owner-login/code", { authorization: "Bearer launcher-secret-for-test" });
+    const login = await call("POST", "/owner-session", {}, { code: issued.json().code });
+    const owner = { "x-snarkroute-owner-session": login.json().session };
+    const url = "/tasks/" + task.id;
+    const path = join(directory, "data", "tasks", task.id, "events.jsonl");
+    const entry = (message: string) => JSON.stringify({ at: task.updatedAt, type: "state", message });
+    const rows = Array.from({ length: 240 }, (_, i) => entry(String(i)));
+    const long = "Файл 📄".repeat(12000);
+    const journal = [...rows, entry(long), "null", '{"private-test":', entry("После сбоя"), '{"type":"unfinished'].join("\r\n");
+    await writeFile(path, journal);
+    const reply = await call("GET", url, owner);
+    expect(reply.statusCode).toBe(200);
+    const { events, eventIssues } = reply.json();
+    expect(events).toHaveLength(197);
+    expect(events[0].message).toBe("45");
+    expect(events.at(-2).message).toBe(long);
+    expect(events.at(-1).message).toBe("После сбоя");
+    expect(eventIssues).toEqual({ invalid: 3 });
+    expect(reply.body).not.toContain("private-test");
+    expect(await readFile(path, "utf8")).toBe(journal);
+    const denied = await call("GET", url, { "x-snarkroute-agent-token": factory });
+    expect([403, 404]).toContain(denied.statusCode);
+    expect(denied.json()).not.toHaveProperty("eventIssues");
+    await writeFile(path, [entry("Начало"), "", entry("Конец"), ""].join("\r\n"));
+    const healthy = (await call("GET", url, owner)).json();
+    expect(healthy.events.map((e: { message: string }) => e.message)).toEqual(["Начало", "Конец"]);
+    expect(healthy).not.toHaveProperty("eventIssues");
+    await rm(path);
+    const unavailable = (await call("GET", url, owner)).json();
+    expect(unavailable.events).toEqual([]);
+    expect(unavailable.eventIssues).toEqual({ unreadable: true });
   });
 
   it("applies the same limits to an agent over HTTP as over MCP", async () => {
@@ -207,4 +344,47 @@ describe("agent-ops HTTP authorization", () => {
     await ops.goals.close(goalId, ops.registry.owner(), "cancelled");
     await call("POST", "/owner-session/revoke-all", { "x-snarkroute-owner-session": session }, {});
   });
+  it("serves only owner-readable accepted text artifacts from the task store", async () => {
+    const identity = ops.registry.owner("test");
+    const { task } = await ops.tasks.submit(identity, { goal: "Example result route", requirements: { kind: "text" } });
+    task.state = "verified";
+    const artifactPath = await ops.store.writeArtifact(task.id, "result.md", "Готовый текст");
+    task.result = { summary: "Готово", executor: "test", cost: { tier: "local", providerCost: 0, note: "fixture" }, changedFiles: [], checks: [], artifactPath };
+    const token = "workshop-artifact-test-token";
+    const previous = process.env.SNARKROUTE_LAUNCHER_TOKEN;
+    process.env.SNARKROUTE_LAUNCHER_TOKEN = token;
+    try {
+      const url = "/tasks/" + task.id + "/text-result";
+      expect((await call("GET", url, { "x-snarkroute-agent-token": tove })).statusCode).toBe(403);
+      const owner = { authorization: "Bearer " + token };
+      expect((await call("GET", url, owner)).json()).toMatchObject({ ok: true, text: "Готовый текст", truncated: false });
+      task.state = "failed";
+      expect((await call("GET", url, owner)).json()).toMatchObject({ ok: true, text: null });
+    } finally {
+      if (previous === undefined) delete process.env.SNARKROUTE_LAUNCHER_TOKEN;
+      else process.env.SNARKROUTE_LAUNCHER_TOKEN = previous;
+    }
+  });
+
+  it("applies named mode presets without desktop actions and keeps settings separate", async () => {
+    const token = "workshop-profile-test-token";
+    const previous = process.env.SNARKROUTE_LAUNCHER_TOKEN;
+    process.env.SNARKROUTE_LAUNCHER_TOKEN = token;
+    const owner = { authorization: "Bearer " + token };
+    try {
+      expect((await call("GET", "/mode/profiles", {})).statusCode).toBe(401);
+      expect((await call("PUT", "/mode/profiles/render", owner, { minutes: 90, reserveRamMiB: 15000 })).statusCode).toBe(200);
+      expect((await call("PUT", "/mode/profiles/constructor", owner, { minutes: 90 })).statusCode).toBe(400);
+      const applied = await call("POST", "/mode/profiles/render/apply", owner);
+      expect(applied.json()).toMatchObject({ ok: true, mode: { mode: "owner_busy", profileId: "render", limits: { reserveRamMiB: 15000, heavy: false, maxLight: 0 } } });
+      const profiles = (await call("GET", "/mode/profiles", owner)).json();
+      expect(profiles.profiles).toHaveLength(6);
+      expect(profiles.profiles.find((profile: { id: string }) => profile.id === "graphics").settings.reserveRamMiB).not.toBe(15000);
+    } finally {
+      await ops.setManualMode(ops.registry.owner("test"), { mode: null });
+      if (previous === undefined) delete process.env.SNARKROUTE_LAUNCHER_TOKEN;
+      else process.env.SNARKROUTE_LAUNCHER_TOKEN = previous;
+    }
+  });
+
 });

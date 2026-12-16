@@ -21,6 +21,8 @@ body::before { content: ""; position: fixed; inset: 0; pointer-events: none; bac
 .runtimeMini.ready .runtimeMiniDot { background:#8de888; box-shadow:0 0 10px #8de88866; }
 .runtimeMini.busy .runtimeMiniDot, .runtimeMini.loading .runtimeMiniDot, .runtimeMini.starting .runtimeMiniDot { background:#ffc85d; box-shadow:0 0 10px #ffc85d55; }
 .runtimeMini.error .runtimeMiniDot { background:#ff6e9f; }
+.runtimeMini.stale .runtimeMiniDot { background:transparent; border:1px dashed #ffc85d; box-shadow:none; }
+.runtimeMini .runtimeMiniCatalog.unknown { color:#ffc85d; background:#383241; }
 .runtimeMiniCatalog { padding:1px 5px; border-radius:999px; background:#203225; color:#9fe7aa; font-size:10px; font-weight:800; letter-spacing:.02em; }
 .runtimeMini button { display:grid; place-items:center; width:23px; height:23px; padding:0; border:0; border-radius:6px; color:#bac3d6; background:#252c3c; cursor:pointer; }
 .runtimeMini button:hover:not(:disabled) { color:#fff; background:#343d52; }
@@ -409,8 +411,7 @@ button:disabled { opacity: .5; cursor: wait; } .spin { animation: spin 1s linear
 .quotaFill.ok { background:#46d17f; }
 .quotaFill.mid { background:#ffc85d; }
 .quotaFill.low { background:#ff6b6b; }
-.quotaFill.stale { background:repeating-linear-gradient(135deg, #8a7fb8 0 3px, #5d567d 3px 6px); }
-.quotaGauge.stale .quotaLabel { color:#b9a8ff; }
+.quotaQ { width:26px; text-align:center; line-height:10px; }
 .quotaQ, .quotaUnknown { color:#ffc85d; font-weight:700; font-size:11px; }
 .opsAttention { color:#ff8b6b; }
 /* Workshop home: masthead and the compact instrument console. Other pages keep their layout. */
@@ -624,3 +625,10 @@ button:disabled { opacity: .5; cursor: wait; } .spin { animation: spin 1s linear
   color: #a5b3c8;
 }
 .workshopVersions [role="alert"] { color: #ffd187; }
+
+/* Direct links keep the task list and the full journal connected. */
+.taskRelations { min-width: 0; width: 100%; overflow-wrap: anywhere; }
+.taskRelations summary { cursor: pointer; }
+.taskRelations ul { margin: 4px 0; padding-inline-start: 18px; }
+.taskRelations a { color: #b5c6ff; text-underline-offset: 3px; }
+.opsTask > .taskProgress { display: block; margin: 5px 0; color: #bdc5e0; }

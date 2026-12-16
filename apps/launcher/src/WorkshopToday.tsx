@@ -1,0 +1,383 @@
+import { TodayAttention } from "./AttentionBoard";
+import type { AttentionView } from "./attention";
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import type { AgentOpsStatus } from "./AgentOpsPanel";
+import { workshopRequest, useOwnerSession } from "./ownerSession";
+import { useWorkshopResource } from "./workshopActivity";
+import { ProjectContext } from "./ProjectContext";
+import { mergePrompt } from "./commandIntent";
+import { MediaPreview, TaskAttachments } from "./TaskAttachments";
+import { remember, forget, uploads, validLinks, type DraftFile } from "./draftFiles";
+import { detachProject, projectPayload, type ProjectLink } from "./projectLinks";
+import { WorkshopDataNotice } from "./WorkshopDataNotice";
+import type { DataSnapshot } from "./workshopResource";
+import { moveTodayBlock, readTodayLayout, visibleTodayBlocks, type TodayBlockId } from "./todayLayout";
+
+const draftKey = "snarkroute.workshop.draft";
+const todayLayoutKey = "snarkroute.workshop.today-layout";
+
+const blockTitles: Record<TodayBlockId, string> = {
+  compose: "Новое поручение",
+  attention: "Требуется моё участие",
+  active: "В работе",
+  results: "Последние результаты",
+};
+
+function storedTodayLayout() {
+  try { return readTodayLayout(localStorage.getItem(todayLayoutKey)); }
+  catch { return readTodayLayout(null); }
+}
+type Priority = "low" | "normal" | "high" | "urgent";
+type Kind = "text" | "analysis" | "code_edit" | "code_review";
+type Draft = ProjectLink & {
+  text: string; key: string; files?: DraftFile[]; links?: string;
+  deadline?: string; format?: string; review?: string;
+  kind?: Kind; priority?: Priority; expectedResult?: string; criteria?: string;
+};
+type Preset = ProjectLink & { text?: string };
+function readDraft(): Draft {
+  try {
+    const saved = JSON.parse(localStorage.getItem(draftKey) ?? "null") as Draft | null;
+    if (saved && typeof saved.text === "string" && typeof saved.key === "string") return saved;
+  } catch { /* unavailable or old browser state */ }
+  return { text: "", key: crypto.randomUUID() };
+}
+
+const seenResultsKey = "snarkroute.workshop.results-seen";
+
+function readSeenResults(): string[] {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(seenResultsKey) ?? "[]");
+    return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
+  } catch { return []; }
+}
+
+function ResultMedia({ apiBase, taskId, names }: { apiBase: string; taskId: string; names: string[] }) {
+  const [index, setIndex] = useState<number>();
+  const { hasToken, revision } = useOwnerSession();
+  const path = "/api/agent-ops/tasks/" + encodeURIComponent(taskId) + "/media-result?index=" + index;
+  // Do not keep multi-megabyte media in the polling cache after a card is closed.
+  const [media, setMedia] = useState<{ key: string; src?: string; error?: string }>();
+  const key = path + "@" + revision;
+  useEffect(() => {
+    if (!hasToken || index === undefined) { setMedia(undefined); return; }
+    const controller = new AbortController();
+    setMedia(undefined);
+    void workshopRequest<{ data: string; mime: string }>(apiBase, path, { signal: controller.signal }, true, 30000)
+      .then(reply => {
+        if (!controller.signal.aborted) setMedia({ key, src: "data:" + reply.mime + ";base64," + reply.data });
+      }).catch(error => {
+        if (!controller.signal.aborted) setMedia({ key, error: error instanceof Error ? error.message : "Предпросмотр недоступен." });
+      });
+    return () => controller.abort();
+  }, [apiBase, hasToken, index, key, path]);
+  const supported = names.map((name, i) => ({ name, i })).filter(file => /\.(png|jpe?g|gif|webp|mp4|webm|mp3|wav|ogg)$/i.test(file.name));
+  if (!hasToken || !supported.length) return null;
+  return <div className="taskResultMedia">
+    <small>Файлы из принятого результата в текущей рабочей папке · до 16 МиБ</small>
+    {supported.map(({ name, i }) => <button type="button" className="secretaryButton" key={i}
+      aria-pressed={index === i} onClick={() => setIndex(index === i ? undefined : i)}>{name}</button>)}
+    {index !== undefined && <>
+      {media?.key !== key ? <small role="status">Загружаю предпросмотр…</small>
+        : media.error ? <small role="alert">{media.error}</small>
+        : media.src && names[index] && <MediaPreview name={names[index]} src={media.src} />}
+    </>}
+  </div>;
+}
+
+function ResultCard({ apiBase, task, taskLink, onSeen }: {
+  apiBase: string;
+  task: AgentOpsStatus["tasks"][number];
+  taskLink: (id: string) => string;
+  onSeen: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const { revision, hasToken } = useOwnerSession();
+  const base = "/api/agent-ops/tasks/" + encodeURIComponent(task.id);
+  const path = base + "/result";
+  const result = useWorkshopResource(apiBase + path + "@" + revision,
+    signal => workshopRequest<{ result: { summary?: string; artifactPath?: string; changedFiles?: string[] } | null }>(apiBase, path, { signal }, true),
+    { enabled: open && hasToken, interval: Infinity });
+  const details = result.value?.result;
+  const textPath = base + "/text-result";
+  const body = useWorkshopResource(apiBase + textPath + "@" + revision,
+    signal => workshopRequest<{ text: string | null; truncated: boolean }>(apiBase, textPath, { signal }, true),
+    { enabled: open && hasToken && !!details?.artifactPath, interval: Infinity });
+  useEffect(() => {
+    if (open && result.state === "ready" && details && (!details.artifactPath || body.state === "ready")) onSeen(task.id);
+  }, [open, result.state, details, body.state, task.id, onSeen]);
+  return <details onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{task.title}</summary>
+    <WorkshopDataNotice data={result} />
+    {details?.summary ? <p>{details.summary}</p> : null}
+    {details?.changedFiles?.length ? <p>Изменено файлов {details.changedFiles.length}</p> : null}
+    {open && details?.changedFiles?.length ? <ResultMedia apiBase={apiBase} taskId={task.id} names={details.changedFiles} /> : null}
+    {details?.artifactPath ? <WorkshopDataNotice data={body} /> : null}
+    {body.value?.text ? <><pre className="opsLog">{body.value.text}</pre>{body.value.truncated ? <p>Показано начало результата.</p> : null}</> : null}
+    <a href={taskLink(task.id)}>Открыть поручение</a>
+  </details>;
+}
+
+export function WorkshopToday({ apiBase, owner, data, taskLink, attention, preset }: {
+  apiBase: string;
+  owner: boolean;
+  data: DataSnapshot<AgentOpsStatus>;
+  taskLink: (id: string) => string;
+  attention: AttentionView;
+  preset?: Preset;
+}) {
+  const [draft, setDraft] = useState(readDraft);
+  const currentKey = useRef(draft.key);
+  const latest = useRef(draft);
+  const [incoming, setIncoming] = useState<Preset>();
+  const [adding, setAdding] = useState(false);
+  const addingRef = useRef(false);
+  const [storageError, setStorageError] = useState("");
+  const [showContext, setShowContext] = useState(false);
+  const [layout, setLayout] = useState(storedTodayLayout);
+  useEffect(() => {
+    try { localStorage.setItem(todayLayoutKey, JSON.stringify(layout)); } catch { /* optional persistence */ }
+  }, [layout]);
+  function toggleBlock(id: TodayBlockId, property: "pinned" | "hidden") {
+    setLayout(previous => previous.map(block => block.id === id ? { ...block, [property]: !block[property] } : block));
+  }
+  function moveBlock(id: TodayBlockId, direction: -1 | 1) {
+    setLayout(previous => moveTodayBlock(previous, id, direction));
+  }
+  const [seen, setSeen] = useState(readSeenResults);
+  const markSeen = useCallback((id: string) => {
+    setSeen(previous => {
+      if (previous.includes(id)) return previous;
+      const next = [...previous, id].slice(-200);
+      try { localStorage.setItem(seenResultsKey, JSON.stringify(next)); } catch { /* optional persistence */ }
+      return next;
+    });
+  }, []);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState<string>();
+  function saveDraft(next: Draft) {
+    currentKey.current = next.key;
+    latest.current = next;
+    setDraft(next);
+    try { localStorage.setItem(draftKey, JSON.stringify(next)); setStorageError(""); }
+    catch { setStorageError("Браузер не сохранил черновик. Не перезагружайте страницу."); }
+  }
+  const lastPreset = useRef<Preset>();
+  useEffect(() => {
+    if (!preset || preset === lastPreset.current) return;
+    lastPreset.current = preset;
+    setShowContext(false);
+    setSaved("");
+    setError("");
+    setLayout(old => old.map(block => block.id === "compose" && block.hidden ? { ...block, hidden: false } : block));
+    if (preset.text && draft.text.trim() && draft.text !== preset.text) setIncoming(preset);
+    else {
+      setIncoming(undefined);
+      saveDraft({ ...draft, ...preset, text: preset.text ?? draft.text, key: crypto.randomUUID() });
+    }
+    requestAnimationFrame(() => document.getElementById("workshop-task-draft")?.focus());
+  }, [draft, preset]);
+  function changeDraft(next: Partial<Draft>) { saveDraft({ ...latest.current, ...next, key: crypto.randomUUID() }); }
+  function acceptText(mode: "append" | "replace") {
+    if (!incoming?.text) return;
+    try {
+      changeDraft({ ...incoming, text: mergePrompt(draft.text, incoming.text, mode) });
+      setIncoming(undefined);
+      setError("");
+    } catch (reason) { setError((reason as Error).message); }
+  }
+  async function addFiles(files: File[]) {
+    if (!files.length || sending || addingRef.current || !owner) return;
+    addingRef.current = true;
+    setAdding(true);
+    setError("");
+    try {
+      const batch = await remember(latest.current.files ?? [], files);
+      changeDraft({ files: [...(latest.current.files ?? []), ...batch] });
+    } catch (reason) { setError((reason as Error).message || "Не удалось сохранить вложения."); }
+    finally { setAdding(false); addingRef.current = false; }
+  }
+  function removeFile(id: string) {
+    const items = latest.current.files ?? [];
+    changeDraft({ files: items.filter(file => file.id !== id) });
+    void forget(items.filter(file => file.id === id)).catch(() => setError("Браузер не удалил локальную копию вложения."));
+  }
+  const expectedResult = [draft.expectedResult?.trim(), draft.format?.trim() && "Формат — " + draft.format.trim()].filter(Boolean).join("\n");
+  const doneCriteria = [...(draft.criteria ?? "").split("\n"), draft.review || ""].map(s => s.trim()).filter(Boolean);
+  const conditions = [draft.format?.trim() && "Формат результата — " + draft.format.trim(), draft.review].filter(Boolean);
+  const prompt = [draft.text.trim(), ...conditions].join("\n\n");
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!draft.text.trim() || sending || addingRef.current || incoming || !owner) return;
+    setSending(true);
+    setError("");
+    try {
+      if (expectedResult.length > 4000) throw Error("Сократите ожидаемый результат вместе с форматом до 4 000 символов.");
+      const links = validLinks(draft.links);
+      const deadline = draft.deadline ? new Date(draft.deadline) : undefined;
+      if (deadline && !(deadline.getTime() > Date.now())) throw Error("Укажите будущую дату и время.");
+      const attachments = await uploads(draft.files);
+      const response = await workshopRequest<{ taskId: string }>(apiBase, "/api/agent-ops/handoff/prepare", {
+        method: "POST",
+        body: JSON.stringify({
+          title: prompt.split("\n")[0].slice(0, 100), summary: prompt, prompt,
+          source: "Мастерская · Сегодня", idempotencyKey: draft.key, ...projectPayload(draft),
+          kind: draft.kind, priority: draft.priority, expectedResult: expectedResult || undefined,
+          doneCriteria, deadline: deadline?.toISOString(),
+          attachments: attachments.length ? attachments : undefined, links: links.length ? links : undefined,
+        }),
+      }, true, 45_000);
+      if (!response.taskId) throw new Error("Сервер не вернул номер поручения.");
+      setSaved(response.taskId);
+      if (currentKey.current === draft.key) {
+        setShowContext(false);
+        saveDraft({ text: "", key: crypto.randomUUID() });
+        void forget(draft.files).catch(() => setError("Не удалось удалить локальную копию материалов."));
+      }
+      window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally { setSending(false); }
+  }
+  const tasks = owner ? data.value?.tasks : undefined;
+  const active = tasks?.filter(task => ["running", "waiting_window", "waiting_resources", "waiting_executor", "awaiting_verification"].includes(task.state));
+  const complete = tasks?.filter(task => task.state === "verified");
+  const blocks: Record<TodayBlockId, ReactNode> = {
+    compose: <form className="workshopDeskCard workshopCompose" style={{ gridColumn: "1 / -1" }} onSubmit={event => void submit(event)}
+      onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+      onDrop={event => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        void addFiles(Array.from(event.dataTransfer.files));
+      }}
+      onPaste={event => {
+        if (!event.clipboardData.files.length) return;
+        event.preventDefault();
+        const files = Array.from(event.clipboardData.files).map(file => file.type.startsWith("image/")
+          ? new File([file], "Вставка-" + crypto.randomUUID().slice(0, 8) + "." + file.type.slice(6), { type: file.type })
+          : file);
+        void addFiles(files);
+      }}>
+      <label htmlFor="workshop-task-draft">{blockTitles.compose}</label>
+      <textarea id="workshop-task-draft" rows={4} maxLength={12000} placeholder="Что нужно сделать?" value={draft.text}
+        disabled={sending} onChange={event => changeDraft({ text: event.target.value })} />
+      {incoming && <div className="taskDraftDecision" role="group" aria-label="Текст из палитры">
+        <strong>Уже есть черновик. Как использовать новый текст?</strong>
+        <pre>{incoming.text}</pre>
+        {incoming.project && <small>Выбран проект «{incoming.project}»</small>}
+        <div className="taskMaterialActions">
+          <button type="button" className="secretaryButton" onClick={() => acceptText("append")}>Добавить к черновику</button>
+          <button type="button" className="secretaryButton" onClick={() => acceptText("replace")}>Заменить текст</button>
+          <button type="button" className="secretaryButton" onClick={() => setIncoming(undefined)}>Отмена</button>
+        </div>
+      </div>}
+      {storageError && <p role="alert">{storageError}</p>}
+      {owner && <TaskAttachments items={draft.files ?? []} links={draft.links ?? ""} setLinks={links => changeDraft({ links })}
+        loading={adding} disabled={adding || sending} add={batch => void addFiles(batch)} remove={removeFile} />}
+      {draft.workspace && <div className="projectDraft">
+        <span>Проект · {draft.project || draft.workspace} </span>
+        <button className="secretaryButton" type="button" disabled={sending} onClick={() => {
+          setShowContext(false); saveDraft({ ...detachProject(draft), key: crypto.randomUUID() });
+        }}>Отвязать</button>
+        {draft.projectId && owner ? <details open={showContext} onToggle={event => setShowContext(event.currentTarget.open)}>
+          <summary>Что войдёт в поручение</summary>
+          {showContext && <ProjectContext key={draft.projectId} apiBase={apiBase} link={draft} prompt={prompt} />}
+        </details> : !draft.projectId ? <p>В старом черновике указана только папка. Для подбора материалов выберите проект заново.</p> : null}
+      </div>}
+      <details className="workshopTaskConditions">
+        <summary>Условия поручения</summary>
+        <div>
+          <label>Тип работы <select value={draft.kind ?? "code_edit"} disabled={sending}
+            onChange={event => changeDraft({ kind: event.target.value as Kind })}>
+            <option value="code_edit">Изменение проекта</option><option value="code_review">Проверка кода</option><option value="text">Текст</option><option value="analysis">Анализ</option>
+          </select></label>
+          <label>Приоритет <select value={draft.priority ?? "normal"} disabled={sending}
+            onChange={event => changeDraft({ priority: event.target.value as Priority })}>
+            <option value="low">Низкий</option><option value="normal">Обычный</option><option value="high">Высокий</option><option value="urgent">Срочный</option>
+          </select></label>
+          <label>Срок по местному времени <input type="datetime-local" value={draft.deadline ?? ""} disabled={sending}
+            onChange={e => changeDraft({ deadline: e.target.value })} /></label>
+          <label>Формат результата <input value={draft.format ?? ""} placeholder="Например, PNG или таблица XLSX" maxLength={160} disabled={sending}
+            onChange={e => changeDraft({ format: e.target.value })} /></label>
+          <label>Что проверить <select value={draft.review ?? ""} disabled={sending} onChange={e => changeDraft({ review: e.target.value })}>
+            <option value="">По критериям приёмки</option>
+            <option>Проверить результат и приложить подтверждение.</option>
+            <option>Проверить результат, граничные случаи и регрессии. Приложить отчёт.</option>
+          </select></label>
+          <label>Ожидаемый результат <input value={draft.expectedResult ?? ""} disabled={sending} maxLength={4000}
+            onChange={event => changeDraft({ expectedResult: event.target.value })} /></label>
+          <label>Критерии приёмки, по одному на строку <textarea value={draft.criteria ?? ""} disabled={sending} rows={3} maxLength={6000}
+            onChange={event => changeDraft({ criteria: event.target.value })} /></label>
+        </div>
+      </details>
+      <details className="taskDraftPreview">
+        <summary>Предпросмотр поручения</summary>
+        <pre>{prompt || "Введите текст поручения"}</pre>
+        {expectedResult && <p>Ожидаемый результат — {expectedResult}</p>}
+        {doneCriteria.length > 0 && <ul>{doneCriteria.map((item, index) => <li key={index}>{item}</li>)}</ul>}
+        {draft.deadline && <span>Срок — {new Date(draft.deadline).toLocaleString("ru-RU")}</span>}
+        {draft.files?.map(file => <span key={file.id}>{file.name}</span>)}
+        {draft.links && <pre>{draft.links}</pre>}
+        {draft.projectId && <small>Источники проекта «{draft.project}» показаны в разделе «Что войдёт в поручение».</small>}
+        <small>После сохранения вы сможете выбрать исполнителя и модель. Автоматического запуска и оплаты нет.</small>
+      </details>
+      <button className="secretaryButton primary" type="submit" disabled={!owner || sending || adding || !!incoming || !draft.text.trim()}>{sending ? "Сохраняю…" : "Подготовить к передаче"}</button>
+      {saved ? <p role="status"><a href={taskLink(saved)}>Поручение готово к передаче</a></p> : null}
+      {error ? <p className="errorBanner" role="alert">{error}</p> : null}
+    </form>,
+    attention: <section className="workshopDeskCard">
+      <h2>{blockTitles.attention}</h2>
+      {owner ? <TodayAttention view={attention} taskLink={taskLink} /> : <p>Вопросы доступны после входа.</p>}
+    </section>,
+    active: <section className="workshopDeskCard">
+      <h2>{blockTitles.active}</h2>
+      {!owner ? <p>Поручения доступны после входа.</p> : <WorkshopDataNotice data={data} />}
+      {data.state === "ready" && active?.length === 0 ? <p>Активных поручений нет.</p> : null}
+      {active?.slice(0, 6).map(task => <article key={task.id}><a href={taskLink(task.id)}>{task.title}</a><p>{task.reason}{task.executor ? ` · ${task.executor}` : ""}</p></article>)}
+    </section>,
+    results: <section className="workshopDeskCard">
+      <h2>{blockTitles.results}</h2>
+      {data.state === "ready" && complete?.length === 0 ? <p>Принятых результатов в списке нет.</p> : null}
+      {complete ? complete.slice(0, 6).sort((a, b) => Number(seen.includes(a.id)) - Number(seen.includes(b.id)))
+        .map(task => <ResultCard key={task.id} apiBase={apiBase} task={task} taskLink={taskLink} onSeen={markSeen} />) : null}
+      {owner ? null : <a href="#goals">Открыть задачи</a>}
+    </section>,
+  };
+  const visibleBlocks = visibleTodayBlocks(layout);
+
+  return <div className="workshopDesk">
+    <h1>Сегодня</h1>
+    <div className="workshopDeskGrid">
+      {visibleBlocks.map(({ id }) => <Fragment key={id}>{blocks[id]}</Fragment>)}
+    </div>
+    <details className="workshopTaskConditions">
+      <summary>Настроить блоки</summary>
+      <div>
+        {[...visibleBlocks, ...layout.filter(block => block.hidden)].map(block => {
+          const title = blockTitles[block.id];
+          const peers = visibleBlocks.filter(peer => peer.pinned === block.pinned);
+          const index = peers.indexOf(block);
+          return <div key={block.id} role="group" aria-label={title}>
+            <strong>{title}</strong>
+            <div>
+              <button className="secretaryButton" type="button" onClick={() => toggleBlock(block.id, "hidden")}>
+                {block.hidden ? "Показать" : "Скрыть"}
+              </button>{" "}
+              <button className="secretaryButton" type="button" disabled={block.hidden} onClick={() => toggleBlock(block.id, "pinned")}>
+                {block.pinned ? "Открепить" : "Закрепить"}
+              </button>{" "}
+              <button className="secretaryButton" type="button" disabled={index <= 0} onClick={() => moveBlock(block.id, -1)}>
+                Выше
+              </button>{" "}
+              <button className="secretaryButton" type="button" disabled={index < 0 || index >= peers.length - 1} onClick={() => moveBlock(block.id, 1)}>
+                Ниже
+              </button>
+            </div>
+          </div>;
+        })}
+        <button className="secretaryButton" type="button" onClick={() => setLayout(readTodayLayout(null))}>Сбросить настройку</button>
+      </div>
+    </details>
+  </div>;
+}

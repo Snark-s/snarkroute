@@ -3,6 +3,8 @@ import { createConnection } from 'node:net';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
+import { serverLaunchSource } from './workshop-source.mjs';
+export { serverLaunchSource };
 import { parseEnv } from 'node:util';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -425,6 +427,7 @@ export async function startLauncherControl({
     },
 
     start: async () => {
+      const source = await serverLaunchSource(root);
       if (child) {
         throw new Error(
           'Server process is already running; refusing duplicate start'
@@ -455,6 +458,7 @@ export async function startLauncherControl({
             env: {
               ...launch.env,
               ...refreshedEnvFileValues(envFilePath, launch.env, envFileAtStart),
+              SNARKROUTE_LAUNCH_SOURCE: source ? JSON.stringify(source) : "",
               API_PORT: launch.env.API_PORT,
               PERSONA_BRIDGE_AUTO_START: launch.env.PERSONA_BRIDGE_AUTO_START,
               SNARKROUTE_LAUNCHER_TOKEN: launch.env.SNARKROUTE_LAUNCHER_TOKEN,

@@ -94,9 +94,9 @@ export type AcceptorDecision = "accept" | "continue" | "change_approach" | "wait
  */
 export type OwnerReason = "needs_money" | "owner_decision" | "external_barrier" | "unobtainable_info";
 export const OWNER_REASONS: readonly OwnerReason[] = ["needs_money", "owner_decision", "external_barrier", "unobtainable_info"];
-export type AcceptanceReview = { id: string; at: string; attempt: number; revision: number; decision: AcceptorDecision; reason: string; nextStep: string; criteria: CriterionVerdict[]; failureSignature: string; resultFingerprint: string; strategy: string; reviewer?: { executor: string; model?: string; level: "local" | "strong" }; evidenceIds: string[] };
+export type AcceptanceReview = { id: string; at: string; attempt: number; revision: number; decision: AcceptorDecision; executorWaitCount?: number; reason: string; nextStep: string; criteria: CriterionVerdict[]; failureSignature: string; resultFingerprint: string; strategy: string; reviewer?: { executor: string; model?: string; level: "local" | "strong" }; evidenceIds: string[] };
 export type TaskEffect = { key: string; description: string; check: TaskCheck; browser?: import("../services/snarkbrowser/actions").BrowserEffect };
-export type EffectRecord = TaskEffect & { state: "pending" | "started" | "unknown" | "confirmed" | "refused"; attempt?: number; startedAt?: string; checkedAt?: string; detail?: string };
+export type EffectRecord = TaskEffect & { state: "pending" | "started" | "unknown" | "confirmed" | "refused"; attempt?: number; startedAt?: string; checkedAt?: string; confirmedAt?: string; detail?: string };
 export type ReviewRun = { id: string; executor: string; model?: string; level: "local" | "strong"; startedAt: string; endedAt?: string; outcome?: string; pid?: number; pidImage?: string; error?: string; response?: string; leaseId?: string; usage?: Record<string, number>; cost?: { tier: "local" | "subscription" | "api"; providerCost: 0 };images?:ImageInput[]; purpose?: "goldfish" };
 
 export type TaskKind = "code_edit" | "code_review" | "text" | "analysis" | "agent_tool";
@@ -121,7 +121,7 @@ export type TaskSpec = {
   /** D-28: "manual" — the task waits in «Готова к передаче» until the owner sends it to an advanced executor; no automatic routing. */
   dispatch?: "manual" | "auto";
   /** D-28: owner card and the prepared prompt (from ChatGPT, agents, Tech Radar or the owner). */
-  handoff?: { card?: HandoffCard; prompt?: string };
+  handoff?: { card?: HandoffCard; prompt?: string; inputDigest?: string };
   /** Opt-in monitoring of this same task. No additional registry or executor. */
   foreman?: { sources?: string[]; regressionIntervalMs?: number };
   title?: string;
@@ -138,6 +138,8 @@ export type TaskSpec = {
   acceptance?: string[];
   checks?: TaskCheck[];
   inputs?: string[];
+  /** Library binding for project handoffs. Always check the registered workspace as well. */
+  projectId?: string;
   workspace?: string;
   isolation?: "shared" | "worktree";
   constraints?: string[];
@@ -220,6 +222,9 @@ export type TaskResult = {
 };
 
 export type AgentTask = {
+  archivedAt?: string;
+  /** Set by internal submitters only. Null marks a known non-scheduled request. */
+  scheduleJobId?: "buzha.communications" | "partner.outreach" | null;
   /** Server-recorded lifetime of an already-running caller. This is not a dispatch option. */
   callerExecution?: { expiresAt: string };
   /** D-28: prompt versions and owner dispatches to advanced executors. */

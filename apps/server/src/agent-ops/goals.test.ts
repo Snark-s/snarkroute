@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentRegistry } from "./agents";
 import { GoalService, type Goal } from "./goals";
 import { AgentOpsStore } from "./store";
@@ -67,6 +67,20 @@ describe("A goal that needs the owner says so on the goal, not in a chat", () =>
     await f.goals.close(f.goal.id, f.agent, "cancelled");
     await expect(f.goals.ask(f.goal.id, f.agent, { reason: "needs_money", text: "Дай денег" })).rejects.toThrow(/закрыта/);
   });
+  it("keeps an unanswered question on a failed write and delivers once on retry", async () => {
+    const f = await fixture();
+    await f.goals.ask(f.goal.id, f.agent, { reason: "owner_decision", text: "Белый или синий?" });
+    const fail = vi.spyOn(f.store, "writeState").mockRejectedValueOnce(new Error("offline"));
+    await expect(f.goals.answer(f.goal.id, f.owner, "Белый", "receipt")).rejects.toThrow("offline");
+    fail.mockRestore();
+    expect(f.goals.openQuestions(f.owner)).toHaveLength(1);
+    expect(f.answered).toHaveLength(0);
+    await f.goals.answer(f.goal.id, f.owner, "Белый", "receipt");
+    expect(f.answered).toHaveLength(1);
+    const again = new GoalService({ store: f.store, tasks: f.tasks }); await again.init();
+    expect(again.require(f.goal.id, f.owner).ownerAnswers).toEqual([expect.objectContaining({ decisionId: "receipt" })]);
+  });
+
   it("only the owner answers; the answer clears the question, stays on the goal, reaches the driver and survives a restart", async () => {
     const f = await fixture();
     await f.goals.ask(f.goal.id, f.agent, { reason: "owner_decision", text: "Вариант А или Б?" });

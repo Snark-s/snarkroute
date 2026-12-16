@@ -7,7 +7,7 @@ vi.mock("./projectPublisherStore", () => ({ useProjectPublisher: vi.fn() }));
 
 const state = {
   status: { ok: true, service: "project-publisher-control" as const, port: 8765, url: "http://publisher", root: "publisher", available: true, running: false, healthy: false, managed: false, external: false, operation: null },
-  action: "" as "" | "start" | "stop", error: "", start: vi.fn(async () => {}), stop: vi.fn(async () => {})
+  stale: false, action: "" as "" | "start" | "stop", error: "", start: vi.fn(async () => {}), stop: vi.fn(async () => {})
 };
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(useProjectPublisher).mockReturnValue(state); });
 
@@ -44,4 +44,13 @@ it("routes the square button to stop and blocks external processes", () => {
   expect(state.stop).toHaveBeenCalledOnce();
   vi.mocked(useProjectPublisher).mockReturnValue({ ...state, status: { ...state.status, external: true } });
   expect(renderToStaticMarkup(<ProjectPublisherCard />)).toContain('disabled=""');
+});
+
+it("keeps controls disabled when the last healthy status could not be refreshed", () => {
+  vi.mocked(useProjectPublisher).mockReturnValue({ ...state, stale: true, error: "offline",
+    status: { ...state.status, running: true, healthy: true } });
+  const html = renderToStaticMarkup(<><ProjectPublisherCard /><ProjectPublisherControl /></>);
+  expect((html.match(/disabled=""/g) ?? []).length).toBe(2);
+  expect(html).toContain("нет свежих данных");
+  expect(html).not.toContain("работает");
 });

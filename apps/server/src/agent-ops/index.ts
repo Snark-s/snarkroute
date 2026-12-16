@@ -7,8 +7,9 @@ import { AgentRegistry, agentBrief, type AgentRecord } from "./agents";
 import { ActivityMonitor, assessOwnerActivity, type OwnerActivity } from "./activity";
 import { CallerAttribution } from "./caller-process";
 import { CapabilityCatalog, type ToolGroup } from "./catalog";
+import { createStatusProbe } from "../services/status-probe-cache";
 import { registerTesseractRuntime, tesseractService } from "../services/tesseract-local";
-import { defaultComputerModeState, effectiveComputerMode, validateScheduleRule, type ComputerModeState, type ManualMode, type ModeLimits, type ScheduleRule } from "./computer-mode";
+import { defaultComputerModeState, effectiveComputerMode, computeProfiles, validateScheduleRule, type ComputerProfileId, type ProfileSettings, type ComputerModeState, type ManualMode, type ModeLimits, type ScheduleRule } from "./computer-mode";
 import { currentOpsContext, opsContext } from "./context";
 import { GoldfishReviewService } from "./goldfish";
 import { WorkshopScheduler, type ScheduleSource } from "./schedules";
@@ -82,7 +83,10 @@ export function setAgentOpsTextRunner(runner: TextRunner): void { textRunner = r
 /** SnarkRoute's own runtime processes: their load is our leased work, not the owner's. */
 const OWN_PROCESS_NAMES = ["ollama", "ollama app", "ollama_llama_server", "llama-server", "sd-server", "codex", "claude"];
 
-export async function createAgentOps(options: { directory?: string; apiUrl?: string; adapters?: ExecutorAdapter[]; secretaryInbox?: DiscussionInbox; tickMs?: number; telemetry?: () => Promise<Telemetry>; workspaceRoots?: string[]; ledger?: QuotaLedger; activity?: ActivityMonitor; runtimeAdmission?: RuntimeAdmissionCheck } = {}) {
+export async function createAgentOps(options: { directory?: string; apiUrl?: string; adapters?: ExecutorAdapter[]; secretaryInbox?: DiscussionInbox; tickMs?: number; automaticTaskProcessing?: false; telemetry?: () => Promise<Telemetry>; workspaceRoots?: string[]; ledger?: QuotaLedger; activity?: ActivityMonitor; runtimeAdmission?: RuntimeAdmissionCheck } = {}) {
+  if (options.automaticTaskProcessing === false && !options.adapters) {
+    throw new Error("Disabling task processing requires explicitly supplied adapters.");
+  }
   const directory = options.directory ?? agentOpsDataDirectory();
   const store = new AgentOpsStore(directory);
   const runtimeVersion:{pid:number;startedAt:string;node:string;gitRevision?:string;branch?:string;dirtySourceFiles:string[];source:string}={pid:process.pid,startedAt:new Date().toISOString(),node:process.version,dirtySourceFiles:[],source:"captured at agent-ops initialization"};
@@ -98,14 +102,29 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   let modeState: ComputerModeState = { ...defaultComputerModeState(), ...await store.readState<Partial<ComputerModeState>>("computer-mode", {}) };
   modeState.limits = { ...defaultComputerModeState().limits, ...modeState.limits };
   if (!modeState.ownerAppsCustomized) modeState.ownerApps = defaultComputerModeState().ownerApps;
-  const saveMode = () => store.writeState("computer-mode", modeState);
+  // Build each change on the last successful write. A failed save must never
+  // change admission or leak through the next concurrent owner request.
+  let modeWrites = Promise.resolve();
+  function updateMode(edit: (draft: ComputerModeState) => void): Promise<void> {
+    const write = modeWrites.then(async () => {
+      const draft = structuredClone(modeState);
+      edit(draft);
+      await store.writeState("computer-mode", draft);
+      modeState = draft;
+      taskService.kick();
+    });
+    modeWrites = write.catch(() => undefined);
+    return write;
+  }
   const mode = async () => effectiveComputerMode(modeState);
 
-  const telemetry = options.telemetry ?? (async (): Promise<Telemetry> => {
-    const gpu = await supervisor.readGpuTelemetry();
+  const readTelemetry = async (readGpu = supervisor.readGpuTelemetry): Promise<Telemetry> => {
+    const gpu = await readGpu();
     const total = Math.round(totalmem() / 1024 ** 2), free = Math.round(freemem() / 1024 ** 2);
     return { ...(gpu ? { gpu } : {}), memory: { totalMiB: total, usedMiB: total - free, freeMiB: free }, cpuCount: defaultCpuCount(), capturedAt: new Date().toISOString() };
-  });
+  };
+  const telemetry = options.telemetry ?? readTelemetry;
+  const statusTelemetry = options.telemetry ?? (() => readTelemetry(supervisor.readGpuDisplayTelemetry));
 
   // Processes SnarkRoute started for agents: tokenless requests from their trees are still that agent's work.
   const appPids = new Map<number, string>();
@@ -117,9 +136,9 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       if (status?.pid) appPids.set(status.pid, `app:${id}`);
     }
   };
-  void refreshAppPids();
-  const appPidTimer = setInterval(() => void refreshAppPids(), 60_000);
-  appPidTimer.unref?.();
+  if (!options.adapters) void refreshAppPids();
+  const appPidTimer = options.adapters ? undefined : setInterval(() => void refreshAppPids(), 60_000);
+  appPidTimer?.unref?.();
   const callers = new CallerAttribution({ agentRoots: () => {
     const roots = new Map<number, string>([...appPids, ...agentProcesses]);
     for (const task of tasks?.list({ states: ["running", "unknown_outcome"], limit: 200 }) ?? []) {
@@ -154,6 +173,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
         return Boolean(snapshot?.runtimes.find(runtime => runtime.id === lease.runtimeId)?.busy);
       }
       if (lease.holder.startsWith("agent-lease:")) return false;
+      if (tasks?.hasUnconfirmedLeaseHolder(lease.holder)) return true;
       const task = tasks?.get(lease.holder);
       const review = task?.reviewRuns?.find(run => !run.endedAt && run.leaseId === lease.id);
       if (review?.pid) return processAlive(review.pid, review.pidImage);
@@ -240,7 +260,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   tasks = new AgentTaskService({ store, registry, ledger, locks, dispatcher, adapters, mode, onGrantUse: grantUse,
     // Injected adapters (tests, controlled runs) never call live models or read the live catalog.
     ...(options.adapters ? {} : { council, toolHints: async (task: import("./types").AgentTask) => toolCatalog ? toolHintText(await toolCatalog.list(registry.owner("ladder tool search"), { availableOnly: true }), `${task.title} ${task.spec.goal}`) : undefined }), apiUrl: options.apiUrl ?? "http://127.0.0.1:4317",
-    worktreeRoot: join(directory, "worktrees"), tickMs: options.tickMs,
+    worktreeRoot: join(directory, "worktrees"), tickMs: options.tickMs, automaticProcessing: options.automaticTaskProcessing,
     preferredTier: () => routingPreference(modeState.schedule, ledger.limits.preferLocalInFreeSchedule !== false),
     prepareLocal: options.adapters ? undefined : async () => workspaceProofs.prepare(await pickLocalTextModel("Scoped local agent: read files, patch code, run package tests"), tasks!, registry, directory),
     onOwnerQuestion: task => ownerQuestionSink?.(task),
@@ -298,31 +318,47 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
         : `Отказала: ${grant.agentLabel} остаётся без доверенности.`;
     } catch (error) { return error instanceof Error ? error.message : String(error); }
   } });
-  const notifyKinds = new Set(["needs_owner", "goal_accepted", "goal_stalled", "daily_digest"]);
-  // Private letters: only the owner's subscriptions (Claude, then ChatGPT), no tools, no free clouds, no paid API.
-  const ownerMail = new OwnerMailDigest({ store, ask: async (system, prompt) => {
-    const problems: string[] = [];
-    for (const route of [
-      { id: "claude_code", chat: () => subscriptions[0].claudeSubscription().chat({ modelRef: "subscriptions/anthropic/sonnet", systemPrompt: system, prompt, caller: "owner-mail-digest", timeoutMs: 240_000 }) },
-      { id: "codex_cli", chat: () => subscriptions[1].chatGptSubscription().chat({ modelRef: "subscriptions/openai/default", systemPrompt: system, prompt, caller: "owner-mail-digest", timeoutMs: 240_000 }) }
-    ]) {
-      const allowed = ledger.availability(route.id, "subscription");
-      if (!allowed.usable) { problems.push(`${route.id}: ${allowed.reason}`); continue; }
-      try { return (await route.chat()).text; } catch (error) { problems.push(`${route.id}: ${error instanceof Error ? error.message : String(error)}`); }
+  // ownerQuestionSink already delivers each blocked stage. Its Secretary report is history only.
+  const notifyKinds = new Set(["goal_accepted", "goal_stalled", "daily_digest"]);
+  // Tool-free subscriptions first. The private fallback cannot use a generic cloud route.
+  const mailRoutes = [
+    { id: "claude_code", chat: (system: string, prompt: string) => subscriptions[0].claudeSubscription().chat({ modelRef: "subscriptions/anthropic/sonnet", systemPrompt: system, prompt, caller: "owner-mail-digest", timeoutMs: 240_000 }) },
+    { id: "codex_cli", chat: (system: string, prompt: string) => subscriptions[1].chatGptSubscription().chat({ modelRef: "subscriptions/openai/default", systemPrompt: system, prompt, caller: "owner-mail-digest", timeoutMs: 240_000 }) }
+  ];
+  const ownerMail = new OwnerMailDigest({
+    store,
+    subscriptions: mailRoutes.map(route => ({ ...route, available: () => ledger.availability(route.id, "subscription").usable })),
+    local: async () => {
+      const { prepareLocalMail } = await import("../owner-mail/local");
+      return prepareLocalMail({
+        allowed: () => ledger.availability("local_route", "local").usable,
+        leaseActive: async () => {
+          const context = currentOpsContext();
+          if (context.origin !== "agent" || context.agentId !== "app:secretary" || !context.heldRuntimes?.includes("ollama")) return false;
+          const lease = dispatcher.list().find(row => row.agentId === context.agentId && row.runtimeId === "ollama"
+            && row.origin === "agent" && row.class === "heavy" && inlineHolders.has(row.holder));
+          return Boolean(lease && (await dispatcher.continueLease(lease.id)).allowed && dispatcher.get(lease.id)?.state === "active");
+        },
+        capacity: async modelId => (await dispatcher.preview({
+          class: "heavy", origin: "agent", agentId: "app:secretary", holder: "inline:owner-mail-check",
+          purpose: "Проверка допуска локального разбора писем", runtimeId: "ollama", modelId, requiresExplicitRuntimeConfirmation: true
+        })).granted
+      });
     }
-    throw new Error(`подписки сейчас не могут разобрать письма (${problems.join("; ")})`);
-  } });
+  });
   const secretary = new SecretaryService({ store, tasks: taskService, goals, registry, mail, work, inbox: options.secretaryInbox, sandbox: join(directory, "sandbox"), dailyDigest: !options.adapters,
     ...(!options.adapters ? { factoryMetric: readFactoryMetric, mailDigest: () => ownerMail.morning() } : {}),
     workSummary: async () => {
-      const { items, sources } = await work.list();
+      const { items: all, sources } = await work.list();
+      const unavailable = Object.values(sources).filter(s => !s.ok).map(s => s.label);
+      const items = all.filter(item => sources[item.system]?.ok === true);
       const asks = items.filter(item => item.state === "needs_owner");
-      return { needsOwner: asks.length, stalled: items.filter(item => item.state === "stalled").length, active: items.filter(item => item.state === "active").length,
+      return { unavailable, needsOwner: asks.length, stalled: items.filter(item => item.state === "stalled").length, active: items.filter(item => item.state === "active").length,
         needsOwnerItems: asks.map(item => ({ where: sources[item.system]?.label ?? item.system, title: item.title, what: item.detail || "ждёт твоего решения", url: item.url })) };
     },
     onReport: report => {
       if (!notifyKinds.has(report.kind)) return;
-      const subject = { needs_owner: "Нужен ты", goal_accepted: "Цель достигнута", goal_stalled: "Цель застряла", daily_digest: "Утренняя сводка", plan_ready: "План готов" }[report.kind as string] ?? report.kind;
+      const subject = { goal_accepted: "Цель достигнута", goal_stalled: "Цель застряла", daily_digest: "Утренняя сводка", plan_ready: "План готов" }[report.kind as string] ?? report.kind;
       void mail.send(registry.app("secretary", "Секретарь"), { to: "owner", subject, body: report.text, ...(report.goalId ? { goalId: report.goalId } : {}) }).catch(() => undefined);
       telegram.notify(`${subject}\n${report.text}`);
     } });
@@ -435,6 +471,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     for (const job of ownerMail.jobs()) scheduler.register(job); // before the digest, which waits for a running pass
     scheduler.register({ id: "secretary.digest", title: "Секретарь: утренняя сводка владельцу", owner: "app:secretary", cadence: { dailyAt: "09:00" }, class: "light",
       note: "Одна сводка в день; после перезапуска пропущенная приходит один раз.", run: () => secretary.maybeDigest() });
+    scheduler.register({ id: "secretary.evening", title: "Секретарь · вечерняя сводка в Мастерской", owner: "app:secretary",
+      cadence: { dailyAt: "20:00" }, class: "light", note: "Итог дня без рассылки и повторной обработки почты.", run: () => secretary.maybeEveningDigest() });
     scheduler.register({ id: "local.wake", title: "Поднять Ollama в свободное окно, если подписки недоступны", owner: "system", cadence: { everyMs: 10 * 60_000 }, class: "light",
       note: "Только сервер Ollama; веса грузятся по резерву GPU задачи. Режим владельца и admission решают.", run: wakeLocal });
     // Tove pushes every goal: one next step per pass, to Buzha for the outside world or to a developer for code.
@@ -491,7 +529,9 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     profiles: () => dispatcher.listProfiles(),
     models: loadModelGroups,
     runtimes: async () => {
-      const snapshot = supervisor.recentLocalRuntimeSnapshot(15_000) ?? await supervisor.readLocalRuntimeSnapshot();
+      // Model discovery registers local endpoints in the existing runtime registry.
+      await modelCatalogProbe.read().catch(() => undefined);
+      const snapshot = await supervisor.readLocalRuntimeStatusSnapshot();
       return snapshot.runtimes.map(runtime => ({ ...runtime, recommendedFreeVramMiB: registryModule.getRegisteredLocalRuntime(runtime.id)?.recommendedFreeVramMiB }));
     },
     agents: loadAgentApps,
@@ -543,7 +583,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   async function status() {
     // The header must not show quota from hours ago: someone looking is a reason to re-read it (TTL 60 s, background).
     void taskService.refreshExecutorProbes(false).catch(() => undefined);
-    const [effective, resources, activity] = await Promise.all([mode(), telemetry().catch(() => undefined),
+    const [effective, resources, activity] = await Promise.all([mode(), statusTelemetry().catch(() => undefined),
       ownerActivity({ heavyLeaseActive: dispatcher.list().some(lease => lease.class === "heavy") })]);
     const all = taskService.list({ limit: 10_000 });
     const counts = all.reduce<Record<string, number>>((sum, task) => { sum[task.state] = (sum[task.state] ?? 0) + 1; return sum; }, {});
@@ -567,41 +607,68 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     };
   }
 
-  async function setManualMode(identity: AgentIdentity, next: { mode: ComputerMode | null; until?: string | null }): Promise<void> {
+  async function setManualMode(identity: AgentIdentity, next: { mode: ComputerMode | null; until?: string | null; profileId?: ComputerProfileId }): Promise<void> {
     if (!identity.policy.canSetComputerMode) throw new Error("Режим компьютера переключает только владелец.");
-    if (next.mode === null) modeState.manual = undefined;
-    else {
-      if (!["owner_busy", "background", "free"].includes(next.mode)) throw new Error("Неизвестный режим.");
-      if (next.until && !Number.isFinite(Date.parse(next.until))) throw new Error("until должен быть датой ISO.");
-      modeState.manual = { mode: next.mode, setAt: new Date().toISOString(), by: identity.id, until: next.until ?? null } satisfies ManualMode;
-    }
-    await saveMode();
-    taskService.kick();
+    await updateMode(draft => {
+      if (next.mode === null) draft.manual = undefined;
+      else {
+        if (!["owner_busy", "background", "free"].includes(next.mode)) throw new Error("Неизвестный режим.");
+        if (next.until && !Number.isFinite(Date.parse(next.until))) throw new Error("until должен быть датой ISO.");
+        draft.manual = { mode: next.mode, setAt: new Date().toISOString(), by: identity.id, until: next.until ?? null, ...(next.profileId ? { profileId: next.profileId } : {}) } satisfies ManualMode;
+      }
+    });
+  }
+
+  async function setWatchedApps(identity: AgentIdentity, apps: string[] | null) {
+    if (!identity.policy.canSetComputerMode) throw new Error("Список приложений меняет только владелец.");
+    await updateMode(draft => {
+      draft.ownerApps = apps ? [...apps] : defaultComputerModeState().ownerApps;
+      draft.ownerAppsCustomized = apps !== null;
+    });
+  }
+
+  async function setComputerProfile(identity: AgentIdentity, id: ComputerProfileId, input: ProfileSettings) {
+    if (!identity.policy.canSetComputerMode) throw new Error("Настройки профиля меняет только владелец.");
+    await updateMode(draft => {
+      draft.profiles = { ...draft.profiles, [id]: { minutes: input.minutes, ...sanitizeLimits(input) } };
+    });
+  }
+
+  async function applyComputerProfile(identity: AgentIdentity, id: ComputerProfileId, settings?: ProfileSettings) {
+    if (!identity.policy.canSetComputerMode) throw new Error("Режим компьютера переключает только владелец.");
+    await updateMode(draft => {
+      if (settings) draft.profiles = { ...draft.profiles, [id]: { minutes: settings.minutes, ...sanitizeLimits(settings) } };
+      const profile = computeProfiles(draft).find(item => item.id === id);
+      if (!profile) throw new Error("Неизвестный профиль.");
+      const now = Date.now();
+      const until = profile.settings.minutes ? new Date(now + profile.settings.minutes * 60_000).toISOString() : null;
+      draft.manual = { mode: profile.mode, profileId: profile.id, by: identity.id, setAt: new Date(now).toISOString(), until };
+    });
   }
 
   async function setSchedule(identity: AgentIdentity, rules: ScheduleRule[]): Promise<void> {
     if (!identity.policy.canSetComputerMode) throw new Error("Расписание задаёт только владелец.");
     if (!Array.isArray(rules) || rules.length > 50) throw new Error("Нужен список правил (не больше 50).");
     for (const rule of rules) { const problem = validateScheduleRule(rule); if (problem) throw new Error(`Правило ${rule.id ?? "?"}: ${problem}`); }
-    modeState.schedule = rules.map(rule => ({ id: rule.id, days: [...new Set(rule.days)].sort(), from: rule.from, to: rule.to, mode: rule.mode, ...(rule.label ? { label: rule.label.slice(0, 80) } : {}) }));
-    await saveMode();
-    taskService.kick();
+    await updateMode(draft => {
+      draft.schedule = rules.map(rule => ({ id: rule.id, days: [...new Set(rule.days)].sort(), from: rule.from, to: rule.to, mode: rule.mode, ...(rule.label ? { label: rule.label.slice(0, 80) } : {}) }));
+    });
   }
 
   async function setLimits(identity: AgentIdentity, limits: Partial<Record<ComputerMode, Partial<ModeLimits>>>): Promise<void> {
     if (!identity.policy.canSetComputerMode) throw new Error("Пределы режимов задаёт только владелец.");
-    for (const key of Object.keys(limits) as ComputerMode[]) {
-      if (!(key in modeState.limits)) continue;
-      modeState.limits[key] = { ...modeState.limits[key], ...sanitizeLimits(limits[key] ?? {}) };
-    }
-    await saveMode();
-    taskService.kick();
+    await updateMode(draft => {
+      for (const key of Object.keys(limits) as ComputerMode[]) {
+        if (!(key in draft.limits)) continue;
+        draft.limits[key] = { ...draft.limits[key], ...sanitizeLimits(limits[key] ?? {}) };
+      }
+    });
   }
 
   function close(): void { scheduler.close(); clearInterval(sampler); clearInterval(appPidTimer); activityMonitor.stop(); secretary.close(); telegram.stop(); taskService.close(); buzha.close(); void buzhaTools.close(); }
 
   toolCatalog = catalog;
-  return { apiUrl, callers, scheduler, ownerGrants, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, advanced, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
+  return { apiUrl, callers, scheduler, ownerGrants, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, advanced, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setWatchedApps, setComputerProfile, applyComputerProfile, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
     modeState: () => modeState };
 }
 
@@ -863,9 +930,14 @@ async function pickBuzhaTextModel(tier: BuzhaTier, prompt: string): Promise<Loca
   return chosen ? { provider, providerModelId: chosen.providerModelId, displayName: chosen.name, runtimeId: "subscription", contextTokens: 100000 } : undefined;
 }
 
+const modelCatalogProbe = createStatusProbe(async () => {
+  const { loadLiveModelCatalogV1 } = await import("../routes/models");
+  return loadLiveModelCatalogV1();
+}, 60_000);
+
 async function loadModelGroups() {
-  const [{ loadLiveModelCatalogV1 }, exposure] = await Promise.all([import("../routes/models"), import("../services/model-exposure")]);
-  const [catalog, policy] = await Promise.all([loadLiveModelCatalogV1(), exposure.readModelExposurePolicy()]);
+  const [catalog, exposure] = await Promise.all([modelCatalogProbe.read(), import("../services/model-exposure")]);
+  const policy = await exposure.readModelExposurePolicy();
   const entries = exposure.modelExposureEntries(catalog, policy).filter(entry => entry.exposed);
   return exposure.groupModelExposure(entries, policy).map(group => ({
     type: group.type, label: group.label,

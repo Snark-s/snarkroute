@@ -225,6 +225,14 @@ export async function createLibrary(options: { path?: string; title?: string; li
   return readLibrarySnapshot(libraryPath);
 }
 
+/** Project binding never needs a cover, image scan or a change to the active Canvas. */
+export async function projectLocations() {
+  const records = await listProjectRecords();
+  return Promise.all(records.map(async ({ path }) => ({
+    id: await projectIdForPath(path), path, title: basename(path) || "Проект",
+  })));
+}
+
 export async function listLibraryProjects(): Promise<{ projects: LibraryProjectSummary[] }> {
   const activePath = await ensureCurrentLibrary();
   const records = await listProjectRecords(activePath);

@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { appendFile, mkdir, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { Sentinel, SENTINEL_INTERVAL_MS, defaultSentinelTiles, type SentinelRunResult, type SentinelTicket, type SentinelTile } from "./sentinel";
+import { Sentinel, SENTINEL_INTERVAL_MS, defaultSentinelTiles, type SentinelDiagnostics, type SentinelRunResult, type SentinelTicket, type SentinelTile } from "./sentinel";
 import { repoRoot } from "./system-update";
 import { autonomousAppIntent, isAutonomousAppId, startAutonomousApp, type AutonomousAppId, type AutonomousAppIntent } from "./autonomous-apps";
+import { defaultSnarkDeployDeps, type BackupRunStatus } from "./snarkdeploy-backup";
 
 /** First check shortly after startup so the API is already listening. */
 export const SENTINEL_FIRST_RUN_MS = 30_000;
@@ -12,6 +13,33 @@ export const SENTINEL_FIRST_RUN_MS = 30_000;
 export const PASSPORT_CHECK_INTERVAL_MS = 24 * 60 * 60_000;
 
 export type PassportCheckResult = { version?: string; errors: string[]; warnings: string[] };
+
+const DISK_WARNING_BYTES = 5 * 1024 ** 3;
+const BACKUP_WARNING_MS = 7 * 24 * 60 * 60_000;
+
+export async function workshopDiagnostics(
+  root: string = repoRoot(),
+  backupStatus: string = defaultSnarkDeployDeps().statusFile,
+  at = new Date(),
+  diskInfo: (path: string) => Promise<{ bavail: number; bsize: number }> = path => statfs(path),
+): Promise<SentinelDiagnostics> {
+  const [disk, backup] = await Promise.allSettled([
+    diskInfo(root), readFile(backupStatus, "utf8").then(text => JSON.parse(text) as BackupRunStatus),
+  ]);
+  const freeBytes = disk.status === "fulfilled" && disk.value.bsize > 0 ? disk.value.bavail * disk.value.bsize : NaN;
+  const run = backup.status === "fulfilled" ? backup.value : undefined;
+  const verifiedAt = Array.isArray(run?.steps) && /^[0-9a-f]{64}$/i.test(run.bundle?.sha256 ?? "")
+    ? run.steps.find(step => step.id === "verify" && step.state === "done")?.at : undefined;
+  const backupAge = at.getTime() - Date.parse(verifiedAt ?? "");
+  return {
+    disk: Number.isFinite(freeBytes) && freeBytes >= 0
+      ? { state: freeBytes < DISK_WARNING_BYTES ? "warning" : "ok", freeBytes }
+      : { state: "unknown" },
+    backup: verifiedAt && Number.isFinite(backupAge) && backupAge >= 0
+      ? { state: backupAge >= BACKUP_WARNING_MS ? "warning" : "ok", verifiedAt }
+      : { state: "unknown" },
+  };
+}
 
 export function sentinelDataDir(root = repoRoot()): string {
   return join(root, "data", "sentinel");
@@ -54,7 +82,8 @@ export function runPassportCheck(root = repoRoot()): Promise<PassportCheckResult
     execFile(process.execPath, [join(root, "scripts", "passport-check.mjs"), "--git", "--json"],
       { cwd: root, timeout: 60_000, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => {
         try {
-          const parsed = JSON.parse(String(stdout || "{}"));
+          const parsed = JSON.parse(String(stdout));
+          if (!Array.isArray(parsed.errors) || !Array.isArray(parsed.warnings)) throw new Error("Invalid passport report");
           resolve({ version: parsed.version, errors: parsed.errors ?? [], warnings: parsed.warnings ?? [] });
         } catch {
           resolve({ errors: [`passport-check не запустился: ${error?.message ?? "нет вывода"}`], warnings: [] });
@@ -75,6 +104,7 @@ export function runPassportCheck(root = repoRoot()): Promise<PassportCheckResult
 export function attachSentinel(app: FastifyInstance, options: {
   dataDir?: string; firstRunMs?: number; intervalMs?: number; sentinel?: Sentinel;
   tiles?: () => SentinelTile[]; passportCheck?: () => Promise<PassportCheckResult>; now?: () => Date;
+  diagnostics?: () => Promise<SentinelDiagnostics>;
   /** E2: hands the pulse to the Workshop clock. Resolves false when that clock is unavailable; then the own timer runs. */
   clock?: (job: { everyMs: number; firstDelayMs: number; run: () => Promise<unknown> }) => Promise<boolean>;
 } = {}): { runNow: () => Promise<SentinelRunResult>; latest: () => SentinelRunResult | null } {
@@ -91,28 +121,49 @@ export function attachSentinel(app: FastifyInstance, options: {
     await appendFile(join(dir, "tickets.jsonl"), JSON.stringify(ticket) + "\n", "utf8")
       .catch(error => app.log.warn({ error }, "sentinel ticket write failed"));
   };
-  const sentinel = options.sentinel ?? new Sentinel({
-    pulseSink: pulse => write("pulse.json", pulse).catch(error => app.log.warn({ error }, "sentinel pulse write failed")),
-    ticketSink: appendTicket
-  });
+  const sentinel = options.sentinel ?? new Sentinel({ ticketSink: appendTicket });
+  let passportWarning = false;
   const passport = async (): Promise<SentinelTicket | undefined> => {
     const at = now();
     if (lastPassportAt !== undefined && at.getTime() - lastPassportAt < PASSPORT_CHECK_INTERVAL_MS) return undefined;
-    lastPassportAt = at.getTime();
     const result = await (options.passportCheck ?? runPassportCheck)();
+    lastPassportAt = at.getTime();
     await write("passport.json", { checkedAt: at.toISOString(), ...result }).catch(error => app.log.warn({ error }, "sentinel passport write failed"));
     const ticket = passportTicket(result, at);
+    passportWarning = !!ticket;
     if (ticket) await appendTicket(ticket);
     return ticket;
   };
-  const runNow = async () => {
-    const result = await sentinel.runOnce((options.tiles ?? sentinelTiles)());
-    const drift = await passport().catch(error => { app.log.warn({ error }, "sentinel passport check failed"); return undefined; });
+  const collect = async () => {
+    const [result, diagnostics] = await Promise.all([
+      sentinel.runOnce((options.tiles ?? sentinelTiles)()),
+      Promise.resolve().then(() => options.diagnostics?.()).catch(error => {
+        app.log.warn({ error }, "sentinel diagnostics failed");
+        return undefined;
+      }),
+    ]);
+    if (diagnostics) result.diagnostics = diagnostics;
+    const drift = await passport().catch(error => {
+      passportWarning = true;
+      app.log.warn({ error }, "sentinel passport check failed");
+      return undefined;
+    });
     if (drift) result.tickets = [...result.tickets, drift];
+    const issues = diagnostics ? Object.entries(diagnostics).filter(([, item]) => item.state !== "ok").map(([key]) => key)
+      : options.diagnostics ? ["diagnostics"] : [];
+    if (passportWarning) issues.push("passport");
+    if (result.status === "ok" && issues.length) {
+      result.status = "degraded";
+      result.pulse = { ...result.pulse, status: "ждёт", result: "ждёт", reason: issues.join(", ") };
+    }
     latest = result;
+    await write("pulse.json", result.pulse).catch(error => app.log.warn({ error }, "sentinel pulse write failed"));
     await write("latest.json", result).catch(error => app.log.warn({ error }, "sentinel latest write failed"));
     return result;
   };
+
+  let pending: Promise<SentinelRunResult> | undefined;
+  const runNow = () => pending ??= collect().finally(() => { pending = undefined; });
 
   app.get("/api/sentinel", async () => ({ ok: true, enabled: process.env.SNARKROUTE_SENTINEL !== "0", latest }));
 

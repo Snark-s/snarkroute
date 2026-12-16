@@ -18,16 +18,63 @@ describe("D4: work registry projections", () => {
       url.endsWith("/api/goals") ? { goals: [
         { id: "g1", title: "Выручка", status: "active", stalled: 4, target: 0.01, last_value: 0, updated_at: "2026-11-04T09:00:00Z" },
         { id: "g2", title: "Реестр", status: "needs_review", stalled: 13, verified_units: 2, updated_at: "2026-11-04T09:00:00Z" },
-        { id: "g3", title: "Отчёт", status: "active", stalled: 0, updated_at: "2026-11-04T09:00:00Z" }] }
+        { id: "g3", title: "Отчёт", status: "active", stalled: 0, target: 15, updated_at: "2026-11-04T09:00:00Z" }] }
       : url.endsWith("/api/status") ? { lines: [{ id: "adobe_stock", name: "Adobe Stock", status: "pilot", status_label: "пилот", sales: { note: "продаж нет" } }] }
       : { obstacles: [{ id: "o1", title: "Нет модели", status: "open", needs: "technical", line_id: "apparel_u2y" }, { id: "o2", title: "Закрыто", status: "resolved" }] }))));
     const tove = await toveSource("http://t").fetch();
     // Open obstacles are Tove's questions to the owner and come first; resolved ones are not shown.
     expect(tove.map(item => [item.externalId, item.state])).toEqual([["obstacle:o1", "needs_owner"], ["g1", "stalled"], ["g2", "needs_owner"], ["g3", "active"]]);
     expect(tove[1].progress).toBe("0 из 0.01");
+    expect(tove[3].progress).toBe("Фактическое значение ещё не измерено");
     const factory = await factorySource("http://f").fetch();
     expect(factory.map(item => [item.externalId, item.state])).toEqual([["line:adobe_stock", "active"], ["obstacle:o1", "stalled"]]);
     vi.unstubAllGlobals();
+  });
+
+  it.each([toveSource("http://t"), factorySource("http://f")])("keeps $system questions when only obstacles fail and clears them on a real empty response", async source => {
+    let mode = "ok";
+    let now = Date.parse("2026-01-01T00:00:00Z");
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.endsWith("/api/obstacles")) {
+        if (mode === "offline") return new Response("", { status: 503 });
+        if (mode === "bad") return Response.json({ error: "not a list" });
+        return Response.json({ obstacles: mode === "empty" ? [] : [
+          { id: "one", title: "Check first", status: "open", needs: "owner" },
+        ] });
+      }
+      if (mode === "goals-offline") return new Response("", { status: 503 });
+      return Response.json({ goals: [{ id: mode, title: mode }], lines: [{ id: mode, name: mode }] });
+    }));
+    try {
+      const registry = new WorkRegistry({ store: new AgentOpsStore(join(directory, source.system)), sources: [source], now: () => now });
+      const system = source.system;
+      mode = "offline";
+      const incomplete = await registry.list();
+      expect(incomplete.sources[system].ok).toBe(false);
+      expect(incomplete.sources[system].lastSuccessAt).toBeUndefined();
+      expect(incomplete.items.map(row => row.state)).toEqual(["active"]);
+      mode = "ok";
+      const first = await registry.list({ refresh: true });
+      expect(first.items.filter(row => row.state === "needs_owner")).toHaveLength(1);
+      for (mode of ["offline", "bad"]) {
+        now += 60_000;
+        const partial = await registry.list({ refresh: true });
+        expect(partial.sources[system]).toMatchObject({ ok: false, lastSuccessAt: first.sources[system].at });
+        expect(partial.items.filter(row => row.state === "needs_owner")).toHaveLength(1);
+        expect(partial.items.find(row => row.state === "active")?.title).toContain(mode);
+        expect(partial.items).toHaveLength(2);
+      }
+      mode = "empty";
+      const recovered = await registry.list({ refresh: true });
+      expect(recovered.sources[system].ok).toBe(true);
+      expect(recovered.items).toHaveLength(1);
+      expect(recovered.items[0].state).toBe("active");
+      mode = "goals-offline";
+      const reversed = await registry.list({ refresh: true });
+      expect(reversed.sources[system].ok).toBe(false);
+      expect(reversed.items.find(row => row.state === "active")?.title).toContain("empty");
+      expect(reversed.items.filter(row => row.state === "needs_owner")).toHaveLength(1);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it("projects PersonaCore tasks, keeping finished ones only for three days", async () => {
@@ -57,11 +104,12 @@ describe("D4: work registry projections", () => {
     const source: ProjectionSource = { system: "tove", label: "Tove", fetch: async () => { if (fail) throw new Error("connection refused"); return [{ externalId: "g1", title: "Цель", state: "active", updatedAt: "2026-11-04T09:00:00Z" }]; } };
     const registry = new WorkRegistry({ store: new AgentOpsStore(join(directory, "data")), sources: [source] });
     await registry.init();
-    expect((await registry.list()).items).toHaveLength(1);
+    const ready = await registry.list();
+    expect(ready.items).toHaveLength(1);
     fail = true;
     const stale = await registry.list({ refresh: true });
     expect(stale.items).toHaveLength(1);
-    expect(stale.sources.tove).toMatchObject({ ok: false, error: "connection refused" });
+    expect(stale.sources.tove).toMatchObject({ ok: false, error: "connection refused", lastSuccessAt: ready.sources.tove.at });
 
     await expect(registry.push(who("app:tove"), "factory", "x", { title: "t", state: "active" })).rejects.toThrow(/app:factory/);
     await expect(registry.push(who("app:factory"), "factory", "x", { title: "t", state: "weird" })).rejects.toThrow(/state/);

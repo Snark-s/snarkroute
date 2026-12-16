@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { explainProcess } from "./process-explanations";
 import { BridgeLaunchProfiles } from "./BridgeLaunchProfiles";
@@ -33,7 +34,16 @@ function included(i:Item,p:Preferences){
   if(effectiveRisk(i,p)==="high")return p.profile==="custom"&&p.selected.includes(i.id)&&(p.highSelected??[]).includes(i.id);
   return i.explicit&&!p.selected.includes(i.id)?false:p.profile==="custom"?p.selected.includes(i.id):p.profile==="light"?i.risk==="low":true;
 }
+export function memoryReleaseEstimate(plan: ReadonlyArray<Pick<Item, "privateRam" | "vram">>) {
+  function sum(key: "privateRam" | "vram") {
+    if (plan.some(item => item[key] == null || !Number.isFinite(item[key]))) return null;
+    return plan.reduce((total, item) => total + Math.max(0, item[key] ?? 0), 0);
+  }
+  return { ram: sum("privateRam"), vram: sum("vram") };
+}
+
 export function DesktopMemoryPanel({ owner, request, onChanged }: { owner:boolean; request:Request; onChanged:()=>void }) {
+  const active = useWorkshopActive();
   const [open,setOpen]=useState(true);
   const [status,setStatus]=useState<Status>();
   const [prefs,setPrefs]=useState<Preferences>();
@@ -65,11 +75,11 @@ export function DesktopMemoryPanel({ owner, request, onChanged }: { owner:boolea
     finally{if(version===refreshRef.current){refreshPendingRef.current=false;setRefreshing(false);}}
   }
   useEffect(()=>{
-    if(!open||!owner)return;
+    if(!active||!open||!owner)return;
     void refresh();
     const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},15000);
     return ()=>window.clearInterval(timer);
-  },[open,owner]);
+  },[active,open,owner]);
   useEffect(()=>{
     const onHash=()=>{if(location.hash==="#desktop-memory")setOpen(true);};
     window.addEventListener("hashchange",onHash);return ()=>window.removeEventListener("hashchange",onHash);
@@ -119,6 +129,7 @@ export function DesktopMemoryPanel({ owner, request, onChanged }: { owner:boolea
   const rows=(status?.items??[]).filter(i=>!filter||[i.name,i.path,...Object.values(explainProcess(i.name,i.path,i.eligible,i.risk)),...i.processes.map(p=>String(p.pid))].some(s=>s.toLowerCase().includes(filter.toLowerCase()))).filter(i=>!prefs||riskFilter==="all"||effectiveRisk(i,prefs)===riskFilter).sort((a,b)=>sort==="vram"?(b.vram??-1)-(a.vram??-1):sort==="name"?a.name.localeCompare(b.name):(b.privateRam??b.ram)-(a.privateRam??a.ram));
   const selected=status&&prefs?status.items.filter(i=>included(i,prefs)):[];
   const plan=prefs?selected.filter(i=>hasCloseableWindow(i)||(canCloseInBackground(i,prefs)&&prefs.backgroundSelected.includes(i.id))):[];
+  const estimate=memoryReleaseEstimate(plan);
   const busy=Boolean(actionInProgress);
   const all=status?.items??[];
   const ramMax=Math.max(1,...all.map(i=>i.privateRam??0));
@@ -128,7 +139,7 @@ export function DesktopMemoryPanel({ owner, request, onChanged }: { owner:boolea
   return <details id="desktop-memory" className="opsTask" open={open} onToggle={e=>setOpen(e.currentTarget.open)} style={{margin:"14px 0"}}>
     <summary><strong>Память компьютера · режимы RAM / VRAM</strong></summary>
     {!owner?<p>Войди в Мастерскую как владелец, чтобы увидеть процессы и настроить выгрузку.</p>:<>
-      <BridgeLaunchProfiles request={request} visible={open}/>
+      <BridgeLaunchProfiles request={request} visible={active&&open}/>
       {!prefs||!status?<><button type="button" className="secretaryButton" disabled={refreshing} onClick={()=>void refresh()}>Обновить процессы</button><p role="status">{refreshError||"Загружаю список…"}</p></>:<>
         <div style={{display:"flex",flexWrap:"wrap",gap:10,alignItems:"center"}}>
           <strong>Свободно RAM {mib(status.freeRam)} / {mib(status.totalRam)}</strong><strong>VRAM {mib(status.gpuFree)}</strong>
@@ -139,7 +150,7 @@ export function DesktopMemoryPanel({ owner, request, onChanged }: { owner:boolea
           <div style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:12}}><span>RAM занято {mib(Math.max(0,status.totalRam-status.freeRam))}</span><span>{Math.round(100*Math.max(0,status.totalRam-status.freeRam)/Math.max(1,status.totalRam))}%</span></div>
           <MemoryBar value={Math.max(0,status.totalRam-status.freeRam)} max={status.totalRam} color={memoryColor.ram} label="Занято RAM"/>
         </div>
-        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(240px,1fr))",gap:14,margin:"12px 0 18px"}}>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(min(240px,100%),1fr))",gap:14,margin:"12px 0 18px"}}>
           {([{title:"Больше всего RAM",items:topRam,key:"privateRam",max:ramMax,color:memoryColor.ram},{title:"Больше всего VRAM",items:topVram,key:"vram",max:vramMax,color:memoryColor.vram}] as const).map(chart=><section key={chart.key} style={{border:"1px solid #7774",borderRadius:8,padding:12,minWidth:0}}>
             <strong>{chart.title}</strong>
             <small style={{display:"block",opacity:.72,marginTop:3}}>Шкала: максимум среди измеренных групп</small>
@@ -153,7 +164,15 @@ export function DesktopMemoryPanel({ owner, request, onChanged }: { owner:boolea
           <label><input type="checkbox" disabled={busy} checked={prefs.enabled} onChange={e=>update({...prefs,enabled:e.target.checked})}/> Связать с ручным режимом «Компьютер свободен»</label>
           <label>Профиль <select disabled={busy} value={prefs.profile} onChange={e=>update({...prefs,profile:e.target.value as Profile})}>{Object.entries(labels).map(([v,t])=><option key={v} value={v}>{t}</option>)}</select></label>
         </div>
-        <p><strong>Доступно к закрытию {plan.length} из {selected.length} выбранных групп.</strong> {mib(plan.reduce((s,i)=>s+(i.privateRam??0),0))} частной RAM и {mib(plan.some(i=>i.vram==null)?null:plan.reduce((s,i)=>s+(i.vram??0),0))} VRAM по текущему замеру.</p>
+        <section className="secretaryContext" aria-label="Прогноз освобождения памяти">
+          <p><strong>Прогноз освобождения.</strong> Частная RAM {mib(estimate.ram)} · VRAM {mib(estimate.vram)}.</p>
+          <p>Оценка по памяти выбранных процессов. Фактическое освобождение будет измерено после закрытия приложений.</p>
+          {plan.length ? <details><summary>План закрытия · {plan.length} из {selected.length} групп</summary>
+            <ul>{plan.map(item => <li key={item.id}><strong>{item.name}</strong> · {item.reason}{" "}
+              <button type="button" className="secretaryButton" disabled={busy} onClick={() => toggle(item)}>Исключить</button>
+            </li>)}</ul>
+          </details> : <p>В текущем плане нет процессов для закрытия.</p>}
+        </section>
         <div style={{display:"flex",flexWrap:"wrap",gap:8,margin:"12px 0"}}>
           <button type="button" className="secretaryButton" disabled={busy||!dirty} onClick={()=>void action("save")}>{actionInProgress==="save"?"Сохраняю…":"Сохранить профиль"}</button>
           <button type="button" className="secretaryButton primary" disabled={busy||Boolean(status.snapshot)} onClick={()=>void action("enter")}>{actionInProgress==="enter"?"Освобождаю…":"Сохранить и освободить"}</button>

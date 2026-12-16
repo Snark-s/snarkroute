@@ -103,6 +103,17 @@ A non-destructive restore preview is also available:
 
     python deploy\snarkdeploy\snarkdeploy.py restore <bundle.zip> --dry-run
 
+To rehearse recovery offline, use `snapshot --manifest <copy-manifest.json> --component <id> --output <directory>`
+for each file-only component, then `verify <bundle.zip>` and `restore <bundle.zip> --staging-root <new-directory>`.
+The staging command verifies the entire archive and extracts it into directories named after the component IDs.
+It publishes the root only after every component is restored. It refuses incomplete snapshots and existing
+destinations. Service registration, network fetches and application startup are disabled in this mode.
+
+For an existing multi-component archive, `python tests/stack/restore_archive_probe.py <bundle.zip> --target <new-directory>`
+relocates the component roots and registry inside the target, requires the embedded Git bundles and checks the
+restored revisions. The probe skips application startup and dependency installation. The standard `restore --offline`
+command fails when a commit cannot be found locally or in the archive.
+
 ## What is not silently restored
 
 - The ordinary recovery ZIP never contains API keys, provider tokens, passwords or SSH private keys. Those live only in the separate AES-256 secrets archive and are restored only when explicitly selected.

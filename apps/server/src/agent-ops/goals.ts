@@ -26,9 +26,9 @@ export type Goal = {
   closedAt?: string;
   note?: string;
   /** The goal waits for the owner (D-03 reasons only). Without this a decision asked in a chat never reaches him. */
-  ownerQuestion?: { reason: OwnerReason; text: string; at: string; by: string };
+  ownerQuestion?: { revision?: string; reason: OwnerReason; text: string; at: string; by: string };
   /** The owner's last answers, newest first; the driving agent reads them here and in its mailbox. */
-  ownerAnswers?: Array<{ question: string; answer: string; at: string }>;
+  ownerAnswers?: Array<{ decisionId?: string; question: string; answer: string; at: string }>;
   /**
    * The criterion split into observable conditions with their last measured state. Progress of a goal is what is
    * true in the world, not how many queue stages were accepted: on 12.11.2026 the FL.ru profile already had its
@@ -66,7 +66,7 @@ const MAX_GOALS = 2000;
 export function goalProgress(stages: AgentTask[]): GoalProgress {
   const count = (test: (task: AgentTask) => boolean) => stages.filter(test).length;
   const verified = count(task => task.state === "verified"), failed = count(task => task.state === "failed"), cancelled = count(task => task.state === "cancelled");
-  const needsOwner = count(task => task.state === "blocked"), active = count(task => !TERMINAL_STATES.has(task.state));
+  const needsOwner = count(task => task.state === "blocked" && Boolean(task.ownerReason)), active = count(task => !TERMINAL_STATES.has(task.state));
   const counted = stages.length - cancelled;
   const status: GoalProgress["status"] = !stages.length ? "no_stages" : needsOwner ? "needs_owner" : active ? "in_progress" : counted && verified === counted ? "all_accepted" : "stalled";
   return { total: stages.length, verified, failed, cancelled, active, needsOwner, percent: counted ? Math.round(verified / counted * 100) : 0, status };
@@ -96,6 +96,12 @@ export class GoalService {
   /** The owner, the goal's creator and assignee, and trusted agents (level 3+) see goals: one shared picture. */
   canRead(goal: Goal, identity: AgentIdentity): boolean {
     return identity.kind === "owner" || identity.policy.level >= 3 || goal.createdBy === identity.id || goal.assignee === identity.id;
+  }
+
+  /** Board rows may refer to goals outside the first page of goal cards. */
+  stateFor(id: string, identity: AgentIdentity): GoalState | undefined {
+    const goal = this.goals.get(id);
+    return goal && this.canRead(goal, identity) ? goal.state : undefined;
   }
 
   private canDrive(goal: Goal, identity: AgentIdentity): boolean {
@@ -164,6 +170,15 @@ export class GoalService {
     return { ...goal, progress, stages:stages.map(task => ({ id: task.id, title: task.title, state: task.state, reason: task.reason, after: task.spec.after ?? [], agentId: task.agentId, updatedAt: task.updatedAt })) };
   }
 
+  // Filter the complete store first, without computing progress for unrelated goals.
+  activeCount(identity: AgentIdentity): number {
+    return [...this.goals.values()].filter(g => g.state === "active" && this.canRead(g, identity)).length;
+  }
+
+  openQuestions(identity: AgentIdentity): Goal[] {
+    return [...this.goals.values()].filter(g => g.state === "active" && g.ownerQuestion && this.canRead(g, identity));
+  }
+
   list(identity: AgentIdentity, filter: { states?: GoalState[]; limit?: number } = {}): GoalView[] {
     return [...this.goals.values()]
       .filter(goal => this.canRead(goal, identity) && (!filter.states || filter.states.includes(goal.state)))
@@ -184,8 +199,8 @@ export class GoalService {
     const text = typeof input.text === "string" ? input.text.trim().slice(0, 2000) : "";
     if (!text) throw new AgentOpsError("BAD_GOAL", "Нужен вопрос: что решить и какие есть варианты.", {}, 400);
     const at = this.iso();
-    const same = goal.ownerQuestion?.text === text;
-    Object.assign(goal, { ownerQuestion: { reason: input.reason as OwnerReason, text, at: same ? goal.ownerQuestion!.at : at, by: identity.id }, updatedAt: at });
+    const same = goal.ownerQuestion?.text === text && goal.ownerQuestion.by === identity.id && goal.ownerQuestion.reason === input.reason;
+    Object.assign(goal, { ownerQuestion: { revision: same ? goal.ownerQuestion?.revision : randomUUID(), reason: input.reason as OwnerReason, text, at: same ? goal.ownerQuestion!.at : at, by: identity.id }, updatedAt: at });
     await this.save();
     if (!same) try { this.deps.onOwnerQuestion?.(goal); } catch { /* delivery is best-effort; the question stays on the goal */ }
     return this.view(goal);
@@ -217,16 +232,25 @@ export class GoalService {
   }
 
   /** The owner's answer clears the question, stays on the goal and goes to the driving agent. */
-  async answer(id: string, identity: AgentIdentity, answer: unknown): Promise<GoalView> {
+  async answer(id: string, identity: AgentIdentity, answer: unknown, decisionId?: string): Promise<GoalView> {
     const goal = this.require(id, identity);
     if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "На вопрос по цели отвечает владелец.", {}, 403);
     const text = typeof answer === "string" ? answer.trim().slice(0, 4000) : "";
     if (!goal.ownerQuestion || !text) throw new AgentOpsError("BAD_GOAL", goal.ownerQuestion ? "Нужен текст ответа." : "У цели нет открытого вопроса.", {}, 400);
     const at = this.iso();
-    goal.ownerAnswers = [{ question: goal.ownerQuestion.text, answer: text, at }, ...(goal.ownerAnswers ?? [])].slice(0, 10);
+    const question = goal.ownerQuestion, previous = goal.ownerAnswers, updated = goal.updatedAt;
+    goal.ownerAnswers = [{ question: goal.ownerQuestion.text, answer: text, at, ...(decisionId ? { decisionId } : {}) }, ...(goal.ownerAnswers ?? [])].slice(0, 10);
+    const attempted = goal.ownerAnswers;
     delete goal.ownerQuestion;
     goal.updatedAt = at;
-    await this.save();
+    try { await this.save(); }
+    catch (error) {
+      // A pending receipt is not proof of delivery. Keep any newer question intact.
+      if (goal.ownerAnswers === attempted) goal.ownerAnswers = previous;
+      goal.ownerQuestion ??= question;
+      if (goal.updatedAt === at) goal.updatedAt = updated;
+      throw error;
+    }
     try { this.deps.onOwnerAnswer?.(goal, text); } catch { /* the answer is already stored on the goal */ }
     return this.view(goal);
   }

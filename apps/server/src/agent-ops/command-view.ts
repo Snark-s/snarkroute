@@ -1,0 +1,69 @@
+import { lstat, open, realpath } from "node:fs/promises";
+import { extname, isAbsolute, relative, resolve } from "node:path";
+import { workspaceAllowed } from "./agents";
+import { validBytes } from "./handoff-files";
+import { AgentOpsError } from "./tasks";
+import type { AgentTask } from "./types";
+
+type Query = { scope?: string; from?: string; until?: string };
+
+export function commandTasks(visible: AgentTask[], query: Query) {
+  const from = Date.parse(query.from ?? ""), until = Date.parse(query.until ?? "");
+  const changes = query.scope === "claude";
+  if ((!changes && query.scope !== "yesterday") || !(until > from && until - from <= 26 * 3600000)) {
+    throw new AgentOpsError("BAD_PERIOD", "Нужен один календарный день и известная команда.", {}, 400);
+  }
+  const inside = (at: string) => Date.parse(at) >= from && Date.parse(at) < until;
+  const selected = visible.flatMap(task => {
+    if (task.archivedAt) return [];
+    const files = new Set<string>();
+    let at = "";
+    if (changes) {
+      for (const attempt of task.attempts) {
+        const when = attempt.endedAt ?? attempt.startedAt;
+        if (!/^claude(?:[-_]code)?$/i.test(attempt.executor) || !inside(when) || !attempt.changedFiles?.length) continue;
+        if (when > at) at = when;
+        for (const name of attempt.changedFiles) files.add(name);
+      }
+      if (!files.size) return [];
+    } else {
+      if (!inside(task.updatedAt) || ["verified", "cancelled"].includes(task.state)) return [];
+      at = task.updatedAt;
+    }
+    return [{ id: task.id, title: task.title, at, state: task.state, changes: [...files].slice(0, 8), totalFiles: files.size }];
+  }).sort((a, b) => b.at.localeCompare(a.at));
+  return { ok: true, total: selected.length, tasks: selected.slice(0, 30) };
+}
+
+const mimeTypes: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif",
+  mp4: "video/mp4", webm: "video/webm", mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg",
+};
+
+// A browser selects an index, never a file path. Recheck the recorded path even for a verified task.
+export async function mediaResult(task: AgentTask, index: unknown, roots: string[]) {
+  const missing = () => new AgentOpsError("PREVIEW_MISSING", "Предпросмотр этого результата недоступен.", {}, 404);
+  const dir = task.workdir;
+  if (task.state !== "verified" || !dir || !isAbsolute(dir) || !workspaceAllowed(dir, roots) ||
+      typeof index !== "string" || !/^(0|[1-9]\d{0,5})$/.test(index)) throw missing();
+  const name = task.result?.changedFiles?.[Number(index)];
+  if (!name || isAbsolute(name) || /[:\x00-\x1f]/.test(name) || name.split(/[\\/]/).some(part => !part || part.startsWith("."))) throw missing();
+  const ext = extname(name).slice(1).toLowerCase(), path = resolve(dir, name);
+  if (!Object.prototype.hasOwnProperty.call(mimeTypes, ext) || !workspaceAllowed(path, [dir])) throw missing();
+  try {
+    const info = await lstat(path);
+    if (!info.isFile() || info.nlink !== 1 || relative(path, await realpath(path))) throw missing();
+    if (info.size > 16 * 1024 * 1024) throw new AgentOpsError("MEDIA_LIMIT", "Для просмотра доступны файлы до 16 МиБ.", {}, 413);
+    const handle = await open(path, "r");
+    try {
+      const checked = await handle.stat();
+      if (checked.ino !== info.ino || checked.dev !== info.dev || checked.size !== info.size || checked.nlink !== 1) throw missing();
+      const bytes = Buffer.alloc(info.size);
+      if ((await handle.read(bytes, 0, bytes.length, 0)).bytesRead !== bytes.length || !validBytes(ext, bytes)) throw missing();
+      return { ok: true, mime: mimeTypes[ext], data: bytes.toString("base64") };
+    } finally { await handle.close(); }
+  } catch (error) {
+    if (error instanceof AgentOpsError) throw error;
+    throw missing();
+  }
+}

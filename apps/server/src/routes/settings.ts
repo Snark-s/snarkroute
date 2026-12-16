@@ -7,9 +7,13 @@ import { appCapabilities, appMode, deleteEnvValue, isElevenLabsEnabled, isGemini
 import { errorMessage } from "../services/errors";
 import { openRouterSettingsStatus } from "../providers/openrouter";
 import { normalizeSeedanceBackend, seedanceSettingsStatus, SEEDANCE_BACKENDS } from "../providers/seedance";
+import { launchSource } from "../services/workshop-version";
+const processStartedAt = new Date(Date.now() - process.uptime() * 1000).toISOString();
+
 export async function registerSettingsRoutes(app: FastifyInstance) {
 const backendVersion = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
-const health = async () => ({ ok: true, app: "snarkroute", service: "snarkroute-server", apiVersion: 1, backendVersion, snarkBrowserLiveVersion: 2, replicateEnabled: isReplicateEnabled(), tripoEnabled: isTripoEnabled(), geminiEnabled: isGeminiEnabled(), openaiEnabled: isOpenAiEnabled(), openrouterEnabled: isOpenRouterEnabled(), polzaEnabled: isPolzaEnabled(), segmindEnabled: isSegmindEnabled(), kieEnabled: isKieEnabled(), elevenlabsEnabled: isElevenLabsEnabled(), seedanceEnabled: isSeedanceEnabled(), worldLabsEnabled: isWorldLabsEnabled() });
+const launch = launchSource();
+const health = async () => ({ startedAt: processStartedAt, launchSource: launch, ok: true, app: "snarkroute", service: "snarkroute-server", apiVersion: 1, backendVersion, snarkBrowserLiveVersion: 2, replicateEnabled: isReplicateEnabled(), tripoEnabled: isTripoEnabled(), geminiEnabled: isGeminiEnabled(), openaiEnabled: isOpenAiEnabled(), openrouterEnabled: isOpenRouterEnabled(), polzaEnabled: isPolzaEnabled(), segmindEnabled: isSegmindEnabled(), kieEnabled: isKieEnabled(), elevenlabsEnabled: isElevenLabsEnabled(), seedanceEnabled: isSeedanceEnabled(), worldLabsEnabled: isWorldLabsEnabled() });
 app.get("/api/health", health);
 app.get("/health", health);
 

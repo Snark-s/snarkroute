@@ -10,9 +10,9 @@ export type DayFacts = { accepted: AgentTask[]; acceptedWithoutOwner: number; fa
 const DAY_MS = 24 * 3_600_000;
 
 /** One cause per waiting task, so the owner sees the few real bottlenecks instead of dozens of reasons. */
-export function idleCause(task: Pick<AgentTask, "state" | "reason">): string {
+export function idleCause(task: Pick<AgentTask, "state" | "reason" | "ownerReason">): string {
   const reason = task.reason ?? "";
-  if (task.state === "blocked") return "вопрос владельцу";
+  if (task.state === "blocked" && task.ownerReason) return "вопрос владельцу";
   if (/Проверяющая модель/i.test(reason)) return "ждут проверяющую модель";
   if (/подписк|резерв владельца|квот|лимит/i.test(reason)) return "ждут открытия подписок (Codex/Claude)";
   if (/Нет разрешённой доступной модели|Подходящих исполнителей сейчас нет|Нет подходящего исполнителя/i.test(reason)) return "нет подходящего исполнителя";

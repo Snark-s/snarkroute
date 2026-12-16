@@ -1,0 +1,203 @@
+{
+  "date": "2026-12-14",
+  "branch": "workshop-modernization",
+  "revision": "2032113c088cdba023dfb07c6783a863958d5f88",
+  "scope": "Классическое табло на «Сегодня» в тестовой ветке. Учитываются фоновые запросы браузера после входа тестового владельца. Рабочая Мастерская не менялась.",
+  "harness": {
+    "command": "python -X utf8 apps/launcher/scripts/dashboard-check.py --measure",
+    "route": "/#today",
+    "viewport": [
+      1366,
+      768
+    ],
+    "settlingMs": 1600,
+    "windowSeconds": 60,
+    "maxPerMinute": 20,
+    "identity": "Отдельный профиль Chromium. Вход и снимки гостя и владельца через Fastify.inject изолированного API. В браузере обмен тестового кода имитируется. Перед отсчётом активен выбор режима, загружены вопросы владельца.",
+    "interception": "Сборка Vite, service workers выключены. Playwright перехватывает весь трафик. Запросы к службам и показания приборов получают контролируемые ответы. Нет сетевого доступа к рабочим портам, оборудованию и провайдерам.",
+    "counting": "api учитывает /api/*. total дополнительно включает /project-publisher/status и /workshop-version.json. Стартовые статические файлы и вход исключены. В основной паре замеров очередь и перечень локальных сред пусты.",
+    "visibility": "Для hidden тест задаёт document.hidden и visibilityState и вызывает visibilitychange. Таймеры браузера продолжают работать. Сворачивание табло проверено обычным нажатием кнопки."
+  },
+  "before": {
+    "revision": "a0c214449bb28257b9efd81bb835a0e1c344be30",
+    "expanded": {
+      "total": 60,
+      "api": 26,
+      "paths": {
+        "/api/agent-ops/owner-questions": 1,
+        "/api/agent-ops/status": 4,
+        "/api/health": 4,
+        "/api/system/apps": 1,
+        "/api/system/apps/beamish/status": 4,
+        "/api/system/apps/cozyclay/status": 2,
+        "/api/system/local-runtimes": 2,
+        "/api/system/local-runtimes/logs": 4,
+        "/api/system/park": 2,
+        "/api/system/secretary/questions": 1,
+        "/api/system/snarkbridge/pending": 1,
+        "/project-publisher/status": 30,
+        "/workshop-version.json": 4
+      }
+    },
+    "collapsed": {
+      "total": 8,
+      "api": 8,
+      "paths": {
+        "/api/agent-ops/owner-questions": 1,
+        "/api/agent-ops/status": 4,
+        "/api/system/apps": 1,
+        "/api/system/secretary/questions": 1,
+        "/api/system/snarkbridge/pending": 1
+      }
+    }
+  },
+  "after": {
+    "expanded": {
+      "total": 17,
+      "api": 15,
+      "paths": {
+        "/api/agent-ops/owner-questions": 1,
+        "/api/agent-ops/status": 4,
+        "/api/health": 1,
+        "/api/system/apps": 1,
+        "/api/system/apps/beamish/status": 1,
+        "/api/system/apps/cozyclay/status": 1,
+        "/api/system/local-runtimes": 1,
+        "/api/system/local-runtimes/logs": 2,
+        "/api/system/park": 1,
+        "/api/system/secretary/questions": 1,
+        "/api/system/snarkbridge/pending": 1,
+        "/project-publisher/status": 1,
+        "/workshop-version.json": 1
+      }
+    },
+    "collapsed": {
+      "total": 8,
+      "api": 8,
+      "paths": {
+        "/api/agent-ops/owner-questions": 1,
+        "/api/agent-ops/status": 4,
+        "/api/system/apps": 1,
+        "/api/system/secretary/questions": 1,
+        "/api/system/snarkbridge/pending": 1
+      }
+    },
+    "hidden": {
+      "total": 0,
+      "api": 0,
+      "paths": {}
+    }
+  },
+  "twoTabs": {
+    "method": "Отдельный прогон с теми же Stand и fixture. Две страницы одного контекста после общего входа, в обеих виден индикатор 1/2 моделей. Счётчик по событиям request каждой страницы. Два интервала по 60 с, первый с двумя видимыми страницами. Во втором первой передан сигнал hidden. После возврата проверены запросы статуса и служб.",
+    "windows": [
+      {
+        "state": [
+          "visible",
+          "visible"
+        ],
+        "counts": [
+          {
+            "total": 17,
+            "api": 15,
+            "paths": {
+              "/api/agent-ops/status": 4,
+              "/api/system/local-runtimes/logs": 2,
+              "/project-publisher/status": 1,
+              "/api/system/apps/beamish/status": 1,
+              "/api/system/apps/cozyclay/status": 1,
+              "/api/system/local-runtimes": 1,
+              "/api/system/park": 1,
+              "/api/health": 1,
+              "/workshop-version.json": 1,
+              "/api/system/apps": 1,
+              "/api/system/secretary/questions": 1,
+              "/api/system/snarkbridge/pending": 1,
+              "/api/agent-ops/owner-questions": 1
+            }
+          },
+          {
+            "total": 17,
+            "api": 15,
+            "paths": {
+              "/api/agent-ops/status": 4,
+              "/api/system/local-runtimes/logs": 2,
+              "/project-publisher/status": 1,
+              "/api/system/apps/beamish/status": 1,
+              "/api/system/apps/cozyclay/status": 1,
+              "/api/system/local-runtimes": 1,
+              "/api/system/park": 1,
+              "/api/health": 1,
+              "/workshop-version.json": 1,
+              "/api/system/apps": 1,
+              "/api/system/secretary/questions": 1,
+              "/api/system/snarkbridge/pending": 1,
+              "/api/agent-ops/owner-questions": 1
+            }
+          }
+        ]
+      },
+      {
+        "state": [
+          "hidden",
+          "visible"
+        ],
+        "counts": [
+          {
+            "total": 0,
+            "api": 0,
+            "paths": {}
+          },
+          {
+            "total": 18,
+            "api": 16,
+            "paths": {
+              "/api/agent-ops/status": 4,
+              "/api/system/local-runtimes/logs": 2,
+              "/project-publisher/status": 1,
+              "/api/system/apps/beamish/status": 1,
+              "/api/system/apps/cozyclay/status": 1,
+              "/api/system/local-runtimes": 1,
+              "/api/system/park": 1,
+              "/api/health": 1,
+              "/workshop-version.json": 1,
+              "/api/models/for-node/local_video_upscale": 1,
+              "/api/system/apps": 1,
+              "/api/system/secretary/questions": 1,
+              "/api/system/snarkbridge/pending": 1,
+              "/api/agent-ops/owner-questions": 1
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "checks": {
+    "activity": "После снимка с running=1 следующее показание GPU пришло за один общий запрос без события обновления. Для перехода службы из loading в ready также проверено обновление по таймеру. Предел ожидания в каждом тесте 4900 мс.",
+    "inactiveSystem": "Чтение automation-policy продолжалось после смены раздела. После исправления 0 запросов панели за 16 с, 1 чтение лимитов при возврате.",
+    "terminal": "При скрытии открытого журнала за 2400 мс нет чтений. После возврата сохранены прежние строки, продолжение прочитано по курсору.",
+    "readings": "RAM 25% и 100%, VRAM 50%, GPU 0% и 87%. Пропуск, превышение объёма и недопустимая загрузка дают неизвестность. Действуют расписание, ручной режим и возврат к фону. Для Codex проверены остатки 75% и 0%, пропуск, сброс, неверное время и симуляция. Для Claude проверен остаток 40%.",
+    "failures": "HTTP 503 для статуса, парковки, каталога, Beamish, CozyClay и локальных сред. Зависимые элементы недоступны до восстановления. Независимые продолжают работать.",
+    "widths": [
+      390,
+      1280,
+      1366,
+      1440,
+      1920
+    ],
+    "navigation": "Логотип загружается, стрелка сворачивает и разворачивает табло, восемь горизонтальных вкладок. Черновик переживает переход в «Проекты», возврат и перезагрузку. При проверенных ширинах страница «Сегодня» не имеет горизонтального переполнения.",
+    "launcher": {
+      "files": 24,
+      "tests": 126,
+      "tsc": "passed",
+      "vite": "passed",
+      "warning": "606.33 kB minified JavaScript, 193.81 kB gzip"
+    },
+    "server": {
+      "file": "apps/server/src/agent-ops/agent-ops.test.ts",
+      "tests": 60
+    },
+    "tasks": "python -X utf8 apps/launcher/scripts/tasks-panel-check.py — прошёл",
+    "legacy": "В workshop-preview-check.py после проверки недействительной сессии добавлен повторный вход. Синтаксис проверен. Сценарий с отдельным сервером не запускался, в замерах используется dashboard-check.py."
+  }
+}

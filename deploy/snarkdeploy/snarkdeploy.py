@@ -47,8 +47,8 @@ FORBIDDEN_BUNDLE_PATHS = [
 ]
 
 
-def load_manifest():
-    return json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+def load_manifest(path=MANIFEST_PATH):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def expand(value, variables):
@@ -791,7 +791,7 @@ def doctor(args):
 
 
 def snapshot(args):
-    manifest = load_manifest()
+    manifest = load_manifest(args.manifest) if getattr(args, "manifest", None) else load_manifest()
     variables = manifest["variables"]
     excludes = manifest.get("snapshot_excludes", [])
     requested_components = set(args.components or [])
@@ -1041,9 +1041,48 @@ def verify_bundle(bundle, quiet=False):
     return state
 
 
+def stage_copy_components(bundle, state, destination):
+    """Restore a file-only bundle to a new directory without registering services."""
+    destination = Path(destination).expanduser().absolute()
+    if destination.exists() or destination.is_symlink() or not destination.parent.is_dir():
+        raise RuntimeError("staging root must be a new directory inside an existing parent")
+    records = state.get("components", [])
+    if not records or any(
+        not record.get("present") or record.get("mode") != "copy" or record.get("copy_stats", {}).get("skipped")
+        for record in records
+    ):
+        raise RuntimeError("staging requires a complete bundle of copy components")
+    ids = [record.get("id") for record in records]
+    if any(not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]*", name) for name in ids) or len(ids) != len(set(ids)):
+        raise RuntimeError("invalid or duplicate staging component ID")
+    with tempfile.TemporaryDirectory(prefix="snarkdeploy-stage-", dir=destination.parent) as temporary:
+        staged = Path(temporary) / "components"
+        with zipfile.ZipFile(bundle, "r") as archive:
+            members = archive.namelist()
+            for name, record in zip(ids, records):
+                prefix = f"files/{name}/"
+                target = staged / name
+                target.mkdir(parents=True)
+                files = [member for member in members if member.startswith(prefix) and not member.endswith("/")]
+                if len(files) != record.get("copy_stats", {}).get("files"):
+                    raise RuntimeError(f"staging file count mismatch for component {name}")
+                for member in files:
+                    output = restore_destination(target, member[len(prefix):])
+                    output.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.open(member) as source, output.open("xb") as file:
+                        shutil.copyfileobj(source, file)
+        if destination.exists() or destination.is_symlink():
+            raise RuntimeError("staging root appeared during restore")
+        staged.rename(destination)
+
+
 def restore(args):
     bundle = Path(args.bundle).expanduser().resolve()
     state = verify_bundle(bundle, quiet=True)
+    if getattr(args, "staging_root", None):
+        stage_copy_components(bundle, state, args.staging_root)
+        print(f"Staged {len(state['components'])} components: {args.staging_root}")
+        return 0
     with zipfile.ZipFile(bundle, "r") as zf:
         current = json.loads(zf.read("manifest.json").decode("utf-8"))
     variables = current["variables"]
@@ -1114,6 +1153,8 @@ def restore(args):
                             f"for {record['id']}"
                         )
                 if not has_commit:
+                    if getattr(args, "offline", False):
+                        raise RuntimeError(f"Offline restore lacks commit {record['commit']} for {record['id']}")
                     print(f"[restore] network git fetch: {record['id']}", flush=True)
                     fetch = run(["git", "fetch", "--depth=1", "origin", record["commit"]], cwd=target, check=False)
                     if fetch.returncode:
@@ -1183,13 +1224,17 @@ def main():
     doctor_parser.add_argument("--probe-timeout", type=positive_timeout, default=DEFAULT_PROBE_TIMEOUT)
     snapshot_parser = sub.add_parser("snapshot")
     snapshot_parser.add_argument("--output", default=".")
+    snapshot_parser.add_argument("--manifest", type=Path, help="use a separate snapshot manifest")
     snapshot_parser.add_argument("--component", dest="components", action="append", default=[], metavar="ID")
     snapshot_parser.add_argument("--probe-timeout", type=positive_timeout, default=DEFAULT_PROBE_TIMEOUT)
     verify_parser = sub.add_parser("verify")
     verify_parser.add_argument("bundle")
     restore_parser = sub.add_parser("restore")
     restore_parser.add_argument("bundle")
-    restore_parser.add_argument("--dry-run", action="store_true")
+    restore_parser.add_argument("--offline", action="store_true", help="require embedded Git bundles or an existing local commit")
+    restore_mode = restore_parser.add_mutually_exclusive_group()
+    restore_mode.add_argument("--dry-run", action="store_true")
+    restore_mode.add_argument("--staging-root", type=Path, help="extract copy components into a new directory without registering services")
     sub.add_parser("install")
     args = parser.parse_args()
     try:

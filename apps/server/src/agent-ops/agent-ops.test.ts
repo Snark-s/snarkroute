@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, beforeAll, afterAll } from "vitest";
+import { afterEach, describe, expect, it, beforeAll, afterAll, vi } from "vitest";
 import { AgentRegistry } from "./agents";
 import { assessOwnerActivity, type ActivitySample } from "./activity";
 
@@ -431,6 +431,66 @@ describe("delegated task queue", () => {
     expect(done.reviews?.at(-1)?.decision).toBe("accept");
   });
 
+  it.each([false, true])("shares a receipt for parallel workspace submissions with the same key (allowDuplicate=%s)", async allowDuplicate => {
+    const { service, workspace, agent } = await setup({ mode: "owner_busy" });
+    const submit = () => service.submit(agent, codeTask(workspace, {
+      idempotencyKey: "same-request", allowDuplicate, dispatch: "manual", handoff: { prompt: "Write result.txt" }
+    }));
+    const receipts = await Promise.all([submit(), submit(), submit()]);
+    expect(new Set(receipts.map(row => row.task.id)).size).toBe(1);
+    expect(receipts.filter(row => !row.deduplicated)).toHaveLength(1);
+    expect(receipts[0].task.attempts).toHaveLength(0);
+  });
+
+  it("does not publish or schedule a workspace task until its first save completes", async () => {
+    const { service, store, agent, workspace } = await setup({ mode: "free" });
+    const save = store.saveTask.bind(store);
+    let notify!: (id: string) => void, resume!: () => void;
+    const started = new Promise<string>(resolve => { notify = resolve; });
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    vi.spyOn(store, "saveTask").mockImplementationOnce(async task => { notify(task.id); await gate; await save(task); });
+    const spec = codeTask(workspace, { idempotencyKey: "first-write" });
+    const first = service.submit(agent, spec);
+    const id = await started;
+    const again = service.submit(agent, spec);
+    try {
+      expect(service.get(id)).toBeUndefined();
+      expect(service.list()).toHaveLength(0);
+      await expect(service.submit(agent, { ...spec, idempotencyKey: "another" })).rejects.toMatchObject({ code: "DUPLICATE_TASK" });
+      service.kick();
+      await service.settle();
+      expect(await store.loadTasks()).toHaveLength(0);
+    } finally { resume(); await Promise.all([first, again]); }
+    expect((await first).task.id).toBe(id);
+    expect((await again).deduplicated).toBe(true);
+    await service.cancel(id, agent);
+  });
+
+  it("does not keep an unsaved task or return it on a retry of the same key", async () => {
+    const { service, workspace, agent, store } = await setup({ mode: "owner_busy" });
+    const submit = () => service.submit(agent, codeTask(workspace, {
+      idempotencyKey: "interrupted", dispatch: "manual", handoff: { prompt: "Write result.txt" }
+    }));
+    vi.spyOn(store, "saveTask").mockRejectedValueOnce(new Error("interrupted first write"));
+    await expect(submit()).rejects.toThrow("interrupted first write");
+    expect(service.list()).toHaveLength(0);
+    const retry = await submit();
+    expect(retry.deduplicated).toBe(false);
+    expect((await store.loadTasks()).map(t => t.id)).toEqual([retry.task.id]);
+  });
+
+  it("keeps the same key independent for two agents", async () => {
+    const { service, workspace, agent, registry } = await setup({ mode: "owner_busy" });
+    const other = registry.mcpClient("other-test-agent");
+    const spec = codeTask(workspace, {
+      idempotencyKey: "per-agent", allowDuplicate: true, dispatch: "manual", handoff: { prompt: "Write result.txt" }
+    });
+    const [a, b] = await Promise.all([service.submit(agent, spec), service.submit(other, spec)]);
+    expect(a.task.agentId).toBe(agent.id);
+    expect(b.task.agentId).toBe(other.id);
+    expect(a.task.id).not.toBe(b.task.id);
+  });
+
   it("returns the same task for a repeated idempotency key and rejects a duplicate goal", async () => {
     const { service, workspace, agent } = await setup({ mode: "owner_busy" });
     const first = await service.submit(agent, codeTask(workspace, { idempotencyKey: "k1", executor: "local_route", requirements: { kind: "text" }, checks: [] }));
@@ -625,6 +685,70 @@ describe("delegated task queue", () => {
     expect(() => service.requireReadable(task.id, stranger)).toThrow(/принадлежит другому агенту/);
     expect(service.canRead(task, registry.owner())).toBe(true);
     await expect(service.cancel(task.id, stranger)).rejects.toMatchObject({ code: "NOT_OWNER" });
+  });
+
+  it("does not launch a child when its parent is cancelled during the first save", async () => {
+    const { service, store, registry, workspace, adapters } = await setup();
+    const owner = registry.owner();
+    const parent = (await service.submit(owner, codeTask(workspace, { goal: "parent", dispatch: "manual" }))).task;
+    const save = store.saveTask.bind(store);
+    let notify!: (id: string) => void, resume!: () => void;
+    const started = new Promise<string>(resolve => { notify = resolve; });
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    vi.spyOn(store, "saveTask").mockImplementationOnce(async task => { notify(task.id); await gate; await save(task); });
+    const child = service.submit(owner, codeTask(workspace, { parentTaskId: parent.id }));
+    const id = await started;
+    try { await service.cancel(parent.id, owner); } finally { resume(); }
+    await expect(child).rejects.toMatchObject({ code: "PARENT_CANCELLED" });
+    await service.settle();
+    expect(service.get(id)?.state).toBe("cancelled");
+    expect(adapters.every(adapter => adapter.runs === 0)).toBe(true);
+  });
+
+  it.each([false, true])("keeps pending descendants of a cancelled task stopped after restart (nested=%s)", async nested => {
+    const first = await setup();
+    const owner = first.registry.owner();
+    const manual = { dispatch: "manual" as const };
+    const parent = (await first.service.submit(owner, codeTask(first.workspace, { goal: "parent", ...manual }))).task;
+    const middle = nested ? (await first.service.submit(owner, codeTask(first.workspace, {
+      goal: "middle", parentTaskId: parent.id, ...manual
+    }))).task : parent;
+    const child = (await first.service.submit(owner, codeTask(first.workspace, { parentTaskId: middle.id, ...manual }))).task;
+    await first.service.drain();
+    first.service.close();
+    await first.store.saveTask({ ...parent, state: "cancelled", cancelRequestedAt: new Date().toISOString() });
+    await first.store.saveTask({ ...child, state: "queued", spec: { ...child.spec, dispatch: undefined } });
+    const restored = await setup({ directory: first.directory });
+    await restored.service.settle();
+    expect(restored.service.get(child.id)?.state).toBe("cancelled");
+    expect(restored.service.get(middle.id)?.state).toBe("cancelled");
+    expect((await restored.store.loadTasks()).find(item => item.id === child.id)?.state).toBe("cancelled");
+    expect(restored.adapters.every(adapter => adapter.runs === 0)).toBe(true);
+  });
+
+  it("honours a saved cancellation before restoring a Jabberwock route", async () => {
+    const first = await setup();
+    let release!: () => void;
+    first.adapters[1].next.push(() => new Promise(resolve => {
+      release = () => resolve({ ok: false, message: "lost" });
+    }));
+    const { task } = await first.service.submit(first.agent, codeTask(first.workspace));
+    await until(first.service, task.id, ["running"]);
+    await first.service.drain();
+    first.service.close();
+    const interrupted = structuredClone(first.service.get(task.id)!);
+    release();
+    interrupted.executor = "jabberwock";
+    interrupted.attempts.at(-1)!.executor = "jabberwock";
+    interrupted.executorState = { jabberwock: { routeId: "saved-route" } };
+    interrupted.cancelRequestedAt = new Date().toISOString();
+    await first.store.saveTask(interrupted);
+
+    const restored = await setup({ directory: first.directory, alive: false, locks: restoreLocks(first.locks) });
+    expect(restored.service.get(task.id)?.state).toBe("cancelled");
+    await restored.service.settle();
+    expect(restored.service.get(task.id)?.attempts).toHaveLength(1);
+    expect(restored.adapters.every(adapter => adapter.runs === 0)).toBe(true);
   });
 
   it("keeps the queue across a restart and never reruns a live or finished execution blindly", async () => {

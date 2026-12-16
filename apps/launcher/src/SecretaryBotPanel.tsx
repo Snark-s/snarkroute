@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, LoaderCircle, Send, X } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -20,12 +21,13 @@ export function SecretaryBotPanel({ apiBase }: { apiBase: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const load = useCallback(async () => { try { setStatus(await call(apiBase)); setError(""); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } }, [apiBase]);
-  useEffect(() => {
+  const pollingActive = useWorkshopActive();
+  useEffect(() => { if (!pollingActive) return;
     void load();
     // While pairing, check often so the panel flips to «подключён» right after the code is sent.
     const timer = window.setInterval(() => { if (!document.hidden) void load(); }, status?.configured && !status.paired ? 4000 : 60_000);
     return () => window.clearInterval(timer);
-  }, [load, status?.configured, status?.paired]);
+  }, [load, status?.configured, status?.paired, pollingActive]);
   async function run(body: unknown) {
     setBusy(true); setError("");
     try { setStatus(await call(apiBase, "POST", body)); setToken(""); }

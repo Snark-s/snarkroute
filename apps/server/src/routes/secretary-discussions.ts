@@ -15,9 +15,10 @@ function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   return result.data;
 }
 export function registerSecretaryDiscussionRoutes(app: FastifyInstance, handle: Handler): void {
-  app.get("/api/agent-ops/secretary/discussions", handle(async (ops, identity, _request, reply) => {
+  app.get("/api/agent-ops/secretary/discussions", handle(async (ops, identity, request, reply) => {
     if (identity.kind !== "owner" && identity.policy.level < 3) throw new AgentOpsError("OWNER_ONLY", "История доступна владельцу и доверенным агентам.", {}, 403);
-    reply.header("Cache-Control", "no-store"); return { ok: true, discussions: ops.secretary.discussions.list() };
+    const { q } = parse(z.object({ q: z.string().max(200).optional() }), request.query);
+    reply.header("Cache-Control", "no-store"); return { ok: true, discussions: ops.secretary.discussions.list(q) };
   }));
   app.get(root, handle(async (ops, identity, request, reply) => {
     if (identity.kind !== "owner" && identity.policy.level < 3) throw new AgentOpsError("OWNER_ONLY", "История доступна владельцу и доверенным агентам.", {}, 403);

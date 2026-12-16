@@ -26,6 +26,10 @@ describe("Tasks tab: goal progress", () => {
     const measures = [{ id: "avatar", label: "аватар", done: true, checkedAt: "", source: "fl.ru" }, { id: "title", label: "заголовок", done: true, checkedAt: "", source: "fl.ru" }, { id: "works", label: "3 работы", done: false, value: "0 из 3", checkedAt: "", source: "fl.ru" }];
     expect(goalStateText({ progress, measures })).toBe("выполнено 2 из 3: ✓ аватар · ✓ заголовок · ✗ 3 работы (0 из 3)");
   });
+  it("does not call a held goal with only paused stages work in progress", () => {
+    const held = { paused: { note: "Ждём файл" }, progress: { ...progress, total: 2, active: 1, verified: 1, status: "in_progress" } };
+    expect(goalStateText(held)).toBe("Этапов принято 1 из 2, незавершённых 1");
+  });
   it("without measures and stages it is still honestly «не начата»", () => {
     expect(goalStateText({ progress })).toBe("не начата");
   });

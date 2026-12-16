@@ -10,7 +10,15 @@ describe("model selection shadow observation", () => {
   it("persists recommendation and independent acceptance in the existing task record without changing selection", async () => {
     const directory = await mkdtemp(join(tmpdir(), "snarkroute-shadow-"));
     const store = new AgentOpsStore(directory);
-    const task = { id: "t-shadow-real-record", spec: { goal: "Edit code", workspace: "C:\\repo" }, attempts: [], routing: { checkedAt: "now", preference: "local", candidates: [], selected: "claude_code" } } as unknown as AgentTask;
+    const id = "t-shadow-real-record";
+    const createdAt = "2026-11-15T00:00:00.000Z";
+    const task: AgentTask = {
+      id, title: "Edit code", spec: { goal: "Edit code", workspace: "C:\\repo" },
+      state: "verified", reason: "Accepted", agentId: "owner", priority: 50,
+      fingerprint: "shadow", chain: { rootTaskId: id, depth: 0, agents: ["owner"], fingerprints: ["shadow"] },
+      createdAt, updatedAt: "2026-11-15T00:00:12.500Z", attempts: [], lockKeys: [], excludedExecutors: {},
+      routing: { checkedAt: createdAt, preference: "local", candidates: [], selected: "claude_code" }
+    };
     const shadow = beginModelSelectionShadow(task, [
       { executorId: "nemotron", label: "Nemotron", suitable: true, available: true, reasons: [], tier: "local", installed: true, authenticated: true, model: "nemotron-3" },
       { executorId: "claude_code", label: "Claude", suitable: true, available: true, reasons: [], tier: "subscription", installed: true, authenticated: true, model: "opus" }
@@ -32,7 +40,10 @@ describe("model selection shadow observation", () => {
     observeModelSelectionReview(task, { id: "review-1", decision: "accept" } as AcceptanceReview);
     await store.saveTask(task);
 
-    const [persisted] = await store.loadTasks();
+    const issues: string[] = [];
+    const [persisted] = await store.loadTasks(kind => issues.push(kind));
+    expect(issues).toEqual([]);
+    expect(persisted.id).toBe(id);
     expect(persisted.routing?.selected).toBe("claude_code");
     expect(persisted.routing?.shadow).toMatchObject({
       recommendedExecutor: "nemotron",

@@ -22,6 +22,32 @@ export function evidenceFor(task: AgentTask, results: CheckResult[], at: string)
   }));
 }
 
+/** Observations are comparable only within the same attempt and contract. The digest
+ * covers ok/detail/content. Images, provenance and truncation are separate fields. */
+export function sameObservation(a: TaskEvidence, b: TaskEvidence): boolean {
+  return !!a.digest && a.digest === b.digest && a.ok === b.ok && a.independent === b.independent
+    && a.attempt === b.attempt && a.revision === b.revision && a.criterionId === b.criterionId
+    && a.checkIndex === b.checkIndex && a.source === b.source && a.truncated === b.truncated
+    && a.imageInput?.sha256 === b.imageInput?.sha256 && a.imageInput?.path === b.imageInput?.path
+    && a.imageInput?.mime === b.imageInput?.mime;
+}
+
+/** Only a repeated wait may refer back to this exact set of observations. Never
+ * change an earlier timestamp or reuse its proof to accept a result. */
+export function matchingWait(task: AgentTask, evidence: TaskEvidence[], verdicts: CriterionVerdict[]): AcceptanceReview | undefined {
+  const prior = task.reviews?.at(-1), history = task.evidence;
+  if (!evidence.length || !history || prior?.decision !== "wait_resource" || prior.evidenceIds?.length !== evidence.length
+    || prior.criteria?.length !== verdicts.length || prior.attempt !== evidence[0]!.attempt || prior.revision !== evidence[0]!.revision) return;
+  const offset = history.length - evidence.length;
+  for (const [index, item] of evidence.entries()) {
+    const old = history[offset + index];
+    if (!old || old.id !== prior.evidenceIds[index] || !sameObservation(old, item)) return;
+  }
+  if (verdicts.some((v, i) => v.criterionId !== prior.criteria[i]?.criterionId || v.status !== prior.criteria[i]?.status
+    || v.reason !== prior.criteria[i]?.reason || v.evidenceIds.length !== prior.criteria[i]?.evidenceIds?.length)) return;
+  return prior;
+}
+
 export function machineVerdicts(task: AgentTask, evidence: TaskEvidence[], now: number): CriterionVerdict[] {
   return task.contract!.criteria.map(criterion => {
     const current = evidence.filter(item => item.criterionId === criterion.id && item.attempt === task.attempts.at(-1)?.n && item.revision === task.contract!.revision

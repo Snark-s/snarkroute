@@ -22,12 +22,16 @@ describe("the morning digest says what was really done and why the rest stands",
       task("q1", "waiting_executor", 3, { reason: "Ждёт исполнителя: Codex: достигнут резерв владельца (5 ч: расход 100%)" }),
       task("q2", "waiting_executor", 30, { reason: "Claude: лимит подписки исчерпан" }),
       task("r", "awaiting_verification", 1, { reason: "Проверяющая модель (strong) ожидается: Codex…" }),
-      task("b", "blocked", 2, { reason: "Нужно ваше решение" }),
+      task("b", "blocked", 2, { reason: "Нужно ваше решение", ownerReason: "owner_decision" }),
       task("run", "running", 1)], NOW);
     expect(facts.idle[0]).toMatchObject({ cause: "ждут открытия подписок (Codex/Claude)", count: 2, oldestHours: 30, example: "Задача q2" });
     expect(facts.idle.map(g => g.cause)).toEqual(expect.arrayContaining(["ждут проверяющую модель", "вопрос владельцу"]));
     expect(facts.idleOver24h).toBe(1);
     expect(dayFactLines(facts, () => undefined)).toContain("Без движения больше суток: 1.");
+  });
+
+  it("keeps technical blocks out of the owner queue", () => {
+    expect(idleCause(task("gpu", "blocked", 2, { reason: "GPU" }))).toBe("ждут видеокарту или память");
   });
 
   it("an unknown reason is shown as it is, shortened", () => {

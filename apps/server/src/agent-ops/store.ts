@@ -1,9 +1,38 @@
-import { appendFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { AgentTask, TaskEvent } from "./types";
 
 const LOG_LIMIT_BYTES = 2 * 1024 * 1024;
+
+/** Read backwards to a line boundary. Keep complete UTF-8 sequences even when a
+ * large message spans blocks. Older history need not be loaded for a task card. */
+async function eventTail(path: string, limit: number): Promise<string[]> {
+  if (limit <= 0) return [];
+  const file = await open(path, "r");
+  try {
+    let end = (await file.stat()).size;
+    let hasText = false, rows = 0;
+    const chunks: Buffer[] = [];
+    while (end > 0) {
+      const length = Math.min(end, 64 * 1024);
+      end -= length;
+      const chunk = Buffer.alloc(length);
+      const { bytesRead } = await file.read(chunk, 0, length, end);
+      if (bytesRead !== length) throw new Error("Short read of task events");
+      let start = 0;
+      for (let i = length - 1; i >= 0; i--) {
+        if (chunk[i] === 10) {
+          if (hasText && ++rows >= limit) { start = i + 1; break; }
+          hasText = false;
+        } else if (chunk[i] !== 13) hasText = true;
+      }
+      chunks.push(chunk.subarray(start));
+      if (rows >= limit) break;
+    }
+    return Buffer.concat(chunks.reverse()).toString("utf8").split(/\r?\n/).filter(Boolean);
+  } finally { await file.close(); }
+}
 
 /** JSON files under data/agent-ops: state documents, one file per task, append-only events and logs. */
 export class AgentOpsStore {
@@ -41,13 +70,28 @@ export class AgentOpsStore {
     return this.writeJson(this.path("tasks", task.id, "task.json"), task);
   }
 
-  async loadTasks(): Promise<AgentTask[]> {
+  async loadTasks(onIssue?: (kind: "directory" | "invalid" | "unreadable") => void): Promise<AgentTask[]> {
     const root = this.path("tasks");
-    const ids = await readdir(root).catch(() => [] as string[]);
+    const entries = await readdir(root, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") onIssue?.("directory");
+      return [];
+    });
     const tasks: AgentTask[] = [];
-    for (const id of ids) {
-      try { tasks.push(JSON.parse(await readFile(join(root, id, "task.json"), "utf8")) as AgentTask); }
-      catch { /* a half-written directory is skipped, never guessed */ }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      try {
+        const task = JSON.parse(await readFile(join(root, entry.name, "task.json"), "utf8")) as AgentTask;
+        // Never guess a missing identity or let a mismatched file shadow another task.
+        if (task?.id !== entry.name || !task.spec || !task.chain || !Array.isArray(task.attempts)
+          || typeof task.state !== "string" || typeof task.updatedAt !== "string") {
+          onIssue?.("invalid");
+          continue;
+        }
+        tasks.push(task);
+      } catch (error) {
+        // A partial directory must remain untouched. Never expose the JSON parser's input.
+        onIssue?.(error instanceof SyntaxError ? "invalid" : "unreadable");
+      }
     }
     return tasks;
   }
@@ -59,11 +103,31 @@ export class AgentOpsStore {
     await appendFile(join(this.taskDirectory(id), "events.jsonl"), `${JSON.stringify(event)}\n`, "utf8");
   }
 
-  async readEvents(id: string, limit = 200): Promise<TaskEvent[]> {
+  async readEventHistory(id: string, limit = 200): Promise<{ events: TaskEvent[]; eventIssues?: { invalid?: number; unreadable?: boolean } }> {
+    const events: TaskEvent[] = [];
+    let lines: string[];
     try {
-      const lines = (await readFile(join(this.taskDirectory(id), "events.jsonl"), "utf8")).split(/\r?\n/).filter(Boolean);
-      return lines.slice(-limit).map(line => JSON.parse(line) as TaskEvent);
-    } catch { return []; }
+      lines = await eventTail(join(this.taskDirectory(id), "events.jsonl"), limit);
+    } catch {
+      return { events, eventIssues: { unreadable: true } };
+    }
+    let invalid = 0;
+    for (const line of lines) {
+      try {
+        const event = JSON.parse(line) as TaskEvent;
+        if (typeof event?.type !== "string" || typeof event.message !== "string"
+          || typeof event.at !== "string" || !Number.isFinite(Date.parse(event.at))) {
+          invalid++;
+          continue;
+        }
+        events.push(event);
+      } catch { invalid++; } // A partial write must not hide earlier receipts or expose broken text.
+    }
+    return invalid ? { events, eventIssues: { invalid } } : { events };
+  }
+
+  async readEvents(id: string, limit = 200): Promise<TaskEvent[]> {
+    return (await this.readEventHistory(id, limit)).events;
   }
 
   /** Executor output, capped so a chatty run cannot fill the disk. */

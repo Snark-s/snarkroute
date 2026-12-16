@@ -66,6 +66,45 @@ describe("persistent Buzha executor and shared Acceptor", () => {
     const repeated = await f.service.toolEffect(task.id, "browser_click", "tool:second", "begin"); expect(repeated.execute).toBe(false); expect(repeated.state).toBe("confirmed"); expect(repeated.result).toEqual({ action: "clicked" });
     const saved = JSON.parse(await readFile(join(f.workspace, "..", "store", "tasks", task.id, "task.json"), "utf8")); expect(saved.effects.map((e: any) => e.state)).toEqual(["refused", "confirmed"]);
   });
+  it.each(["reserved", "confirmed", "refused"])("ignores a late non-dispatch notice after a %s receipt", async state => {
+    const f = await fixture(); f.service.close();
+    const { task } = await f.service.submit(f.registry.app("buzha", "Бужа"), f.spec);
+    task.state = "running"; task.executor = "buzha_codex";
+    task.attempts = [{ n: 1, executor: "buzha_codex", startedAt: new Date().toISOString(), toolCalls: [] }];
+    const key = "tool:late";
+    const request = (phase: "begin" | "reconcile" | "refused", reason?: string) =>
+      f.service.toolEffect(task.id, "browser_click", key, phase, reason);
+    expect((await request("begin")).execute).toBe(true);
+    if (state === "refused") {
+      await request("refused", "Central guard proved no dispatch");
+    } else {
+      task.attempts[0].toolCalls!.push({ id: "receipt", effectKey: key, attempt: 1, tool: "browser_click",
+        arguments: {}, at: new Date().toISOString(), ok: true, result: { action: "clicked" } });
+      if (state === "confirmed") await request("reconcile");
+    }
+    await request("refused", "Browser action not dispatched: late response");
+    const repeated = await request("begin");
+    expect(repeated.execute).toBe(false);
+    expect(repeated.state).toBe(state === "refused" ? "refused" : "confirmed");
+    const saved = JSON.parse(await readFile(join(f.workspace, "..", "store", "tasks", task.id, "task.json"), "utf8"));
+    expect(saved.effects[0].state).toBe(repeated.state);
+  });
+
+  it("does not release a previously deferred action while a different outcome is unknown", async () => {
+    const f = await fixture(); f.service.close();
+    const { task } = await f.service.submit(f.registry.app("buzha", "Бужа"), f.spec);
+    task.state = "running"; task.executor = "buzha_codex";
+    task.attempts = [{ n: 1, executor: "buzha_codex", startedAt: new Date().toISOString(), toolCalls: [] }];
+    const begin = (key: string) => f.service.toolEffect(task.id, "browser_click", key, "begin");
+    expect((await begin("tool:retry")).execute).toBe(true);
+    await f.service.toolEffect(task.id, "browser_click", "tool:retry", "refused", "Browser action not dispatched: read failed");
+    expect((await begin("tool:other")).execute).toBe(true);
+    await f.service.toolEffect(task.id, "browser_click", "tool:other", "reconcile");
+    expect(task.effects?.[1].state).toBe("unknown");
+    await expect(begin("tool:retry")).rejects.toMatchObject({ code: "UNKNOWN_EFFECT" });
+    expect(task.effects?.[0].state).toBe("pending");
+  });
+
   it("a click the bridge proved was never sent can run again after a fresh read (12.11.2026 wizard button)", async () => {
     const f = await fixture(); f.service.close();
     const { task } = await f.service.submit(f.registry.app("buzha", "Бужа"), f.spec);

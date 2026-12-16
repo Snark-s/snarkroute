@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { useCallback, useEffect, useState } from "react";
 import { DatabaseBackup, LoaderCircle, Play } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -44,13 +45,14 @@ export function BackupCard({ apiBase }: { apiBase: string }) {
     setStatus(await response.json() as Status);
   }, [apiBase]);
 
-  useEffect(() => {
+  const pollingActive = useWorkshopActive();
+  useEffect(() => { if (!pollingActive) return;
     let active = true;
     const tick = () => { refresh().then(() => { if (active) setError(""); }, reason => { if (active) setError(String(reason)); }); };
     tick();
     const timer = window.setInterval(tick, status?.running ? 3000 : 60000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [refresh, status?.running]);
+  }, [refresh, status?.running, pollingActive]);
 
   async function start() {
     if (!window.confirm("Сделать резервную копию всей Мастерской? Это займёт от получаса: снимок, проверка, зашифрованные секреты и выгрузка на Beget. Работать можно дальше.")) return;

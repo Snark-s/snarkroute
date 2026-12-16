@@ -1,13 +1,14 @@
 import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, beforeAll, afterAll } from "vitest";
+import { afterEach, describe, expect, it, beforeAll, afterAll, vi } from "vitest";
 import { AgentRegistry } from "./agents";
 import { AgentTaskService } from "./tasks";
 import { AgentOpsStore } from "./store";
 import { LockManager } from "./locks";
 import { QuotaLedger } from "./quota-ledger";
 import { ResourceDispatcher } from "./resources";
+import { taskProgress } from "./executor-performance";
 import { defaultComputerModeState, effectiveComputerMode } from "./computer-mode";
 import type { ExecutorAdapter, ExecutorRunContext } from "./executors";
 import type { TaskSpec } from "./types";
@@ -19,11 +20,12 @@ afterAll(() => { delete process.env.SNARK_SIMPLE; });
 
 const dirs: string[] = [], services: AgentTaskService[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const service of services.splice(0)) { service.close(); await service.drain(); }
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 5 });
 });
 
-async function fixture(options: { dir?: string; review?: any; run?: ExecutorAdapter["run"]; alive?: boolean } = {}) {
+async function fixture(options: { connected?: () => boolean; dir?: string; review?: any; run?: ExecutorAdapter["run"]; alive?: boolean } = {}) {
   const dir = options.dir ?? await mkdtemp(join(tmpdir(), "acceptor-"));
   if (!options.dir) dirs.push(dir);
   const workspace = join(dir, "project");
@@ -32,7 +34,7 @@ async function fixture(options: { dir?: string; review?: any; run?: ExecutorAdap
   let calls = 0;
   const adapter: ExecutorAdapter = {
     id: "codex_cli", label: "Controlled executor", profile: { kinds: ["code_edit", "analysis"], editsFiles: true, shell: true, maxContextTokens: 200000, quality: "high", pause: "none", costTier: "subscription", order: 0 },
-    probe: async () => ({ installed: true, authenticated: true, source: "fixture", checkedAt: new Date().toISOString() }),
+    probe: async () => ({ installed: options.connected?.() ?? true, authenticated: true, source: "fixture", checkedAt: new Date().toISOString() }),
     resourceRequest: () => ({ class: "light", ramMiB: 1, cpuSlots: 1 }),
     run: async context => { calls++; return options.run ? options.run(context) : { ok: true, message: "готово", summary: "Tests pass. Profile published." }; }
   };
@@ -233,6 +235,64 @@ describe("Приёмщик: durable execution → evidence → acceptance", () =
     for (const percent of [86, 87, 88]) await (f.service as any).saveReview(waiting, { ...waiting.reviews!.at(-1)!, id: `w${percent}`, reason: `квота ${percent}%` });
     expect(waiting.reviews!.length).toBe(before); expect(waiting.reviews!.at(-1)!.reason).toBe("квота 88%");
   });
+  it.each(["pause", "cancel"] as const)("withholds dispatch when %s arrives while saving the reservation", async control => {
+    const f = await fixture();
+    f.service.close();
+    const { task } = await f.service.submit(f.agent, {
+      ...f.spec, effects: [{ key: "fixture", description: "Local fixture", check: f.spec.checks![0] }]
+    });
+    task.state = "running";
+    const save = f.store.saveTask.bind(f.store);
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    let entered!: () => void;
+    const writing = new Promise<void>(resolve => { entered = resolve; });
+    vi.spyOn(f.store, "saveTask").mockImplementationOnce(async row => {
+      await save(row); entered(); await hold;
+    });
+    const reservation = f.service.effect(task.id, f.owner, "fixture", "begin");
+    await writing;
+    try { await f.service[control](task.id, f.owner); }
+    finally { release(); }
+    expect((await reservation).execute).toBe(false);
+    expect(task.state).toBe(control === "pause" ? "paused" : "cancelled");
+    expect(task.effects![0].state).toBe("pending");
+    const restored = await fixture({ dir: f.dir });
+    expect(restored.service.get(task.id)?.effects?.[0].state).toBe("pending");
+    expect(f.calls() + restored.calls()).toBe(0);
+  });
+
+  it("does not advance progress when confirming the same action again after restart", async () => {
+    const f = await fixture();
+    f.service.close();
+    const spec = { ...f.spec, effects: [{ key: "receipt", description: "Fixture", check: f.spec.checks![0] }] };
+    const { task } = await f.service.submit(f.agent, spec);
+    await writeFile(join(f.workspace, "profile.json"), '{"published":true}');
+    const first = "2026-01-01T00:00:00.000Z";
+    // A legacy manifest has only the date of the most recent successful check.
+    Object.assign(task.effects![0], { state: "confirmed", checkedAt: first });
+    await f.service.pause(task.id, f.owner);
+    await f.service.drain();
+    const next = await fixture({ dir: f.dir });
+    const saved = next.service.get(task.id)!;
+    expect(saved.state).toBe("paused");
+    const reconcile = () => next.service.effect(task.id, next.owner, "receipt", "reconcile");
+    const check = await reconcile();
+    expect(check.effect.checkedAt).not.toBe(first);
+    expect(taskProgress(saved)).toEqual({ kind: "effect_confirmed", at: first });
+    expect((await next.service.effect(task.id, next.owner, "receipt", "begin")).execute).toBe(false);
+    // Loss of evidence must still block a retry. A later real recovery is fresh evidence.
+    await writeFile(join(f.workspace, "profile.json"), "{}");
+    expect((await reconcile()).effect.state).toBe("unknown");
+    expect(taskProgress(saved)).toBeUndefined();
+    await writeFile(join(f.workspace, "profile.json"), '{"published":true}');
+    const recovered = (await reconcile()).effect;
+    expect(recovered.state).toBe("confirmed");
+    expect(taskProgress(saved)?.at).toBe(recovered.checkedAt);
+    expect(taskProgress(saved)?.at).not.toBe(first);
+    expect(next.calls()).toBe(0);
+  });
+
   it("7: recovers interrupted verification without executing the publication twice", async () => {
     const f = await fixture(); await f.service.settle();
     const { task } = await f.service.submit(f.agent, { ...f.spec, permissions: { network: true }, effects: [{ key: "publish", description: "Publish profile", check: f.spec.checks![0] }] });
@@ -285,6 +345,93 @@ describe("Приёмщик: durable execution → evidence → acceptance", () =
     expect(done.ownerReason).toBe("needs_money");
     expect(done.reason).toMatch(/^Нужны деньги|^Нужн/);
   });
+  it.each(["policy", "probe"])("backs off across restart and rechecks only the result on a %s change", async signal => {
+    // The file checker and the scheduler must agree on evidence freshness.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let clock = Date.now(), available = false, probes = 0;
+    const review = { review: async (input: any) => {
+      probes++;
+      if (!available) return { status: "waiting", reason: "Модель недоступна" };
+      return { status: "reviewed", reviewer: { executor: "claude_code", model: "independent", level: "strong" },
+        review: { decision: "accept", reason: "Profile independently read", nextStep: "done",
+          criteria: input.verdicts.map((v: any) => ({ ...v, status: "confirmed", reason: "Published profile found" })) } };
+    } };
+    const options = { review };
+    const f = await fixture({ ...options, run: async context => {
+      await writeFile(join(context.workdir!, "profile.json"), '{"published":true}');
+      return { ok: true, message: "done" };
+    } });
+    const { task } = await f.service.submit(f.agent, { ...f.spec, review: { forceStrong: true },
+      budget: { wallMinutes: 90, subscriptionRuns: 6 }, criteria: [{ ...f.spec.criteria![0], review: "model" }] });
+    await until(f.service, task.id, t => t.waiting?.reason === "executor");
+    expect(Date.parse(task.nextAttemptAt!) - clock).toBe(30_000);
+    expect(f.calls()).toBe(1);
+    f.service.close(); await f.service.drain();
+    const next = await fixture({ ...options, dir: f.dir, connected: () => signal === "policy" || available });
+    const waiting = next.service.get(task.id)!;
+    expect(waiting.nextAttemptAt).toBe(task.nextAttemptAt);
+    const original = structuredClone(waiting.evidence!);
+    expect(original).toHaveLength(1);
+    await next.service.settle();
+    expect(probes).toBe(1);
+    for (const delay of [60, 120, 240, 300, 300]) {
+      clock = Date.parse(waiting.nextAttemptAt!);
+      vi.setSystemTime(clock);
+      await until(next.service, task.id, t => Date.parse(t.nextAttemptAt) > clock && t.waiting?.reason === "executor");
+      await next.service.drain(); // The state is visible before the decision write and lock release finish.
+      expect(Date.parse(waiting.nextAttemptAt!) - clock).toBe(delay * 1000);
+    }
+    expect(waiting.reviews).toHaveLength(1);
+    expect(probes).toBe(6);
+    const stored = (await next.store.loadTasks()).find(row => row.id === task.id)!;
+    expect(stored.evidence).toHaveLength(1);
+    expect(stored.evidence).toEqual(original);
+    expect(stored.reviews?.at(-1)?.evidenceIds).toEqual([original[0]!.id]);
+    available = true;
+    if (signal === "policy") await next.service.automationPolicyChanged();
+    else await next.service.refreshExecutorProbes();
+    await until(next.service, task.id, t => ["verified", "queued", "failed"].includes(t.state));
+    expect(waiting.state, waiting.reviews?.at(-1)?.criteria[0]?.reason).toBe("verified");
+    expect(waiting.attempts).toHaveLength(1);
+    expect(next.calls()).toBe(0);
+    expect(waiting.evidence).toHaveLength(2);
+    const fresh = waiting.evidence!.at(-1)!;
+    expect(fresh.id).not.toBe(original[0]!.id);
+    expect(Date.parse(fresh.observedAt)).toBe(clock);
+    expect(waiting.reviews?.at(-1)?.evidenceIds).toEqual([fresh.id]);
+  });
+
+  it("retains changed evidence and real reviewer snapshots during a long wait without breaking journal citations", async () => {
+    let started = false;
+    const f = await fixture({ review: { review: async ({ save }: { save: () => Promise<void> }) => {
+      if (started) await save();
+      return { status: "waiting", reason: "Доступность уточняется" };
+    } } });
+    const path = join(f.workspace, "profile.json");
+    await writeFile(path, '{"published":true,"version":1}');
+    const { task } = await f.service.submit(f.agent, { ...f.spec, review: { forceStrong: true },
+      criteria: [{ ...f.spec.criteria![0], review: "model" }] }, { inspectExisting: true });
+    await until(f.service, task.id, t => t.waiting?.reason === "executor");
+    await f.service.drain();
+    const initial = structuredClone(task.evidence![0]!);
+    await f.service.verify(task.id, f.owner);
+    expect(task.evidence).toEqual([initial]);
+    await writeFile(path, '{"published":true,"version":2}');
+    await f.service.verify(task.id, f.owner);
+    expect(task.evidence).toHaveLength(2);
+    expect(task.evidence![0]).toEqual(initial);
+    expect(task.evidence![1]!.digest).not.toBe(initial.digest);
+    started = true;
+    await f.service.verify(task.id, f.owner);
+    const [stored] = await f.store.loadTasks();
+    expect(stored!.evidence).toHaveLength(3);
+    const ids = stored!.evidence!.map(item => item.id);
+    const replies = (await f.store.readEvents(task.id)).filter(event => event.type === "acceptor_decision");
+    expect(replies.map(event => (event.data!.review as { evidenceIds: string[] }).evidenceIds))
+      .toEqual([[ids[0]], [ids[0]], [ids[1]], [ids[2]]]);
+    expect(f.calls()).toBe(0);
+  });
+
   it("10: unavailable reviewer keeps result pending, including after restart", async () => {
     const f = await fixture({ run: async context => { await writeFile(join(context.workdir!, "profile.json"), '{"published":true}'); return { ok: true, message: "done" }; } });
     const { task } = await f.service.submit(f.agent, { ...f.spec, criteria: [{ id: "published", description: "Complete profile", review: "model", checkIndexes: [0] }] });

@@ -73,3 +73,37 @@ it("does not open when readiness fails after an accepted start", async () => {
   expect(open).not.toHaveBeenCalled();
   expect(store.getSnapshot().error).toBe("/health timeout");
 });
+
+it("polls once a minute when idle and every two seconds during a transition, shared by both views", async () => {
+  vi.useFakeTimers();
+  const read = vi.fn().mockResolvedValueOnce(stopped)
+    .mockResolvedValueOnce({ ...stopped, operation: { id: "test", action: "start", state: "starting" } })
+    .mockResolvedValue(ready);
+  const store = createProjectPublisherStore("control", { read });
+  const leaveBar = store.subscribe(() => {});
+  const leaveTile = store.subscribe(() => {});
+  try {
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(read).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledTimes(2);
+    leaveBar();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(store.getSnapshot().status?.healthy).toBe(true);
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(read).toHaveBeenCalledTimes(3);
+    leaveTile();
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(read).toHaveBeenCalledTimes(3);
+  } finally { leaveBar(); leaveTile(); vi.useRealTimers(); }
+});
+
+it("marks an unreachable service as stale without losing the last known status and recovers", async () => {
+  const read = vi.fn().mockResolvedValueOnce(ready).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(stopped);
+  const store = createProjectPublisherStore("control", { read });
+  await store.refresh();
+  await store.refresh();
+  expect(store.getSnapshot()).toMatchObject({ stale: true, error: "offline", status: ready });
+  await store.refresh();
+  expect(store.getSnapshot()).toMatchObject({ stale: false, error: "", status: stopped });
+});

@@ -20,6 +20,67 @@ SPEC.loader.exec_module(SNARKDEPLOY)
 
 
 class SnarkDeployTests(unittest.TestCase):
+    def test_copy_bundle_restores_to_new_root_without_touching_service_registry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "source"
+            source.mkdir()
+            (source / "settings.json").write_text('{"version":1}', encoding="utf-8")
+            manifest_file = root / "copy.json"
+            manifest_file.write_text(json.dumps({
+                "variables": {},
+                "components": [{"id": "workshop", "path": str(source), "strategy": "copy", "snapshot": True}],
+            }), encoding="utf-8")
+            with patch.object(SNARKDEPLOY, "write_registry", side_effect=AssertionError("registry must not be written")):
+                self.assertEqual(SNARKDEPLOY.snapshot(SimpleNamespace(
+                    manifest=manifest_file, output=root / "bundles", components=["workshop"],
+                )), 0)
+                bundle, = (root / "bundles").glob("*.zip")
+                destination = root / "isolated"
+                args = SimpleNamespace(bundle=bundle, staging_root=destination, dry_run=False)
+                self.assertEqual(SNARKDEPLOY.restore(args), 0)
+                restored = destination / "workshop" / "settings.json"
+                self.assertEqual(restored.read_bytes(), (source / "settings.json").read_bytes())
+                restored.write_text("keep", encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, "new directory"):
+                    SNARKDEPLOY.restore(args)
+                self.assertEqual(restored.read_text(encoding="utf-8"), "keep")
+
+    def test_staging_rejects_incomplete_copy_before_publishing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bundle = root / "incomplete.zip"
+            with zipfile.ZipFile(bundle, "w") as archive:
+                archive.writestr("files/first/first.txt", "complete component")
+            records = [
+                {"id": name, "present": True, "mode": "copy", "copy_stats": {"files": 1}}
+                for name in ("first", "second")
+            ]
+            destination = root / "isolated"
+            with self.assertRaisesRegex(RuntimeError, "file count mismatch for component second"):
+                SNARKDEPLOY.stage_copy_components(bundle, {"components": records}, destination)
+            self.assertEqual(list(root.iterdir()), [bundle])
+
+    def test_offline_restore_never_falls_back_to_remote_fetch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bundle = root / "offline.zip"
+            with zipfile.ZipFile(bundle, "w") as archive:
+                archive.writestr("manifest.json", json.dumps({
+                    "variables": {},
+                    "components": [{"id": "repo", "path": str(root / "restore")}],
+                }))
+                archive.writestr("state.json", json.dumps({"components": [{
+                    "id": "repo", "present": True, "mode": "git", "commit": "a" * 40,
+                    "remote": "https://example.invalid/repo.git",
+                }]}))
+                archive.writestr("system.json", "{}")
+                archive.writestr("heavy-inventory.json", "[]")
+            with patch.object(SNARKDEPLOY, "run", return_value=SimpleNamespace(returncode=1)) as git:
+                with self.assertRaisesRegex(RuntimeError, "Offline restore lacks commit"):
+                    SNARKDEPLOY.restore(SimpleNamespace(bundle=bundle, dry_run=False, offline=True))
+                self.assertEqual([call.args[0][1] for call in git.call_args_list], ["init", "remote", "cat-file"])
+
     def test_unshallow_never_recursively_downloads_submodule_history(self):
         replies = [SimpleNamespace(stdout='true',stderr='',returncode=0),
                    SimpleNamespace(stdout='fixture-origin',stderr='',returncode=0),

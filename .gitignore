@@ -129,3 +129,6 @@ apps/launcher/dist-forma-check/
 apps/launcher/dist-freehand-check/
 apps/launcher/dist-snarkcompute-check/
 apps/server/data/snarkdeploy/backup-status.json
+
+# Isolated preview task state and test credentials
+/.workshop-preview-data/

@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { useEffect, useState } from "react";
 import { BrainCircuit, ArrowUpRight, LoaderCircle } from "lucide-react";
 import { ownerHeaders, requestOwnerLogin } from "./AgentOpsPanel";
@@ -10,7 +11,8 @@ export function DkNeuroCard({apiBase}:{apiBase:string}) {
     try { const r=await fetch(apiBase+"/api/system/apps/dk-neuro/status"); if(!r.ok)throw Error("HTTP "+r.status);setStatus(await r.json()); }
     catch {setStatus(undefined);}
   }
-  useEffect(()=>{void refresh();const id=setInterval(()=>void refresh(),15000);return()=>clearInterval(id);},[apiBase]);
+  const pollingActive = useWorkshopActive();
+  useEffect(()=>{ if (!pollingActive) return;void refresh();const id=setInterval(()=>void refresh(),60000);return()=>clearInterval(id);},[apiBase, pollingActive]);
   async function open() {
     if(status?.running){window.open("http://127.0.0.1:5187/","_blank","noopener,noreferrer");return;}
     setBusy(true);setError("");

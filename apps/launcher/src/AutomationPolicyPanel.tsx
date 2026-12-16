@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AutomationPolicyUpdate, QuotaLedger } from "../../server/src/agent-ops/quota-ledger";
-import { ownerHeaders } from "./AgentOpsPanel";
+import { ownerHeaders } from "./ownerSession";
+import { usePanelPolling } from "./workshopActivity";
 
 export type AutomationPolicy = ReturnType<QuotaLedger["automationPolicy"]>;
 function merge(a: AutomationPolicyUpdate, b: AutomationPolicyUpdate): AutomationPolicyUpdate {
@@ -10,11 +11,14 @@ const date = (value: string | null) => value ? new Date(value).toLocaleString("r
 
 export function AutomationPolicyPanel({ apiBase, owner, initialPolicy, compact = false }: { apiBase: string; owner: boolean; initialPolicy?: AutomationPolicy; compact?: boolean }) {
   const [policy, setPolicy] = useState(initialPolicy), [edits, setEdits] = useState<AutomationPolicyUpdate>({});
-  const [saving, setSaving] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
+  const [saving, setSaving] = useState(false), [saveError, setError] = useState(""), [notice, setNotice] = useState("");
+  const [readError, setReadError] = useState("");
+  const error = saveError || readError;
   const alive = useRef(true), busy = useRef(false), pending = useRef<AutomationPolicyUpdate>({}), timer = useRef<ReturnType<typeof setTimeout>>(), revision = useRef(initialPolicy?.revision ?? -1), flushRef = useRef<() => void>(() => undefined);
   const accept = (next: AutomationPolicy) => { if (next.revision >= revision.current) { revision.current = next.revision; setPolicy(next); } };
-  async function request(body?: AutomationPolicyUpdate): Promise<AutomationPolicy> {
-    const response = await fetch(`${apiBase}/api/agent-ops/automation-policy`, { method: body ? "PUT" : "GET", headers: { ...await ownerHeaders(), ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20_000) });
+  async function request(body?: AutomationPolicyUpdate, signal?: AbortSignal): Promise<AutomationPolicy> {
+    const timeout = AbortSignal.timeout(20_000);
+    const response = await fetch(`${apiBase}/api/agent-ops/automation-policy`, { method: body ? "PUT" : "GET", headers: { ...await ownerHeaders(), ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
     const result = await response.json() as { policy: AutomationPolicy; error?: string };
     if (!response.ok) throw new Error(result.error || "Не удалось сохранить политику автоматической работы.");
     return result.policy;
@@ -27,7 +31,7 @@ export function AutomationPolicyPanel({ apiBase, owner, initialPolicy, compact =
     try {
       const next = await request(update);
       succeeded = true;
-      if (alive.current) { accept(next); setEdits(pending.current); setNotice("Сохранено на сервере. Очередь пересматривается по новой политике."); }
+      if (alive.current) { accept(next); setReadError(""); setEdits(pending.current); setNotice("Сохранено на сервере. Очередь пересматривается по новой политике."); }
       window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
     } catch (reason) {
       pending.current = merge(update, pending.current);
@@ -37,10 +41,18 @@ export function AutomationPolicyPanel({ apiBase, owner, initialPolicy, compact =
   flushRef.current = () => { void flush(); };
   useEffect(() => {
     alive.current = true;
-    const load = async () => { try { const next = await request(); if (alive.current) accept(next); } catch (reason) { if (alive.current) setError(reason instanceof Error ? reason.message : String(reason)); } };
-    void load(); const poll = window.setInterval(() => { if (!document.hidden) void load(); }, 15_000);
-    return () => { alive.current = false; window.clearInterval(poll); clearTimeout(timer.current); flushRef.current(); };
+    return () => { alive.current = false; clearTimeout(timer.current); flushRef.current(); };
   }, [apiBase]);
+  // Leaving the panel cancels reads only. Pending edits retain their own save lifecycle.
+  usePanelPolling(async signal => {
+    try {
+      const next = await request(undefined, signal);
+      if (!signal.aborted) { accept(next); setReadError(""); }
+    } catch (reason) {
+      if (!signal.aborted) setReadError(reason instanceof Error ? reason.message : String(reason));
+      throw reason;
+    }
+  }, 15_000);
   function change(update: AutomationPolicyUpdate, immediate = false) {
     pending.current = merge(pending.current, update); setEdits(current => merge(current, update)); setNotice("");
     clearTimeout(timer.current); timer.current = setTimeout(() => flushRef.current(), immediate ? 0 : 350);

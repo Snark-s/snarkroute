@@ -1,13 +1,9 @@
+import { memoryPercent, validPercent } from "./dashboardReadings";
 import { Cpu } from "lucide-react";
 import { useAgentOpsStatus } from "./AgentOpsPanel";
 
-function percent(used?: number, total?: number) {
-  return used != null && total != null && total > 0 && Number.isFinite(used) && Number.isFinite(total)
-    ? Math.max(0, Math.min(100, used / total * 100)) : undefined;
-}
-
 function MemoryMeter({ label, memory }: { label: string; memory?: { usedMiB: number; totalMiB: number } }) {
-  const value = percent(memory?.usedMiB, memory?.totalMiB);
+  const value = memoryPercent(memory);
   const reading = value == null ? "нет данных" : `${(memory!.usedMiB / 1024).toFixed(1)} / ${(memory!.totalMiB / 1024).toFixed(1)} ГБ`;
   return <div className={`resourceColumn ${label.toLowerCase()}`}>
     <div className="resourceSegments" role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={value} aria-valuetext={reading}>
@@ -19,13 +15,16 @@ function MemoryMeter({ label, memory }: { label: string; memory?: { usedMiB: num
 
 /** Uses the existing shared status poller; the dial shows measured GPU load, not an inferred CPU load. */
 export function ComputerResources({ apiBase }: { apiBase: string }) {
-  const { status, error } = useAgentOpsStatus(apiBase);
-  const resources = status?.resources;
-  const rawLoad = resources?.gpu?.utilizationPercent;
-  const load = rawLoad != null && Number.isFinite(rawLoad) ? Math.max(0, Math.min(100, rawLoad)) : undefined;
+  const { status, error, data } = useAgentOpsStatus(apiBase);
+  const resources = data.state === "ready" ? status?.resources : undefined;
+  const load = validPercent(resources?.gpu?.utilizationPercent);
+  const available = [memoryPercent(resources?.memory), load, memoryPercent(resources?.gpu)].filter(value => value != null).length;
+  const state = data.state === "unauthorized" || data.state === "forbidden" ? "нет доступа"
+    : error ? "нет связи" : !status ? "ожидание" : available === 0 ? "нет данных" : available < 3 ? "частично" : "онлайн";
   const point = (angle: number, radius: number) => ({ x: 80 + Math.sin(angle * Math.PI / 180) * radius, y: 80 - Math.cos(angle * Math.PI / 180) * radius });
-  return <a href="/desktop-memory" className={`computerResources${error ? " stale" : ""}`} aria-label="Ресурсы компьютера — открыть подробности по процессам" title={error ? `${error} · открыть подробности` : "Нажми, чтобы увидеть, кто и зачем занимает ресурсы"}>
-    <div className="resourcesHeading"><span><Cpu /> Ресурсы компьютера</span><small>{error ? "нет связи" : !resources ? "ожидание" : "онлайн"}</small></div>
+  // Clickable: opens Computer memory, where it shows who holds the resources and why.
+  return <a href="/desktop-memory" className={`computerResources${available < 3 ? " stale" : ""}`} aria-label="Ресурсы компьютера — открыть подробности по процессам" title={error ? `${error} · открыть подробности` : "Нажми, чтобы увидеть, кто и зачем занимает ресурсы"}>
+    <div className="resourcesHeading"><span><Cpu /> Ресурсы компьютера</span><small>{state}</small></div>
     <div className="resourcesInstruments">
       <MemoryMeter label="RAM" memory={resources?.memory} />
       <div className="resourceDial" role="meter" aria-label="Загрузка GPU" aria-valuemin={0} aria-valuemax={100} aria-valuenow={load} aria-valuetext={load == null ? "нет данных" : `${Math.round(load)}%`}>

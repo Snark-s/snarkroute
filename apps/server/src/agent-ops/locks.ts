@@ -8,7 +8,7 @@ import { resolve } from "node:path";
  * monotonically increasing fencing number.
  */
 
-export type LockRecord = { key: string; ownerTaskId: string; ownerAgentId: string; fencing: number; acquiredAt: string; heartbeatAt: string; state: "held" | "suspect" };
+export type LockRecord = { key: string; ownerTaskId: string; ownerAgentId: string; fencing: number; acquiredAt: string; heartbeatAt: string; state: "held" | "suspect"; reconciliation?: { checkedAt: string; reason: string } };
 
 export type LockConflict = { key: string; heldBy: string; ownerAgentId: string; state: LockRecord["state"] };
 
@@ -51,11 +51,31 @@ export class LockManager {
 
   /** The owner task was confirmed alive after a restart. */
   confirm(taskId: string): void {
-    for (const lock of this.locks.values()) if (lock.ownerTaskId === taskId) { lock.state = "held"; lock.heartbeatAt = this.now(); }
+    for (const lock of this.locks.values()) if (lock.ownerTaskId === taskId) { lock.state = "held"; lock.heartbeatAt = this.now(); delete lock.reconciliation; }
     void this.save();
   }
 
   heldBy(taskId: string): LockRecord[] { return this.list().filter(lock => lock.ownerTaskId === taskId); }
+
+  /** Apply recovery only to the exact suspect grant observed before checking liveness. */
+  releaseSuspect(observed: LockRecord): boolean {
+    if (!this.currentSuspect(observed)) return false;
+    this.locks.delete(observed.key);
+    void this.save();
+    return true;
+  }
+
+  recordSuspectCheck(observed: LockRecord, reason: string): void {
+    const current = this.currentSuspect(observed);
+    if (!current || current.reconciliation?.reason === reason) return;
+    current.reconciliation = { checkedAt: this.now(), reason };
+    void this.save();
+  }
+
+  private currentSuspect(observed: LockRecord): LockRecord | undefined {
+    const current = this.locks.get(observed.key);
+    return current?.state === "suspect" && current.fencing === observed.fencing && current.ownerTaskId === observed.ownerTaskId ? current : undefined;
+  }
 
   releaseOwner(taskId: string): number {
     let released = 0;

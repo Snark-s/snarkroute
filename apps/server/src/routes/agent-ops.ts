@@ -1,14 +1,18 @@
+import { commandTasks, mediaResult } from "../agent-ops/command-view";
+import { COMPUTER_PROFILES, computeProfiles, type ComputerProfileId } from "../agent-ops/computer-mode";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { agentOpsInstance, setAgentOpsTextRunner, startAgentOps, type AgentOps } from "../agent-ops";
-import { agentBrief } from "../agent-ops/agents";
+import { agentBrief, workspaceAllowed } from "../agent-ops/agents";
 import { opsContext } from "../agent-ops/context";
 import { isModelWorkRequest } from "../agent-ops/caller-process";
 import { AgentOpsError, normalizeSpec } from "../agent-ops/tasks";
-import { executorEconomyLines, executorEconomyReport, executorPerformanceReport, modelPerformanceReport, shadowRoutingAccuracyReport, summarizeExecutorPerformance } from "../agent-ops/executor-performance";
+import { executorEconomyLines, executorEconomyReport, executorPerformanceReport, modelPerformanceReport, shadowRoutingAccuracyReport, summarizeExecutorPerformance, taskProgress, WORKSHOP_PERFORMANCE_PERIODS, workshopPerformanceReport, workshopPerformanceTasks, type WorkshopPerformancePeriod } from "../agent-ops/executor-performance";
 import { readProviderBalances } from "../services/provider-balances";
 import type { GoalState } from "../agent-ops/goals";
-import type { AgentIdentity, FailureClass, TaskSpec, TaskState } from "../agent-ops/types";
+import { TERMINAL_STATES } from "../agent-ops/types";
+import { isLegacyChatgptBrowserTask } from "../agent-ops/chatgpt-shift";
+import type { AgentIdentity, AgentTask, FailureClass, TaskEvent, TaskSpec, TaskState } from "../agent-ops/types";
 import { SUBSCRIPTION_PROVIDERS } from "../services/model-routing-policy";
 import { errorMessage } from "../services/errors";
 import { registerBuzhaAgentRoutes } from "./buzha-agent";
@@ -16,7 +20,7 @@ import { smsGateway } from "../services/sms-gateway";
 import { agentOpsDataDirectory } from "../agent-ops/ledger-instance";
 import { registerForemanRoutes } from "./foreman";
 import { registerSecretaryDiscussionRoutes } from "./secretary-discussions";
-import { taskDiscussionKey } from "../secretary/discussions";
+import { goalDiscussionKey, taskDiscussionKey } from "../secretary/discussions";
 import { registerAutomationPolicyRoutes } from "./automation-policy";
 import { registerWhiteRabbitRoutes } from "./white-rabbit";
 import { registerAdvancedDispatchRoutes } from "./advanced-dispatch";
@@ -98,7 +102,72 @@ function hashCode(code: string): string { return createHash("sha256").update(cod
 const ownerEpochs = new WeakMap<object, number>();
 export function ownerEpoch(ops: AgentOps): number { return ownerEpochs.get(ops) ?? 0; }
 
-export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Promise<AgentOps>; codes?: OwnerLoginCodes } = {}): void {
+/** The Tasks page polls this view. Keep prompt bodies, raw tools, evidence and logs on the detail route. */
+type TaskLink = Pick<AgentTask, "id" | "title" | "state">;
+type TaskRelations = { parent?: TaskLink; children: TaskLink[] };
+
+// Build direct links from the readable set before pagination. Never embed specs or other subtrees.
+function taskRelations(visible: AgentTask[]) {
+  const rows = new Map(visible.map(task => [task.id, task]));
+  const links = new Map<string, TaskRelations>();
+  const link = ({ id, title, state }: AgentTask): TaskLink => ({ id, title, state });
+  function forTask(id: string): TaskRelations {
+    let entry = links.get(id);
+    if (!entry) links.set(id, entry = { children: [] });
+    return entry;
+  }
+  for (const task of visible) {
+    const parent = task.chain.parentTaskId && rows.get(task.chain.parentTaskId);
+    if (!parent || parent.id === task.id || parent.chain.rootTaskId !== task.chain.rootTaskId) continue;
+    forTask(task.id).parent = link(parent);
+    forTask(parent.id).children.push(link(task));
+  }
+  return forTask;
+}
+
+function boardTask(task: AgentTask, relations: TaskRelations) {
+  const { id, title, agentId, state, reason, createdAt, updatedAt, finishedAt, archivedAt,
+    executor, ownerReason, resourceOrigin, nextStep, workdir, result, spec } = task;
+  return {
+    id, title, agentId, state, reason, createdAt, updatedAt, finishedAt, archivedAt, executor,
+    ownerReason, resourceOrigin, nextStep, workdir, pauseRequestedAt: task.pauseRequestedAt, lastProgress: taskProgress(task),
+    handoffStatus: spec.dispatch === "manual" ? handoffStatus(task) : undefined,
+    clientBound: Boolean(task.callerExecution || isLegacyChatgptBrowserTask(task)),
+    reviewRetryAt: state === "awaiting_verification" && task.reviewPending && task.waiting?.reason === "executor" ? task.nextAttemptAt : undefined,
+    scheduleJobId: task.scheduleJobId, source: spec.handoff?.card?.source,
+    spec: { goalId: spec.goalId, dispatch: spec.dispatch,
+      inputs: spec.inputs?.filter(input => input === "requested-by:owner") },
+    chain: { parentTaskId: relations.parent?.id }, relations,
+    attempts: task.attempts.map(({ executor, model, startedAt, outcome, resourceWait, budgetContinued }) =>
+      ({ executor, model, startedAt, outcome, resourceWait, budgetContinued })),
+    reviews: task.reviews?.map(({ id, at, decision, reviewer, reason }, i, rows) =>
+      ({ id, at, decision, reviewer, reason: i === rows.length - 1 ? reason : undefined })),
+    foreman: task.foreman && { ownerAcceptance: task.foreman.ownerAcceptance },
+    ownerReviewHistory: task.ownerReviewHistory,
+    result: result && { summary: result.summary, branch: result.branch, changedFiles: result.changedFiles,
+      checks: result.checks?.map(({ ok, detail, check }) => ({ ok, detail, check: { type: check.type,
+        path: "path" in check ? check.path : undefined, command: "command" in check ? check.command : undefined } })) },
+  };
+}
+
+function taskSummary(ops: AgentOps, task: ReturnType<AgentOps["tasks"]["requireReadable"]>) {
+  return { id: task.id, projectId: task.spec.projectId, title: task.title, state: task.state, reason: task.reason, executor: task.executor, agentId: task.agentId, archivedAt: task.archivedAt,
+        clientBound: Boolean(task.callerExecution || isLegacyChatgptBrowserTask(task)),
+        priority: task.priority, resourceOrigin: ops.tasks.resourceOriginForTask(task.id), depth: task.chain.depth, createdAt: task.createdAt, updatedAt: task.updatedAt, workdir: task.workdir, attempts: task.attempts.length,
+        nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, lastProgress: taskProgress(task), lastDecision: task.reviews?.at(-1), criteria: task.contract?.criteria,
+        routing: task.routing, actualModel: task.attempts.at(-1)?.model, actualProvider: task.attempts.at(-1)?.provider,
+        launchMethod: task.executor === "jabberwock" ? "Jabberwock · scoped workspace tools · Model Gateway" : task.executor,
+        // D-28: the owner-facing dispatch status and the last dispatch (executor, model, effort, receipt).
+        handoff: { status: handoffStatus(task), manual: task.spec.dispatch === "manual", last: task.handoff?.dispatches.at(-1) ?? null },
+        chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task) };
+}
+
+export function registerAgentOpsRoutes(app: FastifyInstance, options: {
+  ops?: Promise<AgentOps>;
+  codes?: OwnerLoginCodes;
+  projectCatalog?: import("../libraries/project-sources").ProjectCatalog;
+  performanceProjects?: () => Promise<{ projects: Array<{ path: string; title: string; id?: string }> }>;
+} = {}): void {
   const ready = options.ops ?? startAgentOps({ apiUrl: `http://127.0.0.1:${process.env.SNARKROUTE_API_PORT_FOR_AGENTS ?? "4317"}` });
   ready.catch(error => app.log.error({ err: error }, "agent-ops failed to start"));
   registerBuzhaAgentRoutes(app, ready);
@@ -203,7 +272,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     ownerOnly(identity, "Отзыв доступа Unreal");
     return { ok: true, ...unrealGateway.revokeProject() };
   }));
-  registerAdvancedDispatchRoutes(app, handle, ownerOnly);
+  registerAdvancedDispatchRoutes(app, handle, ownerOnly, options.projectCatalog);
   const identified = (identity: AgentIdentity) => {
     if (identity.kind === "anonymous") throw new AgentOpsError("IDENTITY_REQUIRED", "Нужна идентификация: токен агента (x-snarkroute-agent-token) или сессия Мастерской.", {}, 401);
   };
@@ -267,14 +336,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
       leases: identity.kind === "owner" ? status.leases : status.leases.map(lease => ({ ...lease, taskId: lease.agentId === identity.id ? lease.taskId : undefined, purpose: lease.agentId === identity.id ? lease.purpose : "занято другим агентом" })),
       resourceEvents: identity.kind === "owner" ? ops.dispatcher.recentEvents() : [],
       locks: identity.kind === "owner" ? status.locks : status.locks.map(lock => ({ ...lock, ownerTaskId: tasks.some(task => task.id === lock.ownerTaskId) ? lock.ownerTaskId : "другая задача" })),
-      tasks: tasks.map(task => ({ id: task.id, title: task.title, state: task.state, reason: task.reason, executor: task.executor, agentId: task.agentId,
-        priority: task.priority, resourceOrigin: ops.tasks.resourceOriginForTask(task.id), depth: task.chain.depth, createdAt: task.createdAt, updatedAt: task.updatedAt, workdir: task.workdir, attempts: task.attempts.length,
-        nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, lastDecision: task.reviews?.at(-1), criteria: task.contract?.criteria,
-        routing: task.routing, actualModel: task.attempts.at(-1)?.model, actualProvider: task.attempts.at(-1)?.provider,
-        launchMethod: task.executor === "jabberwock" ? "Jabberwock · scoped workspace tools · Model Gateway" : task.executor,
-        // D-28: the owner-facing dispatch status and the last dispatch (executor, model, effort, receipt).
-        handoff: { status: handoffStatus(task), manual: task.spec.dispatch === "manual", last: task.handoff?.dispatches.at(-1) ?? null },
-        chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task) })) };
+      tasks: tasks.map(task => taskSummary(ops, task)) };
   }));
 
   app.get(`${ROOT}/whoami`, handle(async (ops, identity) => ({ ok: true, identity: { id: identity.id, kind: identity.kind, policy: identity.policy, taskId: identity.taskId },
@@ -353,9 +415,32 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   }));
 
   app.get(`${ROOT}/tasks`, handle(async (ops, identity, request) => {
-    const query = request.query as { state?: string; limit?: string; mine?: string };
-    return { ok: true, tasks: ops.tasks.list({ agentId: query.mine === "1" ? identity.id : undefined, states: query.state ? query.state.split(",") as TaskState[] : undefined, limit: 1000 })
-      .filter(task => ops.tasks.canRead(task, identity)).slice(0, Math.min(500, Number(query.limit) || 100)) };
+    const query = request.query as { state?: string; limit?: string; mine?: string; archive?: string; view?: string; offset?: string };
+    const archive = query.archive === "archived" || query.archive === "unarchived" ? query.archive : undefined;
+    const visible = ops.tasks.list({ agentId: query.mine === "1" ? identity.id : undefined,
+      states: query.state ? query.state.split(",") as TaskState[] : undefined, archive, limit: Infinity })
+      .filter(task => ops.tasks.canRead(task, identity));
+    const limit = Math.max(1, Math.min(500, Math.floor(Number(query.limit)) || 100));
+    if (query.view === "commands") {
+      ownerOnly(identity, "История поручений");
+      return commandTasks(visible, request.query as { from?: string; until?: string; scope?: string });
+    }
+    if (query.view !== "board") return { ok: true, tasks: visible.slice(0, limit) };
+    // Sort only after checking access. Old paused tasks must not be displaced by recent completions.
+    visible.sort((a, b) => Number(TERMINAL_STATES.has(a.state)) - Number(TERMINAL_STATES.has(b.state))
+      || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+    const relations = taskRelations(visible);
+    const offset = Math.max(0, Math.floor(Number(query.offset)) || 0);
+    // A digest of the readable order prevents a changed queue from silently
+    // skipping or repeating tasks between offsets. No cross-user revision.
+    const revision = createHash("sha256");
+    const goalState = (task: AgentTask) => task.spec.goalId ? ops.goals.stateFor(task.spec.goalId, identity) : undefined;
+    for (const task of visible) {
+      revision.update(JSON.stringify([task.id, task.state, task.spec.goalId, goalState(task)]));
+    }
+    return { ok: true, total: visible.length, revision: revision.digest("hex"),
+      loadIssues: identity.kind === "owner" ? ops.tasks.startupIssues() : undefined,
+      tasks: visible.slice(offset, offset + limit).map(task => ({ ...boardTask(task, relations(task.id)), goalState: goalState(task) })) };
   }));
 
   app.post(`${ROOT}/tasks`, handle(async (ops, identity, request, reply) => {
@@ -414,6 +499,42 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
     return { ok: true, rows, economy, economyLines: executorEconomyLines(economy), shadowAccuracy: shadowRoutingAccuracyReport(tasks, eventsByTaskId), stats: summarizeExecutorPerformance(tasks), report: rows, byModel: modelPerformanceReport(tasks, minSample) };
   }));
 
+  app.get(`${ROOT}/workshop-performance`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Эффективность Мастерской");
+    const value = (request.query as { period?: string }).period ?? "week";
+    if (typeof value !== "string" || !Object.hasOwn(WORKSHOP_PERFORMANCE_PERIODS, value)) {
+      throw new AgentOpsError("BAD_PERIOD", "Выберите период отчёта: день, неделя или месяц.", {}, 400);
+    }
+    const period = value as WorkshopPerformancePeriod;
+    const now = Date.now();
+    const tasks = ops.tasks.list({ limit: Number.POSITIVE_INFINITY });
+    const { decided } = workshopPerformanceTasks(tasks, period, now);
+    const eventsByTaskId = new Map<string, TaskEvent[]>();
+    const loadProjects = options.performanceProjects ?? (async () => (await import("../libraries/service")).listLibraryProjects());
+    const needsProjects = decided.some(task => task.spec.projectId || task.worktree?.repo || task.spec.workspace || task.workdir);
+    const projectList = needsProjects ? await loadProjects().catch(() => undefined) : undefined;
+    const projects = [...(projectList?.projects ?? [])].sort((a, b) => b.path.length - a.path.length);
+    const coverage = { damagedJournals: 0, projectsUnavailable: needsProjects && !projectList, incompleteQueue: !!ops.tasks.startupIssues() };
+    // Keep task outcomes, but never time a wait across a gap in a damaged journal.
+    for (let start = 0; start < decided.length; start += 12) {
+      await Promise.all(decided.slice(start, start + 12).map(async task => {
+        const history = await ops.tasks.eventHistory(task.id);
+        if (history.eventIssues) coverage.damagedJournals += 1;
+        else eventsByTaskId.set(task.id, history.events);
+      }));
+    }
+    const report = workshopPerformanceReport(tasks, {
+      now, period, eventsByTaskId,
+      projectFor(task) {
+        const id = task.spec.projectId;
+        if (id) return projects.find(project => project.id === id)?.title ?? id;
+        const workspace = task.worktree?.repo ?? task.spec.workspace ?? task.workdir;
+        return workspace ? projects.find(project => workspaceAllowed(workspace, [project.path]))?.title : undefined;
+      },
+    });
+    return { ok: true, report: { ...report, coverage } };
+  }));
+
   // D3: mail between agents; GET /mail/wait is a long poll that returns as soon as a letter arrives.
   app.post(`${ROOT}/mail`, handle(async (ops, identity, request, reply) => reply.code(201).send({ ok: true, letter: await ops.mail.send(identity, (request.body ?? {}) as Record<string, unknown>) })));
   app.get(`${ROOT}/mail`, handle(async (ops, identity, request) => {
@@ -440,24 +561,32 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   // Questions the queue put to the owner (blocked with an owner reason), answered from the Secretary tab.
   app.get(`${ROOT}/owner-questions`, handle(async (ops, identity) => {
     ownerOnly(identity, "Вопросы агентов");
-    const questions = ops.tasks.list({ states: ["blocked"], limit: 500 }).filter(task => task.ownerReason).map(task => ({
+    const budgets = new Map<string, ReturnType<typeof ops.tasks.chainBudget>>();
+    function budget(id: string) {
+      if (!budgets.has(id)) budgets.set(id, ops.tasks.chainBudget(id));
+      return budgets.get(id)!;
+    }
+    const questions = ops.tasks.list({ states: ["blocked"], limit: Infinity }).filter(task => task.ownerReason).map(task => ({
       id: task.id, agentId: task.agentId, title: task.spec.goal.split(/\r?\n/)[0].slice(0, 240), goal: task.spec.goal.slice(0, 1200),
-      reason: task.reason ?? "", ownerReason: task.ownerReason, nextStep: task.nextStep ?? "", updatedAt: task.updatedAt, rootTaskId: task.chain.rootTaskId, discussionKey: taskDiscussionKey(task),
-      budget: /потолок|бюджет/i.test(task.reason ?? ""), usage: ops.tasks.chainBudget(task.chain.rootTaskId), taskUsage: ops.tasks.budgetUsage(task) }));
+      reason: task.reason ?? "", ownerReason: task.ownerReason, nextStep: task.nextStep ?? "", updatedAt: task.updatedAt,
+      projectId: task.spec.projectId, ownerQuestionAt: task.ownerQuestionAt, rootTaskId: task.chain.rootTaskId, discussionKey: taskDiscussionKey(task),
+      budget: /потолок|бюджет/i.test(task.reason ?? ""), usage: budget(task.chain.rootTaskId), taskUsage: ops.tasks.budgetUsage(task) }));
     // Goal questions belong to the same window: the owner is asked and answers at the Secretary, nowhere else (R-08).
-    const goalQuestions = ops.goals.list(identity, { states: ["active"], limit: 500 }).filter(goal => goal.ownerQuestion).map(goal => ({
-      goalId: goal.id, title: goal.title, reason: goal.ownerQuestion!.reason, text: goal.ownerQuestion!.text, at: goal.ownerQuestion!.at, by: goal.ownerQuestion!.by }));
+    const goalQuestions = ops.goals.openQuestions(identity).map(goal => ({
+      goalId: goal.id, discussionKey: goalDiscussionKey(goal), title: goal.title, reason: goal.ownerQuestion!.reason, text: goal.ownerQuestion!.text, at: goal.ownerQuestion!.at, by: goal.ownerQuestion!.by }));
     // D-24: a pending power-of-attorney request is a question to the owner too.
     const grantRequests = ops.ownerGrants.pending().map(grant => ({ id: grant.id, agentId: grant.agentId, agentLabel: grant.agentLabel, scopes: grant.scopes, reason: grant.reason, code: grant.code, ttlMinutes: grant.ttlMinutes, createdAt: grant.createdAt, requestExpiresAt: grant.requestExpiresAt }));
     const activeGrants = ops.ownerGrants.list().filter(grant => grant.state === "approved").map(grant => ({ id: grant.id, agentLabel: grant.agentLabel, scopes: grant.scopes, expiresAt: grant.expiresAt, uses: grant.uses.length }));
-    return { ok: true, questions, goalQuestions, grantRequests, activeGrants };
+    return { ok: true, questions, goalQuestions, grantRequests, activeGrants, incomplete: Boolean(ops.tasks.startupIssues()) };
   }));
   app.post(`${ROOT}/owner-questions/:id`, handle(async (ops, identity, request) => {
     ownerOnly(identity, "Вопросы агентов");
     const id = (request.params as { id: string }).id;
-    const body = (request.body ?? {}) as { action?: string; note?: string };
+    const body = (request.body ?? {}) as { action?: string; note?: string; discussionKey?: string };
     const note = typeof body.note === "string" ? body.note.trim().slice(0, 4000) : "";
     const task = ops.tasks.requireReadable(id, identity);
+    if (body.discussionKey !== undefined && (task.state !== "blocked" || !task.ownerReason || body.discussionKey !== taskDiscussionKey(task)))
+      throw new AgentOpsError("STALE_QUESTION", "Вопрос задачи изменился. Обнови карточку.", {}, 409);
     if (body.action === "stop") return { ok: true, task: await ops.tasks.cancel(id, identity, note || "Остановлено владельцем из «Вопросов агентов».") };
     if (body.action === "extend") {
       // Subscription runs are a flat-fee quota: the owner adds a fresh portion on top of the automatic ceilings
@@ -511,12 +640,35 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
 
   app.get(`${ROOT}/tasks/:id`, handle(async (ops, identity, request) => {
     const task = ops.tasks.requireReadable((request.params as { id: string }).id, identity);
-    return { ok: true, task, chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task), events: await ops.tasks.events(task.id) };
+    const adjacent = ops.tasks.list({ limit: Infinity }).filter(row =>
+      (row.id === task.chain.parentTaskId || row.chain.parentTaskId === task.id) && ops.tasks.canRead(row, identity));
+    const relations = taskRelations([task, ...adjacent])(task.id);
+    return { ok: true, task, relations, summary: taskSummary(ops, task), chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task), ...await ops.tasks.eventHistory(task.id) };
   }));
 
   app.get(`${ROOT}/tasks/:id/result`, handle(async (ops, identity, request) => {
     const task = ops.tasks.requireReadable((request.params as { id: string }).id, identity);
     return { ok: true, id: task.id, state: task.state, reason: task.reason, accepted: task.state === "verified", verified: task.state === "verified", result: task.result ?? null, contract: task.contract, decisions: task.reviews, evidence: task.evidence };
+  }));
+
+  app.get(`${ROOT}/tasks/:id/media-result`, handle(async (ops, identity, request, reply) => {
+    ownerOnly(identity, "Предпросмотр результата");
+    reply.header("Cache-Control", "no-store");
+    const task = ops.tasks.requireReadable((request.params as { id: string }).id, identity);
+    return mediaResult(task, (request.query as { index?: string }).index, ops.registry.policyForAgent(identity.id).workspaceRoots);
+  }));
+
+  app.get(`${ROOT}/tasks/:id/text-result`, handle(async (ops, identity, request, reply) => {
+    ownerOnly(identity, "Текстовый результат");
+    const task = ops.tasks.requireReadable((request.params as { id: string }).id, identity);
+    if (task.state !== "verified" || !task.result?.artifactPath) return { ok: true, text: null, truncated: false };
+    try {
+      const text = await ops.store.readArtifact(task.id, "result.md");
+      return { ok: true, text: text.slice(0, 65_536), truncated: text.length > 65_536 };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return reply.code(404).send({ ok: false, error: "Сохранённый файл результата отсутствует." });
+      throw error;
+    }
   }));
 
   app.get(`${ROOT}/tasks/:id/log`, handle(async (ops, identity, request) => {
@@ -527,6 +679,12 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
   app.post<{ Params: { id: string } }>(`${ROOT}/tasks/:id/owner-priority`, handle(async (ops, identity, request) => ({ ok: true, task: await ops.tasks.prioritizeOwnerOrder((request.params as { id: string }).id, identity) })));
   app.post<{ Params: { id: string } }>(`${ROOT}/tasks/:id/cancel`, handle(async (ops, identity, request) => ({ ok: true, task: await ops.tasks.cancel((request.params as { id: string }).id, identity) })));
   app.post<{ Params: { id: string } }>(`${ROOT}/tasks/:id/budget`, handle(async (ops, identity, request) => { const body=request.body as { budget: { wallMinutes?: number; activeMinutes?: number; subscriptionRuns?: number; maxAttempts?:number }; reason: string }; return {ok:true,task:await ops.tasks.reviseBudget((request.params as {id:string}).id,identity,body.budget,body.reason)}; }));
+
+  app.put(`${ROOT}/tasks/:id/archive`, handle(async (ops, identity, request) => {
+    const archived = (request.body as { archived?: boolean } | undefined)?.archived;
+    if (typeof archived !== "boolean") throw new AgentOpsError("BAD_REQUEST", "Укажите archived: true или false.", {}, 400);
+    return { ok: true, task: await ops.tasks.archive((request.params as { id: string }).id, identity, archived) };
+  }));
 
   app.post(`${ROOT}/tasks/:id/owner-review`, handle(async (ops, identity, request) => {
     ownerOnly(identity, "Личная приёмка");
@@ -603,6 +761,57 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: { ops?: Pr
       return { ok: true, results: await desktopFor(ops).leave() };
     });
   }));
+  function profileId(request: FastifyRequest): ComputerProfileId {
+    const { id } = request.params as { id: string };
+    if (!Object.hasOwn(COMPUTER_PROFILES, id)) throw new AgentOpsError("BAD_REQUEST", "Неизвестный профиль.", {}, 400);
+    return id as ComputerProfileId;
+  }
+  app.get(`${ROOT}/mode/profiles`, handle(async (ops, identity) => {
+    ownerOnly(identity, "Профили ресурсов");
+    return { ok: true, profiles: computeProfiles(ops.modeState()), active: (await ops.mode()).profileId, watchedApps: ops.modeState().ownerApps };
+  }));
+  app.put(`${ROOT}/mode/watched-apps`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Приложения владельца");
+    const apps = (request.body as { apps?: unknown } | undefined)?.apps;
+    if (apps === null) { await ops.setWatchedApps(identity, null); return { ok: true, watchedApps: ops.modeState().ownerApps }; }
+    const names = Array.isArray(apps) ? apps.map(app => typeof app === "string"
+      ? app.trim().toLowerCase().replace(/\.exe$/, "").trim() : "") : undefined;
+    if (!names || names.length > 50 || names.some(name => !/^[\p{L}\p{N} ._-]{1,64}$/u.test(name) || !/[\p{L}\p{N}_-]/u.test(name))) {
+      throw new AgentOpsError("BAD_REQUEST", "Нужны имена процессов без путей.", {}, 400);
+    }
+    await ops.setWatchedApps(identity, [...new Set(names)]);
+    return { ok: true, watchedApps: ops.modeState().ownerApps };
+  }));
+
+  function profileSettings(input: unknown) {
+    if (!input || typeof input !== "object" || Array.isArray(input) ||
+        Object.keys(input).some(key => !["minutes", "reserveRamMiB", "reserveVramMiB", "maxLight"].includes(key))) {
+      throw new AgentOpsError("BAD_REQUEST", "Проверьте поля профиля.", {}, 400);
+    }
+    const body = input as { minutes?: number; reserveRamMiB?: number; reserveVramMiB?: number; maxLight?: number };
+    const range = (val: unknown, max: number) => val === undefined || (typeof val === "number" && Number.isInteger(val) && val >= 0 && val <= max);
+    if (body.minutes === undefined || !range(body.minutes, 10080) || !range(body.reserveRamMiB, 1048576) ||
+        !range(body.reserveVramMiB, 1048576) || !range(body.maxLight, 64)) {
+      throw new AgentOpsError("BAD_REQUEST", "Профиль требует целых неотрицательных значений в пределах шкалы.", {}, 400);
+    }
+    return { minutes: body.minutes, reserveRamMiB: body.reserveRamMiB, reserveVramMiB: body.reserveVramMiB, maxLight: body.maxLight };
+  }
+  app.put(`${ROOT}/mode/profiles/:id`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Профили ресурсов");
+    await ops.setComputerProfile(identity, profileId(request), profileSettings(request.body));
+    return { ok: true, profiles: computeProfiles(ops.modeState()), active: (await ops.mode()).profileId };
+  }));
+  app.post(`${ROOT}/mode/profiles/:id/apply`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Профили ресурсов");
+    const input = request.body;
+    if (input !== undefined && (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => key !== "settings"))) {
+      throw new AgentOpsError("BAD_REQUEST", "Неверные параметры применения профиля.", {}, 400);
+    }
+    const settings = input && "settings" in input ? profileSettings(input.settings) : undefined;
+    await ops.applyComputerProfile(identity, profileId(request), settings);
+    return { ok: true, mode: await ops.mode() };
+  }));
+
   app.put(`${ROOT}/mode`, handle(async (ops, identity, request) => {
     ownerOnly(identity, "Режим компьютера");
     const body = (request.body ?? {}) as { mode?: "owner_busy" | "background" | "free" | null; until?: string | null; minutes?: number };

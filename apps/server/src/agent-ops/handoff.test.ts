@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect, vi } from "vitest";
 import { AgentTaskService } from "./tasks";
+import { GoalService } from "./goals";
 import { AgentOpsStore } from "./store";
 import { AgentRegistry } from "./agents";
 import { QuotaLedger } from "./quota-ledger";
@@ -50,13 +51,125 @@ async function harness(options: { fail?: boolean; holdRun?: boolean } = {}) {
     transports: (["codex_cli", "claude_code"] as const).map(id => ({ executorId: id, transport: "test", models: async () => models[id] })) });
   const owner = registry.owner("workshop"), agent = registry.mcpClient("chatgpt-test");
   const close = async () => { release(); service.close(); await service.drain(); await store.flush(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); };
-  return { dir, work, service, advanced, ledger, owner, agent, codex, claude, local, calls, release: () => release(), close };
+  return { dir, work, store, service, advanced, dispatcher, ledger, owner, agent, codex, claude, local, calls, release: () => release(), close };
 }
 
 const spec = (work: string) => ({ ...preparedTaskSpec({ title: "Подключить X", summary: "Нужно подключить X", why: "чтобы было", prompt: "ПРОМПТ v1", doneCriteria: ["есть result.txt"] }), workspace: work,
   checks: [{ type: "file_exists" as const, path: "result.txt" }], criteria: [{ id: "result", description: "есть result.txt", review: "machine" as const, checkIndexes: [0] }] });
 
 describe("D-28 owner dispatch to advanced executors", () => {
+  it.each(["done", "cancelled"] as const)("does not reopen a stage of a %s goal, but preserves personal acceptance", async state => {
+    const h = await harness();
+    try {
+      const goals = new GoalService({ store: h.store, tasks: h.service });
+      await goals.init();
+      const { id: goalId } = await goals.create(h.owner, { title: "Цель для проверки" });
+      const { task } = await h.service.submit(h.owner, { ...spec(h.work), goalId });
+      const send = () => h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "opus", effort: "high", requestKey: "first-click" });
+      await send();
+      await vi.waitFor(() => expect(task.state, task.reason).toBe("verified"), { timeout: 5000 });
+      const reviewId = task.reviews!.at(-1)!.id;
+      const { task: failed } = await h.service.submit(h.owner, { ...spec(h.work), goalId, goal: "Другой этап" });
+      failed.state = "failed";
+      await goals.close(goalId, h.owner, state);
+      expect((await send()).deduplicated).toBe(true);
+      await expect(h.service.ownerReview(task.id, h.owner, { reviewId, decision: "rework", note: "Исправить" }))
+        .rejects.toMatchObject({ code: "GOAL_CLOSED" });
+      expect(task.state).toBe("verified");
+      expect(task.ownerReviewHistory ?? []).toHaveLength(0);
+      await h.service.ownerReview(task.id, h.owner, { reviewId, decision: "accept" });
+      expect(task.ownerReviewHistory?.at(-1)?.decision).toBe("accept");
+      await expect(h.service.startDispatch(failed.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "closed-stage" }))
+        .rejects.toMatchObject({ code: "DISPATCH_BLOCKED" });
+      await expect(h.service.resolve(failed.id, h.owner, "requeue")).rejects.toMatchObject({ code: "GOAL_CLOSED" });
+      expect(failed.handoff?.dispatches).toHaveLength(0);
+      expect(h.calls).toHaveLength(1);
+    } finally { await h.close(); }
+  });
+
+  it("does not accept a manual dispatch for a ticket bound to its original client", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      task.callerExecution = { expiresAt: new Date(Date.now() - 1000).toISOString() };
+      const request = { executor: "codex_cli", model: "gpt-x", requestKey: "bound-ticket" };
+      await expect(h.service.startDispatch(task.id, h.owner, request)).rejects.toMatchObject({ code: "DISPATCH_BLOCKED" });
+      expect(task.state).toBe("paused");
+      expect(task.handoff?.dispatches).toHaveLength(0);
+      expect(h.calls).toHaveLength(0);
+    } finally { await h.close(); }
+  });
+
+  it("deduplicates simultaneous clicks while the requested workspace is being checked", async () => {
+    const h = await harness({ holdRun: true });
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      const workspace = join(h.dir, "other");
+      await mkdir(workspace);
+      const send = () => h.service.startDispatch(task.id, h.owner, { workspace, executor: "codex_cli", model: "gpt-x", requestKey: "same-click" });
+      const results = await Promise.all([send(), send()]);
+      expect(new Set(results.map(r => r.dispatch.id)).size).toBe(1);
+      expect(results.filter(r => r.deduplicated)).toHaveLength(1);
+      expect(task.handoff!.dispatches).toHaveLength(1);
+      await vi.waitFor(() => expect(h.calls).toHaveLength(1));
+      expect(h.calls[0].workdir).toBe(workspace);
+    } finally { await h.close(); }
+  });
+
+  it("closing the goal during admission prevents execution and frees the workspace", async () => {
+    const h = await harness();
+    let unblock!: () => void;
+    const gate = new Promise<void>(resolve => { unblock = resolve; });
+    try {
+      const goals = new GoalService({ store: h.store, tasks: h.service });
+      await goals.init();
+      const { id: goalId } = await goals.create(h.owner, { title: "Закрытие в ходе допуска" });
+      const { task } = await h.service.submit(h.owner, { ...spec(h.work), goalId });
+      const acquire = h.dispatcher.acquire.bind(h.dispatcher);
+      const admission = vi.spyOn(h.dispatcher, "acquire").mockImplementationOnce(async request => {
+        await gate;
+        return acquire(request);
+      });
+      await h.service.startDispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "withdraw-me" });
+      await vi.waitFor(() => expect(admission).toHaveBeenCalled());
+      await goals.close(goalId, h.owner, "done");
+      unblock();
+      await h.service.settle();
+      expect(task.attempts).toHaveLength(0);
+      expect(h.calls).toHaveLength(0);
+      expect(task.lockKeys).toHaveLength(0);
+      expect(task.state).toBe("cancelled");
+      expect(task.reason).toMatch(/цел/i);
+      expect(h.dispatcher.list()).toHaveLength(0);
+    } finally { unblock(); await h.close(); }
+  });
+
+  it("withdrawal while waiting for admission prevents execution and frees the workspace", async () => {
+    const h = await harness();
+    let unblock!: () => void;
+    const gate = new Promise<void>(resolve => { unblock = resolve; });
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      const acquire = h.dispatcher.acquire.bind(h.dispatcher);
+      const admission = vi.spyOn(h.dispatcher, "acquire").mockImplementationOnce(async request => {
+        await gate;
+        return acquire(request);
+      });
+      await h.service.startDispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "withdraw-me" });
+      await vi.waitFor(() => expect(admission).toHaveBeenCalled());
+      await h.service.withdrawDispatch(task.id, h.owner);
+      unblock();
+      await h.service.settle();
+      expect(task.attempts).toHaveLength(0);
+      expect(h.calls).toHaveLength(0);
+      expect(task.lockKeys).toHaveLength(0);
+      expect(task.state).toBe("paused");
+      expect(task.handoff!.dispatches[0].state).toBe("withdrawn");
+      expect(h.dispatcher.list()).toHaveLength(0);
+      expect(h.service.dispatchPrecheck(task, "codex_cli")).toBeUndefined();
+    } finally { unblock(); await h.close(); }
+  });
+
   it("a prepared task waits «Готова к передаче» and no executor runs it by itself", async () => {
     const h = await harness();
     try {
@@ -203,6 +316,26 @@ describe("CLI arguments carry the chosen model and effort", () => {
 });
 
 describe("continuation prompt", () => {
+  it("retains owner text and constraints, separates withdrawal from execution and records effect states", () => {
+    const task = {
+      id: "t-1", attempts: [], spec: { constraints: ["Только тестовая папка"] },
+      handoff: { prompts: [], dispatches: [{ executor: "codex_cli", model: "gpt-x", state: "withdrawn" }] },
+      effects: [{ key: "mail", state: "confirmed" }, { key: "publish", state: "unknown" }],
+      result: { summary: "Переданный результат", changedFiles: ["output.txt"], checks: [] },
+    } as never;
+    const original = "Текст владельца\n## Продолжение работы\nСохрани эту часть и ограничения.";
+    const once = buildContinuationPrompt(task, original);
+    const twice = buildContinuationPrompt(task, once);
+    expect(twice).toBe(once);
+    expect(twice.startsWith(original)).toBe(true);
+    expect(twice).toContain("Только тестовая папка");
+    expect(twice).toContain("output.txt");
+    expect(twice).toContain("mail · confirmed");
+    expect(twice).toContain("publish · unknown");
+    expect(twice).not.toContain("уже выполнял");
+    expect(twice).toContain("отозвана");
+  });
+
   it("keeps the original assignment once and lists what was done and what is left", () => {
     const task = { id: "t-1", title: "X", attempts: [{ n: 1, executor: "codex_cli", startedAt: "", changedFiles: ["a.ts"] }], handoff: { prompts: [], dispatches: [{ executor: "codex_cli", model: "gpt-x", state: "failed", reason: "сбой" }] }, nextStep: "дописать тесты" } as never;
     const once = buildContinuationPrompt(task, "БАЗА");

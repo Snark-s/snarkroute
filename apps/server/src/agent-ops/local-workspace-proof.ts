@@ -18,15 +18,20 @@ export function localWorkspaceProofs(store: AgentOpsStore, now: () => number = D
     if (!model) return;
     const key = workspaceProofKey(model), proof = await read(key);
     if (proof?.passed) return;
+    const requestedAt = now();
     // 09.12.2026: a failed proof used to stand forever, so Jabberwock stayed unproven after one bad run (14.11, 28.11).
     // It is tried again at most once a day (D-03 limits repeating a useless way, not the work), in a clean sandbox:
     // the old one kept the fixed calc.cjs ("wx"), and every later proof had nothing left to fix.
     if (proof?.taskId) {
       const existing = tasks.get(proof.taskId);
-      const stale = existing && ["failed", "cancelled", "blocked"].includes(existing.state) && now() - Date.parse(proof.at) >= PROOF_RETRY_MS;
+      const stale = existing && ["failed", "cancelled", "blocked"].includes(existing.state) && requestedAt - Date.parse(proof.at) >= PROOF_RETRY_MS;
       if (existing && !stale) return { id: existing.id, state: existing.state };
     }
-    const id = createHash("sha256").update(key).digest("hex").slice(0, 20) + (proof?.taskId ? `-${now().toString(36)}` : "");
+    // A retry belongs to the previous attempt. If the queue persisted the task but
+    // the calibration write failed, the same idempotency key retrieves that receipt.
+    // Keep the original key for a model's first proof.
+    const seed = proof?.taskId ? JSON.stringify([key, proof.taskId]) : key;
+    const id = createHash("sha256").update(seed).digest("hex").slice(0, 20);
     const workspace = join(directory, "sandbox", "local-workspace-proof", id);
     await mkdir(workspace, { recursive: true });
     for (const [name, content] of Object.entries({
@@ -43,7 +48,7 @@ export function localWorkspaceProofs(store: AgentOpsStore, now: () => number = D
       budget: { wallMinutes: 10, subscriptionRuns: 0, maxTurns: 12 }, retry: { maxAttempts: 1, maxStrategies: 1 },
       idempotencyKey: `local-workspace-proof:${id}`, constraints: ["Только локальная модель из живого каталога. Платные API и подписки запрещены."]
     });
-    await save(key, { passed: false, taskId: task.id, at: new Date().toISOString() });
+    await save(key, { passed: false, taskId: task.id, at: new Date(requestedAt).toISOString() });
     return { id: task.id, state: task.state };
   } };
 }

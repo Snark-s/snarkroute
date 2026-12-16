@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { FileText, LoaderCircle, Play, RefreshCw, RotateCw, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -63,7 +64,8 @@ export function SnarkBridgeCard({ apiBase }: { apiBase: string }) {
     }
   }
 
-  useEffect(() => {
+  const pollingActive = useWorkshopActive();
+  useEffect(() => { if (!pollingActive) return;
     let disposed = false;
     const poll = async () => {
       try {
@@ -74,11 +76,12 @@ export function SnarkBridgeCard({ apiBase }: { apiBase: string }) {
       }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 2500);
+    const timer = window.setInterval(() => void poll(), 15_000);
     return () => { disposed = true; window.clearInterval(timer); };
-  }, [apiBase]);
+  }, [apiBase, pollingActive]);
 
-  useEffect(() => {
+  const pollingActive2 = useWorkshopActive();
+  useEffect(() => { if (!pollingActive2) return;
     let disposed = false;
     const poll = async () => {
       try {
@@ -87,9 +90,9 @@ export function SnarkBridgeCard({ apiBase }: { apiBase: string }) {
       } catch { if (!disposed) setYAccess(undefined); }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 5000);
+    const timer = window.setInterval(() => void poll(), 30_000);
     return () => { disposed = true; window.clearInterval(timer); };
-  }, [apiBase]);
+  }, [apiBase, pollingActive2]);
 
   async function toggleYAccess(next: boolean) {
     setAccessRequest(true); setAccessError("");

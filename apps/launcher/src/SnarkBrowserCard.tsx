@@ -1,3 +1,4 @@
+import { useWorkshopActive } from "./workshopActivity";
 import { Globe, LoaderCircle } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -71,7 +72,8 @@ export function SnarkBrowserCard({ apiBase }: { apiBase: string }) {
     void change("/login", { url, account });
   }
 
-  useEffect(() => {
+  const pollingActive = useWorkshopActive();
+  useEffect(() => { if (!pollingActive) return;
     let disposed = false;
     const poll = async () => {
       try {
@@ -82,9 +84,9 @@ export function SnarkBrowserCard({ apiBase }: { apiBase: string }) {
       } catch (reason) { if (!disposed) setError(reason instanceof Error ? reason.message : "Статус недоступен"); }
     };
     void poll();
-    const timer = window.setInterval(() => void poll(), 5000);
+    const timer = window.setInterval(() => void poll(), 15_000);
     return () => { disposed = true; window.clearInterval(timer); };
-  }, [apiBase]);
+  }, [apiBase, pollingActive]);
 
   const latestDraft = owner?.journal.find(entry => entry.action === "draft_snapshot" && entry.screenshot);
   const status = state ? CLASS[state.state] : undefined;
