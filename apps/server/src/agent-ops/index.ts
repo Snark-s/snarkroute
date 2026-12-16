@@ -101,7 +101,20 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   let modeState: ComputerModeState = { ...defaultComputerModeState(), ...await store.readState<Partial<ComputerModeState>>("computer-mode", {}) };
   modeState.limits = { ...defaultComputerModeState().limits, ...modeState.limits };
   if (!modeState.ownerAppsCustomized) modeState.ownerApps = defaultComputerModeState().ownerApps;
-  const saveMode = () => store.writeState("computer-mode", modeState);
+  // Build each change on the last successful write. A failed save must never
+  // change admission or leak through the next concurrent owner request.
+  let modeWrites = Promise.resolve();
+  function updateMode(edit: (draft: ComputerModeState) => void): Promise<void> {
+    const write = modeWrites.then(async () => {
+      const draft = structuredClone(modeState);
+      edit(draft);
+      await store.writeState("computer-mode", draft);
+      modeState = draft;
+      taskService.kick();
+    });
+    modeWrites = write.catch(() => undefined);
+    return write;
+  }
   const mode = async () => effectiveComputerMode(modeState);
 
   const readTelemetry = async (readGpu = supervisor.readGpuTelemetry): Promise<Telemetry> => {
@@ -593,56 +606,60 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
 
   async function setManualMode(identity: AgentIdentity, next: { mode: ComputerMode | null; until?: string | null; profileId?: ComputerProfileId }): Promise<void> {
     if (!identity.policy.canSetComputerMode) throw new Error("Режим компьютера переключает только владелец.");
-    if (next.mode === null) modeState.manual = undefined;
-    else {
-      if (!["owner_busy", "background", "free"].includes(next.mode)) throw new Error("Неизвестный режим.");
-      if (next.until && !Number.isFinite(Date.parse(next.until))) throw new Error("until должен быть датой ISO.");
-      modeState.manual = { mode: next.mode, setAt: new Date().toISOString(), by: identity.id, until: next.until ?? null, ...(next.profileId ? { profileId: next.profileId } : {}) } satisfies ManualMode;
-    }
-    await saveMode();
-    taskService.kick();
+    await updateMode(draft => {
+      if (next.mode === null) draft.manual = undefined;
+      else {
+        if (!["owner_busy", "background", "free"].includes(next.mode)) throw new Error("Неизвестный режим.");
+        if (next.until && !Number.isFinite(Date.parse(next.until))) throw new Error("until должен быть датой ISO.");
+        draft.manual = { mode: next.mode, setAt: new Date().toISOString(), by: identity.id, until: next.until ?? null, ...(next.profileId ? { profileId: next.profileId } : {}) } satisfies ManualMode;
+      }
+    });
   }
 
   async function setWatchedApps(identity: AgentIdentity, apps: string[] | null) {
     if (!identity.policy.canSetComputerMode) throw new Error("Список приложений меняет только владелец.");
-    modeState.ownerApps = apps ?? defaultComputerModeState().ownerApps;
-    modeState.ownerAppsCustomized = apps !== null;
-    await saveMode();
-    taskService.kick();
+    await updateMode(draft => {
+      draft.ownerApps = apps ? [...apps] : defaultComputerModeState().ownerApps;
+      draft.ownerAppsCustomized = apps !== null;
+    });
   }
 
   async function setComputerProfile(identity: AgentIdentity, id: ComputerProfileId, input: ProfileSettings) {
     if (!identity.policy.canSetComputerMode) throw new Error("Настройки профиля меняет только владелец.");
-    modeState.profiles = { ...modeState.profiles, [id]: { minutes: input.minutes, ...sanitizeLimits(input) } };
-    await saveMode();
-    taskService.kick();
+    await updateMode(draft => {
+      draft.profiles = { ...draft.profiles, [id]: { minutes: input.minutes, ...sanitizeLimits(input) } };
+    });
   }
 
-  async function applyComputerProfile(identity: AgentIdentity, id: ComputerProfileId) {
-    const profile = computeProfiles(modeState).find(item => item.id === id);
-    if (!profile) throw new Error("Неизвестный профиль.");
-    const until = profile.settings.minutes ? new Date(Date.now() + profile.settings.minutes * 60_000).toISOString() : null;
-    // Profile changes take effect through resource admission without a desktop action.
-    await setManualMode(identity, { mode: profile.mode, until, profileId: profile.id });
+  async function applyComputerProfile(identity: AgentIdentity, id: ComputerProfileId, settings?: ProfileSettings) {
+    if (!identity.policy.canSetComputerMode) throw new Error("Режим компьютера переключает только владелец.");
+    await updateMode(draft => {
+      if (settings) draft.profiles = { ...draft.profiles, [id]: { minutes: settings.minutes, ...sanitizeLimits(settings) } };
+      const profile = computeProfiles(draft).find(item => item.id === id);
+      if (!profile) throw new Error("Неизвестный профиль.");
+      const now = Date.now();
+      const until = profile.settings.minutes ? new Date(now + profile.settings.minutes * 60_000).toISOString() : null;
+      draft.manual = { mode: profile.mode, profileId: profile.id, by: identity.id, setAt: new Date(now).toISOString(), until };
+    });
   }
 
   async function setSchedule(identity: AgentIdentity, rules: ScheduleRule[]): Promise<void> {
     if (!identity.policy.canSetComputerMode) throw new Error("Расписание задаёт только владелец.");
     if (!Array.isArray(rules) || rules.length > 50) throw new Error("Нужен список правил (не больше 50).");
     for (const rule of rules) { const problem = validateScheduleRule(rule); if (problem) throw new Error(`Правило ${rule.id ?? "?"}: ${problem}`); }
-    modeState.schedule = rules.map(rule => ({ id: rule.id, days: [...new Set(rule.days)].sort(), from: rule.from, to: rule.to, mode: rule.mode, ...(rule.label ? { label: rule.label.slice(0, 80) } : {}) }));
-    await saveMode();
-    taskService.kick();
+    await updateMode(draft => {
+      draft.schedule = rules.map(rule => ({ id: rule.id, days: [...new Set(rule.days)].sort(), from: rule.from, to: rule.to, mode: rule.mode, ...(rule.label ? { label: rule.label.slice(0, 80) } : {}) }));
+    });
   }
 
   async function setLimits(identity: AgentIdentity, limits: Partial<Record<ComputerMode, Partial<ModeLimits>>>): Promise<void> {
     if (!identity.policy.canSetComputerMode) throw new Error("Пределы режимов задаёт только владелец.");
-    for (const key of Object.keys(limits) as ComputerMode[]) {
-      if (!(key in modeState.limits)) continue;
-      modeState.limits[key] = { ...modeState.limits[key], ...sanitizeLimits(limits[key] ?? {}) };
-    }
-    await saveMode();
-    taskService.kick();
+    await updateMode(draft => {
+      for (const key of Object.keys(limits) as ComputerMode[]) {
+        if (!(key in draft.limits)) continue;
+        draft.limits[key] = { ...draft.limits[key], ...sanitizeLimits(limits[key] ?? {}) };
+      }
+    });
   }
 
   function close(): void { scheduler.close(); clearInterval(sampler); clearInterval(appPidTimer); activityMonitor.stop(); secretary.close(); telegram.stop(); taskService.close(); buzha.close(); void buzhaTools.close(); }

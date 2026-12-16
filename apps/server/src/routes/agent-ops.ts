@@ -166,7 +166,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
   ops?: Promise<AgentOps>;
   codes?: OwnerLoginCodes;
   projectCatalog?: import("../libraries/project-sources").ProjectCatalog;
-  performanceProjects?: () => Promise<{ projects: Array<{ path: string; title: string }> }>;
+  performanceProjects?: () => Promise<{ projects: Array<{ path: string; title: string; id?: string }> }>;
 } = {}): void {
   const ready = options.ops ?? startAgentOps({ apiUrl: `http://127.0.0.1:${process.env.SNARKROUTE_API_PORT_FOR_AGENTS ?? "4317"}` });
   ready.catch(error => app.log.error({ err: error }, "agent-ops failed to start"));
@@ -496,23 +496,28 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
     const { decided } = workshopPerformanceTasks(tasks, period, now);
     const eventsByTaskId = new Map<string, TaskEvent[]>();
     const loadProjects = options.performanceProjects ?? (async () => (await import("../libraries/service")).listLibraryProjects());
-    const projectList = decided.some(task => task.worktree?.repo || task.spec.workspace || task.workdir)
-      ? await loadProjects().catch(() => undefined)
-      : undefined;
-    const projects = projectList?.projects.sort((a, b) => b.path.length - a.path.length) ?? [];
-    // This report is loaded on demand. Bound concurrent journal reads even with a long history.
+    const needsProjects = decided.some(task => task.spec.projectId || task.worktree?.repo || task.spec.workspace || task.workdir);
+    const projectList = needsProjects ? await loadProjects().catch(() => undefined) : undefined;
+    const projects = [...(projectList?.projects ?? [])].sort((a, b) => b.path.length - a.path.length);
+    const coverage = { damagedJournals: 0, projectsUnavailable: needsProjects && !projectList, incompleteQueue: !!ops.tasks.startupIssues() };
+    // Keep task outcomes, but never time a wait across a gap in a damaged journal.
     for (let start = 0; start < decided.length; start += 12) {
-      const batch = await Promise.all(decided.slice(start, start + 12).map(async task => [task.id, await ops.tasks.events(task.id)] as const));
-      for (const entry of batch) eventsByTaskId.set(...entry);
+      await Promise.all(decided.slice(start, start + 12).map(async task => {
+        const history = await ops.tasks.eventHistory(task.id);
+        if (history.eventIssues) coverage.damagedJournals += 1;
+        else eventsByTaskId.set(task.id, history.events);
+      }));
     }
     const report = workshopPerformanceReport(tasks, {
       now, period, eventsByTaskId,
       projectFor(task) {
+        const id = task.spec.projectId;
+        if (id) return projects.find(project => project.id === id)?.title ?? id;
         const workspace = task.worktree?.repo ?? task.spec.workspace ?? task.workdir;
         return workspace ? projects.find(project => workspaceAllowed(workspace, [project.path]))?.title : undefined;
       },
     });
-    return { ok: true, report };
+    return { ok: true, report: { ...report, coverage } };
   }));
 
   // D3: mail between agents; GET /mail/wait is a long poll that returns as soon as a letter arrives.
@@ -754,30 +759,41 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
     ownerOnly(identity, "Приложения владельца");
     const apps = (request.body as { apps?: unknown } | undefined)?.apps;
     if (apps === null) { await ops.setWatchedApps(identity, null); return { ok: true, watchedApps: ops.modeState().ownerApps }; }
-    if (!Array.isArray(apps) || apps.length > 50 ||
-        apps.some(app => typeof app !== "string" || !/^[\p{L}\p{N} ._-]{1,64}$/u.test(app.trim()))) {
+    const names = Array.isArray(apps) ? apps.map(app => typeof app === "string"
+      ? app.trim().toLowerCase().replace(/\.exe$/, "").trim() : "") : undefined;
+    if (!names || names.length > 50 || names.some(name => !/^[\p{L}\p{N} ._-]{1,64}$/u.test(name) || !/[\p{L}\p{N}_-]/u.test(name))) {
       throw new AgentOpsError("BAD_REQUEST", "Нужны имена процессов без путей.", {}, 400);
     }
-    await ops.setWatchedApps(identity, [...new Set(apps.map(app => app.trim().toLowerCase().replace(/\.exe$/, "")))]);
+    await ops.setWatchedApps(identity, [...new Set(names)]);
     return { ok: true, watchedApps: ops.modeState().ownerApps };
   }));
 
-  app.put(`${ROOT}/mode/profiles/:id`, handle(async (ops, identity, request) => {
-    ownerOnly(identity, "Профили ресурсов");
-    const body = (request.body ?? {}) as { minutes?: number; reserveRamMiB?: number; reserveVramMiB?: number; maxLight?: number };
+  function profileSettings(input: unknown) {
+    if (!input || typeof input !== "object" || Array.isArray(input) ||
+        Object.keys(input).some(key => !["minutes", "reserveRamMiB", "reserveVramMiB", "maxLight"].includes(key))) {
+      throw new AgentOpsError("BAD_REQUEST", "Проверьте поля профиля.", {}, 400);
+    }
+    const body = input as { minutes?: number; reserveRamMiB?: number; reserveVramMiB?: number; maxLight?: number };
     const range = (val: unknown, max: number) => val === undefined || (typeof val === "number" && Number.isInteger(val) && val >= 0 && val <= max);
     if (body.minutes === undefined || !range(body.minutes, 10080) || !range(body.reserveRamMiB, 1048576) ||
         !range(body.reserveVramMiB, 1048576) || !range(body.maxLight, 64)) {
       throw new AgentOpsError("BAD_REQUEST", "Профиль требует целых неотрицательных значений в пределах шкалы.", {}, 400);
     }
-    await ops.setComputerProfile(identity, profileId(request), {
-      minutes: body.minutes, reserveRamMiB: body.reserveRamMiB, reserveVramMiB: body.reserveVramMiB, maxLight: body.maxLight,
-    });
+    return { minutes: body.minutes, reserveRamMiB: body.reserveRamMiB, reserveVramMiB: body.reserveVramMiB, maxLight: body.maxLight };
+  }
+  app.put(`${ROOT}/mode/profiles/:id`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Профили ресурсов");
+    await ops.setComputerProfile(identity, profileId(request), profileSettings(request.body));
     return { ok: true, profiles: computeProfiles(ops.modeState()), active: (await ops.mode()).profileId };
   }));
   app.post(`${ROOT}/mode/profiles/:id/apply`, handle(async (ops, identity, request) => {
     ownerOnly(identity, "Профили ресурсов");
-    await ops.applyComputerProfile(identity, profileId(request));
+    const input = request.body;
+    if (input !== undefined && (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => key !== "settings"))) {
+      throw new AgentOpsError("BAD_REQUEST", "Неверные параметры применения профиля.", {}, 400);
+    }
+    const settings = input && "settings" in input ? profileSettings(input.settings) : undefined;
+    await ops.applyComputerProfile(identity, profileId(request), settings);
     return { ok: true, mode: await ops.mode() };
   }));
 

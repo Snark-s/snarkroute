@@ -206,6 +206,21 @@ describe("workshopPerformanceReport", () => {
     });
   });
 
+  it("does not publish a partial paid bill as the full price or unresolved waits as measured zero", () => {
+    const call = { at: "2026-11-17T01:00:00Z", provider: "recorded", model: "M", ok: true, tier: "paid" as const };
+    const item = task("verified", [attempt("runner", { endedAt: "2026-11-17T01:20:00Z", modelCalls: [{ ...call, costUsd: 0.25 }, call] })]);
+    const eventsByTaskId = new Map([[item.id, [
+      { type: "submitted", at: item.createdAt, message: "" },
+      { type: "blocked", at: "2026-11-17T00:10:00Z", message: "", data: { state: "blocked" } },
+      { type: "finished", at: "2026-11-17T01:20:00Z", message: "", data: { state: "verified" } },
+    ]]]);
+    const { overall } = workshopPerformanceReport([item], { period: "week", now, eventsByTaskId });
+    expect(overall.acceptedCostUsd).toBeUndefined();
+    expect(overall.acceptedCostSamples).toBe(0);
+    expect(overall.averageOwnerWaitMinutes).toBeUndefined();
+    expect(overall.quotaWaitSamples).toBe(1);
+  });
+
   it("uses recorded waiting intervals and costs, leaving missing history out of averages", () => {
     const item = task("verified", [attempt("runner", {
       endedAt: "2026-11-17T01:20:00.000Z", startedAt: "2026-11-17T01:00:00.000Z",

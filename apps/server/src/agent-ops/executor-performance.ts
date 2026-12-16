@@ -490,16 +490,27 @@ function recordedWaiting(events: TaskEvent[] | undefined) {
   if (!events?.length || events[0]?.type !== "submitted") return undefined;
   const transitions = events.filter(event => typeof event.data?.state === "string");
   if (!["verified", "failed"].includes(String(transitions.at(-1)?.data?.state))) return undefined;
+  let previous = Date.parse(events[0].at);
+  if (!Number.isFinite(previous)) return undefined;
+  for (const transition of transitions) {
+    const at = Date.parse(transition.at);
+    if (!Number.isFinite(at) || at < previous) return undefined;
+    previous = at;
+  }
+  let ownerKnown = true;
   let ownerMinutes = 0;
   let quotaMinutes = 0;
   for (let i = 0; i < transitions.length - 1; i += 1) {
     const event = transitions[i]!;
     const minutes = (Date.parse(transitions[i + 1]!.at) - Date.parse(event.at)) / 60_000;
     if (!Number.isFinite(minutes) || minutes < 0) return undefined;
-    if (event.data?.state === "blocked" && event.data.ownerReason) ownerMinutes += minutes;
+    if (event.data?.state === "blocked") {
+      if (event.data.ownerReason) ownerMinutes += minutes;
+      else ownerKnown = false;
+    }
     if (event.data?.state === "waiting_executor" && /квот|лимит подписки|резерв владельца|\bquota\b/i.test(event.message)) quotaMinutes += minutes;
   }
-  return { ownerMinutes, quotaMinutes };
+  return { ownerMinutes: ownerKnown ? ownerMinutes : undefined, quotaMinutes };
 }
 
 function performanceSample(task: AgentTask, events: TaskEvent[] | undefined) {
@@ -513,8 +524,10 @@ function performanceSample(task: AgentTask, events: TaskEvent[] | undefined) {
   const returns = rejectedReviews.filter(review => review.criteria.some(criterion => criterion.criterionId !== "executor")).length;
   const failureSignatures = rejectedReviews.filter(review => review.failureSignature && review.resultFingerprint)
     .map(review => JSON.stringify([review.failureSignature, review.resultFingerprint]));
-  const costs = verified ? task.attempts.flatMap(attempt => attempt.modelCalls ?? [])
-    .map(call => call.costUsd).filter((cost): cost is number => typeof cost === "number" && Number.isFinite(cost) && cost >= 0) : [];
+  const calls = verified ? task.attempts.flatMap(attempt => attempt.modelCalls ?? []) : [];
+  const validPrice = (price: unknown): price is number => typeof price === "number" && Number.isFinite(price) && price >= 0;
+  const incomplete = calls.some(call => (call.tier === "paid" || call.costUsd !== undefined) && !validPrice(call.costUsd));
+  const costs = incomplete ? [] : calls.map(call => call.costUsd).filter(validPrice);
   const ownerAt = [
     ...(task.ownerDecisions ?? []).map(item => item.at),
     ...(task.ownerReviewHistory ?? []).map(item => item.at),

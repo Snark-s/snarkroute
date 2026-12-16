@@ -9,6 +9,8 @@ type Stats = {
   successRate?: number; firstAttemptSuccessRate?: number; averageWorkMinutes?: number; averageResourceWaitMinutes?: number;
   averageQuotaWaitMinutes?: number; averageOwnerWaitMinutes?: number; acceptedCostUsd?: number; ownerInterventions: number;
   observedAutomaticRecoveries: number; repeatedFailures: number;
+  workSamples?: number; firstAttemptSamples?: number; resourceWaitSamples?: number;
+  quotaWaitSamples?: number; ownerWaitSamples?: number; acceptedCostSamples?: number;
 };
 const failureCauseLabels = [
   ["executor", "Исполнитель"],
@@ -33,6 +35,7 @@ type FailureHistory = {
 
 type Group = { key?: string; stats: Stats };
 type Report = {
+  coverage?: { damagedJournals: number; projectsUnavailable: boolean; incompleteQueue: boolean };
   period: Period; from: string; to: string; overall: Stats; undatedTasks: number; testTasks: number; cancelledTasks: number;
   byExecutor: Group[]; byModel: Group[]; byKind: Group[]; byProject: Group[]; failureHistory?: FailureHistory;
 };
@@ -40,9 +43,25 @@ type Report = {
 const counters: Array<[keyof Stats, string]> = [
   ["successRate", "Доля принятых, %"], ["firstAttemptSuccessRate", "Приняты с первой попытки, %"], ["tasks", "Поручения"], ["verified", "Приняты"], ["failed", "Завершены с ошибкой"], ["attempts", "Попытки"], ["retries", "Повторные попытки"],
   ["acceptanceReturns", "Возвраты Приёмщика"], ["averageWorkMinutes", "Работа, мин"], ["averageResourceWaitMinutes", "Ожидание ресурсов, мин"],
-  ["averageQuotaWaitMinutes", "Ожидание квоты, мин"], ["averageOwnerWaitMinutes", "Ожидание владельца, мин"], ["acceptedCostUsd", "Стоимость принятых результатов, USD"],
+  ["averageQuotaWaitMinutes", "Ожидание квоты, мин"], ["averageOwnerWaitMinutes", "Ожидание владельца, мин"], ["acceptedCostUsd", "Известная стоимость принятых результатов, USD"],
   ["ownerInterventions", "Решения владельца"], ["observedAutomaticRecoveries", "Автоматические восстановления"], ["repeatedFailures", "Повторные ошибки"],
 ];
+
+const samples: Partial<Record<keyof Stats, keyof Stats>> = {
+  firstAttemptSuccessRate: "firstAttemptSamples", averageWorkMinutes: "workSamples",
+  averageResourceWaitMinutes: "resourceWaitSamples", averageQuotaWaitMinutes: "quotaWaitSamples",
+  averageOwnerWaitMinutes: "ownerWaitSamples", acceptedCostUsd: "acceptedCostSamples",
+};
+
+function metric(stats: Stats, key: keyof Stats) {
+  const raw = stats[key];
+  const value = raw != null && (key === "successRate" || key === "firstAttemptSuccessRate") ? raw * 100 : raw;
+  const sampleKey = samples[key];
+  const count = sampleKey && stats[sampleKey];
+  const total = key === "acceptedCostUsd" ? stats.verified : stats.tasks;
+  const measured = count != null && total > 0 ? ` · учтено ${count} из ${total}` : "";
+  return (value?.toLocaleString("ru-RU", { maximumFractionDigits: key === "acceptedCostUsd" ? 6 : 2 }) ?? "Нет данных") + measured;
+}
 
 function Groups({ label, rows }: { label: string; rows: Group[] }) {
   if (!rows.length) return null;
@@ -86,8 +105,12 @@ export function WorkshopPerformance({ apiBase, owner }: { apiBase: string; owner
         <option value="day">День</option><option value="week">Неделя</option><option value="month">Месяц</option>
       </select></label>
       <WorkshopDataNotice data={query} />
-      {report ? <>
-        <dl>{counters.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{(key === "successRate" || key === "firstAttemptSuccessRate" ? report.overall[key] == null ? undefined : report.overall[key] * 100 : report.overall[key])?.toLocaleString("ru-RU", { maximumFractionDigits: 2 }) ?? "Нет данных"}</dd></div>)}</dl>
+      {report?.period === period && query.state === "ready" ? <>
+        <p>{new Date(report.from).toLocaleString("ru-RU")} — {new Date(report.to).toLocaleString("ru-RU")}</p>
+        {report.coverage?.incompleteQueue ? <p role="status">Часть поручений не удалось прочитать.</p> : null}
+        {report.coverage?.damagedJournals ? <p role="status">Повреждено журналов · {report.coverage.damagedJournals}. Время ожидания по ним исключено.</p> : null}
+        {report.coverage?.projectsUnavailable ? <p role="status">Библиотека недоступна. Названия проектов не проверены.</p> : null}
+        <dl>{counters.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{metric(report.overall, key)}</dd></div>)}</dl>
         <p>Отменено {report.cancelledTasks} · тестовых {report.testTasks} · без даты {report.undatedTasks}</p>
         <Groups label="Исполнители" rows={report.byExecutor} />
         <Groups label="Модели" rows={report.byModel} />

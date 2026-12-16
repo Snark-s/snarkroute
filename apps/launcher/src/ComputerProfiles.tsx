@@ -1,10 +1,20 @@
 import { useState } from "react";
+import type { AgentOpsStatus } from "./AgentOpsPanel";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
 import { useWorkshopResource } from "./workshopActivity";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 
 type Settings = { minutes: number; reserveRamMiB: number; reserveVramMiB: number; maxLight: number };
-type Profile = { id: string; label: string; settings: Settings };
+type Profile = { id: string; label: string; settings: Settings; heavy?: boolean };
+type Resources = AgentOpsStatus["resources"];
+
+function estimate(memory: { totalMiB: number; usedMiB: number } | undefined, reserve: number) {
+  if (!memory || !Number.isFinite(memory.totalMiB) || !Number.isFinite(memory.usedMiB) ||
+      memory.totalMiB <= 0 || memory.usedMiB < 0 || memory.usedMiB > memory.totalMiB) return "нет свежих данных";
+  const free = Math.floor(memory.totalMiB - memory.usedMiB);
+  if (!Number.isInteger(reserve) || reserve < 0) return "проверьте резерв";
+  return `свободно ${free} МиБ, после резерва останется ${Math.max(0, free - reserve)} МиБ`;
+}
 
 const fields: Array<[keyof Settings, string, number]> = [
   ["minutes", "Длительность в минутах, 0 до смены режима", 10080],
@@ -13,7 +23,7 @@ const fields: Array<[keyof Settings, string, number]> = [
   ["maxLight", "Одновременные лёгкие фоновые задачи", 64],
 ];
 
-function ProfileEdit({ apiBase, profile, onDone }: { apiBase: string; profile: Profile; onDone: () => void }) {
+function ProfileEdit({ apiBase, profile, resources, onDone }: { apiBase: string; profile: Profile; resources: Resources; onDone: () => void }) {
   const [draft, setDraft] = useState(profile.settings);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -23,12 +33,11 @@ function ProfileEdit({ apiBase, profile, onDone }: { apiBase: string; profile: P
     setMessage("");
     try {
       const path = "/api/agent-ops/mode/profiles/" + encodeURIComponent(profile.id);
-      if (!apply || fields.some(([name]) => profile.settings[name] !== draft[name])) {
-        await workshopRequest(apiBase, path, { method: "PUT", body: JSON.stringify(draft) }, true);
-      }
       if (apply) {
-        await workshopRequest(apiBase, path + "/apply", { method: "POST" }, true);
+        await workshopRequest(apiBase, path + "/apply", { method: "POST", body: JSON.stringify({ settings: draft }) }, true);
         window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
+      } else {
+        await workshopRequest(apiBase, path, { method: "PUT", body: JSON.stringify(draft) }, true);
       }
       setMessage(apply ? "Профиль действует." : "Настройки профиля сохранены.");
       onDone();
@@ -41,6 +50,14 @@ function ProfileEdit({ apiBase, profile, onDone }: { apiBase: string; profile: P
       <input type="number" min={0} max={max} required step={1} value={Number.isFinite(draft[name]) ? draft[name] : ""} disabled={busy}
         onChange={event => setDraft(previous => ({ ...previous, [name]: event.target.valueAsNumber }))} />
     </label>)}</div></div>
+    <div aria-live="polite">
+      <p>RAM · {estimate(resources?.memory, draft.reserveRamMiB)}</p>
+      <p>VRAM · {estimate(resources?.gpu, draft.reserveVramMiB)}</p>
+      {profile.heavy === false ? <p>Новые тяжёлые фоновые задачи будут ждать.</p> : null}
+      {draft.maxLight === 0 ? <p>Новые лёгкие фоновые задачи будут ждать.</p> : null}
+      <p>Это оценка по выбранным настройкам. Диспетчер проверит нагрузку при запуске задачи.</p>
+      <a href="/desktop-memory">Посмотреть процессы и план освобождения памяти</a>
+    </div>
     <div className="secretaryForm">
       <button className="secretaryButton" type="submit" disabled={busy}>Сохранить настройки</button>
       <button className="secretaryButton primary" type="button" disabled={busy || fields.some(([name, , max]) => !Number.isInteger(draft[name]) || draft[name] < 0 || draft[name] > max)}
@@ -84,7 +101,7 @@ function WatchedApps({ apiBase, apps, onDone }: { apiBase: string; apps: string[
   </details>;
 }
 
-export function ComputerProfiles({ apiBase, owner }: { apiBase: string; owner: boolean }) {
+export function ComputerProfiles({ apiBase, owner, resources }: { apiBase: string; owner: boolean; resources: Resources }) {
   const [open, setOpen] = useState(false);
   const [selectedId, setSelectedId] = useState("");
   const { revision } = useOwnerSession();
@@ -101,7 +118,7 @@ export function ComputerProfiles({ apiBase, owner }: { apiBase: string; owner: b
       <label>Профиль <select value={selected.id} onChange={event => setSelectedId(event.target.value)}>
         {query.value?.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.label}{profile.id === query.value?.active ? " · действует" : ""}</option>)}
       </select></label>
-      <ProfileEdit key={selected.id} profile={selected} apiBase={apiBase} onDone={query.refresh} />
+      <ProfileEdit key={selected.id + JSON.stringify(selected.settings)} profile={selected} resources={resources} apiBase={apiBase} onDone={query.refresh} />
       {query.value?.watchedApps ? <WatchedApps apiBase={apiBase} apps={query.value.watchedApps} onDone={query.refresh} /> : null}
     </> : null}
   </details>;

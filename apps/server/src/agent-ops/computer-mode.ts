@@ -56,7 +56,7 @@ export function computeProfiles(state: ComputerModeState) {
     const preset = COMPUTER_PROFILES[id];
     const saved = state.profiles?.[id];
     const limits = state.limits[preset.mode];
-    return { id, label: preset.label, mode: preset.mode, settings: {
+    return { id, label: preset.label, mode: preset.mode, heavy: limits.heavy && limits.maxHeavy > 0, settings: {
       minutes: saved?.minutes ?? preset.minutes, reserveRamMiB: saved?.reserveRamMiB ?? limits.reserveRamMiB,
       reserveVramMiB: saved?.reserveVramMiB ?? limits.reserveVramMiB,
       maxLight: saved?.maxLight ?? (id === "render" ? 0 : limits.maxLight),
