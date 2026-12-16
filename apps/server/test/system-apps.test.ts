@@ -15,7 +15,8 @@ import { systemAppCatalog } from "../src/routes/system";
 describe("system app launcher", () => {
   it("describes every local product from one server-owned catalog", () => {
     expect(systemAppCatalog.map((app) => app.id)).toEqual([
-      "living-canvas", "boojum", "brandeshmyg", "h3", "persona", "yue2", "beamish", "cozyclay", "secretary", "tove", "factory", "buzha"
+      "living-canvas", "boojum", "brandeshmyg", "h3", "persona", "yue2", "stable_diffusion", "beamish", "snarksculpt", "cozyclay",
+      "secretary", "tove", "factory", "buzha", "dance2music"
     ]);
     expect(systemAppCatalog.find((app) => app.id === "beamish")).toMatchObject({ name: "Бимиш", icon: "/beamish-icon.png", service: "imaginarium" });
     expect(systemAppCatalog.find((app) => app.id === "buzha")).toMatchObject({ name: "Бужа", icon: "/buzha-icon.png", service: "autonomous" });

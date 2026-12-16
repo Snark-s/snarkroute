@@ -1,5 +1,6 @@
-#!/usr/bin/env node
 // Foreman's external CLI protocol over the existing authenticated Acceptor API.
+// Always started as `node scripts/foreman-registry.mjs` (hooks use process.execPath). No shebang:
+// the test loader evaluates this file outside the server package and rejects `#!`.
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
