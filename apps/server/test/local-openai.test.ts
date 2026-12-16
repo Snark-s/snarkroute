@@ -12,7 +12,7 @@ import {
   localOpenAiRuntimeSnapshot
 } from "../src/providers/local-openai";
 import { assertLocalRuntimeAdmission } from "../src/services/local-runtime-supervisor";
-vi.mock("../src/services/local-runtime-supervisor", () => ({ assertLocalRuntimeAdmission: vi.fn(async () => undefined) }));
+vi.mock("../src/services/local-runtime-supervisor", () => ({ assertLocalRuntimeAdmission: vi.fn(async () => undefined), localRuntimeForOnDemandModel: vi.fn(() => undefined), ensureLocalModelReady: vi.fn(async () => { throw new Error("Unexpected on-demand local start in this test"); }) }));
 const registryFixtures: string[] = [];
 
 const originalEnv = {

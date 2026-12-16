@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { discoverLocalOpenAiModels, createLocalOpenAiTextNodeRunner, localOpenAiConfigs } from "../src/providers/local-openai";
-vi.mock("../src/services/local-runtime-supervisor", () => ({ assertLocalRuntimeAdmission: vi.fn(async () => undefined) }));
+vi.mock("../src/services/local-runtime-supervisor", () => ({ assertLocalRuntimeAdmission: vi.fn(async () => undefined), localRuntimeForOnDemandModel: vi.fn(() => undefined), ensureLocalModelReady: vi.fn(async () => { throw new Error("Unexpected on-demand local start in this test"); }) }));
 
 afterEach(() => vi.unstubAllEnvs());
 

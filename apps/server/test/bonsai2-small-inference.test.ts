@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createLocalOpenAiTextNodeRunner, type LocalOpenAiConfig } from "../src/providers/local-openai";
 
 vi.mock("../src/services/local-runtime-supervisor", () => ({
-  assertLocalRuntimeAdmission: vi.fn(async () => undefined)
+  assertLocalRuntimeAdmission: vi.fn(async () => undefined), localRuntimeForOnDemandModel: vi.fn(() => undefined), ensureLocalModelReady: vi.fn(async () => { throw new Error("Unexpected on-demand local start in this test"); })
 }));
 
 const baseUrl = "http://127.0.0.1:8081/v1";
@@ -14,7 +14,8 @@ async function requestBody(model: string, params: Record<string, unknown> = {}) 
   let posted: Record<string, unknown> | undefined;
   const fetchImpl = vi.fn(async (input: unknown, init?: { method?: string; body?: unknown }) => {
     if (String(input).endsWith("/models")) {
-      return new Response(JSON.stringify({ data: [{ id: model }] }), { status: 200 });
+      // The provider verifies the OpenAI-compatible list contract before it posts a generation body.
+      return new Response(JSON.stringify({ object: "list", data: [{ id: model, object: "model" }] }), { status: 200 });
     }
     posted = JSON.parse(String(init?.body)) as Record<string, unknown>;
     return new Response(JSON.stringify({ choices: [{ message: { role: "assistant", content: "391" } }] }), { status: 200 });

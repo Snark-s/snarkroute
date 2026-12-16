@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildServer } from "../src/app";
 
-vi.mock("../src/services/local-runtime-supervisor", () => ({ assertLocalRuntimeAdmission: vi.fn(async () => undefined) }));
+vi.mock("../src/services/local-runtime-supervisor", () => ({ assertLocalRuntimeAdmission: vi.fn(async () => undefined), localRuntimeForOnDemandModel: vi.fn(() => undefined), ensureLocalModelReady: vi.fn(async () => { throw new Error("Unexpected on-demand local start in this test"); }) }));
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 beforeEach(() => {
   vi.stubEnv("APP_MODE", "local");

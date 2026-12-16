@@ -3,7 +3,7 @@ import { buildServer } from "../src/app";
 import * as policy from "../src/services/model-routing-policy";
 
 // Acceptance regression: the model checked by the paid-permission policy must be the model sent to the provider.
-vi.mock("../src/services/local-runtime-supervisor", () => ({ assertLocalRuntimeAdmission: vi.fn(async () => undefined) }));
+vi.mock("../src/services/local-runtime-supervisor", () => ({ assertLocalRuntimeAdmission: vi.fn(async () => undefined), localRuntimeForOnDemandModel: vi.fn(() => undefined), ensureLocalModelReady: vi.fn(async () => { throw new Error("Unexpected on-demand local start in this test"); }) }));
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 beforeEach(() => {
   vi.stubEnv("APP_MODE", "local");

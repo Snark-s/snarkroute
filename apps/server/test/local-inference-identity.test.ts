@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLocalOpenAiTextNodeRunner, discoverLocalOpenAiModels, type LocalOpenAiConfig } from "../src/providers/local-openai";
-vi.mock("../src/services/local-runtime-supervisor", () => ({ assertLocalRuntimeAdmission: vi.fn(async () => undefined) }));
+vi.mock("../src/services/local-runtime-supervisor", () => ({ assertLocalRuntimeAdmission: vi.fn(async () => undefined), localRuntimeForOnDemandModel: vi.fn(() => undefined), ensureLocalModelReady: vi.fn(async () => { throw new Error("Unexpected on-demand local start in this test"); }) }));
 
 afterEach(() => vi.restoreAllMocks());
 const config: LocalOpenAiConfig = { baseUrl: "http://127.0.0.1:8081/v1", fallbackModelId: "bonsai.gguf", timeoutMs: 500, maxConcurrency: 1 };
