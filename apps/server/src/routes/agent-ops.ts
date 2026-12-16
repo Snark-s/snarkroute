@@ -31,6 +31,7 @@ import { readPassportVersion } from "../agent-ops/passport";
 import { routePreviewFor, runWorkshopPreflight } from "../agent-ops/preflight";
 import { prepareUnrealProject, selectLiveUnrealProject, unrealWorkshopStatus } from "../services/unreal-projects";
 import { unrealGateway } from "../services/unreal-mcp";
+import { AgentOpsObservability } from "../agent-ops/observability";
 
 const ROOT = "/api/agent-ops";
 const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
@@ -337,6 +338,13 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
       resourceEvents: identity.kind === "owner" ? ops.dispatcher.recentEvents() : [],
       locks: identity.kind === "owner" ? status.locks : status.locks.map(lock => ({ ...lock, ownerTaskId: tasks.some(task => task.id === lock.ownerTaskId) ? lock.ownerTaskId : "другая задача" })),
       tasks: tasks.map(task => taskSummary(ops, task)) };
+  }));
+
+  app.get(`${ROOT}/observability`, handle(async (ops, identity, request) => {
+    const query = (request.query ?? {}) as { taskId?: string; agentId?: string; state?: string; limit?: string };
+    return { ok: true, ...(await new AgentOpsObservability(ops.store).snapshot(identity, {
+      taskId: query.taskId, agentId: query.agentId, state: query.state, limit: query.limit ? Number(query.limit) : undefined
+    })) };
   }));
 
   app.get(`${ROOT}/whoami`, handle(async (ops, identity) => ({ ok: true, identity: { id: identity.id, kind: identity.kind, policy: identity.policy, taskId: identity.taskId },

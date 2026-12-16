@@ -11,3 +11,13 @@ GET /api/agent-ops/dk-neuro/snapshot (ownerOnly, Cache-Control: no-store): сн�
 
 Проверка: server build succeeded; launcher build succeeded; 2/2 unit tests dk-neuro-telemetry.test.ts. Исправлена ошибка первой сборки launcher (обрезанный main.tsx восстановлен из Git; финальный diff main.tsx — только 2 добавленные строки). Работающий сервер на 4317 ещё отдаёт 404 для нового маршрута, требуется штатный перезапуск Мастерской после завершения текущих задач; owner-authenticated UI smoke ещё не выполнен. Docker-демо перезапускать не нужно.
 Следующие отдельные этапы: реальная GGUF в браузере, измеряемая локальная модель через общий Model Gateway с допуском ресурсов, метаданные контекста при наличии подтверждённого источника, контролируемые бенчмарки. Не выдавать синтетические либо неполные данные за измерения.
+
+## Наблюдаемость agent-ops
+
+`GET /api/agent-ops/observability` строит read-only карту из существующих
+`data/agent-ops/tasks/*/task.json` и `events.jsonl`. Фильтры: `taskId`, `agentId`,
+`state`, `limit`. Ответ содержит узлы задач/агентов/инструментов, реальные
+event-рёбра и отсортированный `timeline` для replay. Секретоподобные поля и
+значения редактируются, а права чтения совпадают с правами task API.
+
+Пример: `/api/agent-ops/observability?taskId=<id>&limit=200`.
