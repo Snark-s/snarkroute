@@ -91,6 +91,8 @@ export function AutomationPolicyPanel({ apiBase, owner, initialPolicy, compact =
               <input id={`automation-${family}-${window.id}`} aria-label={`${title}: ${window.name}`} type="range" min={0} max={100} step={1} value={value} onChange={event => change({ subscriptions: { [family]: { [window.key]: Number(event.target.value) } } })} />
               <p>Расход: {report.usedPercent === null ? "неизвестен" : `${report.usedPercent}%`} · Остаток: {report.remainingPercent === null ? "неизвестен" : `${report.remainingPercent}%`}{report.stale && report.usedPercent !== null ? " · данные устарели" : ""}</p>
               <p>Сброс: {date(report.resetsAt)} · Обновлено: {date(report.observedAt)}</p>
+              {report.trend?.ratePercentPerHour != null ? <p>Темп: {report.trend.ratePercentPerHour} п.п./ч · прогноз исчерпания: {date(report.trend.estimatedExhaustionAt)} · резерв: {date(report.trend.estimatedReserveAt)}</p> : null}
+              {report.trend?.warning ? <p className="automationStop" role="status">{report.trend.warning}</p> : null}
               {report.source ? <small>Источник: {report.source}</small> : null}
             </div>;
           })}

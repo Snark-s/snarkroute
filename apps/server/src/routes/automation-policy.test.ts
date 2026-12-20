@@ -35,6 +35,14 @@ describe("automation policy API and running scheduler", () => {
     expect((await app.inject({ method: "GET", url: "/api/agent-ops/automation-policy" })).json().policy.subscriptions.codex.windows.five_hour.usedPercent).toBe(73);
   });
 
+  it("exposes read-only usage status without model execution", async () => {
+    const response = await app.inject({ method: "GET", url: "/api/agent-ops/usage-status", headers: agent });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(response.json().policy.subscriptions.codex.windows.five_hour).toMatchObject({ usedPercent: 73, remainingPercent: 27, trend: { ratePercentPerHour: null } });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it("wakes a waiting task immediately without restarting, persists independent windows and retains the policy on restore", async () => {
     const workspace = join(dir, "workspace"); await mkdir(workspace);
     const { task } = await ops.tasks.submit(ops.registry.app("secretary", "Секретарь"), { goal: "Тестовая задача Секретаря ожидает допустимого исполнителя", workspace, executor: "codex_cli", requirements: { kind: "analysis", quality: "normal" }, checks: [{ type: "file_contains", path: "result.txt", text: "done" }], criteria: [{ id: "done", description: "Результат действительно записан", review: "machine", checkIndexes: [0] }], permissions: { fileWrite: true, shell: "none", network: false }, idempotencyKey: "policy-wait" });

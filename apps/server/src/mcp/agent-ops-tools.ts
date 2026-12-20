@@ -138,6 +138,11 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
     registered: entry.status.registered, discovered: entry.status.discovered, available: entry.status.available, verified: entry.status.verified?.at ?? null,
     checkedAt: entry.status.checkedAt, source: entry.status.source, detail: entry.status.detail, permitted: entry.permitted, cost: entry.cost, resources: entry.resources, invoke: entry.invoke })) }))());
 
+  server.registerTool("usage_status", {
+    description: "Read current Codex/Claude subscription windows, remaining quota, owner reserve, estimated usage rate and exhaustion, freshness and source. Read-only; no inference. Forecasts are estimates and null without reliable samples.",
+    inputSchema: {}, annotations: readOnly
+  }, async () => run(async (ops) => ({ policy: ops.ledger.automationPolicy() }))());
+
   server.registerTool("agent_capability_detail", {
     description: "Full details of one catalog entry: executor profile, login and quota ledger with sources, limits; models of a group; tools of a group; measured resource profiles of a service.",
     inputSchema: { id: z.string().min(1).max(200) }, annotations: readOnly

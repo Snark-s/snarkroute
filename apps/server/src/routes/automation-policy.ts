@@ -10,6 +10,9 @@ const subscription = z.object({ enabled: z.boolean().optional(), fiveHourPercent
 const schema = z.object({ subscriptions: z.object({ codex: subscription.optional(), claude: subscription.optional() }).strict().optional(), localFallbackEnabled: z.boolean().optional(), preferLocalInFreeSchedule: z.boolean().optional(), cloudExecutorsEnabled: z.boolean().optional() }).strict().refine(value => value.localFallbackEnabled !== undefined || value.preferLocalInFreeSchedule !== undefined || value.cloudExecutorsEnabled !== undefined || Object.values(value.subscriptions ?? {}).some(v => Object.keys(v ?? {}).length));
 
 export function registerAutomationPolicyRoutes(app: FastifyInstance, handle: Handler): void {
+  app.get("/api/agent-ops/usage-status", handle(async (ops, _identity, _request, reply) => {
+    reply.header("Cache-Control", "no-store"); return { ok: true, policy: ops.ledger.automationPolicy() };
+  }));
   app.get("/api/agent-ops/automation-policy", handle(async (ops, _identity, _request, reply) => {
     reply.header("Cache-Control", "no-store"); return { ok: true, policy: ops.ledger.automationPolicy() };
   }));

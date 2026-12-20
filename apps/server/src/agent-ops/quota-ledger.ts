@@ -1,4 +1,5 @@
 import type { ExecutorTier, FailureClass } from "./types";
+import { appendUsageSamples, usageTrend, type UsageSample } from "./usage-monitor";
 
 /**
  * What SnarkRoute knows about each executor's login and subscription quota,
@@ -25,6 +26,7 @@ export type ExecutorLedgerEntry = {
   executorId: string;
   auth: { state: AuthState; detail?: string; checkedAt?: string; source?: string };
   quota: { state: QuotaState; usedPercent?: number; resetsAt?: string; source?: string; observedAt?: string; detail?: string; simulated?: boolean; windows?: QuotaWindow[] };
+  usageHistory?: UsageSample[];
   nextAttemptAt?: string;
   lastFailure?: { class: FailureClass; at: string; message: string; simulated?: boolean };
   lastSuccessAt?: string;
@@ -280,6 +282,7 @@ export class QuotaLedger {
     const entry = this.entry(executorId);
     const at = new Date(this.now()).toISOString();
     const windows = mergeQuotaWindows(entry.quota.windows, report.windows, at);
+    if (["codex_cli", "claude_code"].includes(executorId) && report.windows?.length) entry.usageHistory = appendUsageSamples(entry.usageHistory ?? [], report.windows.map(w => ({ ...w, observedAt: at })), this.now());
     if (report.exhausted) {
       entry.quota = { state: "exhausted", usedPercent: report.usedPercent, resetsAt: report.resetsAt, source: report.source, observedAt: at, detail: report.detail, ...(windows ? { windows } : {}) };
       entry.nextAttemptAt = report.resetsAt ?? new Date(this.now() + UNKNOWN_RESET_BACKOFF_MS).toISOString();
@@ -350,7 +353,8 @@ export class QuotaLedger {
       const window = (id: "five_hour" | "week") => {
         const report = entry.quota.windows?.find(w => w.id === id && Number.isFinite(w.usedPercent));
         return { limitPercent: caps[id], usedPercent: report?.usedPercent ?? null, remainingPercent: report ? Math.max(0, 100 - report.usedPercent) : null, resetsAt: report?.resetsAt ?? null, observedAt: report?.observedAt ?? null, source: entry.quota.source ?? null,
-          stale: !report?.observedAt || this.now() - Date.parse(report.observedAt) > QUOTA_STALE_MS };
+          stale: !report?.observedAt || this.now() - Date.parse(report.observedAt) > QUOTA_STALE_MS || Boolean(report.resetsAt && Date.parse(report.resetsAt) <= this.now()),
+          trend: usageTrend(entry.quota.state === "unknown" || entry.quota.simulated ? undefined : report, entry.usageHistory ?? [], caps[id], this.now()) };
       };
       return { enabled: !this.limits.ownerPaused?.[name], fiveHourPercent: caps.five_hour, weeklyPercent: caps.week, windows: { five_hour: window("five_hour"), week: window("week") }, availability: this.availability(executor, "subscription") };
     };

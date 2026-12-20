@@ -50,7 +50,7 @@ let client = await connect(agentName);
 const instructions = client.getInstructions() ?? "";
 expect(instructions.includes("agent_capabilities") && instructions.includes("agent_delegate_submit"), "new MCP client receives the delegation brief in server instructions");
 const tools = (await client.listTools()).tools.map(item => item.name);
-expect(["agent_whoami", "agent_capabilities", "agent_delegate_submit", "agent_delegate_status", "agent_delegate_result", "agent_delegate_cancel", "agent_resource_acquire", "computer_mode_status"].every(name => tools.includes(name)), "agent tools are listed");
+expect(["agent_whoami", "agent_capabilities", "usage_status", "agent_delegate_submit", "agent_delegate_status", "agent_delegate_result", "agent_delegate_cancel", "agent_resource_acquire", "computer_mode_status"].every(name => tools.includes(name)), "agent tools are listed");
 const whoami = await tool(client, "agent_whoami");
 expect(whoami.body.identity?.id === `mcp:${agentName}`, `identity from clientInfo: ${whoami.body.identity?.id}`);
 const capabilities = await tool(client, "agent_capabilities", { kind: "executor" });
