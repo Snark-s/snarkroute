@@ -6,7 +6,7 @@ import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path
 import sharp from "sharp";
 import { currentOpsContext } from "../agent-ops/context";
 import type { CatalogStatus } from "../agent-ops/catalog";
-import { repoRoot } from "../server-paths";
+import { repoRoot, serverDataPath } from "../server-paths";
 import { registerLocalCommandRuntime, registerLocalRuntimeController } from "./local-runtime-registry";
 export type CliRunner = (args: string[], directory: string, signal?: AbortSignal) => Promise<{
     stdout: string;
@@ -131,7 +131,7 @@ export class TesseractService {
     private running = 0;
     constructor(deps: Dependencies = {}) {
         this.root = resolve(deps.root ?? process.env.TESSERACT_WORKSPACE_ROOT ?? repoRoot);
-        this.home = resolve(deps.home ?? process.env.TESSERACT_HOME ?? join(repoRoot, "apps/server/data/tesseract"));
+        this.home = resolve(deps.home ?? process.env.TESSERACT_HOME ?? serverDataPath("tesseract"));
         this.binary = join(this.home, "runtime/bin/tsrct.exe");
         this.runner = deps.runner ?? this.run.bind(this);
         this.guarded = deps.guard ?? guard;

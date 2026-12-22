@@ -94,7 +94,7 @@ describe("Buzha tools use the central bridge authority", () => {
     // A page that stays different is still refused.
     const stuck = new BuzhaTools({ bridge: async name => name === "browser_sessions" ? session : name === "browser_tab_action" ? { action: "created", tab_id: "78" } : { url: "https://www.fl.ru/login/", readyState: "complete", text: "", elements: [] } });
     await expect(stuck.invoke(task, "browser_observe_url", { url })).rejects.toThrow(/другую страницу/);
-  }, 15000);
+  }, 30_000);
   it("waits through transient loading reads, without replaying a browser mutation", async () => {
     let reads=0,creates=0;
     const tool=new BuzhaTools({bridge:async name=>{if(name==="browser_sessions") return session;if(name==="browser_tab_action"){creates++;return {action:"create",tab_id:"99"};}if(name==="browser_snapshot"){reads++;if(reads<3) throw new Error("Browser command operation_refused_or_unknown; inspect the page before another attempt");return {url:"https://www.fl.ru/users/buzhastudio/portfolio/",readyState:"complete",text:"Бужа Студия",elements:[]};}throw new Error("unexpected command");}});

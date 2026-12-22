@@ -12,13 +12,13 @@ export function buildVideoUpscaleQueueRequest(source: Asset, settings: Record<st
   return { title: title.trim() || "Video Upscale", operation: "video_upscale", prompt: "", variants: 1, assets: [{ ...source, slot: "sourceVideo", kind: "video" }], videoUpscale: settings };
 }
 
-export function VideoUpscaleComposer({ onQueued, draft, onClearDraft, outputs = [] }: { onQueued: () => Promise<void>; draft?: VideoUpscaleDraft; onClearDraft: () => void; outputs?: string[] }) {
+export function VideoUpscaleComposer({ onQueued, draft, onClearDraft, outputs = [], startExpanded = false }: { startExpanded?: boolean; onQueued: () => Promise<void>; draft?: VideoUpscaleDraft; onClearDraft: () => void; outputs?: string[] }) {
   const [catalog,setCatalog] = useState<Catalog>();
   const [settings,setSettings] = useState<Record<string, unknown>>({});
   const [source,setSource] = useState<Asset>();
   const [title,setTitle] = useState("Video Upscale");
   const [busy,setBusy] = useState(false);
-  const [expanded,setExpanded] = useState(false);
+  const [expanded,setExpanded] = useState(startExpanded);
   const [message,setMessage] = useState("");
   const [dimensions,setDimensions] = useState<[number,number]>();
   useEffect(() => {

@@ -14,7 +14,8 @@ describe("SnarkSculpt MCP",()=>{
    const bad=await client.callTool({name:"snarksculpt_prepare_brush",arguments:{strokes:[{kind:"grab",center:[0,0,0],radius:1,delta:[2,0,0]}]}});expect(bad.isError).toBe(true);
   }finally{await client.close();await server.close();}
  });
- it.skipIf(!snarksculptStatus().installed)("stages actual strokes, runs Blender and returns image previews via MCP",async()=>{
+ // Runs the owner's Blender and writes to SnarkSculpt's workspace: only on purpose.
+ it.skipIf(process.env.SNARKROUTE_TEST_ALLOW_LIVE !== "1" || !snarksculptStatus().installed)("stages actual strokes, runs Blender and returns image previews via MCP",async()=>{
   const [ct,st]=InMemoryTransport.createLinkedPair();const server=new McpServer({name:"sculpt-test",version:"1"});registerSnarksculptTools(server);
   const client=new Client({name:"test",version:"1"});await server.connect(st);await client.connect(ct);
   try{

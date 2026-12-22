@@ -1,3 +1,4 @@
+import { serverDataPath } from "../server-paths";
 import { join } from "node:path";
 import { QuotaLedger } from "./quota-ledger";
 import { AgentOpsStore } from "./store";
@@ -9,7 +10,7 @@ import { AgentOpsStore } from "./store";
  */
 
 export function agentOpsDataDirectory(): string {
-  return process.env.AGENT_OPS_DATA_DIR?.trim() || join(process.cwd(), "data", "agent-ops");
+  return process.env.AGENT_OPS_DATA_DIR?.trim() || serverDataPath("agent-ops");
 }
 
 let shared: { ledger: QuotaLedger; ready: Promise<void> } | undefined;

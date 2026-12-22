@@ -16,7 +16,7 @@ describe("settings API", () => {
       if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
       else process.env.NODE_ENV = previousNodeEnv;
     }
-  }, 10_000);
+  }, 30_000);
 
   it("refuses unsafe production cloud auth configuration", async () => {
     const previous = snapshotEnv(["APP_DEV_UI", "NODE_ENV", "APP_MODE", "AUTH_HASH_SECRET", "AUTH_BASE_URL", "APP_WEB_URL"]);

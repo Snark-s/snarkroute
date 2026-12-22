@@ -1,3 +1,4 @@
+import { serverDataPath } from "../server-paths";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ModelCatalogEntryV1 } from "@snarkroute/model-catalog/dist/v1/index.js";
@@ -24,7 +25,7 @@ export type ExposedModelEntry = { id: string; provider: string; providerModelId:
 export type ModelExposureProviderGroup = { provider: string; local: boolean; selected: boolean; models: ExposedModelEntry[] };
 export type ModelExposureTypeGroup = { type: ModelExposureType; label: string; modelCount: number; exposedCount: number; providers: ModelExposureProviderGroup[] };
 
-export const modelExposurePolicyPath = () => process.env.SNARKROUTE_MODEL_EXPOSURE_PATH ?? join(process.cwd(), "data", "model-exposure.json");
+export const modelExposurePolicyPath = () => process.env.SNARKROUTE_MODEL_EXPOSURE_PATH ?? serverDataPath("model-exposure.json");
 export const defaultModelExposurePolicy = (): ModelExposurePolicy => ({ version: 1, localOnly: false, selectedOnly: false, providers: [], models: [] });
 
 const TYPE_LABELS: Record<ModelExposureType, string> = {

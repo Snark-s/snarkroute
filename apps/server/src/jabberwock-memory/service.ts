@@ -1,3 +1,4 @@
+import { serverDataPath } from "../server-paths";
 import { join } from "node:path";
 import { JabberwockMemoryStorage } from "./storage";
 import type { CreateRouteInput, RouteStepUpdate, RouteUpdate, WorkingRoute } from "./route-types";
@@ -165,7 +166,7 @@ export class JabberwockMemoryService {
 }
 
 export function default_database_path(): string {
-  return process.env.JABBERWOCK_MEMORY_PATH?.trim() || join(process.cwd(), "data", "jabberwock", "working-memory.sqlite");
+  return process.env.JABBERWOCK_MEMORY_PATH?.trim() || serverDataPath("jabberwock", "working-memory.sqlite");
 }
 
 function required(value: string, label: string): string {

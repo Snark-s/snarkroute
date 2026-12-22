@@ -5,7 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { ProviderRunError, type ExecuteOptions, type RunResult } from "@snarkroute/executor";
 import type { OpenRoute } from "@snarkroute/protocol";
 import { buildCompoundTemplateExecution, builtInNodeManifests, compoundTemplateOutput, loadInstalledNodeManifests, loadPromptLibrary, parsePromptPngFile, writePngTextChunk, type CompoundTemplateExecution, type PromptLibraryPrompt, type SnarkNodeManifest } from "@snarkroute/nodes";
-import { librariesDirectory, repoRoot } from "../server-paths";
+import { librariesDirectory, repoRoot, repoCachePath } from "../server-paths";
 import { sanitizeFilename } from "../assets/service";
 import { createRouteExecutor } from "../execution/service";
 import { saveProviderUsageEventsForRunResult } from "../billing/provider-usage-events";
@@ -80,7 +80,7 @@ import type {
 } from "./types";
 
 const canvasActionContinuationTtlMs = 15 * 60 * 1000;
-const canvasActionCacheDirectory = join(repoRoot, "data", "cache", "canvas-actions");
+const canvasActionCacheDirectory = repoCachePath("canvas-actions");
 const canvasActionContinuations = new Map<string, {
   createdAt: number;
   actionId: string;

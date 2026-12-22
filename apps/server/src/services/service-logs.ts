@@ -1,6 +1,6 @@
 import { closeSync, copyFileSync, existsSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, ftruncateSync } from "node:fs";
 import { join } from "node:path";
-import { repoRoot } from "../server-paths";
+import { repoRoot, serverDataPath } from "../server-paths";
 
 /*
  * Read-only access to the console output of local services for the Мастерская terminals.
@@ -76,7 +76,7 @@ const EXCEPTION_NAME = /\b[A-Z][A-Za-z]*(?:Error|Exception)\b/;
 export const WARNING_LINE = /\bwarn(?:ing)?s?\b|deprecat|предупрежд/i;
 
 export function serviceLogsDir(): string {
-  return join(repoRoot, "apps", "server", "data", "logs");
+  return serverDataPath("logs");
 }
 
 export function managedLogPath(name: string): string {

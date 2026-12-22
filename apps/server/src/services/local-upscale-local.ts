@@ -1,12 +1,12 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { repoRoot } from "../server-paths";
+import { repoRoot, serverDataPath } from "../server-paths";
 import { localServiceUrl } from "./local-service-endpoints";
 import { launchBackgroundService, PYTHON_LOG_ENV, watchProcessExit } from "./background-process";
 import { createConnection } from 'node:net';
 
 export function localUpscaleLogPath(): string {
-  return join(repoRoot, "apps", "server", "data", "local-upscale-runtime.log");
+  return serverDataPath("local-upscale-runtime.log");
 }
 
 export type LocalUpscaleRuntimeStatus = {

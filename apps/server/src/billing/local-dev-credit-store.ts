@@ -1,3 +1,4 @@
+import { serverDataPath } from "../server-paths";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { CREDIT_UNIT, getRubPerUsd } from "@snarkroute/protocol";
@@ -524,7 +525,7 @@ function localDevLedgerPath(): string | null {
   const configured = process.env.BOOJUM_LOCAL_DEV_LEDGER_PATH?.trim();
   if (configured) return configured;
   if (process.env.VITEST || process.env.NODE_ENV === "test") return null;
-  return join(process.cwd(), "data", "billing", "local-dev-ledger.json");
+  return serverDataPath("billing", "local-dev-ledger.json");
 }
 
 function isLocalDevUser(value: unknown): value is LocalDevUser {

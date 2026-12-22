@@ -51,6 +51,9 @@ async function harness(work: (dir: string) => Promise<void>, options: { review?:
 }
 const settled = (task: { state: string; reason: string }, state: string) => vi.waitFor(() => expect(task.state, task.reason).toBe(state), { timeout: 15_000 });
 
+/** The verdict is saved a moment before the finished check leaves the running list; the owner's click comes later than that. */
+const whenFree = <T>(run: () => Promise<T>) => vi.waitFor(run, { timeout: 5000, interval: 20 });
+
 describe("the Acceptor plans and runs the proof itself", () => {
   it("accepts a task that arrived with text criteria only, from the actual change and not from the report", async () => {
     const h = await harness(dir => put(dir, "app/value.js", "export const value = 2;\n"));
@@ -74,7 +77,7 @@ describe("the Acceptor plans and runs the proof itself", () => {
       expect(task.proof?.obstacle?.code).toBe("defect");
       expect(h.reviews).toHaveLength(0); expect(h.run).toHaveBeenCalledTimes(1);
       await put(task.worktree!.path, "app/extra.mjs", "export const value = 2;\n");
-      await h.service.recheck(task.id, h.owner); await settled(task, "verified");
+      await whenFree(() => h.service.recheck(task.id, h.owner)); await settled(task, "verified");
       expect(h.run).toHaveBeenCalledTimes(1);
     } finally { await h.close(); }
   }, 30_000);
@@ -102,7 +105,7 @@ describe("the Acceptor plans and runs the proof itself", () => {
       expect(prepare).toHaveBeenCalledTimes(1);
       expect(task.proof?.obstacle).toMatchObject({ code: "missing_dependencies", action: "allow_network" });
       await expect(h.service.recheck(task.id, h.agent, { allowNetwork: true })).rejects.toMatchObject({ code: "OWNER_ONLY" });
-      await h.service.recheck(task.id, h.owner, { allowNetwork: true }); await settled(task, "verified");
+      await whenFree(() => h.service.recheck(task.id, h.owner, { allowNetwork: true })); await settled(task, "verified");
       expect(h.run).toHaveBeenCalledTimes(1);
     } finally { await h.close(); }
   }, 30_000);

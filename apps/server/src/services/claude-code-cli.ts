@@ -1,3 +1,4 @@
+import { serverDataPath } from "../server-paths";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
@@ -121,7 +122,7 @@ export function claudeCliCommand(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 export function claudeWorkspaceDirectory(): string {
-  return join(process.cwd(), "data", "claude-subscription", "workspace");
+  return serverDataPath("claude-subscription", "workspace");
 }
 
 /** API-key, gateway and host-session variables would switch Claude Code off the subscription. */

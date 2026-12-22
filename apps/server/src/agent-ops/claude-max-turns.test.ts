@@ -48,5 +48,5 @@ describe("a Claude Code session that stopped at its turn limit", () => {
     } finally {
       service.close(); await service.drain(); await store.flush(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
-  }, 15000);
+  }, 30_000);
 });

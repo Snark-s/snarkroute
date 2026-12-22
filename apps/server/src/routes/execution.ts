@@ -1,3 +1,4 @@
+import { serverDataPath } from "../server-paths";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { stat } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
@@ -18,7 +19,7 @@ import { getCloudStorage } from "../services/cloud-storage";
 import { errorMessage, redactSecrets, userFacingErrorMessage } from "../services/errors";
 import { validateGuestDemoRoute } from "./demo-routes";
 
-const storage = createLocalRunStorage(join(process.cwd(), "data", "runs"));
+const storage = createLocalRunStorage(serverDataPath("runs"));
 const guestDemoRunsBySession = new Map<string, number>();
 
 type RunRequestBody = { route?: unknown; initialNodeOutputs?: Record<string, unknown>; userSessionCredentials?: Record<string, Record<string, string> | string> };

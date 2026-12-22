@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, win32 } from "node:path";
-import { repoRoot } from "../server-paths";
+import { repoRoot, serverDataPath } from "../server-paths";
 import { localServiceUrl } from "./local-service-endpoints";
 import { killProcessTree, launchBackgroundService, processAlive, PYTHON_LOG_ENV, watchProcessExit } from "./background-process";
 import { normalizeStableDiffusionModels } from "./local-stable-diffusion";
@@ -16,9 +16,9 @@ export function stableDiffusionConfig(env: NodeJS.ProcessEnv = process.env) {
     python: join(root, "venv", "Scripts", "python.exe"), launch: join(root, "launch.py"), dataDir: root,
     modelsDir: win32.normalize(env.STABLE_DIFFUSION_MODELS_DIR?.trim() || "I:/AI/models"),
     cacheDir: win32.normalize(env.STABLE_DIFFUSION_CACHE_DIR?.trim() || win32.join(win32.dirname(root), "cache")),
-    tempDir: join(root, "tmp"), pidFile: join(repoRoot, "apps", "server", "data", "stable-diffusion.pid") };
+    tempDir: join(root, "tmp"), pidFile: serverDataPath("stable-diffusion.pid") };
 }
-export function stableDiffusionLogPath() { return join(repoRoot, "apps", "server", "data", "stable-diffusion-runtime.log"); }
+export function stableDiffusionLogPath() { return serverDataPath("stable-diffusion-runtime.log"); }
 export function stableDiffusionLaunchArgs(config = stableDiffusionConfig()) { return ["launch.py", "--skip-prepare-environment", "--api", "--port", String(config.port), "--no-download-sd-model", "--opt-sdp-attention", "--no-half-vae", "--data-dir", config.dataDir, "--models-dir", config.modelsDir]; }
 
 /** WebUI publishes routes before initializing default extension arguments. */

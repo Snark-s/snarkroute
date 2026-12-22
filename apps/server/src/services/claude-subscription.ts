@@ -1,3 +1,4 @@
+import { serverDataPath } from "../server-paths";
 import { randomUUID } from "node:crypto";
 import { sharedQuotaLedger } from "../agent-ops/ledger-instance";
 import { assertModelInvocationPolicy } from "./model-routing-policy";
@@ -92,7 +93,7 @@ export class ClaudeSubscriptionService {
   constructor(private readonly deps: Deps = {}) {}
 
   private now(): number { return this.deps.now?.() ?? Date.now(); }
-  private dataDirectory(): string { return this.deps.dataDirectory ?? join(process.cwd(), "data", "claude-subscription"); }
+  private dataDirectory(): string { return this.deps.dataDirectory ?? serverDataPath("claude-subscription"); }
 
   aliases(env: NodeJS.ProcessEnv = process.env): string[] {
     const configured = env.CLAUDE_SUBSCRIPTION_MODELS?.split(",").map(item => item.trim().toLowerCase()).filter(item => /^[a-z0-9][a-z0-9.\-[\]]*$/.test(item));

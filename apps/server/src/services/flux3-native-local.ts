@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { repoRoot } from "../server-paths";
+import { repoRoot, serverDataPath } from "../server-paths";
 import { localServiceUrl } from "./local-service-endpoints";
 import { launchBackgroundService, PYTHON_LOG_ENV, watchProcessExit } from "./background-process";
 
@@ -23,7 +23,7 @@ let launchStartedAt = 0;
 let launchError: string | undefined;
 
 export function flux3WorkerLogPath(): string {
-  return join(repoRoot, "apps", "server", "data", "flux3-native-runtime.log");
+  return serverDataPath("flux3-native-runtime.log");
 }
 
 export function flux3WorkerConfig(env: NodeJS.ProcessEnv = process.env) {

@@ -4,13 +4,13 @@ import { createConnection } from "node:net";
 import { totalmem } from "node:os";
 import { join } from "node:path";
 import { localOpenAiConfig } from "../providers/local-openai";
-import { repoRoot } from "../server-paths";
+import { repoRoot, serverDataPath } from "../server-paths";
 import { localServiceHome } from "./local-service-endpoints";
 import { launchBackgroundService, watchProcessExit } from "./background-process";
 
 /** Output of llama-server started by SnarkRoute (kept at its historical path for independent diagnosis). */
 export function bonsaiLogPath(): string {
-  return join(repoRoot, "apps", "server", "data", "bonsai-runtime.log");
+  return serverDataPath("bonsai-runtime.log");
 }
 
 export type BonsaiRuntimeConfig = {

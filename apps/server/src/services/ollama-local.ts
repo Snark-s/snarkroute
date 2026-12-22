@@ -1,12 +1,12 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { repoRoot } from "../server-paths";
+import { repoRoot, serverDataPath } from "../server-paths";
 import { localServiceUrl } from "./local-service-endpoints";
 import { killProcessTree, launchBackgroundService, watchProcessExit } from "./background-process";
 import type { ServiceLogSourceDef } from "./service-logs";
 
 export function ollamaLogPath(): string {
-  return join(repoRoot, "apps", "server", "data", "ollama-runtime.log");
+  return serverDataPath("ollama-runtime.log");
 }
 
 /** Our launch log, plus the Ollama tray app's own server.log when Ollama was started outside SnarkRoute. */

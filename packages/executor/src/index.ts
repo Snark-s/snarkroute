@@ -318,7 +318,7 @@ export function createExecutor(): RouteExecutor {
 
     async executeRoute(route, options = {}) {
       const runId = options.runId ?? `run_${Date.now()}_${Math.random().toString(16).slice(2)}`;
-      const outputDirectory = options.outputDirectory ?? join(process.cwd(), "data", "runs", runId);
+      const outputDirectory = options.outputDirectory ?? join(dataDirectory(), "runs", runId);
       await mkdir(outputDirectory, { recursive: true });
 
       const startedAt = new Date().toISOString();
@@ -1498,7 +1498,10 @@ async function persistRunResult(result: RunResult): Promise<void> {
   await writeFile(join(result.outputDirectory, "run.json"), JSON.stringify(result, null, 2), "utf8");
 }
 
-async function appendRunLedger(result: RunResult, ledgerPath = join(process.cwd(), "data", "ledger", "runs.jsonl")): Promise<void> {
+/** The same switch as the server's own data: tests and stands never write into a working folder. */
+const dataDirectory = () => process.env.SNARKROUTE_SERVER_DATA_DIR?.trim() || join(process.cwd(), "data");
+
+async function appendRunLedger(result: RunResult, ledgerPath = join(dataDirectory(), "ledger", "runs.jsonl")): Promise<void> {
   try {
     await mkdir(dirname(ledgerPath), { recursive: true });
     const entry: RunLedgerEntry = {

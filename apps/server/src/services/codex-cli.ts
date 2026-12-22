@@ -1,3 +1,4 @@
+import { serverDataPath } from "../server-paths";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -147,7 +148,7 @@ export async function codexCliCommand(env: NodeJS.ProcessEnv = process.env): Pro
 }
 
 export function codexWorkspaceDirectory(): string {
-  return join(process.cwd(), "data", "chatgpt-subscription", "workspace");
+  return serverDataPath("chatgpt-subscription", "workspace");
 }
 
 export function codexHome(env: NodeJS.ProcessEnv = process.env): string {

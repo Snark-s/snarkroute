@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { serverDataPath } from "../server-paths";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { createH3RegenerationClient } from "@snarkroute/h3";
 import { H3RegenerationService } from "./service";
@@ -35,8 +36,8 @@ describe("H3RegenerationService", () => {
 });
 
 async function fixture() {
-  await mkdir(resolve(process.cwd(), "data"), { recursive: true });
-  const directory = await mkdtemp(join(resolve(process.cwd(), "data"), "h3-regen-test-"));
+  await mkdir(serverDataPath(), { recursive: true });
+  const directory = await mkdtemp(serverDataPath("h3-regen-test-"));
   directories.push(directory);
   const videoPath = join(directory, "source.mp4");
   await writeFile(videoPath, new Uint8Array([1, 2, 3]));

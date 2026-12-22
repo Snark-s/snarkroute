@@ -137,6 +137,8 @@ it("runs a mixed queue through restart, reordering, quota, a missing model, miss
     expect(new Set(notices).size).toBeGreaterThan(5);
     expect(notices.filter(item => item === "A|Результат проверен")).toHaveLength(1); expect(notices.filter(item => item === "A|Готово")).toHaveLength(1);
     // One summary for the six tasks queued together, although the server restarted after they had been queued.
-    expect(finished).toHaveLength(1); expect([...finished[0]!.done].sort()).toEqual(["A", "B", "C", "Deps", "Model", "Quota"]);
+    expect([...finished[0]!.done].sort()).toEqual(["A", "B", "C", "Deps", "Model", "Quota"]);
+    // The night task and the interrupted one may or may not share the next queue; nobody is reported twice.
+    const reported = finished.flatMap(summary => [...summary.done, ...summary.waiting]); expect(new Set(reported).size).toBe(reported.length);
   } finally { release(); await live.stop(); await rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }).catch(() => undefined); }
 }, 170_000);

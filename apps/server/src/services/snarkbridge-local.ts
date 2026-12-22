@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import dotenv from "dotenv";
-import { envPath, repoRoot } from "../server-paths";
+import { envPath, repoRoot, serverDataPath } from "../server-paths";
 import { localServiceHome, localServicePort } from "./local-service-endpoints";
 import { decodeLogBuffer, redactLogText, type ServiceLogSourceDef } from "./service-logs";
 
@@ -105,7 +105,7 @@ export function snarkBridgeConfig(env: NodeJS.ProcessEnv = process.env): SnarkBr
     tunnelPort: localServicePort("snarkbridge_tunnel"),
     registryPath: env.SNARKROUTE_PORT_REGISTRY?.trim() || join(repoRoot, "service-endpoints.json"),
     controlScript: join(repoRoot, "scripts", "snarkbridge-control.ps1"),
-    stateDir: env.SNARKBRIDGE_CONTROL_STATE_DIR?.trim() || join(repoRoot, "apps", "server", "data", "snarkbridge")
+    stateDir: env.SNARKBRIDGE_CONTROL_STATE_DIR?.trim() || serverDataPath("snarkbridge")
   };
 }
 

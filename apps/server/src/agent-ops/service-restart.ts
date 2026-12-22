@@ -1,3 +1,4 @@
+import { serverDataPath } from "../server-paths";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { AgentOpsError } from "./tasks";
@@ -92,7 +93,7 @@ let shared: ServiceRestart | undefined;
  */
 export function serviceRestart(tasks: () => AgentTask[]): ServiceRestart {
   if (!shared) {
-    const directory = process.env.AGENT_OPS_DATA_DIR?.trim() || join(process.cwd(), "data", "agent-ops");
+    const directory = process.env.AGENT_OPS_DATA_DIR?.trim() || serverDataPath("agent-ops");
     shared = new ServiceRestart({ grantFile: join(directory, "service-restart.json"), journalFile: join(directory, "service-restart.jsonl"), tasks,
       restart: {
         snarkroute: async () => (await import("../services/launcher-restart")).launcherControlRequest("restart", "POST"),

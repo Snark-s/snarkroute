@@ -4,7 +4,7 @@ import { freemem } from "node:os";
 import { createHash } from "node:crypto";
 import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { localServiceHome, localServiceUrl } from "./local-service-endpoints";
-import { repoRoot } from "../server-paths";
+import { repoRoot, serverDataPath } from "../server-paths";
 
 export const QWEN4_MODEL_ID = "qwen4-35b-a3b-iq2-xxs";
 export const QWEN4_QUANTIZATION = "UD-IQ2_XXS";
@@ -16,7 +16,7 @@ export function qwen4Config() {
   if (!home) throw new Error("Qwen4 home is not registered");
   const endpoint = localServiceUrl("qwen4_inference", "/v1");
   return {home, endpoint, port: new URL(endpoint).port, executable: join(home,"runtime-b13004","llama-server.exe"),
-    logPath:join(repoRoot,"apps","server","data","qwen4-runtime.log")};
+    logPath:serverDataPath("qwen4-runtime.log")};
 }
 export function qwen4Installed() {
   try {

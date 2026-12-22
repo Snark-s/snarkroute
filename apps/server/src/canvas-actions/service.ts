@@ -1,3 +1,4 @@
+import { serverDataPath } from "../server-paths";
 import { cp, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -16,7 +17,7 @@ function canvasActionDirectoryName(id: string): string {
 }
 
 export function getCanvasActionsDirectory(): string {
-  return process.env.SNARKROUTE_CANVAS_ACTIONS_PATH ?? join(process.cwd(), "data", "canvas-actions");
+  return process.env.SNARKROUTE_CANVAS_ACTIONS_PATH ?? serverDataPath("canvas-actions");
 }
 
 export async function loadCanvasActionManifests(): Promise<SnarkNodeManifest[]> {

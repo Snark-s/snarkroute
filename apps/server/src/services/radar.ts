@@ -95,7 +95,8 @@ export type RadarSchedulerOptions = {
 export const RADAR_INTERVAL_MS = 60_000;
 
 export function radarDataRoot(root = repoRoot): string {
-  return join(root, "data", "radars");
+  // Tests and stands keep the radar's changing files apart; an explicit root always wins.
+  return root === repoRoot && process.env.SNARKROUTE_RADAR_DATA_DIR?.trim() || join(root, "data", "radars");
 }
 
 export async function runRadar(

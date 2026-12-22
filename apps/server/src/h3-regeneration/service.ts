@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, relative, resolve } from "node:path";
 import { createH3RegenerationClient, estimateH3Regeneration, type H3RegenerationQuote } from "@snarkroute/h3";
-import { modelGatewayJobsDirectory } from "../server-paths";
+import { modelGatewayJobsDirectory, serverDataPath } from "../server-paths";
 import { errorMessage } from "../services/errors";
 import { portableToolJobService, type PortableToolJobService } from "../tool-jobs/service";
 
@@ -123,7 +123,7 @@ async function localResultBytes(url: string) {
   if (parsed.pathname !== "/api/assets/preview") throw new Error("The selected 768p result is not a local SnarkRoute asset.");
   const candidate = parsed.searchParams.get("path") ?? "";
   if (!isAbsolute(candidate)) throw new Error("The selected 768p result path is invalid.");
-  const dataRoot = resolve(process.cwd(), "data"), path = resolve(candidate), relation = relative(dataRoot, path);
+  const dataRoot = serverDataPath(), path = resolve(candidate), relation = relative(dataRoot, path);
   if (!relation || relation.startsWith("..") || isAbsolute(relation)) throw new Error("The selected 768p result is outside SnarkRoute data storage.");
   const details = await stat(path), limit = positiveEnv("MINIMAX_H3_REGEN_MAX_BASE_VIDEO_BYTES", 100 * 1024 * 1024);
   if (!details.isFile() || details.size <= 0 || details.size > limit || !/\.mp4$/i.test(path)) throw new Error("The selected 768p result is not a valid MP4 within the configured size limit.");

@@ -1,3 +1,4 @@
+import { serverDataPath } from "../../server-paths";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -44,7 +45,7 @@ export type SnarkBrowserConfig = {
   live?: { maxTabs: number; idleMs: number; lifetimeMs: number };
 };
 
-export function configFromEnv(env: NodeJS.ProcessEnv = process.env, dataDir = join(process.cwd(), "data", "snarkbrowser")): SnarkBrowserConfig {
+export function configFromEnv(env: NodeJS.ProcessEnv = process.env, dataDir = serverDataPath("snarkbrowser")): SnarkBrowserConfig {
   const num = (name: string, fallback: number, min: number, max: number) => { const value = Number(env[name]); return Number.isFinite(value) && value >= min && value <= max ? value : fallback; };
   return {
     enabled: env.SNARKBROWSER_ENABLED !== "0",

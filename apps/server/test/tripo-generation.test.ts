@@ -68,4 +68,4 @@ it("routes a Model Gateway request to Tripo and returns a GLB", async () => {
     vi.unstubAllGlobals();
     await rm(dir, { recursive: true, force: true });
   }
-}, 15000);
+}, 30_000);

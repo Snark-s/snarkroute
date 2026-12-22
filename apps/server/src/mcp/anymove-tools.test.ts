@@ -7,7 +7,9 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("../agent-ops", () => ({ agentOpsInstance: () => Promise.resolve({ dispatcher: { acquire: async () => ({ granted: true, lease: { id: "test-lease" } }), release: () => undefined } }) }));
 import { registerAnymoveTools } from "./anymove-tools";
 const venvSitePackages = "Y:/Приложения/AnyMove/.venv/Lib/site-packages";
-const pythonDepsReady = existsSync(join(venvSitePackages, "torch", "__init__.py")) && existsSync(join(venvSitePackages, "numpy", "__init__.py"));
+// Real AnyMove: its service, Python and workspace. Only on purpose, never in an ordinary run.
+const live = process.env.SNARKROUTE_TEST_ALLOW_LIVE === "1";
+const pythonDepsReady = live && existsSync(join(venvSitePackages, "torch", "__init__.py")) && existsSync(join(venvSitePackages, "numpy", "__init__.py"));
 
 describe("AnyMove MCP", () => {
   it("registers four tools, returns status, and refuses an unknown example clip", async () => {
@@ -19,8 +21,7 @@ describe("AnyMove MCP", () => {
     try {
       const tools = await client.listTools();
       expect(tools.tools.map(t => t.name)).toEqual(expect.arrayContaining(["anymove_status", "anymove_build_rig", "anymove_solve", "anymove_apply"]));
-      const status = await client.callTool({ name: "anymove_status", arguments: {} });
-      expect(JSON.stringify(status)).toContain("\"device\":\"cpu\"");
+      if (live) expect(JSON.stringify(await client.callTool({ name: "anymove_status", arguments: {} }))).toContain("\"device\":\"cpu\"");
       const bad = await client.callTool({ name: "anymove_solve", arguments: { creature: "dragon", example: "no-such-clip" } });
       expect(bad.isError).toBe(true);
     } finally { await client.close(); await server.close(); }

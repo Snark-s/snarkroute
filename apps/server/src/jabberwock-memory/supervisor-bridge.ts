@@ -1,3 +1,4 @@
+import { serverDataPath } from "../server-paths";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { DecisionExecutor } from "@snarkroute/core";
@@ -423,7 +424,7 @@ export class SnarkRouteAtomicTextRuntime implements SupervisorAgentRuntime {
       context: {
         runId: `supervisor_${randomUUID()}`,
         route,
-        outputDirectory: join(process.cwd(), "data", "jabberwock", "runtime"),
+        outputDirectory: serverDataPath("jabberwock", "runtime"),
         nodeOutputs: {},
         log: () => undefined,
         signal: input.signal

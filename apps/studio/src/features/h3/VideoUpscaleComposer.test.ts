@@ -6,7 +6,10 @@ import { QueueCard } from "./H3QueuePanel";
 
 describe("Video Upscale composer", () => {
   it("exposes the simple flow with collapsed Advanced and scoped verification", () => {
-    const html = renderToStaticMarkup(createElement(VideoUpscaleComposer,{ onQueued: async () => {},onClearDraft: () => {} }));
+    // The queue shows it as one line until it is opened.
+    const closed = renderToStaticMarkup(createElement(VideoUpscaleComposer,{ onQueued: async () => {},onClearDraft: () => {} }));
+    expect(closed).toContain('aria-expanded="false"'); expect(closed).toContain("No input"); expect(closed).not.toContain("Add to Queue");
+    const html = renderToStaticMarkup(createElement(VideoUpscaleComposer,{ startExpanded: true,onQueued: async () => {},onClearDraft: () => {} }));
     for (const text of ["Video Upscale", "VimeoScale 2×", "H3 Max / CUDA / 2× tested", "Preserve original", "Local GPU", "Add to Queue", "Advanced settings", "CC-BY-SA-4.0"]) expect(html).toContain(text);
     expect(html).toContain("<details>");
     expect(html).not.toContain("<details open");

@@ -1,3 +1,4 @@
+import { serverDataPath } from "../server-paths";
 import { spawn } from "node:child_process";
 import { sharedQuotaLedger } from "../agent-ops/ledger-instance";
 import { assertModelInvocationPolicy } from "./model-routing-policy";
@@ -106,7 +107,7 @@ export class ChatGptSubscriptionService {
   constructor(private readonly deps: Deps = {}) {}
 
   private now(): number { return this.deps.now?.() ?? Date.now(); }
-  private dataDirectory(): string { return this.deps.dataDirectory ?? join(process.cwd(), "data", "chatgpt-subscription"); }
+  private dataDirectory(): string { return this.deps.dataDirectory ?? serverDataPath("chatgpt-subscription"); }
 
   /** `default` plus the account's live model list (or CHATGPT_SUBSCRIPTION_MODELS when set). */
   async models(env: NodeJS.ProcessEnv = process.env): Promise<ChatGptModelInfo[]> {

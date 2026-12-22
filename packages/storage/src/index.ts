@@ -9,7 +9,7 @@ export interface LocalRunStorage {
   readRunResult: (runId: string) => Promise<unknown>;
 }
 
-export function createLocalRunStorage(rootDirectory = join(process.cwd(), "data", "runs")): LocalRunStorage {
+export function createLocalRunStorage(rootDirectory = join(process.env.SNARKROUTE_SERVER_DATA_DIR?.trim() || join(process.cwd(), "data"), "runs")): LocalRunStorage {
   return {
     rootDirectory,
     async createRunDirectory(runId) {

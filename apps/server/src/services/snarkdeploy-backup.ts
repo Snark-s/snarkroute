@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { repoRoot } from "../server-paths";
+import { repoRoot, serverDataPath } from "../server-paths";
 import { launchBackgroundService, processAlive, PYTHON_LOG_ENV } from "./background-process";
 import { managedLogPath } from "./service-logs";
 
@@ -49,7 +49,7 @@ const DRIVES = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map(letter => `${letter}:\
 
 export function defaultSnarkDeployDeps(): SnarkDeployDeps {
   return {
-    statusFile: join(repoRoot, "apps", "server", "data", "snarkdeploy", "backup-status.json"),
+    statusFile: serverDataPath("snarkdeploy", "backup-status.json"),
     logPath: managedLogPath("snarkdeploy-backup"),
     runner: join(repoRoot, "deploy", "snarkdeploy", "run_backup.py"),
     drives: DRIVES,

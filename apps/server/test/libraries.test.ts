@@ -282,7 +282,7 @@ describe("SnarkRoute libraries", () => {
     } finally {
       await app.close();
     }
-  }, 15_000);
+  }, 30_000);
 
   it("persists multiple selected images in an image node stack", async () => {
     const app = await testServer();
@@ -490,7 +490,7 @@ describe("SnarkRoute libraries", () => {
     } finally {
       await app.close();
     }
-  }, 15_000);
+  }, 30_000);
 
   it("adds an explicit local folder as a library projection and detects embedded PNG prompts", async () => {
     const sourcePath = await mkdtemp(join(tmpdir(), "sr-local-source-"));

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { repoRoot } from "../server-paths";
+import { repoRoot, serverDataPath } from "../server-paths";
 import { localServiceUrl } from "./local-service-endpoints";
 import { killProcessTree, launchBackgroundService, processAlive, watchProcessExit } from "./background-process";
 
@@ -49,7 +49,7 @@ export function qwenEditConfig(env: NodeJS.ProcessEnv = process.env) {
 }
 
 export function qwenEditLogPath(): string {
-  return join(repoRoot, "apps", "server", "data", "qwen-edit-runtime.log");
+  return serverDataPath("qwen-edit-runtime.log");
 }
 
 export function qwenEditInstalled(config = qwenEditConfig()): boolean {

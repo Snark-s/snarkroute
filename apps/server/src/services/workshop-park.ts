@@ -1,3 +1,4 @@
+import { serverDataPath } from "../server-paths";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { errorMessage } from "./errors";
@@ -29,7 +30,7 @@ export type ParkDeps = {
 
 const TERMINAL = new Set(["failed", "cancelled", "verified"]);
 
-export const parkStatePath = () => join(process.cwd(), "data", "park", "state.json");
+export const parkStatePath = () => serverDataPath("park", "state.json");
 
 export function loadParkState(path = parkStatePath()): ParkState | undefined {
   try {
