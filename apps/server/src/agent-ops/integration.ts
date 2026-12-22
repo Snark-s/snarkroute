@@ -92,9 +92,14 @@ export class IntegrationService {
     }
     const server = files.some(path => /^(apps\/server\/src|packages|scripts|config)\/|^service-endpoints\.json$/.test(path) && !/\.(test|spec)\.|\.md$/.test(path));
     const ui = files.some(path => /^apps\/launcher\/(src|public|index\.html)/.test(path) && !/\.(test|spec)\./.test(path));
-    const restart = server || ui;
+    // The restart button replaces the server only; the page is built and published by the launcher's own command.
+    if (ui) {
+      const published = await runCheck({ type: "command", command: "node", args: ["scripts/start-launcher.mjs", "--frontend-only"], timeoutMs: 300_000 }, repo);
+      if (!published.ok) { await this.deps.record(task, { state: "applied", at: this.at(), commit, merged, files, server, ui, running: "restart_required", reason: `Код перенесён, но интерфейс не собрался: ${published.detail.slice(-600)}` }, "Код перенесён, но интерфейс не собрался."); return; }
+    }
+    const restart = server;
     await this.deps.record(task, { state: "applied", at: this.at(), commit, merged, files, server, ui, running: restart ? "restart_required" : "confirmed" },
-      restart ? "Результат в основной ветке. Чтобы он заработал, нужен перезапуск SnarkRoute." : "Результат в основной ветке, перезапуск не нужен.");
+      restart ? "Результат в основной ветке. Чтобы он заработал, нужен перезапуск SnarkRoute." : ui ? "Результат в основной ветке, интерфейс обновлён. Обнови страницу." : "Результат в основной ветке, перезапуск не нужен.");
   }
 
   /** After a start: which applied results does this process actually run, and which integrations did a crash interrupt. */
