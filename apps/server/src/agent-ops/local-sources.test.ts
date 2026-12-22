@@ -59,6 +59,10 @@ describe("work kept in the files of other programs", () => {
     const folder = join(root, "rabbit/Заявки/Маяк");
     await put("rabbit/registry.json", JSON.stringify({ items: [{ id: "c1", title: "Маяк", status: "draft", deadline: "2027-01-10", updated_at: "2026-12-01T00:00:00Z", folder }, { id: "c2", title: "Мимо", status: "skipped" }, { id: "c3", title: "Отказ", status: "rejected", updated_at: "2026-01-01T00:00:00Z" }] }));
     expect(await rabbitSource({ folder: join(root, "rabbit"), now }).fetch()).toMatchObject([{ externalId: "c1", state: "active", detail: "Срок 2027-01-10", folder }]);
+    // The rabbit's question about the work is a decision of the owner; once answered it is work again.
+    const advice = { state: "asks", options: [{ title: "Прилив" }, { title: "Гроза" }, {}] };
+    await put("asks/registry.json", JSON.stringify({ items: { c1: { id: "c1", title: "Маяк", status: "draft", deadline: "2027-01-10", advice }, c2: { id: "c2", title: "Мыс", status: "draft", advice: { ...advice, state: "decided" } } } }));
+    expect(await rabbitSource({ folder: join(root, "asks"), now }).fetch()).toMatchObject([{ state: "needs_owner", detail: "Какую работу подаём? Варианты: «Прилив», «Гроза». Срок 2027-01-10", url: "/white-rabbit" }, { state: "active" }]);
     for (const name of ["20 Редактура/Оса", "40 Подано/Точка", "Личное/Дневник", "Архив/Старое"]) await put(`texts/Конвейер/${name}/a.md`, "x");
     expect(brief(await textsSource({ folder: join(root, "texts") }).fetch()).sort()).toEqual([["Оса", "active", "редактура"], ["Точка", "waiting", "подан, ждёт ответа"]].sort());
     await put("editorial/telegram_out_sent.jsonl", JSON.stringify({ timestamp: "2026-12-21T00:00:00Z", chat_id: "@snark", where: "snark_ai", message_id: 5, what: "Пост" }) + "\n{broken\n");

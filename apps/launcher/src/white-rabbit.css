@@ -8,3 +8,13 @@
 .rabbitModel select { width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid #393f61; border-radius: 9px; background: #0f1222; color: inherit; font: inherit; }
 .rabbitModelSave { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .rabbitGaps { color: #f1c27a; }
+.rabbitAdvice { display: flex; flex-direction: column; gap: 12px; margin: 14px 0; padding: 16px; border: 1px solid #5d5230; border-radius: 12px; background: #1d1a12; }
+.rabbitAdvice p { margin: 0; color: #dfe4fb; }
+.rabbitAdvice [role=radiogroup] { display: grid; gap: 8px; }
+.rabbitOption { display: flex; align-items: flex-start; gap: 10px; padding: 11px 13px; border: 1px solid #2f3452; border-radius: 10px; background: #12152a; cursor: pointer; }
+.rabbitOption:has(input:checked) { border-color: #a78bfa; }
+.rabbitOption input { margin-top: 4px; flex: none; }
+.rabbitOption small { display: block; margin-top: 4px; color: #b7bfdd; font-size: 14px; line-height: 1.45; }
+.rabbitOption small.rabbitGaps { color: #f1c27a; }
+.rabbitOwn { display: flex; flex-direction: column; gap: 5px; }
+.rabbitOwn textarea { width: 100%; box-sizing: border-box; padding: 9px 11px; border: 1px solid #393f61; border-radius: 9px; background: #0f1222; color: inherit; font: inherit; resize: vertical; }

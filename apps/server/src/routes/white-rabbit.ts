@@ -38,11 +38,12 @@ export function registerWhiteRabbitRoutes(app: FastifyInstance, handle: Handler,
   // Writing takes minutes: it goes one by one beside the page, which stays usable and shows what is written now.
   const waiting = new Set<string>(), writing = new Set<string>(), failed = new Map<string, string>();
   let writer: Promise<unknown> = Promise.resolve();
-  function write(id: string, rewrite: boolean) {
+  /** Without the owner's answer rabbit.py only asks him; the drafts start after his decision. */
+  function write(id: string, flags: string[] = []) {
     waiting.add(id); failed.delete(id);
     writer = writer.then(async () => {
       waiting.delete(id); writing.add(id);
-      try { await runner(["--generate", id, ...(rewrite ? ["--rewrite"] : [])]); }
+      try { await runner(["--generate", id, ...flags]); }
       catch (error) { failed.set(id, errorMessage(error).slice(0, 400)); }
       finally { writing.delete(id); }
     });
@@ -108,9 +109,36 @@ export function registerWhiteRabbitRoutes(app: FastifyInstance, handle: Handler,
         if (call.form_url) await inspector(call);
         const result = await runner(["--folders", id]), made = Array.isArray(result) ? result.filter((x): x is string => typeof x === "string") : [];
         if (!made.length) continue;
-        folders.push(...made); started.push(id); write(id, parsed.data.rewrite === true);
+        folders.push(...made); started.push(id); write(id, parsed.data.rewrite === true ? ["--rewrite"] : []);
       }
       return { ok: true, folders, started };
+    });
+  }));
+  // 22.12.2026, owner: the rabbit consults him about the work. Ask again, or answer and start writing.
+  app.post("/api/agent-ops/white-rabbit/consult", handle(async (_ops, identity, request, reply) => {
+    ownerOnly(identity, "Белый Кролик");
+    const parsed = z.object({ id: idSchema }).strict().safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ ok: false, error: "Некорректный ID." });
+    const { id } = parsed.data;
+    if (waiting.has(id) || writing.has(id)) return reply.code(409).send({ ok: false, error: "Кролик уже занят этой заявкой." });
+    return serial(async () => {
+      const made = await runner(["--folders", id]);
+      if (!Array.isArray(made) || !made.length) return reply.code(409).send({ ok: false, error: "Эта заявка закрыта." });
+      write(id, ["--consult"]);
+      return { ok: true };
+    });
+  }));
+  app.post("/api/agent-ops/white-rabbit/decide", handle(async (_ops, identity, request, reply) => {
+    ownerOnly(identity, "Белый Кролик");
+    const parsed = z.object({ id: idSchema, option: z.number().int().min(0).max(9).optional(), text: z.string().trim().max(2000).optional() }).strict().safeParse(request.body);
+    if (!parsed.success || (parsed.data.option === undefined && !parsed.data.text)) return reply.code(400).send({ ok: false, error: "Выбери вариант или напиши свой." });
+    const { id, ...answer } = parsed.data;
+    if (waiting.has(id) || writing.has(id)) return reply.code(409).send({ ok: false, error: "Кролик уже занят этой заявкой." });
+    return serial(async () => {
+      try { await runner(["--decide", id, `--answer=${JSON.stringify(answer)}`]); }
+      catch { return reply.code(409).send({ ok: false, error: "Решение не сохранено: заявка закрыта или варианты обновились. Обнови страницу." }); }
+      write(id);
+      return { ok: true };
     });
   }));
 }

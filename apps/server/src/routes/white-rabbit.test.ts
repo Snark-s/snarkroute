@@ -69,6 +69,25 @@ describe("White Rabbit owner API", () => {
     expect(run.mock.calls.filter(([args]) => args[0] === "--generate")).toEqual([[["--generate", id, "--rewrite"]], [["--generate", second, "--rewrite"]]]);
     await app.close();
   });
+  it("asks the owner about the work and writes only after his answer", async () => {
+    const app = Fastify(), headers = { authorization: "test-owner" }, run = vi.fn(async (args: string[]): Promise<unknown> => {
+      if (args[0] === "--decide" && args[2]!.includes("старый")) throw new Error("Такого варианта нет");
+      return args[0] === "--list" ? { count: 1, items: [{ id, status: "draft" }], errors: [] } : ["folder"];
+    });
+    registerWhiteRabbitRoutes(app, guard, owner, run, vi.fn() as any);
+    const post = (path: string, payload: object, h: Record<string, string> = headers) => app.inject({ method: "POST", url: "/api/agent-ops/white-rabbit" + path, headers: h, payload });
+    for (const path of ["/consult", "/decide"]) expect((await post(path, { id, text: "x" }, {})).statusCode).toBe(401);
+    expect(run).not.toHaveBeenCalled();
+    expect((await post("/consult", { id })).json()).toEqual({ ok: true });
+    await vi.waitFor(() => expect(run.mock.calls.at(-1)).toEqual([["--generate", id, "--consult"]]));
+    for (const bad of [{ id }, { id, text: "  " }, { id, option: -1 }, { id: "--help", option: 0 }]) expect((await post("/decide", bad)).statusCode).toBe(400);
+    expect((await post("/decide", { id, option: 1, text: "Только плоская" })).json()).toEqual({ ok: true });
+    await vi.waitFor(() => expect(run.mock.calls.slice(-2)).toEqual([[["--decide", id, '--answer={"option":1,"text":"Только плоская"}']], [["--generate", id]]]));
+    const before = run.mock.calls.length;
+    expect((await post("/decide", { id, text: "старый" })).statusCode).toBe(409);
+    expect(run.mock.calls.length).toBe(before + 1); // refused: nothing is written
+    await app.close();
+  });
   it("saves the owner's models from the live lists only", async () => {
     const dir = await mkdtemp(join(tmpdir(), "rabbit-models-"));
     try {

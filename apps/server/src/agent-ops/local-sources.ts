@@ -126,8 +126,11 @@ export const rabbitSource = source("white-rabbit", "Белый Кролик", "w
   const data = JSON.parse(await readFile(file, "utf8")) as { items?: Row[] | Record<string, Row> } | Row[];
   const list = Array.isArray(data) ? data : Array.isArray(data.items) ? data.items : Object.values(data.items ?? {});
   return recent(list.filter(call => call.status !== "skipped").map(call => {
-    const [state, progress] = CALLS[String(call.status ?? "new")] ?? ["waiting", text(call.status, 40)];
-    return { externalId: String(call.id), title: text(call.title) ?? String(call.id), state, progress, detail: call.deadline ? `Срок ${call.deadline}` : undefined, updatedAt: stamp(call.updated_at, call.selected_at), url: "/white-rabbit", ...(typeof call.folder === "string" ? { folder: call.folder } : {}) };
+    const advice = call.advice as { state?: string; options?: Array<{ title?: unknown }> } | undefined, asks = call.status === "draft" && advice?.state === "asks";
+    const [state, progress] = asks ? ["needs_owner" as const, "какую работу подаём?"] : CALLS[String(call.status ?? "new")] ?? ["waiting", text(call.status, 40)];
+    const names = asks ? (advice?.options ?? []).map(option => text(option?.title, 60)).filter(Boolean).map(name => `«${name}»`).join(", ") : "";
+    const detail = [asks ? `Какую работу подаём?${names ? ` Варианты: ${names}.` : ""}` : "", call.deadline ? `Срок ${call.deadline}` : ""].filter(Boolean).join(" ") || undefined;
+    return { externalId: String(call.id), title: text(call.title) ?? String(call.id), state, progress, detail, updatedAt: stamp(call.updated_at, call.selected_at), url: "/white-rabbit", ...(typeof call.folder === "string" ? { folder: call.folder } : {}) };
   }), now);
 });
 

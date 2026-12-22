@@ -4,9 +4,10 @@ import { ArrowLeft, ArrowUpRight, Rabbit, LoaderCircle } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
 import { usePanelPolling } from "./workshopActivity";
 import { PROVIDER_NAMES, RabbitModelsPanel, type RabbitRequest } from "./WhiteRabbitModels";
+import { RabbitAdvicePanel, type RabbitAdvice } from "./WhiteRabbitAdvice";
 import "./white-rabbit.css";
 
-type Call = { description?: string; form_questions?: { description?: string }; id: string; title: string; status: string; deadline?: string; fee?: string; work?: string; official_url: string; form_url?: string; ai_policy?: string; eligibility?: string; requirements?: string; folder?: string; form_read?: {state:string; checked_at?:string; note?:string; error?:{message:string}}; generation?: { state: string; mode?: string; provider?: string; model?: string; effort?: string; title?: string; files?: string[]; gaps?: string[]; error?: string } };
+type Call = { description?: string; form_questions?: { description?: string }; id: string; title: string; status: string; deadline?: string; fee?: string; work?: string; official_url: string; form_url?: string; ai_policy?: string; eligibility?: string; requirements?: string; folder?: string; form_read?: {state:string; checked_at?:string; note?:string; error?:{message:string}}; generation?: { state: string; mode?: string; provider?: string; model?: string; effort?: string; title?: string; files?: string[]; gaps?: string[]; error?: string }; advice?: RabbitAdvice };
 type Snapshot = { items: Call[]; errors: string[]; count: number; skipped?: number; writing?: string[]; waiting?: string[]; failures?: Record<string, string> };
 const labels: Record<string, string> = { new: "Новый", selected: "Выбран", draft: "Черновик", ready: "Готов", submitted: "Подан", rejected: "Отказ", accepted: "Принят", skipped: "Пропущен" };
 const locked = new Set(["submitted", "accepted", "rejected", "skipped", "ready"]);
@@ -66,9 +67,15 @@ export function WhiteRabbitPage({ apiBase }: { apiBase: string }) {
     setBusy(true); setError(""); setNotice("");
     try { const result = await request<{ started: string[] }>(apiBase, "/prepare", { ids, ...(rewrite ? { rewrite } : {}) });
       setChecked(old => old.filter(id => !ids.includes(id)));
-      setNotice(result.started.length ? "Пишу черновики: " + result.started.length + ". Это займёт несколько минут, страницу можно закрыть. Ничего не отправляется." : "Новых черновиков нет: выбранные уже пишутся или закрыты.");
+      setNotice(result.started.length ? "Взял в работу: " + result.started.length + ". Сначала спрошу, какую работу подаём, и только потом напишу. Страницу можно закрыть, ничего не отправляется." : "Новых черновиков нет: выбранные уже пишутся или закрыты.");
       setData(await request<Snapshot>(apiBase));
     } catch (e) { setError(humanError(e)); } finally { setBusy(false); }
+  }
+  /** Ask the rabbit again, or give him the answer: both go on beside the page. */
+  async function talk(suffix: "/consult" | "/decide", body: object, done: string) {
+    setBusy(true); setError(""); setNotice("");
+    try { await request(apiBase, suffix, body); setNotice(done); setData(await request<Snapshot>(apiBase)); }
+    catch (e) { setError(humanError(e)); } finally { setBusy(false); }
   }
   async function skip(item: Call) {
     if (!confirm("Не участвуем в «" + item.title + "»? Опенколл уйдёт из ленты и не вернётся при новом импорте.")) return;
@@ -109,12 +116,15 @@ export function WhiteRabbitPage({ apiBase }: { apiBase: string }) {
         {safeLink(item.official_url) && <a href={safeLink(item.official_url)} target="_blank" rel="noopener noreferrer">Официальные условия</a>}
         {safeLink(item.form_url) && <> · <a href={safeLink(item.form_url)} target="_blank" rel="noopener noreferrer">Форма</a></>}
         {item.form_url && <p><button disabled={busy} onClick={() => void inspectForm(item.id)}>Прочитать форму</button> {item.form_read ? (({read:"поля прочитаны",partial:"прочитана частично",unavailable:"форма недоступна"} as Record<string,string>)[item.form_read.state] || item.form_read.state) : "не прочитана"}</p>}
-        {data.writing?.includes(item.id) ? <p role="status"><LoaderCircle className="spin" /> Пишу черновик. Обычно это несколько минут.</p>
+        {data.writing?.includes(item.id) ? <p role="status"><LoaderCircle className="spin" /> {item.advice?.state === "decided" ? "Пишу черновик. Обычно это несколько минут." : "Смотрю, какая работа подойдёт, и сейчас спрошу тебя."}</p>
           : data.waiting?.includes(item.id) ? <p role="status">Черновик ждёт своей очереди.</p>
           : item.generation ? <p>Черновик: {draftText(item.generation)}</p> : null}
+        {item.advice && !locked.has(item.status) && !data.writing?.includes(item.id) && !data.waiting?.includes(item.id) ? <RabbitAdvicePanel key={item.advice.state} advice={item.advice} busy={busy}
+          onDecide={answer => void talk("/decide", { id: item.id, ...answer }, "Понял. Пишу заявку, это несколько минут.")} onAsk={() => void talk("/consult", { id: item.id }, "Подбираю варианты заново.")} /> : null}
         {data.failures?.[item.id] && <p className="errorBanner" role="alert">{data.failures[item.id]}</p>}
         {item.generation?.gaps?.length ? <p className="rabbitGaps">Не хватает: {item.generation.gaps.join("; ")}</p> : null}
-        {item.generation && !locked.has(item.status) && !data.writing?.includes(item.id) && !data.waiting?.includes(item.id) && <p><button disabled={busy} onClick={() => void prepare([item.id], ["generated", "ineligible"].includes(item.generation!.state))}>{["generated", "ineligible"].includes(item.generation.state) ? "Написать заново" : "Попробовать ещё раз"}</button></p>}
+        {item.generation && !item.advice && !locked.has(item.status) && !data.writing?.includes(item.id) && !data.waiting?.includes(item.id) && <p><button disabled={busy} onClick={() => void talk("/consult", { id: item.id }, "Подбираю варианты и сейчас спрошу тебя.")}>Посоветоваться о работе</button></p>}
+        {item.generation && item.advice?.state === "decided" && !locked.has(item.status) && !data.writing?.includes(item.id) && !data.waiting?.includes(item.id) && <p><button disabled={busy} onClick={() => void prepare([item.id], ["generated", "ineligible"].includes(item.generation!.state))}>{["generated", "ineligible"].includes(item.generation.state) ? "Написать заново" : "Попробовать ещё раз"}</button></p>}
         {item.folder && <p style={{overflowWrap:"anywhere"}}>Папка: {item.folder}</p>}
         {!["submitted","accepted","rejected"].includes(item.status) && <p><button disabled={busy} onClick={() => void skip(item)}>Не участвуем</button></p>}
       </article>)}
