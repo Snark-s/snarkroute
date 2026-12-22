@@ -245,6 +245,19 @@ export function executorEconomyLines(rows: ExecutorEconomyRow[]): string[] {
   return ["Экономия от локальных моделей (не хуже подписки, измеренное качество):", ...lines];
 }
 
+export type MeasuredAcceptance = (executorId: string, kind: TaskKind) => { accepted: number; judged: number } | undefined;
+/** Failures that say nothing about the work itself: the executor was closed, not wrong. */
+const NOT_JUDGED = new Set(["quota_exhausted", "rate_limited", "auth", "network", "model_unavailable", "cancelled", "budget"]);
+/** Accepted and refused results of each executor by kind of work, over the last 60 days, for the router. Tests are not work. */
+export function measuredAcceptance(tasks: AgentTask[], now: number): MeasuredAcceptance {
+  const fresh = tasks.filter(task => !isTestTask(task) && task.state !== "cancelled" && now - Date.parse(task.finishedAt ?? task.updatedAt) <= 60 * 86_400_000);
+  const found = new Map(summarizeExecutorPerformance(fresh).map(row => {
+    const closed = Object.entries(row.failureClasses).reduce((sum, [name, count]) => sum + (NOT_JUDGED.has(name) ? count : 0), 0);
+    return [`${row.executorId}|${row.kind}`, { accepted: row.verifiedAttempts, judged: row.verifiedAttempts + Math.max(0, row.failedAttempts - closed) }] as const;
+  }));
+  return (executorId, kind) => found.get(`${executorId}|${kind}`);
+}
+
 export type EscalationAdvice = {
   kind: TaskKind;
   failingExecutorId: string;
@@ -408,7 +421,7 @@ function taskCompletionTime(task: AgentTask): number {
 
 /** Runs that check the system itself: smoke tests, the local shell proof, test clients. Never the owner's work. */
 export function isTestTask(task: Pick<AgentTask, "spec" | "agentId">): boolean {
-  return /^(?:(?:local-)?smoke-|local-workspace-proof:)/i.test(task.spec.idempotencyKey ?? "") || /^mcp:.+-test$/i.test(task.agentId);
+  return /^(?:smoke-|local-workspace-proof:|acceptor-live-|factory-live-|live-[\w-]+-proof:|jabberwock-check-)|(?:^|[-_:])smoke(?:[-_:]|$)/i.test(task.spec.idempotencyKey ?? "") || /^mcp:.+-(?:test|smoke)$/i.test(task.agentId);
 }
 export const OLD_TEST_MS = 7 * 86_400_000;
 export function isOldTest(task: AgentTask, now: number, olderThanMs = OLD_TEST_MS): boolean {
@@ -532,8 +545,13 @@ function summarizeFailureHistory(tasks: AgentTask[]) {
   return { totalFailures: failures.length, testFailures, undatedFailures, failuresWithRetries, retries, byCause };
 }
 
+/** One vocabulary for the queue, which writes the kind of wait, and for old journals that have only the words. */
+export function waitsForQuota(reason: string): boolean {
+  return /квот|лимит подписки|временное ограничение частоты|дневной лимит запусков|резерв владельца|\bquota\b/i.test(reason.replace(/это не (?:утверждение о )?квот[аеы]\S*(?: провайдера)?/gi, ""));
+}
+
 function recordedWaiting(events: TaskEvent[] | undefined) {
-  // The store returns at most its latest 200 entries. A missing start or finish is not a measurement.
+  // A cut journal has no start. A missing start or finish is not a measurement.
   if (!events?.length || events[0]?.type !== "submitted") return undefined;
   const transitions = events.filter(event => typeof event.data?.state === "string");
   if (!["verified", "failed"].includes(String(transitions.at(-1)?.data?.state))) return undefined;
@@ -553,12 +571,17 @@ function recordedWaiting(events: TaskEvent[] | undefined) {
     if (!Number.isFinite(minutes) || minutes < 0) return undefined;
     if (event.data?.state === "blocked") {
       if (event.data.ownerReason) ownerMinutes += minutes;
+      // Before 12.2026 a spent task budget was put before the owner without this mark.
+      else if (event.type === "budget") ownerMinutes += minutes;
       else ownerKnown = false;
     }
-    if (event.data?.state === "waiting_executor" && /квот|лимит подписки|резерв владельца|\bquota\b/i.test(event.message)) quotaMinutes += minutes;
+    if (event.data?.state === "waiting_executor" && (event.data.waitKind ? event.data.waitKind === "quota" : waitsForQuota(event.message))) quotaMinutes += minutes;
   }
   return { ownerMinutes: ownerKnown ? ownerMinutes : undefined, quotaMinutes };
 }
+
+/** What the queue does by itself after a fault. Counted only when the work was then accepted without the owner stepping in. */
+const RECOVERY_EVENTS = new Set(["restart", "retry", "fallback", "routing_retry", "routing_resource_fallback", "dependency_lost", "partial_continue", "effect_reconciled", "dispatch_reconciled"]);
 
 function performanceSample(task: AgentTask, events: TaskEvent[] | undefined) {
   const performed = task.attempts.filter(isPerformedAttempt);
@@ -569,25 +592,34 @@ function performanceSample(task: AgentTask, events: TaskEvent[] | undefined) {
   const verified = task.state === "verified";
   const rejectedReviews = (task.reviews ?? []).filter(review => ["continue", "change_approach"].includes(review.decision));
   const returns = rejectedReviews.filter(review => review.criteria.some(criterion => criterion.criterionId !== "executor")).length;
-  const failureSignatures = rejectedReviews.filter(review => review.failureSignature && review.resultFingerprint)
-    .map(review => JSON.stringify([review.failureSignature, review.resultFingerprint]));
+  // The same fault again: the Acceptor's own signature, or the same error text of a failed run. A run is counted once.
+  const crashed = new Set(performed.filter(attempt => attempt.outcome === "failed" && attempt.error && !attempt.budgetContinued).map(attempt => attempt.n));
+  const failureSignatures = [...rejectedReviews.filter(review => review.failureSignature && !crashed.has(review.attempt)).map(review => `review ${review.failureSignature}`),
+    ...performed.filter(attempt => crashed.has(attempt.n)).map(attempt => `error ${failureText(attempt.error!).slice(0, 160)}`)];
   const calls = verified ? task.attempts.flatMap(attempt => attempt.modelCalls ?? []) : [];
   const validPrice = (price: unknown): price is number => typeof price === "number" && Number.isFinite(price) && price >= 0;
   const incomplete = calls.some(call => (call.tier === "paid" || call.costUsd !== undefined) && !validPrice(call.costUsd));
   const costs = incomplete ? [] : calls.map(call => call.costUsd).filter(validPrice);
+  // Local, free and subscription work is known to cost nothing extra; without any receipt the price stays unknown.
+  const unpaid = verified && !incomplete && !costs.length && !!task.result && ["local", "free", "subscription"].includes(task.result.cost?.tier) && calls.every(call => call.tier !== "paid");
   const ownerAt = [
     ...(task.ownerDecisions ?? []).map(item => item.at),
     ...(task.ownerReviewHistory ?? []).map(item => item.at),
     ...(task.budgetHistory ?? []).map(item => item.at),
-  ];
-  const recovery = events?.find(event => event.type === "restart" && event.data?.state === "awaiting_verification");
+    ...(task.contract?.amendments ?? []).filter(item => item.by === "owner").map(item => item.at),
+    // The first sending of a prepared task is its ordinary start; each next one is the owner stepping in again.
+    ...(task.handoff?.dispatches ?? []).filter(item => item.by === "owner").slice(1).map(item => item.requestedAt),
+    ...(events ?? []).filter(event => event.data?.by === "owner" && (event.type === "pause_requested" || event.type === "recheck" || event.data.action)).map(event => event.at),
+  ].sort();
+  const lastOwner = ownerAt.at(-1) ?? "";
+  const recoveries = verified ? (events ?? []).filter(event => RECOVERY_EVENTS.has(event.type) && event.at > lastOwner).length : 0;
   return {
     verified, attempts, workMinutes, returns, retries: Math.max(0, attempts - 1),
     firstAttemptSuccess: attempts > 0 ? verified && attempts === 1 && returns === 0 : undefined,
     resourceMinutes: task.waiting?.resourceMinutes, waits: recordedWaiting(events),
-    acceptedCostUsd: costs.length ? costs.reduce((sum, cost) => sum + cost, 0) : undefined,
+    acceptedCostUsd: costs.length ? costs.reduce((sum, cost) => sum + cost, 0) : unpaid ? 0 : undefined, unpaid,
     ownerInterventions: ownerAt.length,
-    automaticRecovery: !!(verified && recovery && !ownerAt.some(at => at >= recovery.at)),
+    recoveries,
     repeatedFailures: failureSignatures.length - new Set(failureSignatures).size,
   };
 }
@@ -616,9 +648,9 @@ function workshopOutcomeSummary(rows: ReturnType<typeof performanceSample>[]) {
     averageResourceWaitMinutes: resources.average, resourceWaitSamples: resources.samples,
     averageQuotaWaitMinutes: quota.average, quotaWaitSamples: quota.samples,
     averageOwnerWaitMinutes: owner.average, ownerWaitSamples: owner.samples,
-    acceptedCostUsd: cost.samples ? cost.total : undefined, acceptedCostSamples: cost.samples,
+    acceptedCostUsd: cost.samples ? cost.total : undefined, acceptedCostSamples: cost.samples, acceptedUnpaid: rows.filter(row => row.unpaid).length,
     ownerInterventions: rows.reduce((n, row) => n + row.ownerInterventions, 0),
-    observedAutomaticRecoveries: rows.filter(row => row.automaticRecovery).length,
+    observedAutomaticRecoveries: rows.reduce((n, row) => n + row.recoveries, 0), recoveredTasks: rows.filter(row => row.recoveries > 0).length,
     repeatedFailures: rows.reduce((n, row) => n + row.repeatedFailures, 0),
   };
 }

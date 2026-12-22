@@ -11,7 +11,7 @@ type Stats = {
   averageQuotaWaitMinutes?: number; averageOwnerWaitMinutes?: number; acceptedCostUsd?: number; ownerInterventions: number;
   observedAutomaticRecoveries: number; repeatedFailures: number;
   workSamples?: number; firstAttemptSamples?: number; resourceWaitSamples?: number;
-  quotaWaitSamples?: number; ownerWaitSamples?: number; acceptedCostSamples?: number;
+  quotaWaitSamples?: number; ownerWaitSamples?: number; acceptedCostSamples?: number; acceptedUnpaid?: number; recoveredTasks?: number;
 };
 const failureCauseLabels = [
   ["executor", "Исполнитель"],
@@ -48,7 +48,7 @@ const counters: Array<[keyof Stats, string]> = [
   ["successRate", "Доля принятых, %"], ["firstAttemptSuccessRate", "Приняты с первой попытки, %"], ["tasks", "Поручения"], ["verified", "Приняты"], ["failed", "Завершены с ошибкой"], ["attempts", "Попытки"], ["retries", "Повторные попытки"],
   ["acceptanceReturns", "Возвраты Приёмщика"], ["averageWorkMinutes", "Работа, мин"], ["averageResourceWaitMinutes", "Ожидание ресурсов, мин"],
   ["averageQuotaWaitMinutes", "Ожидание квоты, мин"], ["averageOwnerWaitMinutes", "Ожидание владельца, мин"], ["acceptedCostUsd", "Известная стоимость принятых результатов, USD"],
-  ["ownerInterventions", "Решения владельца"], ["observedAutomaticRecoveries", "Автоматические восстановления"], ["repeatedFailures", "Повторные ошибки"],
+  ["ownerInterventions", "Вмешательства владельца"], ["observedAutomaticRecoveries", "Автоматически восстановленные сбои"], ["repeatedFailures", "Повторные неисправности"],
 ];
 
 const samples: Partial<Record<keyof Stats, keyof Stats>> = {
@@ -64,7 +64,8 @@ function metric(stats: Stats, key: keyof Stats) {
   const count = sampleKey && stats[sampleKey];
   const total = key === "acceptedCostUsd" ? stats.verified : stats.tasks;
   const measured = count != null && total > 0 ? ` · учтено ${count} из ${total}` : "";
-  return (value?.toLocaleString("ru-RU", { maximumFractionDigits: key === "acceptedCostUsd" ? 6 : 2 }) ?? "Нет данных") + measured;
+  const extra = key === "acceptedCostUsd" && stats.acceptedUnpaid ? ` · без оплаты ${stats.acceptedUnpaid}` : key === "observedAutomaticRecoveries" && stats.recoveredTasks ? ` · в поручениях ${stats.recoveredTasks}` : "";
+  return (value?.toLocaleString("ru-RU", { maximumFractionDigits: key === "acceptedCostUsd" ? 6 : 2 }) ?? "Нет данных") + measured + extra;
 }
 
 function Groups({ label, rows }: { label: string; rows: Group[] }) {

@@ -20,7 +20,7 @@ import { BUZHA_BROWSER_LOCK } from "../buzha/channel-tools";
 import type { QuotaLedger } from "./quota-ledger";
 import type { Lease, ResourceDispatcher } from "./resources";
 import { inferTaskKind, NOT_PERMITTED_REASON, rankExecutors, WRONG_KIND_REASON, type RouteCandidate } from "./router";
-import { escalationAdvice, shadowRoutingRecommendation, summarizeExecutorPerformance } from "./executor-performance";
+import { escalationAdvice, measuredAcceptance, shadowRoutingRecommendation, summarizeExecutorPerformance, waitsForQuota, type MeasuredAcceptance } from "./executor-performance";
 import { DEFAULT_MAX_STRATEGIES, LADDER, RUNG_LABEL, ladderRung } from "./ladder";
 import { attemptLimit, simplePolicy, strategyLimit } from "./simple-policy";
 import type { AgentOpsStore } from "./store";
@@ -726,7 +726,7 @@ export class AgentTaskService {
   }
 
   events(id: string): Promise<TaskEvent[]> { return this.deps.store.readEvents(id); }
-  eventHistory(id: string) { return this.deps.store.readEventHistory(id); }
+  eventHistory(id: string, limit?: number) { return this.deps.store.readEventHistory(id, limit); }
   log(id: string): Promise<string> { return this.deps.store.readLog(id); }
 
   // ---------------------------------------------------------------- submission
@@ -1180,7 +1180,7 @@ export class AgentTaskService {
       run.controller.abort();
       const pid = task.attempts.at(-1)?.pid;
       if (pid) killProcessTree(pid);
-      await this.persist(task, "cancel_requested", `${reason}: процесс исполнителя останавливается.`);
+      await this.persist(task, "cancel_requested", `${reason}: процесс исполнителя останавливается.`, { by: actorOf(identity) });
     } else if (task.state === "unknown_outcome" && this.watching.has(id)) {
       const attempt = task.attempts.at(-1);
       if (attempt?.pid && await this.alive(attempt.pid, attempt.pidImage)) killProcessTree(attempt.pid);
@@ -1205,8 +1205,8 @@ export class AgentTaskService {
     if (TERMINAL_STATES.has(task.state)) return task;
     task.pauseRequestedAt = this.iso();
     this.verifying.get(id)?.abort();
-    if (this.running.has(id) && !task.callerExecution) await this.persist(task, "pause_requested", "Пауза после текущего этапа исполнителя; новые этапы не запускаются.");
-    else await this.setState(task, "paused", "Приостановлена поручителем; состояние и доказательства сохранены.");
+    if (this.running.has(id) && !task.callerExecution) await this.persist(task, "pause_requested", "Пауза после текущего этапа исполнителя; новые этапы не запускаются.", { by: actorOf(identity) });
+    else await this.setState(task, "paused", "Приостановлена поручителем; состояние и доказательства сохранены.", "state", { by: actorOf(identity), action: "pause" });
     return task;
   }
 
@@ -1230,7 +1230,7 @@ export class AgentTaskService {
     }
     if (task.proof?.obstacle) { task.proof.obstacle = undefined; task.proof.prepAttempts = 0; }
     // Unknown external effects must still be reconciled; resume is no authorization to repeat them.
-    await this.setState(task, task.reviewPending ? "awaiting_verification" : "queued", "Возобновлена поручителем."); this.kick(); return task;
+    await this.setState(task, task.reviewPending ? "awaiting_verification" : "queued", "Возобновлена поручителем.", "state", { by: actorOf(identity), action: "resume" }); this.kick(); return task;
   }
 
   /** Why the saved result cannot be checked again now; undefined when it can. */
@@ -1738,7 +1738,14 @@ export class AgentTaskService {
     // 09.12.2026, owner: the 30.11 rule «smart models by subscription only for the owner's work» was wrong and is
     // removed; every task ranks executors by its own policy, quota and quality as before it.
     return rankExecutors({ spec: ignorePin ? { ...task.spec, executor: "auto" } : task.spec, policy, adapters: this.deps.adapters, probes: this.probes, preference, availability: (id, tier) => this.deps.ledger.availability(id, tier), rung: task.ladder?.rung,
-      escalate: weakerAttemptRefused(task, this.deps.adapters), refusedWeak: refusedWeakExecutors(task, this.deps.adapters) });
+      escalate: weakerAttemptRefused(task, this.deps.adapters), refusedWeak: refusedWeakExecutors(task, this.deps.adapters), measured: this.measured() });
+  }
+
+  /** The queue ranks many tasks every few seconds; what executors have proved changes far slower. */
+  private measuredCache?: { at: number; value: MeasuredAcceptance };
+  private measured(): MeasuredAcceptance {
+    if (!this.measuredCache || this.now() - this.measuredCache.at > 5 * 60_000 || this.now() < this.measuredCache.at) this.measuredCache = { at: this.now(), value: measuredAcceptance([...this.tasks.values()], this.now()) };
+    return this.measuredCache.value;
   }
 
   /**
@@ -2704,7 +2711,8 @@ export class AgentTaskService {
 
   private async wait(task: AgentTask, state: TaskState, reason: string): Promise<void> {
     if (task.state === state && task.reason === reason) return;
-    await this.setState(task, state, reason, "waiting");
+    // The journal states what is waited for, so the report need not guess it from the words later.
+    await this.setState(task, state, reason, "waiting", state === "waiting_executor" ? { waitKind: waitsForQuota(reason) ? "quota" : "executor" } : undefined);
     await this.recordWaiting(task);
   }
 

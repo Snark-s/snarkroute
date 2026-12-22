@@ -22,7 +22,9 @@ export type RoutingInput = { spec: TaskSpec; policy: AgentPolicy; adapters: Exec
   /** D-23: an earlier attempt of this task by an executor below "high" was not accepted — the next one must be strong. */
   escalate?: boolean;
   /** D-25: executors below "high" whose attempt of this task was not accepted (they caused `escalate`). */
-  refusedWeak?: string[] };
+  refusedWeak?: string[];
+  /** What each executor has proved on this kind of work (executor-performance.ts); moves places only inside one cost tier. */
+  measured?: (executorId: string, kind: ReturnType<typeof inferTaskKind>) => { accepted: number; judged: number } | undefined };
 
 export type ModelSelectionShadow = {
   taskKind: ReturnType<typeof inferTaskKind>;
@@ -73,6 +75,9 @@ export function inferTaskKind(spec: TaskSpec): NonNullable<NonNullable<TaskSpec[
   if (spec.workspace) return "analysis";
   return "text";
 }
+
+/** Fewer judged results than this say nothing about an executor. */
+export const MEASURED_MINIMUM = 8;
 
 const qualityRank = { basic: 0, normal: 1, high: 2 } as const;
 
@@ -152,6 +157,17 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
     }
   }
 
+  // The owner's order of tiers (D-23), his pin and D-22 stand. Inside one tier the declared order yields to evidence: an
+  // executor whose results on this kind of work are mostly refused goes after a neighbour whose results are accepted.
+  const proven = (candidate: RouteCandidate) => { const seen = input.measured?.(candidate.executorId, kind); return seen && seen.judged >= MEASURED_MINIMUM ? { ...seen, rate: seen.accepted / seen.judged } : undefined; };
+  const behind = new Set(candidates.filter(candidate => {
+    const own = candidate.suitable && candidate.executorId !== preferred ? proven(candidate) : undefined;
+    if (!own || own.rate >= 0.25) return false;
+    const better = candidates.find(other => other !== candidate && other.suitable && other.tier === candidate.tier && (proven(other)?.rate ?? 0) >= 0.5);
+    if (better) candidate.reasons.push(`по приёмке такой работы: принято ${own.accepted} из ${own.judged}, поэтому после ${better.label}`);
+    return Boolean(better);
+  }).map(candidate => candidate.executorId));
+
   const order = tierOrder(input.preference ?? "local");
   // A preferred executor closed by the quota ledger does not outrank an available one (20.11.2026: Buzha's steps prefer
   // buzha_codex, and the preview put the closed subscription above buzha_free). The queue skips closed ones anyway.
@@ -164,6 +180,7 @@ export function rankExecutors(input: RoutingInput): RouteCandidate[] {
       || Number(a.lastResort) - Number(b.lastResort)
       || order.indexOf(a.tier) - order.indexOf(b.tier)
       || Number(b.installed && b.authenticated !== false) - Number(a.installed && a.authenticated !== false)
+      || Number(behind.has(a.executorId)) - Number(behind.has(b.executorId))
       || a.order - b.order)
     .map(({ order: _order, onlyQualityShort: _short, lastResort: _last, ...candidate }) => candidate);
 }

@@ -3,6 +3,7 @@ import type { QuotaLedger } from "./quota-ledger";
 import type { ResourceProfile } from "./resources";
 import type { AgentIdentity } from "./types";
 import { createStatusProbe } from "../services/status-probe-cache";
+import { modelPurposes, type CatalogUse } from "./catalog-usage";
 
 /**
  * One catalog of what exists and what works right now. Every entry separates
@@ -35,6 +36,12 @@ export const SERVICE_PURPOSE: Record<string, string> = {
 };
 const SERVICE_STATE: Record<string, string> = { stopped: "остановлен", starting: "запускается", loading: "загружается", ready: "работает", busy: "занят", error: "ошибка" };
 
+const DEMAND: Record<string, string> = { none: "видеокарта не нужна", light: "лёгкая нагрузка", heavy: "тяжёлая работа на видеокарте", exclusive: "занимает видеокарту целиком", unknown: "нагрузка не заявлена" };
+const KIND_WORDS: Record<string, string> = { code_edit: "правка кода", code_review: "проверка кода", analysis: "анализ", text: "текст", agent_tool: "работа с инструментами" };
+const QUALITY_WORDS: Record<string, string> = { basic: "базовое", normal: "обычное", high: "высокое" };
+const QUOTA_WORDS: Record<string, string> = { reported: "по отчёту провайдера", unknown: "неизвестна", exhausted: "исчерпана", rate_limited: "ограничена частота", ok: "есть" };
+const gib = (mib: number) => `${(mib / 1024).toLocaleString("ru-RU", { maximumFractionDigits: 1 })} ГБ`;
+
 export type CatalogEntry = {
   id: string;
   kind: CatalogKind;
@@ -44,15 +51,26 @@ export type CatalogEntry = {
   permitted: boolean;
   cost: "local" | "subscription" | "free" | "paid_or_unknown" | "mixed" | "none";
   resources?: string;
+  /** Where the work itself is done, whatever it costs. */
+  place?: "local" | "cloud" | "both";
+  /** Its files are on this computer. null: not checked or cannot be told without starting it; absent for the cloud. */
+  installed?: boolean | null;
+  /** Special abilities of single models inside a group, with their names. */
+  purposes?: Array<{ purpose: string; models: string[] }>;
+  /** The last recorded work, for the owner only. */
+  lastUsed?: CatalogUse;
   invoke: string;
 };
 
 export type CatalogDetail = CatalogEntry & { details: Record<string, unknown> };
 
 export type ModelGroupSource = () => Promise<Array<{ type: string; label: string; /** When the catalog behind it was read. */ checkedAt?: string; models: Array<{ id: string; provider: string; providerModelId: string; name: string; local: boolean; available: boolean }> }>>;
-export type RuntimeSource = () => Promise<Array<{ id: string; label: string; online: boolean; discovered?: boolean; demand: string; state: string; detail?: string; recommendedFreeVramMiB?: number; endpoint?: string }>>;
-export type AgentAppSource = () => Promise<Array<{ id: string; title: string; summary: string; running: boolean | null; state?: string; invoke: string }>>;
-export type ToolGroup = { id: string; title: string; summary: string; tools: string[]; available: () => Promise<boolean | null>; probe?: () => Promise<CatalogStatus>; cost: CatalogEntry["cost"]; resources?: string };
+export type RuntimeSource = () => Promise<Array<{ id: string; label: string; online: boolean; discovered?: boolean; demand: string; state: string; detail?: string; recommendedFreeVramMiB?: number; recommendedRamMiB?: number; installed?: boolean | null; endpoint?: string }>>;
+export type AgentAppSource = () => Promise<Array<{ id: string; title: string; summary: string; running: boolean | null; state?: string; installed?: boolean | null; invoke: string }>>;
+export type ToolGroup = { id: string; title: string; summary: string; tools: string[]; available: () => Promise<boolean | null>; probe?: () => Promise<CatalogStatus>; cost: CatalogEntry["cost"]; resources: string;
+  place?: CatalogEntry["place"];
+  /** "same": available() already answers whether it is installed; true: a part of SnarkRoute itself. */
+  installed?: "same" | true | (() => Promise<boolean | null>) };
 
 export type CatalogDeps = {
   adapters: ExecutorAdapter[];
@@ -69,10 +87,15 @@ export class CapabilityCatalog {
   // Exposure and permissions are projected afresh. Only the concurrent model read is shared here.
   private readonly modelProbe = createStatusProbe(() => this.deps.models().catch(() => []), 0);
   private readonly runtimeProbe = createStatusProbe(() => this.deps.runtimes().catch(() => []), 0);
-  private readonly toolsProbe = createStatusProbe(() => this.toolGroups(), 5_000, Date.now, 5 * 60_000);
+  private readonly toolsProbe = createStatusProbe(() => this.toolGroups(), 5_000, Date.now, 12 * 60 * 60_000); // the slow first reading is never waited for again; checkedAt tells its age
   private readonly agentsProbe = createStatusProbe(() => this.agentApps(), 5_000);
 
   constructor(private readonly deps: CatalogDeps) {}
+
+  get groups(): Array<{ id: string; tools: string[] }> { return this.deps.toolGroups; }
+
+  /** The first reading asks every program and provider and takes seconds: done once in the background after a start. */
+  async warm(): Promise<void> { await Promise.allSettled([this.modelProbe.read(), this.toolsProbe.read()]); }
 
   async list(identity: AgentIdentity, filter: { kind?: CatalogKind; query?: string; availableOnly?: boolean } = {}): Promise<CatalogEntry[]> {
     const loaders = [
@@ -124,13 +147,13 @@ export class CapabilityCatalog {
       const availability = this.deps.ledger.availability(adapter.id, adapter.profile.costTier);
       const available = probe ? Boolean(probe.installed && probe.authenticated !== false && availability.usable) : null;
       const quota = adapter.profile.costTier === "subscription"
-        ? ` Квота: ${ledger.quota.state}${ledger.quota.usedPercent !== undefined ? ` (${ledger.quota.usedPercent}% окна, ${ledger.quota.source} ${ledger.quota.observedAt})` : ""}${ledger.nextAttemptAt ? `, следующая попытка ${ledger.nextAttemptAt}` : ""}.`
+        ? ` Квота ${QUOTA_WORDS[ledger.quota.state] ?? ledger.quota.state}${ledger.quota.usedPercent !== undefined ? `: израсходовано ${ledger.quota.usedPercent}% окна` : ""}${ledger.nextAttemptAt ? `, следующая попытка ${ledger.nextAttemptAt}` : ""}.`
         : "";
       return {
         id: `executor:${adapter.id}`,
         kind: "executor" as const,
         title: adapter.label,
-        summary: `${adapter.profile.kinds.join("/")}; ${adapter.profile.editsFiles ? adapter.profile.shell ? "оболочка файлов и тестов" : "оболочка файлов" : "только текст"}; качество ${adapter.profile.quality}.${adapter.profile.automaticAfterVerification ? probe?.workspaceVerified ? " Автоматический допуск подтверждён инструментами." : " Автоматический допуск ждёт проверки инструментами." : ""}${quota}`,
+        summary: `${adapter.profile.kinds.map(kind => KIND_WORDS[kind] ?? kind).join(", ")}; ${adapter.profile.editsFiles ? adapter.profile.shell ? "работает с файлами и тестами" : "работает с файлами" : "только текст"}; качество ${QUALITY_WORDS[adapter.profile.quality] ?? adapter.profile.quality}.${adapter.profile.automaticAfterVerification ? probe?.workspaceVerified ? " Автоматический допуск подтверждён инструментами." : " Автоматический допуск ждёт проверки инструментами." : ""}${quota}`,
         status: {
           registered: true,
           discovered: probe ? probe.installed : null,
@@ -142,10 +165,12 @@ export class CapabilityCatalog {
         },
         permitted: executorPermitted(identity.policy, adapter),
         cost: adapter.profile.costTier === "paid" ? "paid_or_unknown" as const : adapter.profile.costTier,
-        resources: adapter.profile.costTier === "local" ? "GPU/VRAM через диспетчер"
-          : adapter.profile.costTier === "subscription" ? "1 поток CPU и диск локально; модель в облаке по подписке"
-          : adapter.profile.costTier === "free" ? "1 поток CPU и диск локально; бесплатная облачная модель (лимиты провайдера)"
-          : "1 поток CPU и диск локально; платная облачная модель только на ступенях 3–4 лестницы в недельном лимите (D-17)",
+        place: adapter.profile.costTier === "local" ? "local" as const : "cloud" as const,
+        installed: probe ? probe.installed : null,
+        resources: adapter.profile.costTier === "local" ? "память и видеокарта этого компьютера, через общий диспетчер"
+          : adapter.profile.costTier === "subscription" ? "1 поток процессора и диск здесь; модель в облаке по подписке"
+          : adapter.profile.costTier === "free" ? "1 поток процессора и диск здесь; бесплатная облачная модель (лимиты провайдера)"
+          : "1 поток процессора и диск здесь; платная облачная модель только на ступенях 3–4 лестницы в недельном лимите (D-17)",
         invoke: `agent_delegate_submit (executor: ${adapter.id} или auto)`
       };
     });
@@ -154,13 +179,16 @@ export class CapabilityCatalog {
   private modelGroups(groups: Awaited<ReturnType<ModelGroupSource>>): CatalogEntry[] {
     return groups.map(group => {
       const available = group.models.filter(model => model.available);
-      const local = available.filter(model => model.local).length;
+      const local = available.filter(model => model.local).length, purposes = modelPurposes(group.type, available);
       return {
         id: `models:${group.type}`,
         kind: "model_group" as const,
         title: `Модели: ${group.label}`,
-        summary: `${available.length} доступно из ${group.models.length} (локальных ${local}). Подробности: agent_capability_detail.`,
-        status: { registered: true, discovered: group.models.length > 0, available: available.length > 0, verified: null, checkedAt: group.checkedAt ?? new Date().toISOString(), source: "Model Catalog V1 + доступ для сетей" },
+        summary: `Доступно ${available.length} из ${group.models.length}, на этом компьютере ${local}.${purposes.length ? ` Отдельно умеют: ${purposes.map(item => item.purpose).join(", ")}.` : ""}`,
+        place: local === available.length && local > 0 ? "local" as const : local ? "both" as const : "cloud" as const,
+        ...(local ? { installed: true } : {}), ...(purposes.length ? { purposes } : {}),
+        resources: local ? "локальным нужна видеокарта: память указана у их служб; облачным — только сеть" : "только сеть, модели в облаке",
+        status: { registered: true, discovered: group.models.length > 0, available: available.length > 0, verified: null, checkedAt: group.checkedAt ?? new Date().toISOString(), source: "каталог моделей SnarkRoute и открытый для сетей список" },
         permitted: true,
         cost: local === available.length && local > 0 ? "local" : "mixed",
         invoke: group.type === "image" ? "image_generate / Model Gateway" : "models_list, затем Model Gateway"
@@ -171,12 +199,13 @@ export class CapabilityCatalog {
   private async toolGroups(): Promise<CatalogEntry[]> {
     return Promise.all(this.deps.toolGroups.map(async group => {
       const probed = group.probe ? await group.probe().catch(() => undefined) : undefined;
-      const available = probed?.available ?? await group.available().catch(() => null);
+      const available = probed?.available ?? await group.available().catch(() => null), place = group.place ?? "local";
+      const installed = group.installed === true ? true : group.installed === "same" ? available : group.installed ? await group.installed().catch(() => null) : null;
       return {
         id: `tools:${group.id}`, kind: "tool_group" as const, title: group.title, summary: group.summary,
         status: probed ?? { registered: true, discovered: available === null ? null : true, available, verified: null, checkedAt: new Date().toISOString(),
           source: available === null ? "зарегистрирован; доступность проверяется при вызове" : "живая проверка" },
-        permitted: true, cost: group.cost, resources: group.resources, invoke: group.tools.slice(0, 6).join(", ")
+        permitted: true, cost: group.cost, resources: group.resources, place, ...(place === "cloud" ? {} : { installed }), invoke: group.tools.slice(0, 6).join(", ")
       };
     }));
   }
@@ -189,9 +218,11 @@ export class CapabilityCatalog {
       return {
         id: `service:${runtime.id}`, kind: "service" as const, title: runtime.label,
         summary: [SERVICE_PURPOSE[runtime.id], SERVICE_STATE[runtime.state] ?? runtime.state, runtime.detail?.slice(0, 120)].filter(Boolean).join(" · "),
-        status: { registered: !runtime.discovered, discovered: runtime.discovered ? true : runtime.online, available: runtime.online, verified: null, checkedAt: new Date().toISOString(), source: "local runtime supervisor" },
+        status: { registered: !runtime.discovered, discovered: runtime.discovered || runtime.online ? true : runtime.installed ?? null, available: runtime.online, verified: null, checkedAt: new Date().toISOString(), source: "диспетчер локальных служб" }, place: "local" as const, installed: runtime.online ? true : runtime.installed ?? null,
         permitted: true, cost: "local" as const,
-        resources: `нагрузка ${runtime.demand}${runtime.recommendedFreeVramMiB ? `, заявлено ${Math.round(runtime.recommendedFreeVramMiB / 1024)} ГБ VRAM` : ""}${measured ? `, измерено до ${(measured.peakVramMiB / 1024).toFixed(1)} ГБ (${measured.samples} замеров)` : ""}`,
+        resources: [DEMAND[runtime.demand] ?? runtime.demand,
+          runtime.recommendedFreeVramMiB ? `заявлено ${gib(runtime.recommendedFreeVramMiB)} видеопамяти` : "", runtime.recommendedRamMiB ? `заявлено ${gib(runtime.recommendedRamMiB)} RAM` : "",
+          measured ? `измерено до ${gib(measured.peakVramMiB)} видеопамяти и ${gib(measured.peakRamMiB)} RAM, замеров ${measured.samples}` : runtime.demand === "none" ? "" : "замеров ещё нет"].filter(Boolean).join(", "),
         invoke: "local_runtime_status / local_runtime_admission; тяжёлую работу — через agent_resource_acquire"
       };
     });
@@ -201,7 +232,7 @@ export class CapabilityCatalog {
     return (await this.deps.agents().catch(() => [])).map(app => ({
       id: `agent:${app.id}`, kind: "agent" as const, title: app.title, summary: app.summary,
       status: { registered: true, discovered: app.running === null ? null : true, available: app.running, verified: null, checkedAt: new Date().toISOString(), source: app.state ? `статус приложения: ${app.state}` : "реестр Мастерской" },
-      permitted: true, cost: "none" as const, invoke: app.invoke
+      permitted: true, cost: "none" as const, place: "local" as const, installed: app.installed ?? (app.running ? true : null), resources: "память и процессор этого компьютера; видеокарту берут его инструменты через общий диспетчер", invoke: app.invoke
     }));
   }
 }

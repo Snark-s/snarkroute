@@ -31,6 +31,27 @@ describe("cloud executors in routing", () => {
     expect(rank(normal, { preference: "subscription" })[0].tier).toBe("free");
   });
 
+  it("uses what was accepted before only between neighbours of one tier, and never above the owner's order or choice", () => {
+    const order = (measured: Record<string, [number, number]>, spec: Record<string, unknown> = {}) => {
+      const list = rankExecutors({ spec: { goal: "x", ...normal, ...spec }, policy, adapters, probes, preference: "local", availability: () => ({ usable: true }),
+        measured: (id: string) => measured[id] ? { accepted: measured[id][0], judged: measured[id][1] } : undefined } as never).filter(c => c.suitable);
+      return { ids: list.map(c => c.executorId), why: (id: string) => list.find(c => c.executorId === id)!.reasons.join(" ") };
+    };
+    const declared = order({}).ids;
+    const [first, second] = declared.filter(id => ["codex_cli", "claude_code"].includes(id));
+    // Mostly refused against mostly accepted: the neighbours change places, and the reason is written in words.
+    const learned = order({ [first]: [1, 12], [second]: [9, 12], local_route: [0, 40] });
+    expect(learned.ids.filter(id => [first, second].includes(id))).toEqual([second, first]);
+    expect(learned.why(first)).toContain("принято 1 из 12");
+    // The local model stays first however weak it is: the order of tiers is the owner's (D-23).
+    expect(learned.ids[0]).toBe("local_route");
+    // Too few results, or no clear difference: the declared order.
+    expect(order({ [first]: [0, 7], [second]: [7, 7] }).ids).toEqual(declared);
+    expect(order({ [first]: [4, 12], [second]: [9, 12] }).ids).toEqual(declared);
+    // The executor the owner chose is never moved by statistics.
+    expect(order({ [first]: [0, 30], [second]: [30, 30] }, { executor: first }).ids[0]).toBe(first);
+  });
+
   // 22.11.2026: a text task without a working folder was offered to api_free/opencode_cli, which refuse at once
   // ("работает только в рабочей папке задачи (workspace)"). The router must leave it to the local model instead.
   it("never offers a workspace-only cloud executor to a task without a workspace", () => {

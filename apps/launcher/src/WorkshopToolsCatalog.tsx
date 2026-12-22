@@ -25,22 +25,27 @@ export type CatalogEntry = {
   permitted: boolean;
   cost: "local" | "subscription" | "free" | "paid_or_unknown" | "mixed" | "none";
   resources?: string;
+  place?: "local" | "cloud" | "both";
+  installed?: boolean | null;
+  purposes?: Array<{ purpose: string; models: string[] }>;
+  lastUsed?: { at: string; uses: number };
   invoke: string;
 };
 type ResourceProfile = { samples: number; peakVramMiB: number; peakRamMiB: number; lastObservedAt: string };
-type CatalogDetail = CatalogEntry & { details?: { projects?: Array<{ id: string; title: string; tasks: number }>; tools?: string[]; measuredProfiles?: ResourceProfile[] } };
+type CatalogDetail = CatalogEntry & { details?: { projects?: Array<{ id: string; title: string; tasks: number }>; tools?: string[]; spend?: { calls: number; paidCalls: number; usd: number; unpriced: number }; measuredProfiles?: ResourceProfile[] } };
 
 const CATEGORIES = [
-  { label: "Изображения", terms: /изображ|картин|фото|image|flux|diffusion|photoshop|psd/ },
-  { label: "Видео", terms: /видео|video|motion capture|mocap|after effects|kling|монтаж/ },
-  { label: "3D", terms: /\b3d\b|blender|unreal|mesh|геометри|скульпт|моделирован|превиз|stl|glb/ },
-  { label: "Векторная графика", terms: /вектор|\bsvg\b|vector/ },
+  { label: "Изображения", terms: /изображ|картин|апскейл|фото|image|flux|diffusion|photoshop|\bpsd\b/ },
+  { label: "Видео", terms: /видео(?!карт|памят)|video|motion capture|mocap|after effects|kling|монтаж|танец|mp4|апскейл/ },
+  { label: "3D", terms: /3d|blender|unreal|mesh|геометри|скульпт|моделирован|превиз|\bstl\b|\bglb\b/ },
+  { label: "Векторная графика", terms: /вектор|svg|vector/ },
   { label: "Музыка и звук", terms: /музык|зву[кч]|песн|аудио|audio|music|yue2|караоке/ },
   { label: "Интерактив", terms: /интерактив|браузер|browser|webgl|unreal|\bwasm\b|three\.js/ },
-  { label: "Программирование", terms: /программир|code_edit|code_review|codex|инструменты cli/ },
-  { label: "Исследования", terms: /исследован|research|analysis|поиск источников|техрадар/ },
-  { label: "Организация", terms: /организац|делегир|поручени|секретар|приемщик|проект|почта|расписан/ },
-  { label: "Системные инструменты", terms: /ресурс|память|диагностик|рантайм|runtime|backup|каталог модел|диск/ },
+  { label: "Программирование", terms: /программир|правка кода|проверка кода|codex|webgl|исходники/ },
+  { label: "Исследования", terms: /исследован|research|анализ|поиск источников|техрадар|база знаний/ },
+  { label: "Организация", terms: /организац|делегир|поручени|секретар|приемщик|приемка|почт|письм|расписан|долгие (?:цели|маршруты)|цели|маршруты задач|вопросов к владельцу|реестр идей|цифровых товаров/ },
+  { label: "Системные инструменты", terms: /ресурс|резервы|память и видеокарта|диагностик|рантайм|runtime|backup|каталог модел|мост для агентов|локальный bridge|веб-сценари/ },
+  { label: "Текст и языковые модели", terms: /текстов|языков|модели: текст|эмбеддинг|\bllm\b|озвуч|: текст;|анализ, текст|текст, анализ/ },
 ];
 
 const SYNONYMS = [
@@ -50,14 +55,14 @@ const SYNONYMS = [
   ["анимация по видео", "захват движения", "mocap", "motion capture"],
   ["озвучка", "озвучить текст", "озвучки текста", "озвучка текста", "синтез речи", "tts", "text to speech"],
   ["повысить разрешение", "увеличить разрешение", "увеличения разрешения", "апскейл", "upscaling", "upscale"],
-  ["отредактировать фото", "редактирование фотографий", "правка изображений", "image edit", "image editing"],
+  ["отредактировать фото", "редактирование фотографий", "правка изображений", "редактирование изображений", "image edit", "image editing"],
   ["создать музыку", "создания музыки", "написать музыку", "генерация музыки", "music generation"],
   ["обработать psd", "редактирования psd", "редактировать psd", "psd/psb"],
   ["визуализация сцены", "превиз", "previs"],
 ];
 
 const COST_LABELS: Record<CatalogEntry["cost"], string> = {
-  local: "Локально", subscription: "Подписка", free: "Бесплатный тариф",
+  local: "Без оплаты, локально", subscription: "Подписка", free: "Бесплатный тариф",
   paid_or_unknown: "Платно или цена неизвестна", mixed: "Зависит от запуска", none: "Без оплаты",
 };
 
@@ -73,13 +78,14 @@ export function discoveryMatch(query: string, ...fields: Array<string | undefine
 }
 
 function catalogText(entry: CatalogEntry) {
-  return normalizeDiscoverySearch([entry.id, entry.title, entry.summary, entry.invoke, entry.resources].filter(Boolean).join(" "));
+  return normalizeDiscoverySearch([entry.id, entry.title, entry.summary, entry.invoke, ...(entry.purposes ?? []).flatMap(item => [item.purpose, ...item.models])].filter(Boolean).join(" "));
 }
 
 export function catalogCategories(entry: CatalogEntry): string[] {
   const text = catalogText(entry);
   const categories = CATEGORIES.filter(category => category.terms.test(text)).map(category => category.label);
-  if (!categories.length && entry.kind === "service") categories.push("Системные инструменты");
+  if (!categories.length && entry.kind === "agent") categories.push("Организация");
+  if (!categories.length && ["service", "executor"].includes(entry.kind)) categories.push("Системные инструменты");
   return categories;
 }
 
@@ -94,6 +100,16 @@ export function catalogReadiness(entry: CatalogEntry): string {
   return "Готовность неизвестна";
 }
 
+/** The place of the work, not its price: a subscription CLI is installed here and still thinks in the cloud. */
+export function runsHere(entry: CatalogEntry): boolean {
+  return entry.place ? entry.place !== "cloud" : entry.cost === "local";
+}
+const PLACE_LABELS = { local: "На этом компьютере", cloud: "В облаке", both: "Здесь и в облаке" } as const;
+export function installLabel(entry: CatalogEntry): string {
+  if (entry.place === "cloud" && entry.installed === undefined) return "Установка не нужна";
+  return entry.installed === true ? "Установлен" : entry.installed === false ? "Не найден на компьютере" : "Не проверялась: узнать можно только запуском";
+}
+
 export function DiscoveryStatus({ data, onRefresh }: { data: DiscoveryData<unknown>; onRefresh?: () => void }) {
   const message = dataMessages[data.state];
   if (!message) return null;
@@ -105,6 +121,7 @@ export function DiscoveryStatus({ data, onRefresh }: { data: DiscoveryData<unkno
   </div>;
 }
 
+/** `recent` is kept for the browsers that already have it; «Недавно использованные» comes from recorded work. */
 type Preferences = { favorites: string[]; recent: string[] };
 const PREFERENCES_KEY = "workshop.tools.preferences.v1";
 
@@ -170,13 +187,15 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
     const filtered = (data.value ?? []).filter(entry => {
       if (view === "favorites" && !favorites.has(entry.id)) return false;
       if (view === "recent" && !recentOrder.has(entry.id)) return false;
-      if (localOnly && entry.cost !== "local") return false;
+      if (view === "used" && !entry.lastUsed) return false;
+      if (localOnly && !runsHere(entry)) return false;
       if (freeOnly && !["local", "free", "none"].includes(entry.cost)) return false;
       if (availableOnly && (!entry.permitted || entry.status.available !== true)) return false;
       if (category && !catalogCategories(entry).includes(category)) return false;
       return catalogMatches(entry, query);
     });
     if (view === "recent") return filtered.sort((left, right) => (recentOrder.get(left.id) ?? 0) - (recentOrder.get(right.id) ?? 0));
+    if (view === "used") return filtered.sort((left, right) => right.lastUsed!.at.localeCompare(left.lastUsed!.at));
     return filtered.sort((left, right) => left.title.localeCompare(right.title, "ru-RU"));
   }, [availableOnly, category, data.value, freeOnly, localOnly, preferences, query, view]);
 
@@ -206,6 +225,7 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
       <button type="button" aria-pressed={view === "all"} onClick={() => setView("all")}>Все</button>
       <button type="button" aria-pressed={view === "favorites"} onClick={() => setView("favorites")}><Star size={15} aria-hidden="true" /> Избранное</button>
       <button type="button" aria-pressed={view === "recent"} onClick={() => setView("recent")}><History size={15} aria-hidden="true" /> Недавно открытые</button>
+      <button type="button" aria-pressed={view === "used"} onClick={() => setView("used")}>Недавно использованные</button>
       <label><input type="checkbox" checked={localOnly} onChange={event => setLocalOnly(event.target.checked)} /> Локальные</label>
       <label><input type="checkbox" checked={freeOnly} onChange={event => setFreeOnly(event.target.checked)} /> Без оплаты</label>
       <label><input type="checkbox" checked={availableOnly} onChange={event => setAvailableOnly(event.target.checked)} /> Доступные</label>
@@ -214,10 +234,11 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
     {selected && <CatalogInspector key={selected.id} entry={selected} request={active && data.state === "ready" ? request : undefined} onClose={() => onSelect(undefined)} />}
     {selectedId && !selected && (data.state === "ready" || data.state === "empty") && <p role="status">Запись по этой ссылке отсутствует в каталоге.</p>}
     {(data.state === "ready" || data.state === "empty") && !shown.length && <p className="workshopDiscoveryMuted" role="status">
-      {data.value?.length ? "По выбранным условиям ничего не найдено." : "Каталог пока пуст."}
+      {!data.value?.length ? "Каталог пока пуст." : view === "used" && !data.value.some(entry => entry.lastUsed) ? "Записанных запусков нет. Владельцу они видны после входа." : "По выбранным условиям ничего не найдено."}
     </p>}
     {relatedImages && data.state === "ready" && <p className="workshopDiscoveryMuted">
-      Удаление фона не подтверждено в текущей выборке.{" "}
+      Отдельного инструмента или модели для удаления фона в каталоге нет. Ближайшее по смыслу — правка изображения по описанию.{" "}
+      <button type="button" onClick={() => { setQuery("редактирование изображений"); setCategory(""); }}>Показать правку по описанию</button>{" "}
       <button type="button" onClick={() => { setQuery(""); setCategory("Изображения"); }}>
         Показать инструменты для изображений</button>
     </p>}
@@ -229,7 +250,8 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
           <Star size={17} aria-hidden="true" />
         </button>
         <p>{entry.summary}</p>
-        <div className="workshopDiscoveryMeta"><span>{catalogReadiness(entry)}</span><span>{COST_LABELS[entry.cost]}</span></div>
+        <div className="workshopDiscoveryMeta"><span>{catalogReadiness(entry)}</span><span>{COST_LABELS[entry.cost]}</span>
+          {view === "used" && entry.lastUsed ? <span>{new Date(entry.lastUsed.at).toLocaleString("ru-RU")}</span> : null}</div>
       </li>)}
     </ul>
   </section>;
@@ -261,12 +283,16 @@ function CatalogInspector({ entry, request, onClose }: { entry: CatalogEntry; re
     <p>{entry.summary}</p>
     <dl className="workshopDiscoveryFacts">
       <div><dt>Готовность</dt><dd>{catalogReadiness(entry)}</dd></div>
-      <div><dt>Зарегистрирован</dt><dd>{entry.status.registered ? "Да" : "Не заявлено"}</dd></div>
-      <div><dt>Обнаружение</dt><dd>{entry.status.discovered === true ? "Обнаружен" : entry.status.discovered === false ? "Не обнаружен" : "Неизвестно"}</dd></div>
+      <div><dt>Установка</dt><dd>{installLabel(entry)}</dd></div>
+      <div><dt>Где работает</dt><dd>{entry.place ? PLACE_LABELS[entry.place] : "Не указано"}</dd></div>
+      <div><dt>Зарегистрирован</dt><dd>{entry.status.registered ? "Да" : "Найден сам, не заявлен"}</dd></div>
       <div><dt>Стоимость</dt><dd>{COST_LABELS[entry.cost]}</dd></div>
       <div><dt>Ресурсы</dt><dd>{entry.resources ?? "Требования не указаны"}</dd></div>
       <div><dt>Последняя проверка</dt><dd>{entry.status.checkedAt ? new Date(entry.status.checkedAt).toLocaleString("ru-RU") : "Время неизвестно"}</dd></div>
+      {entry.lastUsed ? <div><dt>Последняя работа</dt><dd>{new Date(entry.lastUsed.at).toLocaleString("ru-RU")} · записано {entry.lastUsed.uses}</dd></div> : null}
     </dl>
+    {entry.purposes?.length ? <ul>{entry.purposes.map(item => <li key={item.purpose}><strong>{item.purpose}</strong>: {item.models.join(", ")}</li>)}</ul> : null}
+    {detail?.spend?.calls ? <p>Вызовов моделей {detail.spend.calls}, из них платных {detail.spend.paidCalls}{detail.spend.paidCalls ? ` на ${detail.spend.usd.toLocaleString("ru-RU", { maximumFractionDigits: 4 })} USD` : ""}{detail.spend.unpriced ? `; цена не сообщена у ${detail.spend.unpriced}` : ""}.</p> : null}
     {entry.status.detail && <p>{entry.status.detail}</p>}
     {entry.status.verified && <p>Подтверждено {new Date(entry.status.verified.at).toLocaleString("ru-RU")} · {entry.status.verified.how}</p>}
     {request && <DiscoveryStatus data={data} onRefresh={() => setRevision(value => value + 1)} />}

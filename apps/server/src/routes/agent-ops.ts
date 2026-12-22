@@ -11,6 +11,7 @@ import { isModelWorkRequest } from "../agent-ops/caller-process";
 import { taskView } from "../agent-ops/task-view";
 import { AgentOpsError, normalizeSpec } from "../agent-ops/tasks";
 import { executorEconomyLines, executorEconomyReport, executorPerformanceReport, modelPerformanceReport, shadowRoutingAccuracyReport, summarizeExecutorPerformance, taskProgress, WORKSHOP_PERFORMANCE_PERIODS, workshopPerformanceReport, workshopPerformanceTasks, type WorkshopPerformancePeriod } from "../agent-ops/executor-performance";
+import { catalogUsage, executorSpend } from "../agent-ops/catalog-usage";
 import { readProviderBalances } from "../services/provider-balances";
 import type { GoalState } from "../agent-ops/goals";
 import { TERMINAL_STATES } from "../agent-ops/types";
@@ -170,6 +171,9 @@ function taskSummary(ops: AgentOps, task: ReturnType<AgentOps["tasks"]["requireR
         handoff: { status: handoffStatus(task), manual: task.spec.dispatch === "manual", last: task.handoff?.dispatches.at(-1) ?? null },
         chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task) };
 }
+
+/** A wait can only be timed from the whole journal of a task; the usual reading keeps its last 200 events. */
+const FULL_JOURNAL = 50_000;
 
 export function registerAgentOpsRoutes(app: FastifyInstance, options: {
   ops?: Promise<AgentOps>;
@@ -393,7 +397,10 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
     ({ ok: true, week: await ops.providerSpend.setLimit(identity, (request.params as { provider: string }).provider, (request.body ?? {}) as { amount?: unknown; currency?: unknown }) })));
   app.get(`${ROOT}/catalog`, handle(async (ops, identity, request) => {
     const query = request.query as { kind?: string; query?: string; availableOnly?: string };
-    return { ok: true, entries: await ops.catalog.list(identity, { kind: query.kind as never, query: query.query, availableOnly: query.availableOnly === "1" }) };
+    const entries = await ops.catalog.list(identity, { kind: query.kind as never, query: query.query, availableOnly: query.availableOnly === "1" });
+    if (identity.kind !== "owner") return { ok: true, entries };
+    const used = catalogUsage(ops.tasks.list({ limit: Infinity }), ops.catalog.groups, ops.dispatcher.listProfiles());
+    return { ok: true, entries: entries.map(entry => used.has(entry.id) ? { ...entry, lastUsed: used.get(entry.id) } : entry) };
   }));
 
   app.get(`${ROOT}/catalog/:id`, handle(async (ops, identity, request, reply) => {
@@ -403,7 +410,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
       const name = detail.id.slice(detail.id.indexOf(":") + 1), used = new Map<string, number>();
       for (const task of ops.tasks.list({ limit: Infinity })) if (task.spec.projectId && (task.attempts.some(attempt => attempt.executor === name) || task.spec.tools?.includes(name))) used.set(task.spec.projectId, (used.get(task.spec.projectId) ?? 0) + 1);
       const titles = used.size ? new Map((await (options.projectCatalog ?? (async () => (await import("../libraries/service")).projectLocations()))().catch(() => [])).map(project => [project.id, project.title])) : new Map<string, string>();
-      detail.details = { ...detail.details, projects: [...used].map(([id, tasks]) => ({ id, title: titles.get(id) ?? id, tasks })).sort((a, b) => b.tasks - a.tasks).slice(0, 20) };
+      detail.details = { ...detail.details, projects: [...used].map(([id, tasks]) => ({ id, title: titles.get(id) ?? id, tasks })).sort((a, b) => b.tasks - a.tasks).slice(0, 20), ...(detail.kind === "executor" ? { spend: executorSpend(ops.tasks.list({ limit: Infinity }), name) } : {}) };
     }
     return detail ? { ok: true, entry: detail } : reply.code(404).send({ ok: false, error: "Нет такой записи каталога." });
   }));
@@ -543,7 +550,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
     // Keep task outcomes, but never time a wait across a gap in a damaged journal.
     for (let start = 0; start < decided.length; start += 12) {
       await Promise.all(decided.slice(start, start + 12).map(async task => {
-        const history = await ops.tasks.eventHistory(task.id);
+        const history = await ops.tasks.eventHistory(task.id, FULL_JOURNAL);
         if (history.eventIssues) coverage.damagedJournals += 1;
         else eventsByTaskId.set(task.id, history.events);
       }));
