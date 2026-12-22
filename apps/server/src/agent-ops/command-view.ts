@@ -1,7 +1,8 @@
-import { lstat, open, realpath } from "node:fs/promises";
+import { lstat, open, realpath, stat } from "node:fs/promises";
 import { extname, isAbsolute, relative, resolve } from "node:path";
 import { workspaceAllowed } from "./agents";
 import { validBytes } from "./handoff-files";
+import { changeText, resultFiles } from "./proof-plan";
 import { AgentOpsError } from "./tasks";
 import type { AgentTask } from "./types";
 
@@ -66,4 +67,28 @@ export async function mediaResult(task: AgentTask, index: unknown, roots: string
     if (error instanceof AgentOpsError) throw error;
     throw missing();
   }
+}
+
+const PRIVATE_FILE = /(^|\/)(\.env[^/]*|[^/]*(secret|token|credential|password|private[-_.]?key)[^/]*|[^/]*\.(pem|key|pfx))$/i;
+const MAX_FILES = 60, MAX_CHARS = 24_000;
+/** What an attempt changed, file by file, for the owner's eyes. Private files are named, never shown. */
+export async function resultChanges(task: AgentTask) {
+  if (!task.workdir || !await stat(task.workdir).then(info => info.isDirectory(), () => false)) return { files: [], total: 0, note: "Рабочей папки этого поручения больше нет." };
+  const { files, base, git: repo } = await resultFiles(task);
+  const shown = await Promise.all(files.slice(0, MAX_FILES).map(async path => {
+    if (PRIVATE_FILE.test(path)) return { path, hidden: "Файл с секретами не показываю." };
+    if (/\.(png|jpe?g|gif|webp|bmp|ico|mp4|webm|mov|mp3|wav|ogg|zip|7z|gz|exe|dll|bin|pdf|glb|blend|psd|safetensors|onnx|docx|xlsx|pptx)$/i.test(path)) return { path, hidden: "Не текстовый файл." };
+    const text = await changeText(task.workdir!, path, repo ? base : undefined).catch(() => undefined);
+    return text === undefined ? { path, hidden: "Файла нет: его удалили или переместили." } : { path, text: text.slice(0, MAX_CHARS), truncated: text.length > MAX_CHARS };
+  }));
+  return { files: shown, total: files.length };
+}
+
+/** The folder comes from the task's own record, never from the request. */
+export async function resultFolder(task: AgentTask, roots: string[]): Promise<string> {
+  const folder = task.workdir ? await realpath(task.workdir).catch(() => undefined) : undefined;
+  if (!folder || !(await stat(folder)).isDirectory()) throw new AgentOpsError("NOT_FOUND", "Рабочей папки этого поручения больше нет.", {}, 404);
+  const allowed = await Promise.all([...roots, ...(task.worktree ? [task.worktree.path] : [])].map(root => realpath(root).catch(() => root)));
+  if (!workspaceAllowed(folder, allowed)) throw new AgentOpsError("FORBIDDEN", "Папка находится вне разрешённых рабочих каталогов.", {}, 403);
+  return folder;
 }

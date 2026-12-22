@@ -132,6 +132,8 @@ export type TaskSpec = {
   foreman?: { sources?: string[]; regressionIntervalMs?: number };
   title?: string;
   goal: string;
+  /** A queued manual dispatch waits for the «Компьютер свободен» mode; «Запустить сейчас» is the owner's word and does not wait. */
+  runWhen?: "computer_free";
   expectedResult?: string;
   criteria?: TaskCriterion[];
   effects?: TaskEffect[];

@@ -14,3 +14,4 @@
 .projectHistory button { white-space:normal; overflow-wrap:anywhere; text-align:left; max-width:100%; margin:6px 8px 4px 0; }
 .projectHistory p { margin:5px 0; }
 .projectDraft summary { cursor:pointer; color:#bbb1ff; font-size:14px; }
+.projectVersions { display: flex; flex-direction: column; gap: 3px; margin: 6px 0; overflow-wrap: anywhere; }

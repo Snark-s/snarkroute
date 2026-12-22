@@ -1,5 +1,6 @@
 import { realpath, stat } from "node:fs/promises";
-import { isAbsolute, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { git } from "./workspace";
 import { collectProjectSources, readProjectRoute, type ProjectCatalog, type ProjectLocation } from "../libraries/project-sources";
 import { redactSecrets } from "../services/errors";
 import type { AgentOps } from "./index";
@@ -76,6 +77,26 @@ export async function projectRoute(ops: AgentOps, identity: AgentIdentity, input
   const route = await readProjectRoute(project, catalog, input.file);
   if (!route) throw new AgentOpsError("ROUTE_MISSING", "Маршрут не найден в выбранном проекте.", {}, 404);
   return route;
+}
+
+type ProjectFileRef = { root: string; path: string; absolute: string; modified: string; bytes: number };
+/** Only a file the server itself listed for this project; the request can never name another path. */
+export async function projectFile(ops: AgentOps, identity: AgentIdentity, input: Input & { file?: unknown }, load: ProjectCatalog): Promise<ProjectFileRef> {
+  const { project, catalog } = await binding(ops, identity, input, load);
+  const row = (await collectProjectSources(project, catalog)).files.find(item => item.path === input.file);
+  if (!row) throw new AgentOpsError("FILE_MISSING", "Материал не найден в выбранном проекте.", {}, 404);
+  const absolute = join(project.path, row.path);
+  return { root: project.path, path: row.path, absolute, modified: row.modified, bytes: (await stat(absolute)).size };
+}
+
+/** Saved versions come from the project's git; without git only the present file is known, and that is what is said. */
+export async function fileVersions(file: ProjectFileRef) {
+  const current = { modified: file.modified, bytes: file.bytes };
+  const tracked = await git(file.root, ["ls-files", "--error-unmatch", "--", file.path]).then(() => true, () => false);
+  if (!tracked) return { current, versions: [], note: "Сохранённых версий нет: файл не ведётся в git проекта." };
+  const log = await git(file.root, ["log", "-30", "--follow", "--format=%H%x1f%aI%x1f%an%x1f%s", "--", file.path], 20_000);
+  const changed = Boolean((await git(file.root, ["status", "--porcelain", "--", file.path])).trim());
+  return { current, changed, versions: log.split(/\r?\n/).filter(Boolean).map(line => { const [id, at, author, title] = line.split("\x1f"); return { id: id!.slice(0, 10), at: at!, author: author!, title: title!.slice(0, 200) }; }) };
 }
 
 export async function projectContext(ops: AgentOps, identity: AgentIdentity, input: Input, load: ProjectCatalog): Promise<ProjectView> {

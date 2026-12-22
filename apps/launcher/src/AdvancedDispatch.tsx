@@ -26,7 +26,7 @@ export type HandoffView = {
   prompt: { text: string; version: number | null; generated: boolean; versions: Array<{ n: number; at: string; by: string; source: string; chars: number }> };
   dispatches: Dispatch[]; active: Dispatch | null; promptCopiedAt: string | null; workspace: string | null; worktree: unknown; isolation: string;
   permissions: { shell?: string; network?: boolean }; blocked: string | null; pauseRequestedAt?: string | null;
-  queue?: { position: number; total: number; priority: number; reason: string; safeNow: boolean } | null; dependencies?: string[];
+  runWhen?: string | null; queue?: { position: number; total: number; priority: number; reason: string; safeNow: boolean } | null; dependencies?: string[];
 };
 
 /** Custom listbox: each row's background carries the two quota bars (5 hours, week). Keyboard: arrows, Enter, Escape. */
@@ -175,6 +175,7 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
       {view.proof.omitted.length ? <p>Не вошло в проверку: {view.proof.omitted.join(", ")}</p> : null}<small>План составляет система. Выбирать файлы не нужно.</small></details>
     {view.blocked ? <p className="secretaryContext">{view.blocked}</p> : null}
     {view.queue ? <div className="secretaryContext" role="status"><strong>Позиция в очереди: {view.queue.position} из {view.queue.total}</strong> · приоритет {view.queue.priority}<br />{view.queue.reason}</div> : null}
+    {view.runWhen === "computer_free" ? <p className="secretaryContext">«В очередь» — начнётся в режиме «Компьютер свободен». «Запустить сейчас» — без ожидания.</p> : null}
     {view.dependencies?.length ? <p className="secretaryContext">Зависимости: {view.dependencies.join(", ")} · старт после принятого результата.</p> : null}
     {recommendation ? <div className="dispatchRecommendation" role="status"><strong>Рекомендую</strong>: {recommendation.reason}
       {recommendation.recommended ? <><br />{recommendation.recommended.label} · {recommendation.recommended.model}{recommendation.recommended.effort ? ` · ${recommendation.recommended.effort}` : ""} · {recommendation.recommended.reason}

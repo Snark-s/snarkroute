@@ -46,7 +46,8 @@ it("runs a mixed queue through restart, reordering, quota, a missing model, miss
   const ledger = new QuotaLedger();
   const quota = (used: number) => ledger.recordQuotaReport("claude_code", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: used, ...(used >= 100 ? { resetsAt: new Date(Date.now() + 3_600_000).toISOString() } : {}) }, { id: "week", label: "неделя", usedPercent: 10 }] });
   quota(100);
-  const mode = async () => effectiveComputerMode({ ...defaultComputerModeState(), manual: { mode: "owner_busy", by: "test", setAt: new Date().toISOString() } });
+  let free = false;
+  const mode = async () => effectiveComputerMode({ ...defaultComputerModeState(), manual: { mode: free ? "free" : "owner_busy", by: "test", setAt: new Date().toISOString() } });
   const registry = new AgentRegistry([dir], { secret: Buffer.alloc(32, 7) }), owner = registry.owner("workshop"), agent = registry.mcpClient("chatgpt-test");
 
   const start = async () => {
@@ -112,6 +113,11 @@ it("runs a mixed queue through restart, reordering, quota, a missing model, miss
     expect(task(modelTask).attempts[0]).toMatchObject({ executor: "codex_cli", requestedModel: "model-b" });
 
     await vi.waitFor(() => expect(finished).toHaveLength(1), { timeout: 5000 });
+    // «На ночь»: waits in the same queue for the computer to be free, then starts by itself.
+    const night = await add("Night", { runWhen: "computer_free" }); await queue(night);
+    await vi.waitFor(() => expect(task(night).reason).toContain("Компьютер свободен"), { timeout: 5000 });
+    expect(taskView(task(night))).toMatchObject({ status: "queued", automatic: true }); expect(runs).not.toContain("Night");
+    free = true; live.service.kick(); await until(night, "decision"); free = false;
     // SnarkRoute dies in the middle of a run whose process id was never confirmed.
     hold = new Promise(resolve => { release = resolve; });
     await queue(unknown); await vi.waitFor(() => expect(runs).toContain("Unknown"), { timeout: 40_000 });
@@ -127,7 +133,7 @@ it("runs a mixed queue through restart, reordering, quota, a missing model, miss
     expect(task(unknown).attempts).toHaveLength(1);
 
     // Every task ran exactly once, and each episode reached the owner once.
-    expect([...runs].sort()).toEqual(["A", "B", "C", "Deps", "Model", "Quota", "Unknown"]);
+    expect([...runs].sort()).toEqual(["A", "B", "C", "Deps", "Model", "Night", "Quota", "Unknown"]);
     expect(new Set(notices).size).toBeGreaterThan(5);
     expect(notices.filter(item => item === "A|Результат проверен")).toHaveLength(1); expect(notices.filter(item => item === "A|Готово")).toHaveLength(1);
     // One summary for the six tasks queued together, although the server restarted after they had been queued.

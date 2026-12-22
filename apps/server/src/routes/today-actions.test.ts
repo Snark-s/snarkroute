@@ -1,0 +1,54 @@
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Fastify from "fastify";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createAgentOps, type AgentOps } from "../agent-ops";
+import { ActivityMonitor } from "../agent-ops/activity";
+import { OwnerLoginCodes, registerAgentOpsRoutes } from "./agent-ops";
+
+describe("results and materials for the owner", () => {
+  let root: string, queue: string, ops: AgentOps, owner: Record<string, string>, agent: Record<string, string>;
+  const app = Fastify(), codes = new OwnerLoginCodes(), opened: string[] = [], catalog: Array<{ id: string; path: string; title: string }> = [];
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+  const call = (method: "GET" | "POST", url: string, headers = owner, payload?: Record<string, unknown>) => app.inject({ method, url: "/api/agent-ops/" + url, headers, ...(payload ? { payload } : {}) });
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), "today-actions-")); await mkdir(join(root, "docs"));
+    await writeFile(join(root, "docs/brief.md"), "первая версия\n"); await writeFile(join(root, "note.txt"), "было\n");
+    git("init", "-q", "-b", "main"); for (const [key, value] of [["user.name", "t"], ["user.email", "t@t"], ["core.autocrlf", "false"]]) git("config", key!, value!);
+    git("add", "."); git("commit", "-qm", "Первая версия"); await writeFile(join(root, "docs/brief.md"), "вторая версия\n"); git("commit", "-qam", "Вторая версия");
+    ops = await createAgentOps({ directory: (queue = await mkdtemp(join(tmpdir(), "today-queue-"))), workspaceRoots: [root], adapters: [], automaticTaskProcessing: false,
+      activity: new ActivityMonitor(async () => ({ at: new Date().toISOString(), ok: true, totalCpuPercent: 0, processes: [], renders: [] }), 60_000) });
+    catalog.push({ id: "lib", path: root, title: "Проект" });
+    registerAgentOpsRoutes(app, { ops: Promise.resolve(ops), codes, projectCatalog: async () => catalog, openFolder: path => { opened.push(path); } });
+    await app.ready();
+    owner = { "x-snarkroute-owner-session": (await call("POST", "owner-session", {}, { code: codes.issue() })).json().session };
+    agent = { "x-snarkroute-agent-token": ops.registry.issueAgentToken({ id: "app:sample", kind: "app", label: "sample" }, 60_000) };
+  }, 60_000);
+  afterAll(async () => { await app.close(); ops?.close(); await ops?.tasks.drain(); for (const folder of [root, queue]) await rm(folder, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }).catch(() => undefined); });
+
+  it("shows what changed, keeps secrets closed and opens only the task's own folder", async () => {
+    const { task } = await ops.tasks.submit(ops.registry.owner("test"), { goal: "Правка", workspace: root, dispatch: "manual" });
+    const base = git("rev-parse", "HEAD").trim();
+    await writeFile(join(root, "note.txt"), "стало\n"); await writeFile(join(root, ".env.local"), "KEY=1\n");
+    task.attempts = [{ n: 1, executor: "x", startedAt: new Date().toISOString(), baseline: { kind: "git", head: base, entries: {}, capturedAt: "" } as never, changedFiles: ["note.txt", ".env.local"] }];
+    task.result = { summary: "готово", changedFiles: ["note.txt", ".env.local"], checks: [] } as never;
+    expect((await call("GET", `tasks/${task.id}/changes`, agent)).statusCode).toBe(403);
+    const files = (await call("GET", `tasks/${task.id}/changes`)).json().files as Array<{ path: string; text?: string; hidden?: string }>;
+    const note = files.find(file => file.path === "note.txt")!;
+    expect(note.text).toContain("-было"); expect(note.text).toContain("+стало");
+    expect(files.find(file => file.path === ".env.local")).not.toHaveProperty("text"); expect(JSON.stringify(files)).not.toContain("KEY=1");
+    expect((await call("POST", `tasks/${task.id}/open-folder`, agent, {})).statusCode).toBe(403); expect(opened).toEqual([]);
+    expect((await call("POST", `tasks/${task.id}/open-folder`, owner, { path: "C:\\Windows" })).statusCode).toBe(200);
+    expect(opened).toHaveLength(1); expect(opened[0]!.toLowerCase()).toContain("today-actions-");
+    task.workdir = join(root, "missing"); expect((await call("POST", `tasks/${task.id}/open-folder`, owner, {})).statusCode).toBe(404);
+  });
+  it("lists saved versions of a listed material and refuses any other path", async () => {
+    const ask = (file: string, headers = owner) => call("POST", "project-file", headers, { projectId: "lib", workspace: root, file, action: "versions" });
+    const reply = (await ask("docs/brief.md")).json();
+    expect(reply.versions.map((item: { title: string }) => item.title)).toEqual(["Вторая версия", "Первая версия"]);
+    await writeFile(join(root, "docs/new.md"), "новый\n"); expect((await ask("docs/new.md")).json()).toMatchObject({ versions: [], note: expect.stringContaining("не ведётся") });
+    expect((await ask("../secret.txt")).statusCode).toBe(404); expect((await ask(".env.local")).statusCode).toBe(404); expect((await ask("docs/brief.md", agent)).statusCode).toBe(403);
+  });
+});

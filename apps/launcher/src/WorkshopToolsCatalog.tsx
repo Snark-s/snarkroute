@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { History, Search, Star, X } from "lucide-react";
 import { dataFailure, dataMessages, type DataSnapshot } from "./workshopResource";
+import { updateShortcuts } from "./shortcuts";
 import "./WorkshopDiscovery.css";
 
 export type DiscoveryData<T> = DataSnapshot<T>;
@@ -26,7 +27,7 @@ export type CatalogEntry = {
   invoke: string;
 };
 type ResourceProfile = { samples: number; peakVramMiB: number; peakRamMiB: number; lastObservedAt: string };
-type CatalogDetail = CatalogEntry & { details?: { tools?: string[]; measuredProfiles?: ResourceProfile[] } };
+type CatalogDetail = CatalogEntry & { details?: { projects?: Array<{ id: string; title: string; tasks: number }>; tools?: string[]; measuredProfiles?: ResourceProfile[] } };
 
 const CATEGORIES = [
   { label: "Изображения", terms: /изображ|картин|фото|image|flux|diffusion|photoshop|psd/ },
@@ -156,6 +157,12 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
     try { localStorage.setItem(PREFERENCES_KEY, JSON.stringify(preferences)); } catch { /* Storage may be disabled. */ }
   }, [preferences]);
 
+  useEffect(() => {
+    if (!data.value) return;
+    const titles = new Map(data.value.map(entry => [entry.id, entry.title]));
+    updateShortcuts(state => ({ ...state, tools: preferences.favorites.flatMap(id => titles.has(id) ? [{ id, title: titles.get(id)! }] : []) }));
+  }, [data.value, preferences.favorites]);
+
   const shown = useMemo(() => {
     const favorites = new Set(preferences.favorites);
     const recentOrder = new Map(preferences.recent.map((id, index) => [id, index]));
@@ -262,6 +269,9 @@ function CatalogInspector({ entry, request, onClose }: { entry: CatalogEntry; re
     {entry.status.detail && <p>{entry.status.detail}</p>}
     {entry.status.verified && <p>Подтверждено {new Date(entry.status.verified.at).toLocaleString("ru-RU")} · {entry.status.verified.how}</p>}
     {request && <DiscoveryStatus data={data} onRefresh={() => setRevision(value => value + 1)} />}
+    {detail?.projects ? <div className="workshopDiscoveryDetails"><strong>Связанные проекты</strong>
+      {detail.projects.length ? <ul>{detail.projects.map(project => <li key={project.id}><a href={"#projects?id=" + encodeURIComponent(project.id)}>{project.title}</a> · поручений {project.tasks}</li>)}</ul>
+        : <p>В поручениях с выбранным проектом этот инструмент ещё не работал.</p>}</div> : null}
     <details className="workshopDiscoveryDetails">
       <summary>Вызов и источник сведений</summary>
       {detail?.tools?.length ? <ul>{detail.tools.map(tool => <li key={tool}><code>{tool}</code></li>)}</ul> : <p>{entry.invoke}</p>}

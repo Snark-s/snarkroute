@@ -44,3 +44,15 @@
 .workshopTaskConditions > div { display: grid; gap: 10px; margin-top: 8px; }
 .workshopTaskConditions label { display: grid; gap: 4px; min-width: 0; }
 .workshopTaskConditions input, .workshopTaskConditions select { color: #f3f1ff; background: #10101b; border: 1px solid #48415d; border-radius: 8px; padding: 8px; }
+
+/* Today, 22.12.2026: real progress, changes, variants side by side, quick access. */
+.workshopDesk .taskResultActions, .workshopDesk .todayShortcuts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+.workshopDesk .todayShortcuts > small { flex: 1 0 100%; color: #a3a8c6; }
+.workshopDesk .taskResultActions textarea { box-sizing: border-box; width: 100%; }
+.workshopDesk .taskResultCompare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; margin-top: 8px; }
+.workshopDesk .taskResultCompare figure { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.workshopDesk .taskResultCompare :is(img, video, audio) { max-width: 100%; }
+.workshopDesk .taskDiff { max-height: 420px; overflow: auto; }
+.workshopDesk .taskDiff [data-line=add] { color: #8fe0b0; }
+.workshopDesk .taskDiff [data-line=del] { color: #ffa3a3; }
+.workshopDesk .todayActive small { color: #a3a8c6; }

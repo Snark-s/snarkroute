@@ -1,4 +1,5 @@
-import { commandTasks, mediaResult } from "../agent-ops/command-view";
+import { spawn } from "node:child_process";
+import { commandTasks, mediaResult, resultChanges, resultFolder } from "../agent-ops/command-view";
 import { COMPUTER_PROFILES, computeProfiles, type ComputerProfileId } from "../agent-ops/computer-mode";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -134,7 +135,7 @@ function boardTask(task: AgentTask, relations: TaskRelations) {
     id, title, agentId, state, reason, createdAt, updatedAt, finishedAt, archivedAt, executor,
     ownerReason, resourceOrigin, nextStep, workdir, priority: task.priority, nextAttemptAt: task.nextAttemptAt, pauseRequestedAt: task.pauseRequestedAt, lastProgress: taskProgress(task),
     view: taskView(task), integration: task.integration ? { state: task.integration.state, running: task.integration.running } : undefined,
-    handoff: spec.dispatch==="manual" ? {dispatches:(task.handoff?.dispatches??[]).slice(-1).map(({state,acceptedAt})=>({state,acceptedAt}))} : undefined,
+    handoff: spec.dispatch==="manual" ? {dispatches:(task.handoff?.dispatches??[]).slice(-1).map(({state,acceptedAt,executor,model})=>({state,acceptedAt,executor,model}))} : undefined,
     handoffStatus: spec.dispatch === "manual" ? handoffStatus(task) : undefined,
     clientBound: Boolean(task.callerExecution || isLegacyChatgptBrowserTask(task)),
     reviewRetryAt: state === "awaiting_verification" && task.reviewPending && task.waiting?.reason === "executor" ? task.nextAttemptAt : undefined,
@@ -155,7 +156,7 @@ function boardTask(task: AgentTask, relations: TaskRelations) {
 }
 
 function taskSummary(ops: AgentOps, task: ReturnType<AgentOps["tasks"]["requireReadable"]>) {
-  return { id: task.id, projectId: task.spec.projectId, title: task.title, state: task.state, reason: task.reason, executor: task.executor, agentId: task.agentId, archivedAt: task.archivedAt,
+  return { id: task.id, view: taskView(task), projectId: task.spec.projectId, title: task.title, state: task.state, reason: task.reason, executor: task.executor, agentId: task.agentId, archivedAt: task.archivedAt,
         clientBound: Boolean(task.callerExecution || isLegacyChatgptBrowserTask(task)),
         priority: task.priority, resourceOrigin: ops.tasks.resourceOriginForTask(task.id), depth: task.chain.depth, createdAt: task.createdAt, updatedAt: task.updatedAt, workdir: task.workdir, attempts: task.attempts.length,
         nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, lastProgress: taskProgress(task), lastDecision: task.reviews?.at(-1), criteria: task.contract?.criteria,
@@ -169,6 +170,7 @@ function taskSummary(ops: AgentOps, task: ReturnType<AgentOps["tasks"]["requireR
 export function registerAgentOpsRoutes(app: FastifyInstance, options: {
   ops?: Promise<AgentOps>;
   codes?: OwnerLoginCodes;
+  openFolder?: (path: string) => void;
   projectCatalog?: import("../libraries/project-sources").ProjectCatalog;
   performanceProjects?: () => Promise<{ projects: Array<{ path: string; title: string; id?: string }> }>;
 } = {}): void {
@@ -392,6 +394,13 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
 
   app.get(`${ROOT}/catalog/:id`, handle(async (ops, identity, request, reply) => {
     const detail = await ops.catalog.detail(identity, (request.params as { id: string }).id);
+    if (detail && identity.kind === "owner") {
+      // Where this instrument really worked: the projects of the tasks it carried out.
+      const name = detail.id.slice(detail.id.indexOf(":") + 1), used = new Map<string, number>();
+      for (const task of ops.tasks.list({ limit: Infinity })) if (task.spec.projectId && (task.attempts.some(attempt => attempt.executor === name) || task.spec.tools?.includes(name))) used.set(task.spec.projectId, (used.get(task.spec.projectId) ?? 0) + 1);
+      const titles = used.size ? new Map((await (options.projectCatalog ?? (async () => (await import("../libraries/service")).projectLocations()))().catch(() => [])).map(project => [project.id, project.title])) : new Map<string, string>();
+      detail.details = { ...detail.details, projects: [...used].map(([id, tasks]) => ({ id, title: titles.get(id) ?? id, tasks })).sort((a, b) => b.tasks - a.tasks).slice(0, 20) };
+    }
     return detail ? { ok: true, entry: detail } : reply.code(404).send({ ok: false, error: "Нет такой записи каталога." });
   }));
 
@@ -667,6 +676,19 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
     reply.header("Cache-Control", "no-store");
     const task = ops.tasks.requireReadable((request.params as { id: string }).id, identity);
     return mediaResult(task, (request.query as { index?: string }).index, ops.registry.policyForAgent(identity.id).workspaceRoots);
+  }));
+
+  app.get(`${ROOT}/tasks/:id/changes`, handle(async (ops, identity, request, reply) => {
+    ownerOnly(identity, "Просмотр изменений");
+    reply.header("Cache-Control", "no-store");
+    return { ok: true, ...await resultChanges(ops.tasks.requireReadable((request.params as { id: string }).id, identity)) };
+  }));
+
+  app.post(`${ROOT}/tasks/:id/open-folder`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Открытие папки результата");
+    const folder = await resultFolder(ops.tasks.requireReadable((request.params as { id: string }).id, identity), ops.registry.policyForAgent(identity.id).workspaceRoots);
+    (options.openFolder ?? (path => { spawn("explorer.exe", [path], { detached: true, stdio: "ignore" }).unref(); }))(folder);
+    return { ok: true };
   }));
 
   app.get(`${ROOT}/tasks/:id/text-result`, handle(async (ops, identity, request, reply) => {

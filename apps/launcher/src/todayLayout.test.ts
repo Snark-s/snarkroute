@@ -15,7 +15,7 @@ describe("Today layout preferences", () => {
       { id: "active" },
     ]));
 
-    expect(visibleTodayBlocks(preferences).map(block => block.id)).toEqual(["results", "attention", "active"]);
+    expect(visibleTodayBlocks(preferences).map(block => block.id)).toEqual(["results", "attention", "active", "shortcuts"]);
     expect(readTodayLayout(JSON.stringify(preferences))).toEqual(preferences);
   });
 
@@ -27,7 +27,7 @@ describe("Today layout preferences", () => {
       { id: "results", hidden: true },
     ]));
 
-    expect(preferences.map(block => block.id)).toEqual(["results", "compose", "attention", "active"]);
+    expect(preferences.map(block => block.id)).toEqual(["results", "compose", "attention", "active", "shortcuts"]);
     expect(preferences[0]).toEqual({ id: "results", pinned: false, hidden: false });
     expect(readTodayLayout("{").map(block => block.id)).toEqual(todayBlockIds);
     expect(readTodayLayout('{"results":true}').map(block => block.id)).toEqual(todayBlockIds);
@@ -45,8 +45,8 @@ describe("Today layout preferences", () => {
     expect(moveTodayBlock(preferences, "attention", 1)).toBe(preferences);
     expect(moveTodayBlock(preferences, "compose", -1)).toBe(preferences);
     const moved = moveTodayBlock(preferences, "active", -1);
-    expect(moved.map(block => block.id)).toEqual(["active", "attention", "compose", "results"]);
-    expect(visibleTodayBlocks(moved).map(block => block.id)).toEqual(["results", "active", "compose"]);
+    expect(moved.map(block => block.id)).toEqual(["active", "attention", "compose", "results", "shortcuts"]);
+    expect(visibleTodayBlocks(moved).map(block => block.id)).toEqual(["results", "active", "compose", "shortcuts"]);
   });
 
   it("changes the order of pinned blocks without changing the remaining order", () => {
@@ -58,6 +58,6 @@ describe("Today layout preferences", () => {
     ]));
 
     const moved = moveTodayBlock(preferences, "results", -1);
-    expect(visibleTodayBlocks(moved).map(block => block.id)).toEqual(["results", "compose", "attention", "active"]);
+    expect(visibleTodayBlocks(moved).map(block => block.id)).toEqual(["results", "compose", "attention", "active", "shortcuts"]);
   });
 });

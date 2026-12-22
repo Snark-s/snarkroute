@@ -11,6 +11,9 @@ import { remember, forget, uploads, validLinks, type DraftFile } from "./draftFi
 import { detachProject, projectPayload, type ProjectLink } from "./projectLinks";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import type { DataSnapshot } from "./workshopResource";
+import { STATUS_ICON, type TaskView } from "./taskGuide";
+import { progressText } from "./tasksModel";
+import { frequentApps, readShortcuts, SHORTCUTS_EVENT } from "./shortcuts";
 import { moveTodayBlock, readTodayLayout, visibleTodayBlocks, type TodayBlockId } from "./todayLayout";
 
 const draftKey = "snarkroute.workshop.draft";
@@ -21,6 +24,7 @@ const blockTitles: Record<TodayBlockId, string> = {
   attention: "Требуется моё участие",
   active: "В работе",
   results: "Последние результаты",
+  shortcuts: "Быстрый доступ",
 };
 
 function storedTodayLayout() {
@@ -32,9 +36,9 @@ type Kind = "text" | "analysis" | "code_edit" | "code_review";
 type Draft = ProjectLink & {
   text: string; key: string; files?: DraftFile[]; links?: string;
   deadline?: string; format?: string; review?: string;
-  kind?: Kind; priority?: Priority; expectedResult?: string; criteria?: string;
+  runWhen?: "computer_free"; kind?: Kind; priority?: Priority; expectedResult?: string; criteria?: string;
 };
-type Preset = ProjectLink & { text?: string };
+type Preset = ProjectLink & { text?: string; runWhen?: "computer_free" };
 function readDraft(): Draft {
   try {
     const saved = JSON.parse(localStorage.getItem(draftKey) ?? "null") as Draft | null;
@@ -53,14 +57,27 @@ function readSeenResults(): string[] {
 }
 
 function ResultMedia({ apiBase, taskId, names }: { apiBase: string; taskId: string; names: string[] }) {
-  const [index, setIndex] = useState<number>();
+  const [picked, setPicked] = useState<number[]>([]);
+  const { hasToken } = useOwnerSession();
+  const supported = names.map((name, i) => ({ name, i })).filter(file => /\.(png|jpe?g|gif|webp|mp4|webm|mp3|wav|ogg)$/i.test(file.name));
+  if (!hasToken || !supported.length) return null;
+  // Up to three side by side: that is how variants are compared.
+  const toggle = (i: number) => setPicked(old => old.includes(i) ? old.filter(item => item !== i) : [...old, i].slice(-3));
+  return <div className="taskResultMedia">
+    <small>Файлы результата · до 16 МиБ. Нажми два или три, чтобы сравнить рядом.</small>
+    {supported.map(({ name, i }) => <button type="button" className="secretaryButton" key={i} aria-pressed={picked.includes(i)} onClick={() => toggle(i)}>{name}</button>)}
+    {picked.length > 0 && <div className="taskResultCompare" data-count={picked.length}>{picked.map(i => <figure key={i}><ResultMediaItem apiBase={apiBase} taskId={taskId} index={i} name={names[i]!} /><figcaption>{names[i]}</figcaption></figure>)}</div>}
+  </div>;
+}
+
+function ResultMediaItem({ apiBase, taskId, index, name }: { apiBase: string; taskId: string; index: number; name: string }) {
   const { hasToken, revision } = useOwnerSession();
   const path = "/api/agent-ops/tasks/" + encodeURIComponent(taskId) + "/media-result?index=" + index;
   // Do not keep multi-megabyte media in the polling cache after a card is closed.
   const [media, setMedia] = useState<{ key: string; src?: string; error?: string }>();
   const key = path + "@" + revision;
   useEffect(() => {
-    if (!hasToken || index === undefined) { setMedia(undefined); return; }
+    if (!hasToken) { setMedia(undefined); return; }
     const controller = new AbortController();
     setMedia(undefined);
     void workshopRequest<{ data: string; mime: string }>(apiBase, path, { signal: controller.signal }, true, 30000)
@@ -71,18 +88,86 @@ function ResultMedia({ apiBase, taskId, names }: { apiBase: string; taskId: stri
       });
     return () => controller.abort();
   }, [apiBase, hasToken, index, key, path]);
-  const supported = names.map((name, i) => ({ name, i })).filter(file => /\.(png|jpe?g|gif|webp|mp4|webm|mp3|wav|ogg)$/i.test(file.name));
-  if (!hasToken || !supported.length) return null;
-  return <div className="taskResultMedia">
-    <small>Файлы из принятого результата в текущей рабочей папке · до 16 МиБ</small>
-    {supported.map(({ name, i }) => <button type="button" className="secretaryButton" key={i}
-      aria-pressed={index === i} onClick={() => setIndex(index === i ? undefined : i)}>{name}</button>)}
-    {index !== undefined && <>
-      {media?.key !== key ? <small role="status">Загружаю предпросмотр…</small>
-        : media.error ? <small role="alert">{media.error}</small>
-        : media.src && names[index] && <MediaPreview name={names[index]} src={media.src} />}
-    </>}
+  if (media?.key !== key) return <small role="status">Загружаю предпросмотр…</small>;
+  return media.error ? <small role="alert">{media.error}</small> : media.src ? <MediaPreview name={name} src={media.src} /> : null;
+}
+
+type Changes = { files: Array<{ path: string; text?: string; truncated?: boolean; hidden?: string }>; total: number; note?: string };
+function ResultChanges({ apiBase, taskId }: { apiBase: string; taskId: string }) {
+  const [open, setOpen] = useState(false);
+  const { revision, hasToken } = useOwnerSession();
+  const path = "/api/agent-ops/tasks/" + encodeURIComponent(taskId) + "/changes";
+  const data = useWorkshopResource(apiBase + path + "@" + revision, signal => workshopRequest<Changes>(apiBase, path, { signal }, true, 30_000), { enabled: open && hasToken, interval: Infinity });
+  return <details className="taskResultChanges" onToggle={event => { event.stopPropagation(); setOpen(event.currentTarget.open); }}>
+    <summary>Что изменено</summary>
+    {open ? <WorkshopDataNotice data={data} /> : null}
+    {data.value?.note ? <p>{data.value.note}</p> : null}
+    {data.value?.files.map(file => <details key={file.path} onToggle={event => event.stopPropagation()}><summary>{file.path}</summary>
+      {file.hidden ? <p>{file.hidden}</p> : <pre className="opsLog taskDiff">{file.text!.split("\n").map((line, index) => <span key={index} data-line={/^\+(?!\+\+)/.test(line) ? "add" : /^-(?!--)/.test(line) ? "del" : undefined}>{line + "\n"}</span>)}</pre>}
+      {file.truncated ? <p>Показано начало изменений.</p> : null}</details>)}
+    {data.value && data.value.total > data.value.files.length ? <p>Показаны первые {data.value.files.length} файлов из {data.value.total}.</p> : null}
+  </details>;
+}
+
+function ResultActions({ apiBase, task, reviewId }: { apiBase: string; task: AgentOpsStatus["tasks"][number]; reviewId?: string }) {
+  const [note, setNote] = useState(""), [busy, setBusy] = useState(false), [message, setMessage] = useState("");
+  const base = "/api/agent-ops/tasks/" + encodeURIComponent(task.id);
+  const post = async (path: string, body: object, done: string) => {
+    setBusy(true); setMessage("");
+    try { await workshopRequest(apiBase, base + path, { method: "POST", body: JSON.stringify(body) }, true, 20_000); setMessage(done); window.dispatchEvent(new Event("snarkroute:agent-ops-changed")); return true; }
+    catch (reason) { setMessage(reason instanceof Error ? reason.message : String(reason)); return false; }
+    finally { setBusy(false); }
+  };
+  return <div className="taskResultActions">
+    {task.workdir ? <button type="button" className="secretaryButton" disabled={busy} onClick={() => void post("/open-folder", {}, "Папка открыта в Проводнике.")}>Открыть папку</button> : null}
+    {reviewId ? <details onToggle={event => event.stopPropagation()}><summary>На доработку</summary>
+      <textarea rows={3} maxLength={6000} value={note} placeholder="Что исправить" aria-label={"Замечания: " + task.title} onChange={event => setNote(event.target.value)} />
+      <button type="button" className="secretaryButton" disabled={busy || !note.trim()} onClick={() => void post("/owner-review", { reviewId, decision: "rework", note: note.trim() }, "Замечания сохранены. Выбери исполнителя в разделе «Задачи».").then(ok => { if (ok) setNote(""); })}>Вернуть на доработку</button>
+    </details> : null}
+    {message ? <small role="status">{message}</small> : null}
   </div>;
+}
+
+/** Progress is only what the Acceptor confirmed; without a check there is no percentage to show. */
+export function confirmedCriteria(task: { lastDecision?: unknown; criteria?: unknown[] }): string | undefined {
+  const rows = (task.lastDecision as { criteria?: Array<{ status?: string }> } | undefined)?.criteria;
+  if (!rows?.length) return task.criteria?.length ? `Условий приёмки: ${task.criteria.length}, проверка впереди` : undefined;
+  return `Подтверждено условий: ${rows.filter(row => row.status === "confirmed").length} из ${rows.length}`;
+}
+
+function ActiveTask({ apiBase, task, taskLink }: { apiBase: string; task: AgentOpsStatus["tasks"][number]; taskLink: (id: string) => string }) {
+  const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const view: TaskView | undefined = task.view, progress = confirmedCriteria(task), moved = progressText(task);
+  const act = async (path: string) => {
+    setBusy(true); setError("");
+    try { await workshopRequest(apiBase, "/api/agent-ops/tasks/" + encodeURIComponent(task.id) + path, { method: "POST", body: "{}" }, true, 20_000); window.dispatchEvent(new Event("snarkroute:agent-ops-changed")); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    finally { setBusy(false); }
+  };
+  return <article className="todayActive">
+    <a href={taskLink(task.id)}>{task.title}</a>
+    <p>{view ? `${STATUS_ICON[view.status]} ${view.label}${view.stage && view.stage !== view.label ? ` · ${view.stage}` : ""}. ${view.reason}` : task.reason}{task.executor ? ` · ${task.actualModel ? `${task.executor}, ${task.actualModel}` : task.executor}` : ""}</p>
+    <small>{[progress, moved].filter(Boolean).join(" · ")}</small>
+    <div className="taskResultActions">
+      <button type="button" className="secretaryButton" disabled={busy} onClick={() => void act("/pause")}>Пауза</button>
+      <button type="button" className="secretaryButton" disabled={busy} onClick={() => void act("/cancel")}>Отменить</button>
+    </div>
+    {error ? <small role="alert">{error}</small> : null}
+  </article>;
+}
+
+function ShortcutsBlock({ onNavigate, onOpenApp }: { onNavigate: (section: string, id?: string) => void; onOpenApp: (id: string) => void }) {
+  const [state, setState] = useState(readShortcuts);
+  useEffect(() => {
+    const read = () => setState(readShortcuts());
+    read(); window.addEventListener(SHORTCUTS_EVENT, read); window.addEventListener("storage", read);
+    return () => { window.removeEventListener(SHORTCUTS_EVENT, read); window.removeEventListener("storage", read); };
+  }, []);
+  const apps = frequentApps(state);
+  const row = (title: string, items: Array<{ id: string; title: string }>, open: (id: string) => void) => items.length ? <div className="todayShortcuts"><small>{title}</small>
+    {items.map(item => <button type="button" className="secretaryButton" key={item.id} onClick={() => open(item.id)}>{item.title}</button>)}</div> : null;
+  return <>{row("Последние проекты", state.projects.slice(0, 6), id => onNavigate("projects", id))}{row("Частые приложения", apps, onOpenApp)}{row("Избранные инструменты", state.tools, id => onNavigate("tools", id))}
+    {!state.projects.length && !apps.length && !state.tools.length ? <p>Здесь появятся проекты и приложения, которые ты открываешь, и инструменты со звёздочкой.</p> : null}</>;
 }
 
 function ResultCard({ apiBase, task, taskLink, onSeen }: {
@@ -114,11 +199,15 @@ function ResultCard({ apiBase, task, taskLink, onSeen }: {
     {open && details?.changedFiles?.length ? <ResultMedia apiBase={apiBase} taskId={task.id} names={details.changedFiles} /> : null}
     {details?.artifactPath ? <WorkshopDataNotice data={body} /> : null}
     {body.value?.text ? <><pre className="opsLog">{body.value.text}</pre>{body.value.truncated ? <p>Показано начало результата.</p> : null}</> : null}
+    {open && details?.changedFiles?.length ? <ResultChanges apiBase={apiBase} taskId={task.id} /> : null}
+    {open && hasToken ? <ResultActions apiBase={apiBase} task={task} reviewId={(task.lastDecision as { id?: string } | undefined)?.id} /> : null}
     <a href={taskLink(task.id)}>Открыть поручение</a>
   </details>;
 }
 
-export function WorkshopToday({ apiBase, owner, data, taskLink, attention, preset }: {
+export function WorkshopToday({ apiBase, owner, data, taskLink, attention, preset, onNavigate = () => undefined, onOpenApp = () => undefined }: {
+  onNavigate?: (section: string, id?: string) => void;
+  onOpenApp?: (id: string) => void;
   apiBase: string;
   owner: boolean;
   data: DataSnapshot<AgentOpsStatus>;
@@ -223,7 +312,7 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
         body: JSON.stringify({
           title: prompt.split("\n")[0].slice(0, 100), summary: prompt, prompt,
           source: "Мастерская · Сегодня", idempotencyKey: draft.key, ...projectPayload(draft),
-          kind: draft.kind, priority: draft.priority, expectedResult: expectedResult || undefined,
+          runWhen: draft.runWhen, kind: draft.kind, priority: draft.priority, expectedResult: expectedResult || undefined,
           doneCriteria, deadline: deadline?.toISOString(),
           attachments: attachments.length ? attachments : undefined, links: links.length ? links : undefined,
         }),
@@ -241,7 +330,7 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
     } finally { setSending(false); }
   }
   const tasks = owner ? data.value?.tasks : undefined;
-  const active = tasks?.filter(task => ["running", "waiting_window", "waiting_resources", "waiting_executor", "awaiting_verification"].includes(task.state));
+  const active = tasks?.filter(task => task.view ? ["running", "checking", "fixing", "queued"].includes(task.view.status) : ["running", "queued", "waiting_window", "waiting_resources", "waiting_executor", "awaiting_verification"].includes(task.state));
   const complete = tasks?.filter(task => task.state === "verified");
   const blocks: Record<TodayBlockId, ReactNode> = {
     compose: <form className="workshopDeskCard workshopCompose" style={{ gridColumn: "1 / -1" }} onSubmit={event => void submit(event)}
@@ -296,6 +385,10 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
             onChange={event => changeDraft({ priority: event.target.value as Priority })}>
             <option value="low">Низкий</option><option value="normal">Обычный</option><option value="high">Высокий</option><option value="urgent">Срочный</option>
           </select></label>
+          <label>Когда запускать из очереди <select value={draft.runWhen ?? ""} disabled={sending}
+            onChange={event => changeDraft({ runWhen: event.target.value === "computer_free" ? "computer_free" : undefined })}>
+            <option value="">Как только можно</option><option value="computer_free">Когда компьютер свободен (ночью)</option>
+          </select></label>
           <label>Срок по местному времени <input type="datetime-local" value={draft.deadline ?? ""} disabled={sending}
             onChange={e => changeDraft({ deadline: e.target.value })} /></label>
           <label>Формат результата <input value={draft.format ?? ""} placeholder="Например, PNG или таблица XLSX" maxLength={160} disabled={sending}
@@ -316,6 +409,7 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
         <pre>{prompt || "Введите текст поручения"}</pre>
         {expectedResult && <p>Ожидаемый результат — {expectedResult}</p>}
         {doneCriteria.length > 0 && <ul>{doneCriteria.map((item, index) => <li key={index}>{item}</li>)}</ul>}
+        {draft.runWhen && <span>Из очереди начнётся в режиме «Компьютер свободен»</span>}
         {draft.deadline && <span>Срок — {new Date(draft.deadline).toLocaleString("ru-RU")}</span>}
         {draft.files?.map(file => <span key={file.id}>{file.name}</span>)}
         {draft.links && <pre>{draft.links}</pre>}
@@ -334,7 +428,7 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
       <h2>{blockTitles.active}</h2>
       {!owner ? <p>Поручения доступны после входа.</p> : <WorkshopDataNotice data={data} />}
       {data.state === "ready" && active?.length === 0 ? <p>Активных поручений нет.</p> : null}
-      {active?.slice(0, 6).map(task => <article key={task.id}><a href={taskLink(task.id)}>{task.title}</a><p>{task.reason}{task.executor ? ` · ${task.executor}` : ""}</p></article>)}
+      {active?.slice(0, 6).map(task => <ActiveTask key={task.id} apiBase={apiBase} task={task} taskLink={taskLink} />)}
     </section>,
     results: <section className="workshopDeskCard">
       <h2>{blockTitles.results}</h2>
@@ -342,6 +436,10 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
       {complete ? complete.slice(0, 6).sort((a, b) => Number(seen.includes(a.id)) - Number(seen.includes(b.id)))
         .map(task => <ResultCard key={task.id} apiBase={apiBase} task={task} taskLink={taskLink} onSeen={markSeen} />) : null}
       {owner ? null : <a href="#goals">Открыть задачи</a>}
+    </section>,
+    shortcuts: <section className="workshopDeskCard">
+      <h2>{blockTitles.shortcuts}</h2>
+      <ShortcutsBlock onNavigate={onNavigate} onOpenApp={onOpenApp} />
     </section>,
   };
   const visibleBlocks = visibleTodayBlocks(layout);

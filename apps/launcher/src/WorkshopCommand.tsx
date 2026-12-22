@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Search, X } from "lucide-react";
 import { projectTitle, type WorkshopProject } from "./WorkshopProjects";
 import { catalogMatches, catalogReadiness, discoveryMatch, type CatalogEntry } from "./WorkshopToolsCatalog";
-import { commandIntent, toolSearchIntent } from "./commandIntent";
+import { commandIntent, toolSearchIntent, nightTask } from "./commandIntent";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
 import { useWorkshopResource } from "./workshopActivity";
 export { toolSearchIntent } from "./commandIntent";
@@ -32,7 +32,7 @@ export function WorkshopCommand({ apiBase, open, onOpenChange, apps = [], projec
   tasks?: CommandItem[];
   tools?: CatalogEntry[];
   onNavigate: (section: WorkshopCommandSection, id?: string, query?: string) => void;
-  onDraftTask?: (prompt: string, project?: WorkshopProject) => void;
+  onDraftTask?: (prompt: string, project?: WorkshopProject, runWhen?: "computer_free") => void;
   onOpenApp?: (id: string) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -119,8 +119,8 @@ export function WorkshopCommand({ apiBase, open, onOpenChange, apps = [], projec
     }
   }
   if (intent === "night") {
-    hint = "Ночная обработка будет записана как условие поручения. Время запуска и расписание не изменятся.";
-    rows.push({ id: "night", title: "Подготовить поручение на ночь", description: term, run: prepare });
+    hint = "В очереди поручение начнётся, когда включится режим «Компьютер свободен». По расписанию это ночь. Исполнителя и модель выберешь ты.";
+    rows.push({ id: "night", title: "Подготовить поручение на ночь", description: nightTask(term), run: () => onDraftTask?.(nightTask(term), picked, "computer_free") });
   }
   if (term && !intent) {
     const matches = <T,>(items: T[], filter: (item: T) => boolean) => items.filter(filter).slice(0, 5);

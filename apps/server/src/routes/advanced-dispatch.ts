@@ -6,7 +6,8 @@
 import { relative } from "node:path";
 import { parseManualInputs } from "../agent-ops/handoff-files";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { projectContext, projectRoute } from "../agent-ops/project-context";
+import { spawn } from "node:child_process";
+import { fileVersions, projectContext, projectFile, projectRoute } from "../agent-ops/project-context";
 import type { ProjectCatalog } from "../libraries/project-sources";
 import type { AgentOps } from "../agent-ops";
 import { AgentOpsError, type DispatchRequest } from "../agent-ops/tasks";
@@ -16,7 +17,7 @@ type Handler = (fn: (ops: AgentOps, identity: AgentIdentity, request: FastifyReq
 type OwnerOnly = (identity: AgentIdentity, what: string) => void;
 const ROOT = "/api/agent-ops";
 
-export type PrepareInput = { evidenceFiles?: unknown; deadline?: unknown; title?: unknown; summary?: unknown; why?: unknown; benefit?: unknown; expectedResult?: unknown; doneCriteria?: unknown; priority?: unknown; prompt?: unknown; workspace?: unknown; source?: unknown; idempotencyKey?: unknown; kind?: unknown; isolation?: unknown };
+export type PrepareInput = { runWhen?: unknown; evidenceFiles?: unknown; deadline?: unknown; title?: unknown; summary?: unknown; why?: unknown; benefit?: unknown; expectedResult?: unknown; doneCriteria?: unknown; priority?: unknown; prompt?: unknown; workspace?: unknown; source?: unknown; idempotencyKey?: unknown; kind?: unknown; isolation?: unknown };
 
 const text = (value: unknown, max: number) => typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined;
 
@@ -43,7 +44,7 @@ export function preparedTaskSpec(input: PrepareInput): TaskSpec {
   return {
     title, goal: [title, card.summary].filter(Boolean).join("\n\n"), expectedResult: card.expectedResult, acceptance: doneCriteria,
     ...(Array.isArray(paths) && paths.length ? { checks: paths.map(path=>({type:"file_content" as const,path})), acceptance: doneCriteria?.length ? doneCriteria : [card.expectedResult || title] } : {}),
-    dispatch: "manual", handoff: { card, prompt },
+    dispatch: "manual", handoff: { card, prompt }, ...(input.runWhen === "computer_free" ? { runWhen: "computer_free" as const } : {}),
     ...(typeof input.deadline === "string" ? { deadline: input.deadline } : {}),
     requirements: { kind, quality: "high" }, permissions: { fileWrite: kind === "code_edit", shell: "tests", network: false },
     priority: priority === "urgent" ? 90 : priority === "high" ? 70 : priority === "low" ? 30 : 50,
@@ -67,7 +68,8 @@ export function parseDispatchRequest(body: Record<string, unknown>): DispatchReq
 }
 
 export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Handler, ownerOnly: OwnerOnly,
-  projectCatalog: ProjectCatalog = async () => (await import("../libraries/service")).projectLocations()) {
+  projectCatalog: ProjectCatalog = async () => (await import("../libraries/service")).projectLocations(),
+  showFile: (path: string) => void = path => { spawn("explorer.exe", ["/select,", path], { detached: true, stdio: "ignore" }).unref(); }) {
   const identified = (identity: AgentIdentity) => { if (identity.kind === "anonymous") throw new AgentOpsError("UNAUTHENTICATED", "Нужна идентичность агента или сессия владельца.", {}, 401); };
   const id = (request: FastifyRequest) => (request.params as { id: string }).id;
   const body = (request: FastifyRequest) => (request.body ?? {}) as Record<string, unknown>;
@@ -111,6 +113,14 @@ export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Han
 
   app.post(`${ROOT}/project-context`, handle(async (ops, identity, request) => {
     return { ok: true, context: await projectContext(ops, identity, body(request), projectCatalog) };
+  }));
+
+  /** Versions of one listed material and its place in Explorer. The name must be in the project's own listing. */
+  app.post(`${ROOT}/project-file`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Материалы проекта");
+    const file = await projectFile(ops, identity, body(request), projectCatalog);
+    if (body(request).action === "show") { showFile(file.absolute); return { ok: true }; }
+    return { ok: true, ...await fileVersions(file) };
   }));
 
   /** Checks the saved result again. Never starts the executor; downloading packages needs the owner's explicit yes. */

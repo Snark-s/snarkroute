@@ -331,7 +331,7 @@ export class AgentTaskService {
       prompt: { text: prompt.text, version: prompt.version?.n ?? null, generated: prompt.generated, versions: (task.handoff?.prompts ?? []).map(({ text, ...meta }) => ({ ...meta, chars: text.length })) },
       dispatches: task.handoff?.dispatches ?? [], active: activeDispatch(task) ?? null, promptCopiedAt: task.handoff?.promptCopiedAt ?? null,
       workspace: task.workdir ?? null, worktree: task.worktree ?? null, isolation: task.spec.isolation ?? "shared", permissions: task.spec.permissions ?? {},
-      pauseRequestedAt: task.pauseRequestedAt ?? null,
+      pauseRequestedAt: task.pauseRequestedAt ?? null, runWhen: task.spec.runWhen ?? null,
       dependencies: task.dependsOn ?? [],
       blocked: this.dispatchBlocker(task) ?? null,
       queue: queued ? { position: queuedTasks.findIndex(item => item.id === task.id) + 1, total: queuedTasks.length, priority: task.priority, reason: queueReason, safeNow: !queueReason || queueReason === "Ждёт ресурсного допуска и безопасной границы запуска." } : null
@@ -555,6 +555,11 @@ export class AgentTaskService {
     if (dependency) {
       const reason = `В очереди: ${this.dependencyReason(dependency)}`;
       if (task.reason !== reason) await this.setState(task, "paused", reason, "handoff_wait_dependency");
+      return;
+    }
+    if (task.spec.runWhen === "computer_free" && (await this.deps.mode()).mode !== "free") {
+      const reason = "В очереди: начнётся, когда включится режим «Компьютер свободен».";
+      if (task.reason !== reason) await this.setState(task, "paused", reason, "handoff_wait_mode");
       return;
     }
     const adapter = this.adapter(dispatch.executor);
@@ -2747,6 +2752,7 @@ export class AgentTaskService {
 export function normalizeSpec(input: TaskSpec): TaskSpec {
   try { validateHandoffSpec(input ?? {}); } catch (error) { if (error instanceof HandoffSpecError) throw new AgentOpsError("BAD_SPEC", error.message, {}, 400); throw error; }
   if (!input || typeof input.goal !== "string" || !input.goal.trim()) throw new AgentOpsError("BAD_SPEC", "Нужна цель поручения (goal).", {}, 400);
+  if (input.runWhen !== undefined && input.runWhen !== "computer_free") throw new AgentOpsError("BAD_SPEC", "runWhen поддерживает только computer_free.", {}, 400);
   if (input.deadline !== undefined && !Number.isFinite(Date.parse(input.deadline))) throw new AgentOpsError("BAD_SPEC", "deadline должен быть датой ISO.", {}, 400);
   if (input.goal.length > 40_000) throw new AgentOpsError("BAD_SPEC", "Цель слишком длинная (больше 40 000 символов).", {}, 400);
   if (input.criteria && (!Array.isArray(input.criteria) || !input.criteria.length || input.criteria.length > 30)) throw new AgentOpsError("BAD_SPEC", "Нужны 1–30 критериев.", {}, 400);

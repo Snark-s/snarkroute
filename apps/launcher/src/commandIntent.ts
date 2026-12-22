@@ -4,6 +4,9 @@ export function toolSearchIntent(raw: string): string | undefined {
   return match?.[1]?.trim() || undefined;
 }
 
+/** «Поставь … на ночь»: the wish without the service words. */
+export const nightTask = (raw: string) => raw.trim().replace(/[.!?]+$/, "").replace(/^(?:поставь|запланируй)\s+/iu, "").replace(/\s+на ночь$/iu, "").replace(/^./u, letter => letter.toLocaleUpperCase("ru-RU"));
+
 export function commandIntent(raw: string) {
   const term = raw.trim().toLowerCase().replaceAll("ё", "е").replace(/[.!?]+$/, "").replace(/\s+/g, " ");
   if (/^(?:продолжи|открой) вчерашн(?:юю|ее) (?:задачу|поручение)$/.test(term)) return "yesterday";

@@ -21,7 +21,22 @@ const states: Record<string, string> = {
   waiting_resources: "Ожидает ресурсы", waiting_executor: "Ожидает исполнителя", waiting_window: "Ожидает окно",
 };
 
-function ProjectFiles({ view, onOpenBoojum, onOpenTask }: Pick<Props, "onOpenBoojum" | "onOpenTask"> & { view: ProjectView }) {
+type Versions = { current: { modified: string; bytes: number }; changed?: boolean; note?: string; versions: Array<{ id: string; at: string; author: string; title: string }> };
+function FileActions({ apiBase, link, file }: { apiBase: string; link: ProjectLink; file: string }) {
+  const [versions, setVersions] = useState<Versions>(), [message, setMessage] = useState("");
+  const send = (action: "show" | "versions") => workshopRequest<Versions>(apiBase, "/api/agent-ops/project-file", { method: "POST", body: JSON.stringify({ ...projectPayload(link), file, action }) }, true, 30_000);
+  const run = (job: Promise<unknown>) => { setMessage(""); void job.catch(reason => setMessage(reason instanceof Error ? reason.message : String(reason))); };
+  return <>
+    <button type="button" onClick={() => run(send("show"))}>Показать в папке</button>
+    <button type="button" aria-expanded={Boolean(versions)} onClick={() => versions ? setVersions(undefined) : run(send("versions").then(setVersions))}>Версии</button>
+    {message && <small role="alert">{message}</small>}
+    {versions && <div className="projectVersions"><small>Сейчас · {new Date(versions.current.modified).toLocaleString("ru-RU")} · {Math.max(1, Math.round(versions.current.bytes / 1024))} КБ{versions.changed ? " · есть несохранённые в git правки" : ""}</small>
+      {versions.note && <small>{versions.note}</small>}
+      {versions.versions.map(item => <small key={item.id}>{new Date(item.at).toLocaleString("ru-RU")} · {item.title} · {item.author}</small>)}</div>}
+  </>;
+}
+
+function ProjectFiles({ view, apiBase, link, onOpenBoojum, onOpenTask }: Pick<Props, "apiBase" | "link" | "onOpenBoojum" | "onOpenTask"> & { view: ProjectView }) {
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
   const [extension, setExtension] = useState("");
@@ -48,6 +63,7 @@ function ProjectFiles({ view, onOpenBoojum, onOpenTask }: Pick<Props, "onOpenBoo
       return <li key={file.path}>
         <strong>{file.path}</strong><small>{types[file.kind]} · {new Date(file.modified).toLocaleString("ru-RU")}</small>
         {file.kind === "route" && path && onOpenBoojum && <button type="button" onClick={() => onOpenBoojum(file.path)}>Открыть в Boojum</button>}
+        <FileActions apiBase={apiBase} link={link} file={file.path} />
         {related.map(task => <button key={task.id} type="button" onClick={() => onOpenTask?.(task.id)}>Изменение · {task.title}</button>)}
       </li>;
     })}</ul>
@@ -111,7 +127,7 @@ export function ProjectContext({ apiBase, link, prompt, onOpenTask, onOpenBoojum
           <div key={item.source}><dt>{item.label}</dt><dd>{item.text}<small>{item.source}</small></dd></div>)}</dl>
         {view.entries.filter(item => item.label === "Заметка агента").map(item =>
           <p key={item.source}>Заметка агента · {item.text} <small>{item.source}</small></p>)}
-        <ProjectFiles view={view} onOpenBoojum={onOpenBoojum} onOpenTask={onOpenTask} />
+        <ProjectFiles view={view} apiBase={apiBase} link={link} onOpenBoojum={onOpenBoojum} onOpenTask={onOpenTask} />
         <ProjectHistory view={view} onOpenTask={onOpenTask} />
       </>}
     </>}

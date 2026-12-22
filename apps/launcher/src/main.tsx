@@ -11,6 +11,7 @@ import { useDeckReading } from "./useDeckReading";
 import { WorkshopPanelActivity, useWorkshopResource } from "./workshopActivity";
 import { readWorkshopJson } from "./workshopResource";
 import { WorkshopToday } from "./WorkshopToday";
+import { updateShortcuts, withApp } from "./shortcuts";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import "./workshopDesk.css";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -161,7 +162,7 @@ function Launcher({ loginError }: { loginError: string }) {
   const readSelection = () => new URLSearchParams(location.hash.split("?")[1] ?? "");
   const [selection, setSelection] = useState(readSelection);
   const [commandOpen, setCommandOpen] = useState(false);
-  const [preset, setPreset] = useState<ProjectLink & { text?: string }>();
+  const [preset, setPreset] = useState<ProjectLink & { text?: string; runWhen?: "computer_free" }>();
   useWorkshopScroll(activeTab, selection.get("id") ?? undefined);
   const [visited, setVisited] = useState(() => new Set([activeTab]));
   const [diagnostics, setDiagnostics] = useState(true);
@@ -238,6 +239,7 @@ function Launcher({ loginError }: { loginError: string }) {
 
   async function openApp(app: AppCard, section?: "/tech-radar") {
     if (previewMode) { setError("Запуск приложений недоступен в тестовой Мастерской."); return; }
+    updateShortcuts(state => withApp(state, { id: app.id, title: app.name }));
     // A page outside this computer (Секретарь on claude.ai): just open it, nothing to start.
     if (app.external) { window.open(app.url, `snarkroute-${app.id}`, "noopener"); return; }
     const cardId = section ? "tech-radar" : app.id;
@@ -289,7 +291,7 @@ function Launcher({ loginError }: { loginError: string }) {
     <TerminalPanel apiBase={apiBase} />
     <WorkshopCommand apiBase={apiBase} open={commandOpen} onOpenChange={setCommandOpen} apps={apps} projects={owner ? projects.value?.projects : undefined}
       tools={catalog.value?.entries} tasks={owner ? status?.tasks : undefined} onNavigate={navigate}
-      onDraftTask={(text, project) => { setPreset({ text, ...(project ? projectPreset(project) : {}) }); navigate("today"); }}
+      onDraftTask={(text, project, runWhen) => { setPreset({ text, ...(project ? projectPreset(project) : {}), ...(runWhen ? { runWhen } : {}) }); navigate("today"); }}
       onOpenApp={id => { const app = apps.find(item => item.id === id); if (app) void openApp(app); }} />
     {error ? <div className="errorBanner" role="alert">{error}</div> : null}
     <div>
@@ -311,7 +313,8 @@ function Launcher({ loginError }: { loginError: string }) {
     <div className="workshopPane">
     {workshopTabs.filter(tab => visited.has(tab.id) || tab.id === activeTab).map(tab => <WorkshopPanelActivity.Provider key={tab.id} value={activeTab === tab.id}>
       <section className="appGrid workshopPanel" id={`workshop-panel-${tab.id}`} role="tabpanel" aria-labelledby={`workshop-tab-${tab.id}`} hidden={activeTab !== tab.id}>
-      {tab.id === "today" ? <WorkshopToday apiBase={apiBase} data={statusData} owner={owner} taskLink={taskLink} attention={attention} preset={preset} /> : null}
+      {tab.id === "today" ? <WorkshopToday apiBase={apiBase} data={statusData} owner={owner} taskLink={taskLink} attention={attention} preset={preset} onNavigate={navigate}
+        onOpenApp={id => { const app = apps.find(item => item.id === id); if (app) void openApp(app); }} /> : null}
       {tab.id === "projects" ? <WorkshopProjects apiBase={apiBase} data={owner ? { ...projects, value: projects.value?.projects } : { state: "unauthorized" }}
         selectedId={activeTab === "projects" ? selection.get("id") ?? undefined : undefined} onSelect={id => navigate("projects", id)}
         onRefresh={projects.refresh} request={ownerRequest} canEdit={owner} active={activeTab === "projects"} tasks={owner ? status?.tasks : undefined}

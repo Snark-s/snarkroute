@@ -1,4 +1,4 @@
-export const todayBlockIds = ["compose", "attention", "active", "results"] as const;
+export const todayBlockIds = ["compose", "attention", "active", "results", "shortcuts"] as const;
 export type TodayBlockId = typeof todayBlockIds[number];
 
 export type TodayBlockPreference = {
