@@ -15,6 +15,8 @@ export type ProcessMemory = { pid: number; parent: number; ramMiB: number };
 export type Load = { ramMiB: number; vramMiB: number; gpuPercent: number; cpuPercent: number };
 export type ActivitySample = {
   tree?: ProcessMemory[];
+  /** Names of all running programs, idle ones too: `processes` lists only those with a load. */
+  open?: string[];
   at: string;
   ok: boolean;
   error?: string;
@@ -30,8 +32,13 @@ export type OwnerActivity = {
   reasons: string[];
   /** Open owner applications and their state, shown even when they do not block. */
   signals: string[];
+  /** The owner's programs behind the reasons: a render or an active editor. */
+  apps?: string[];
   sampledAt?: string;
 };
+
+/** The owner's own rule for one program instead of the common thresholds. */
+export type AppRule = { gpuPercent?: number; cpuPercent?: number; holdWhenOpen?: boolean };
 
 export type ActivityThresholds = { appGpuPercent: number; appCpuPercent: number; externalGpuPercent: number; externalVramMiB: number; totalCpuPercent: number };
 
@@ -60,7 +67,7 @@ $total=(Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='
 $ids=@($gpu.Keys)+@($mem.Keys | Where-Object { $mem[$_] -gt 256MB })+@($cpu.Keys | Where-Object { $cpu[$_] -gt 5 }) | Select-Object -Unique
 $procs=foreach($id in $ids){ [pscustomobject]@{ pid=[int]$id; name=[string]$names[$id]; gpuPercent=[math]::Round([double]$gpu[$id],1); vramMiB=[math]::Round([double]$mem[$id]/1MB); cpuPercent=[math]::Round([double]$cpu[$id],1) } }
 $render=Get-CimInstance Win32_Process -Filter "Name='aerender.exe' OR Name='blender.exe' OR Name='UnrealEditor-Cmd.exe' OR Name='Commandline.exe' OR Name='hython.exe' OR Name='husk.exe'" | ForEach-Object { [pscustomobject]@{ pid=[int]$_.ProcessId; name=($_.Name -replace '\\.exe$',''); command=[string]$_.CommandLine } }
-[pscustomobject]@{ totalCpuPercent=[double]$total; processes=@($procs); renders=@($render); tree=($tree -join ';') } | ConvertTo-Json -Depth 4 -Compress
+[pscustomobject]@{ totalCpuPercent=[double]$total; processes=@($procs); renders=@($render); tree=($tree -join ';'); open=((@($names.Values) | Sort-Object -Unique) -join ';') } | ConvertTo-Json -Depth 4 -Compress
 `;
 
 export async function sampleActivity(): Promise<ActivitySample> {
@@ -68,13 +75,13 @@ export async function sampleActivity(): Promise<ActivitySample> {
   if (process.platform !== "win32") return { at, ok: false, error: "счётчики нагрузки есть только на Windows", processes: [], renders: [] };
   try {
     const { stdout } = await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", PROBE_SCRIPT], { windowsHide: true, timeout: 20_000, maxBuffer: 4 * 1024 * 1024, encoding: "utf8" });
-    const parsed = JSON.parse(stdout.trim() || "{}") as { totalCpuPercent?: number; tree?: string; processes?: ProcessActivity[] | ProcessActivity; renders?: Array<{ pid: number; name: string; command: string }> | { pid: number; name: string; command: string } };
+    const parsed = JSON.parse(stdout.trim() || "{}") as { totalCpuPercent?: number; tree?: string; open?: string; processes?: ProcessActivity[] | ProcessActivity; renders?: Array<{ pid: number; name: string; command: string }> | { pid: number; name: string; command: string } };
     const list = <T>(value: T[] | T | undefined): T[] => Array.isArray(value) ? value : value ? [value] : [];
     const renders = list(parsed.renders).flatMap(item => {
       const pattern = RENDER_PATTERNS.find(entry => entry.name.test(item.name) && (!entry.command || entry.command.test(item.command ?? "")));
       return pattern ? [{ pid: item.pid, name: item.name, detail: pattern.label }] : [];
     });
-    return { at, ok: true, totalCpuPercent: parsed.totalCpuPercent, processes: list(parsed.processes).map(item => ({ ...item, name: String(item.name ?? "").toLowerCase() })), renders,
+    return { at, ok: true, totalCpuPercent: parsed.totalCpuPercent, processes: list(parsed.processes).map(item => ({ ...item, name: String(item.name ?? "").toLowerCase() })), renders, open: (parsed.open ?? "").toLowerCase().split(";").filter(Boolean),
       tree: (parsed.tree ?? "").split(";").flatMap(row => { const [pid, parent, ramMiB] = row.split(",").map(Number); return pid && Number.isFinite(ramMiB) ? [{ pid, parent: parent ?? 0, ramMiB: ramMiB! }] : []; }) };
   } catch (error) {
     return { at, ok: false, error: error instanceof Error ? error.message.slice(0, 200) : String(error), processes: [], renders: [] };
@@ -86,7 +93,7 @@ export async function sampleActivity(): Promise<ActivitySample> {
  * SnarkRoute's own runtimes (their load is ours, already covered by leases);
  * `heavyLeaseActive` means some GPU load is expected from our own work.
  */
-export function assessOwnerActivity(samples: ActivitySample[], options: { ownerApps: string[]; ownProcessNames: string[]; heavyLeaseActive: boolean; thresholds?: ActivityThresholds; maxAgeMs?: number; now?: number }): OwnerActivity {
+export function assessOwnerActivity(samples: ActivitySample[], options: { ownerApps: string[]; appRules?: Record<string, AppRule>; ownProcessNames: string[]; heavyLeaseActive: boolean; thresholds?: ActivityThresholds; maxAgeMs?: number; now?: number }): OwnerActivity {
   const thresholds = options.thresholds ?? DEFAULT_ACTIVITY_THRESHOLDS;
   const now = options.now ?? Date.now();
   const fresh = samples.filter(sample => sample.ok && now - Date.parse(sample.at) <= (options.maxAgeMs ?? 90_000)).slice(-3);
@@ -106,15 +113,19 @@ export function assessOwnerActivity(samples: ActivitySample[], options: { ownerA
   const average = [...byPid.values()].map(item => ({ ...item, gpuPercent: item.gpuPercent / fresh.length, cpuPercent: item.cpuPercent / fresh.length }));
   const reasons: string[] = [];
   const signals: string[] = [];
+  const apps = new Set<string>();
+  for (const render of latest.renders) apps.add(render.name.toLowerCase());
   for (const render of latest.renders) reasons.push(`Идёт ${render.detail} (pid ${render.pid}).`);
   for (const app of options.ownerApps) {
     const processes = average.filter(item => item.name === app.toLowerCase());
-    const open = processes.length > 0 || latest.processes.some(item => item.name === app.toLowerCase());
+    const open = processes.length > 0 || latest.processes.some(item => item.name === app.toLowerCase()) || Boolean(latest.open?.includes(app.toLowerCase()));
     if (!open) continue;
+    const rule = options.appRules?.[app.toLowerCase()];
     const gpu = processes.reduce((sum, item) => sum + item.gpuPercent, 0);
     const cpu = processes.reduce((sum, item) => sum + item.cpuPercent, 0);
     const vram = processes.reduce((sum, item) => sum + item.vramMiB, 0);
-    if (gpu >= thresholds.appGpuPercent || cpu >= thresholds.appCpuPercent) reasons.push(`${app} активно работает: GPU ${Math.round(gpu)}%, CPU ${Math.round(cpu)}%, VRAM ${(vram / 1024).toFixed(1)} ГБ.`);
+    if (rule?.holdWhenOpen) { apps.add(app); reasons.push(`${app} открыт: по твоему правилу тяжёлые фоновые задачи ждут, пока он не закрыт.`); }
+    else if (gpu >= (rule?.gpuPercent ?? thresholds.appGpuPercent) || cpu >= (rule?.cpuPercent ?? thresholds.appCpuPercent)) apps.add(app) && reasons.push(`${app} активно работает: GPU ${Math.round(gpu)}%, CPU ${Math.round(cpu)}%, VRAM ${(vram / 1024).toFixed(1)} ГБ.`);
     else signals.push(`${app} открыт и простаивает (GPU ${Math.round(gpu)}%, CPU ${Math.round(cpu)}%): не мешает.`);
   }
   const known = new Set([...options.ownerApps.map(name => name.toLowerCase()), ...own]);
@@ -126,7 +137,7 @@ export function assessOwnerActivity(samples: ActivitySample[], options: { ownerA
   }
   const cpuAverage = fresh.reduce((sum, sample) => sum + (sample.totalCpuPercent ?? 0), 0) / fresh.length;
   if (cpuAverage >= thresholds.totalCpuPercent) reasons.push(`Процессор загружен на ${Math.round(cpuAverage)}%.`);
-  return { busy: reasons.length > 0, confidence: "measured", reasons, signals, sampledAt: latest.at };
+  return { busy: reasons.length > 0, confidence: "measured", reasons, signals, apps: [...apps], sampledAt: latest.at };
 }
 
 /** Keeps the last few samples; refreshed in the background so admission never waits for PowerShell. */

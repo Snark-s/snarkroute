@@ -50,3 +50,6 @@
 .taskTree h5 { margin: 12px 0 4px; font-size: 13px; }
 .taskTree p { margin: 3px 0; }
 .taskTree summary { cursor: pointer; }
+.workshopAppNames { display:block; width:100%; max-width:640px; box-sizing:border-box; background:#101422; border:1px solid #37425b; border-radius:9px; color:inherit; padding:8px 10px; font:inherit; }
+.workshopAppRule { border:1px solid #37425b; border-radius:9px; display:flex; flex-wrap:wrap; align-items:center; gap:8px 18px; margin:12px 0; padding:10px 12px; min-width:0; }
+.workshopAppRule input[type=number] { width:76px; background:#101422; border:1px solid #37425b; border-radius:9px; color:inherit; padding:8px; font:inherit; }

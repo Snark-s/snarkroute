@@ -28,7 +28,9 @@ async function fixture() {
   const taskService = { get: (id: string) => tasks.get(id), list: () => [...tasks.values()], submit, events: async () => [], resolve: vi.fn(async (id: string) => { tasks.get(id)!.state = "queued"; return tasks.get(id)!; }) } as unknown as AgentTaskService;
   let state: DiscussionState = {}, clock = Date.now();
   const readSource = vi.fn(async (url: string) => `Проверенный документ ${url}: международная компиляция означает международную программу показов, а не получение авторских прав на весь фильм.`);
-  const deps = { store, registry, mail, tasks: taskService, inbox, sandbox: dir, readSource, now: () => clock, save: () => store.writeState("secretary", { discussions: state }), reports: () => [] };
+  const grants = [{ id: "og-20261222-abcdef12", agentId: "mcp:helper", agentLabel: "Помощник", scopes: ["tasks.control_any"], reason: "Остановить зависшие задачи", ttlMinutes: 60, createdAt: "2026-12-22T10:00:00Z", code: "4417" }];
+  const operations = [{ digest: "ac".repeat(32), client: "chatgpt", operation: "process_start", summary: "run export.exe --token=sk-abcdefghijklmnopqrstuvwxyz123456", reason: "Запуск программы", at: "2026-12-22T10:00:00Z" }];
+  const deps = { grants: () => grants, bridge: () => operations, store, registry, mail, tasks: taskService, inbox, sandbox: dir, readSource, now: () => clock, save: () => store.writeState("secretary", { discussions: state }), reports: () => [] };
   let service = new SecretaryDiscussions(deps, state);
   const restart = async () => { state = (await store.readState<{ discussions: DiscussionState }>("secretary", { discussions: {} })).discussions; service = new SecretaryDiscussions(deps, state); return service; };
   const finish = async (reply: unknown, key = "sheet:171") => {
@@ -36,7 +38,7 @@ async function fixture() {
     const discussion = await service.get(key); const turn = discussion.turns.at(-1)!; const task = tasks.get(turn.taskId!)!;
     await writeFile(join(task.workdir!, "reply.json"), JSON.stringify(reply)); task.state = "verified"; await service.tick();
   };
-  return { dir, store, registry, mail, inbox, rows, tasks, submit, taskService, readSource, advance: (ms: number) => { clock += ms; }, owner: registry.owner(), get service() { return service; }, finish, restart };
+  return { grants, operations, dir, store, registry, mail, inbox, rows, tasks, submit, taskService, readSource, advance: (ms: number) => { clock += ms; }, owner: registry.owner(), get service() { return service; }, finish, restart };
 }
 
 describe("Secretary decision discussions", () => {
@@ -51,6 +53,22 @@ describe("Secretary decision discussions", () => {
     expect(d.messages.map(m => m.role)).toEqual(["owner", "secretary"]);
     expect(d.decision).toBeUndefined(); expect(f.inbox.answer).not.toHaveBeenCalled();
     await expect((await f.restart()).get("sheet:171")).resolves.toMatchObject({ messages: d.messages });
+  });
+
+  it("discusses a power of attorney and a bridge request, but words never grant them", async () => {
+    const f = await fixture();
+    for (const [key, words] of [["grant:og-20261222-abcdef12", "tasks.control_any"], ["bridge:" + "ac".repeat(32), "process_start"]] as const) {
+      await f.service.post(key, f.owner, { text: "Чем я рискую?", requestKey: "risk" }); await f.service.tick();
+      const goal = f.submit.mock.calls.at(-1)![1].goal; expect(goal).toContain(words); expect(goal).not.toContain("sk-abcdefghijklmnopqrstuvwxyz123456"); expect(goal).not.toContain("4417");
+      await f.finish({ answer: "Агент сможет остановить чужие задачи.", autonomy: { action: "continue_task", answer: "Разрешаю", rationale: "ок", evidence: ["question"] } }, key);
+      expect((await f.service.get(key)).messages.map(message => message.role)).toEqual(["owner", "secretary"]);
+      await expect(f.service.post(key, f.owner, { text: "Реши сама", requestKey: "auto", kind: "autonomy" })).rejects.toMatchObject({ status: 403 });
+      const d = await f.service.get(key); await expect(f.service.decide(key, f.owner, { answer: "да", expectedQuestion: d.question.question })).rejects.toMatchObject({ status: 409 });
+      expect((await f.service.get(key)).decision).toBeUndefined();
+    }
+    f.grants.length = 0; f.operations.length = 0; // decided by the buttons or expired: the conversation stays readable, new words are refused
+    expect((await (await f.restart()).get("grant:og-20261222-abcdef12")).messages).toHaveLength(2); await expect(f.service.post("grant:og-20261222-abcdef12", f.owner, { text: "Ещё", requestKey: "late" })).rejects.toMatchObject({ status: 409 });
+    await expect(f.service.get("bridge:" + "ad".repeat(32))).rejects.toMatchObject({ status: 409 });
   });
 
   it("persists before returning, deduplicates requests, and isolates simultaneous questions", async () => {

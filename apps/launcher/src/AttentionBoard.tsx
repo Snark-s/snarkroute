@@ -1,5 +1,7 @@
+import { useState } from "react";
+import { humanError } from "./workshopResource";
 import { useRemembered } from "./remembered";
-import { categories, selectAttention, sourceOf, sources, type AttentionRow, type AttentionView } from "./attention";
+import { categories, sameQuestions, selectAttention, sourceOf, sources, type AttentionRow, type AttentionView } from "./attention";
 import type { useAttention } from "./useAttention";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
 import { useWorkshopResource } from "./workshopActivity";
@@ -45,6 +47,31 @@ function Context({ row, taskLink }: { row: AttentionRow; taskLink: (id: string) 
     <p>{row.reason}</p>
     <p className="attentionConsequence">{row.consequence}</p>
   </>;
+}
+
+/** One answer to the same question of several tasks. Every question still gets its own decision and receipt. */
+function SameAnswer({ apiBase, rows, onDone }: { apiBase: string; rows: AttentionRow[]; onDone: () => void }) {
+  const [skip, setSkip] = useState<string[]>([]), [answer, setAnswer] = useState(""), [busy, setBusy] = useState(false), [results, setResults] = useState<string[]>([]);
+  const chosen = rows.filter(row => !skip.includes(row.id));
+  async function send() {
+    setBusy(true); const said: string[] = [];
+    for (const row of chosen) {
+      try {
+        await workshopRequest(apiBase, "/api/agent-ops/secretary/discussions/" + encodeURIComponent(row.discussionKey!) + "/decision", { method: "POST", body: JSON.stringify({ answer: answer.trim(), expectedQuestion: row.reason }) }, true, 60_000);
+        said.push(`${row.title}: решение записано`);
+      } catch (reason) { said.push(`${row.title}: не записано. ${humanError(reason)}`); }
+      setResults([...said]);
+    }
+    setBusy(false); if (!said.some(text => text.includes("не записано"))) setAnswer(""); onDone();
+  }
+  return <form className="attentionCard attentionSame" onSubmit={event => { event.preventDefault(); void send(); }}>
+    <h4>Один и тот же вопрос · {rows.length}</h4>
+    <p>{rows[0]!.reason}</p>
+    {rows.map(row => <label key={row.id}><input type="checkbox" checked={!skip.includes(row.id)} disabled={busy} onChange={event => setSkip(event.target.checked ? skip.filter(id => id !== row.id) : [...skip, row.id])} /> {row.title} · {agentName(row.author)}</label>)}
+    <textarea aria-label="Общий ответ" rows={2} maxLength={4000} value={answer} disabled={busy} onChange={event => setAnswer(event.target.value)} />
+    <div className="attentionTools"><button type="submit" className="secretaryButton" disabled={busy || !answer.trim() || !chosen.length}>{busy ? "Записываю…" : `Ответить на выбранные (${chosen.length})`}</button></div>
+    {results.length ? <div role="status">{results.map(text => <p key={text}>{text}</p>)}</div> : null}
+  </form>;
 }
 
 const openLabel = (r: AttentionRow) => ["grant", "bridge"].includes(sourceOf(r.id)) ? "Проверить запрос" : "Обсудить";
@@ -109,6 +136,7 @@ export function AttentionBoard({ apiBase, view, id, select, refresh, taskLink }:
         </button>}
       </div>
       {!visible.length && <p role="status">{view.count === 0 ? "Открытых вопросов нет." : "По выбранным условиям доступных вопросов нет."}</p>}
+      {sameQuestions(visible).map(rows => <SameAnswer key={rows.map(row => row.id).join()} apiBase={apiBase} rows={rows} onDone={refresh} />)}
       {Object.entries(categories).map(([category, label]) => {
         const group = visible.filter(r => r.category === category);
         return group.length ? <section key={category} className={"attentionGroup " + category}>

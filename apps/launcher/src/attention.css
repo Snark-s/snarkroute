@@ -27,3 +27,5 @@
   .attentionTools label { width: 100%; }
   .attentionBoard .secretaryHeader { min-width: 0; }
 }
+.attentionSame { display:grid; gap:8px; margin:12px 0; }
+.attentionSame textarea { width:100%; box-sizing:border-box; }

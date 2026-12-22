@@ -36,6 +36,9 @@ class Stand(base["Stand"]):
             dict(id="tove", label="Tove", installed=True, version="1.4", revision="0123456789ab", process="running",
                  startedAt="2026-12-22T08:00:00Z", restart="needed", reason="После запуска изменились файлы программы: 2",
                  builtAt="2026-12-22T07:00:00Z", rebuild="needed", runningRevision="fedcba987654", api=dict(state="mismatch", expected=1, actual=2))]}
+        self.replies[prefix + "desktop-memory"] = dict(ok=True, freeRam=21968, gpuFree=6144, plan=["a" * 24], items=[
+            dict(id="a" * 24, name="Notion", reason="Заметки и документы: только штатное закрытие после сохранения.", privateRam=2048, vram=512),
+            dict(id="b" * 24, name="Photoshop", reason="Редактор изображений.", privateRam=8192, vram=2048)])
         self.run = None
         self.posts = []
         self.server_down = False
@@ -72,7 +75,7 @@ class Stand(base["Stand"]):
         if path in self.outage:
             return route.fulfill(status=self.outage[path], json={"error": "Нет доступа к источнику"})
         if path in [base["STATUS"], profiles, performance, watched, "/api/sentinel"] or path.startswith(profiles + "/"):
-            if request.method != "GET":
+            if request.method != "GET" and not path.endswith("/preview"):
                 self.writes.append((request.method, path))
             self.calls[path] += 1
             response = self.queue.send(method=request.method, path=path + ("?" + uri.query if uri.query else ""),
@@ -135,7 +138,7 @@ def run(browser, dist, queue):
     print("Plan, apply, wait, cancel, restart of the server, return and journal", flush=True)
     profile = page.locator("details").filter(has=page.get_by_text("Профили ресурсов", exact=True)).last
     profile.locator("summary").first.click()
-    selector = profile.locator("select")
+    selector = profile.locator("select").first
     expect(selector.locator("option")).to_have_count(6)
     assert stand.calls[performance] == 0
     for name in names:
@@ -147,17 +150,31 @@ def run(browser, dist, queue):
             expect(profile).to_contain_text("свободно 21968 МиБ, после резерва останется 18968 МиБ")
             expect(profile).to_contain_text("свободно 6144 МиБ, после резерва останется 5120 МиБ")
             expect(profile).to_contain_text("Новые лёгкие фоновые задачи будут ждать")
+            forecast = profile.locator(".workshopForecast")
+            expect(forecast).to_contain_text("Измерено. Свободно RAM 21.5 ГБ из 32.0 ГБ, VRAM нет измерения")
+            expect(forecast).to_contain_text("Тяжёлая фоновая задача на 4.0 ГБ RAM подождёт. Режим «Рендер»")
+            expect(forecast).to_contain_text("Лёгкая фоновая задача подождёт. Лимит лёгких")
+            assert not stand.calls[prefix + "desktop-memory"], "processes are counted only on request"
+            forecast.get_by_role("button", name="Посчитать, сколько освободит закрытие приложений").click()
+            expect(forecast).to_contain_text("RAM 2.0 ГБ, VRAM 0.5 ГБ")
+            expect(forecast).to_contain_text("Сам профиль ничего не закрывает")
+            expect(forecast).not_to_contain_text("Photoshop")
         with page.expect_response(lambda response: response.url.endswith("/" + name + "/apply")) as saved:
             profile.get_by_text("Применить профиль", exact=True).click()
         assert saved.value.status == 200
         expect(selector.locator("option[value='" + name + "']")).to_contain_text("действует")
     profile.get_by_text("Наблюдение за нагрузкой приложений").click()
     profile.locator("textarea").fill("Blender.exe, BLENDER, Photoshop.exe")
+    profile.get_by_role("combobox", name="Программа").select_option("photoshop")
+    profile.get_by_label("Занята при GPU, %").fill("5")
+    profile.get_by_label("Пока открыта, тяжёлые фоновые задачи ждут").check()
+    profile.get_by_label("Освобождать простаивающие локальные модели", exact=False).uncheck()
     profile.get_by_text("Сохранить список", exact=True).click()
     expect(profile.locator("textarea")).to_have_value("blender, photoshop")
     result = queue.send(action="restart")
     state = result["persisted"]
     assert result["tasks"] == 1 and state["manual"]["profileId"] == "render"
+    assert state["appRules"] == {"photoshop": {"gpuPercent": 5, "holdWhenOpen": True}} and state["releaseIdleModels"] is False
     assert state["ownerApps"] == ["blender", "photoshop"] and state["profiles"]["render"]["reserveRamMiB"] == 3000
     print("Verified six profiles and persisted mode, reserves, watched apps and task", flush=True)
     report = page.locator("details").filter(has=page.get_by_text("Эффективность Мастерской", exact=True)).last

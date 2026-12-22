@@ -379,6 +379,14 @@ describe("agent-ops HTTP authorization", () => {
       expect(applied.json()).toMatchObject({ ok: true, mode: { mode: "owner_busy", profileId: "render", limits: { reserveRamMiB: 15000, heavy: false, maxLight: 0 } } });
       const profiles = (await call("GET", "/mode/profiles", owner)).json();
       expect(profiles.profiles).toHaveLength(6);
+      // The forecast names the measured memory and switches nothing.
+      const before = JSON.stringify(ops.modeState()), look = await call("POST", "/mode/profiles/free/preview", owner, { settings: { minutes: 0, reserveRamMiB: 4096, reserveVramMiB: 1024, maxLight: 0 } });
+      expect(look.json().preview).toMatchObject({ measured: { memory: { totalMiB: expect.any(Number) } }, light: { granted: false }, heavyNow: { granted: false }, running: [], models: [] }); expect(JSON.stringify(ops.modeState())).toBe(before);
+      expect((await call("POST", "/mode/profiles/free/preview", {}, {})).statusCode).toBe(401); expect((await call("POST", "/mode/profiles/free/preview", owner, { settings: { minutes: -1 } })).statusCode).toBe(400);
+      const rules = (body: unknown) => call("PUT", "/mode/watched-apps", owner, body as Record<string, unknown>);
+      for (const bad of [{ blender: { gpuPercent: 0 } }, { blender: { cpuPercent: 101 } }, { blender: { kill: true } }, { maya: { gpuPercent: 5 } }, { blender: { holdWhenOpen: "yes" } }, []]) expect((await rules({ apps: ["Blender.exe"], rules: bad })).statusCode, JSON.stringify(bad)).toBe(400);
+      expect((await rules({ apps: ["Blender.exe", "photoshop"], rules: { blender: { gpuPercent: 5, holdWhenOpen: true }, photoshop: {} }, releaseIdleModels: false })).json()).toMatchObject({ watchedApps: ["blender", "photoshop"], rules: { blender: { gpuPercent: 5, holdWhenOpen: true } }, releaseIdleModels: false, releases: [] });
+      expect(ops.modeState().appRules).toEqual({ blender: { gpuPercent: 5, holdWhenOpen: true } }); expect((await rules({ apps: null })).json()).toMatchObject({ rules: {} });
       expect(profiles.profiles.find((profile: { id: string }) => profile.id === "graphics").settings.reserveRamMiB).not.toBe(15000);
     } finally {
       await ops.setManualMode(ops.registry.owner("test"), { mode: null });

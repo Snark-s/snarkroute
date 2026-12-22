@@ -6,7 +6,7 @@ import { goalProgress, type GoalService, type GoalSource } from "../agent-ops/go
 import type { AgentOpsStore } from "../agent-ops/store";
 import { AgentOpsError, type AgentTaskService } from "../agent-ops/tasks";
 import type { AgentIdentity, TaskKind } from "../agent-ops/types";
-import { SecretaryDiscussions, type DiscussionInbox, type DiscussionState } from "./discussions";
+import { SecretaryDiscussions, type RequestSources, type DiscussionInbox, type DiscussionState } from "./discussions";
 import type { AgentMail } from "../agent-ops/mail";
 import type { WorkRegistry } from "../agent-ops/registry";
 import type { FactoryMetric } from "../services/factory-metric";
@@ -72,7 +72,7 @@ export class SecretaryService {
   private lastError = "";
   discussions!: SecretaryDiscussions;
 
-  constructor(private readonly deps: { store: AgentOpsStore; tasks: AgentTaskService; goals: GoalService; registry: AgentRegistry; sandbox: string; mail?: AgentMail; work?: WorkRegistry; inbox?: DiscussionInbox; now?: () => number; onReport?: (report: SecretaryReport) => void; workSummary?: () => Promise<{ needsOwner: number; stalled: number; active: number; unavailable?: string[]; needsOwnerItems?: Array<{ where: string; title: string; what: string; url?: string }> }>; factoryMetric?: () => Promise<FactoryMetric>; mailDigest?: () => Promise<{ lines: string[]; delivered: () => Promise<void> }>; dailyDigest?: boolean }) {}
+  constructor(private readonly deps: { store: AgentOpsStore; tasks: AgentTaskService; goals: GoalService; registry: AgentRegistry; sandbox: string; grants?: RequestSources["grants"]; bridge?: RequestSources["bridge"]; mail?: AgentMail; work?: WorkRegistry; inbox?: DiscussionInbox; now?: () => number; onReport?: (report: SecretaryReport) => void; workSummary?: () => Promise<{ needsOwner: number; stalled: number; active: number; unavailable?: string[]; needsOwnerItems?: Array<{ where: string; title: string; what: string; url?: string }> }>; factoryMetric?: () => Promise<FactoryMetric>; mailDigest?: () => Promise<{ lines: string[]; delivered: () => Promise<void> }>; dailyDigest?: boolean }) {}
 
   private iso(): string { return new Date(this.deps.now?.() ?? Date.now()).toISOString(); }
   private identity(): AgentIdentity { return this.deps.registry.app(SECRETARY.id, SECRETARY.label); }

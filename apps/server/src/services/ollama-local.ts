@@ -81,10 +81,10 @@ export async function startOllama(): Promise<OllamaStatus> {
   return { service: "Ollama", status: "starting", online: false, residentModels: [] };
 }
 
-export async function stopOllama(): Promise<{ ok: true; releasedModels: string[] }> {
+/** Frees the memory only: Ollama itself keeps running and loads the model again on the next request. */
+export async function releaseOllamaModels(): Promise<string[]> {
   const current = await readOllamaStatus();
-  if (!current.online) return { ok: true, releasedModels: [] };
-
+  if (!current.online) return [];
   const releasedModels: string[] = [];
   for (const model of current.residentModels) {
     const response = await fetch(localServiceUrl("ollama_inference", "/api/generate"), {
@@ -96,6 +96,12 @@ export async function stopOllama(): Promise<{ ok: true; releasedModels: string[]
     if (!response.ok) throw new Error(`Ollama could not unload ${model}: HTTP ${response.status}`);
     releasedModels.push(model);
   }
+  return releasedModels;
+}
+
+export async function stopOllama(): Promise<{ ok: true; releasedModels: string[] }> {
+  if (!(await readOllamaStatus()).online) return { ok: true, releasedModels: [] };
+  const releasedModels = await releaseOllamaModels();
 
   if (!releasedModels.length && ownedPid) {
     await killProcessTree(ownedPid);

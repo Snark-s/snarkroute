@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { projectAttention, readDeferrals, selectAttention, type Sources } from "./attention";
+import { projectAttention, readDeferrals, sameQuestions, selectAttention, type Sources } from "./attention";
 
 const task = { id: "t-20261214-abc01234", agentId: "app:sample", updatedAt: "2026-12-14", title: "Тираж",
   reason: "Выбрать бумагу?", ownerReason: "owner_decision", projectId: "book", discussionKey: "task:1:v1" };
@@ -27,6 +27,15 @@ describe("one owner attention projection", () => {
     }
     s.sheet.value!.questions[0] = { ...sheet, question: "Другая бумага?" };
     expect(projectAttention(s, {}, now).count).toBe(5);
+  });
+  it("offers one answer only for the same question with a single destination each", () => {
+    const s = inputs(); s.sheet.value!.questions = []; s.sheet.value!.pending = 0;
+    s.agents.value!.questions = [task, { ...task, id: "t-20261214-abc56789", reason: " выбрать  бумагу? ", discussionKey: "task:2:v1" }, { ...task, id: "t-20261214-abc56780", reason: "Выбрать краску?", discussionKey: "task:3:v1" }, { ...task, id: "t-20261214-abc56781", discussionKey: undefined }];
+    s.agents.value!.grantRequests = [{ id: "og-1", agentLabel: "A", reason: "Выбрать бумагу?", requestExpiresAt: new Date(now + 60_000).toISOString() }];
+    const rows = projectAttention(s, {}, now).rows;
+    expect(sameQuestions(rows).map(group => group.map(row => row.discussionKey))).toEqual([["task:1:v1", "task:2:v1"]]);
+    // A deferred question and one that also lives in the sheet are answered separately.
+    expect(sameQuestions(rows.map(row => row.taskId === task.id ? { ...row, until: now + 1 } : row))).toEqual([]); expect(sameQuestions(rows.map(row => row.taskId === task.id ? { ...row, targets: [...row.targets, "sheet:4"] } : row))).toEqual([]);
   });
   it("quarantines a conflicting bridge digest even when the original is repeated", () => {
     const s = inputs();

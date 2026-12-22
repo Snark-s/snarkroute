@@ -18,7 +18,7 @@ async function main() {
     const url = "http://127.0.0.1:4518";
     const prefix = "/api/agent-ops/";
     const open = async () => {
-      const ops = await createPreviewQueue(url, dir);
+      const ops = await createPreviewQueue(url, dir, { bridgePending: () => [{ digest: "ac".repeat(32), client: "Пример", operation: "export", summary: "Тестовое разрешение", reason: "Проверить экспорт", at: "2026-12-22T10:00:00Z" }] });
       const api = Fastify(), codes = new OwnerLoginCodes();
       registerAgentOpsRoutes(api, { ops: Promise.resolve(ops), codes });
       await api.ready();
@@ -47,6 +47,12 @@ async function main() {
         if (!i) task.spec.projectId = "book";
         await app.ops.store.saveTask(task);
       }
+      // Two orders with the same question, for one common answer.
+      const same: string[] = [];
+      for (const title of ["Афиша", "Буклет"]) {
+        const { task } = await app.ops.tasks.submit(owner, { goal: title, dispatch: "manual", handoff: { prompt: "Макет" } });
+        same.push(task.id); Object.assign(task, { state: "verified", ownerQuestionAt: when, ownerReason: "owner_decision", reason: "Печатать на дизайнерской бумаге?" }); await app.ops.store.saveTask(task);
+      }
       const goal = await app.ops.goals.create(owner, { title: "Палитра макета" });
       await app.ops.goals.ask(goal.id, owner, { text: "Выбрать цвет?", reason: "owner_decision" });
       // The scheduled writers are tested separately. Seed inert reports and reopen the normal reader.
@@ -54,7 +60,7 @@ async function main() {
       await app.ops.store.writeState("secretary", { reports });
       await app.close();
       app = await open();
-      reply({ ids, goal: goal.id });
+      reply({ ids, same, goal: goal.id });
       for await (const line of createInterface({ input: process.stdin })) {
         const req = JSON.parse(line);
         if (req.action === "restart") {
@@ -65,6 +71,10 @@ async function main() {
             history: app.ops.secretary.discussions.list().map(d => ({ decided: d.decided, messages: d.messages })) });
           continue;
         }
+        if (req.action === "same") { // the questions appear only when the check is ready for them
+          for (const id of same) Object.assign(app.ops.tasks.get(id)!, { state: "blocked" }); reply({ ok: true }); continue;
+        }
+        if (req.action === "same-state") { reply({ tasks: same.map(id => { const task = app.ops.tasks.get(id)!; return { state: task.state, answers: task.ownerDecisions?.length ?? 0, attempts: task.attempts.length }; }), bridge: app.ops.secretary.discussions.list().filter(d => d.key.startsWith("bridge:")).map(d => ({ messages: d.messages, decided: d.decided })) }); continue; }
         const target = new URL(req.path, url);
         const path = decodeURIComponent(target.pathname).slice(prefix.length);
         assert.equal(target.origin, url);
@@ -72,8 +82,8 @@ async function main() {
         const dialogue = "secretary/discussions/goal:" + goal.id + ":";
         const goalPath = path.startsWith(dialogue) ? path.slice(dialogue.length) : "";
         assert.ok(req.method === "GET" && (["status", "owner-questions", "secretary", "secretary/discussions"].includes(path)
-            || /^[0-9a-f]{16}$/.test(goalPath) || ids.some(id => path.startsWith("secretary/discussions/task:" + id + ":")))
-          || req.method === "POST" && /^[0-9a-f]{16}\/(messages|decision)$/.test(goalPath));
+            || /^[0-9a-f]{16}$/.test(goalPath) || [...ids, ...same].some(id => path.startsWith("secretary/discussions/task:" + id + ":")) || /^secretary\/discussions\/bridge:[0-9a-f]{64}$/.test(path))
+          || req.method === "POST" && (/^[0-9a-f]{16}\/(messages|decision)$/.test(goalPath) || /^secretary\/discussions\/bridge:[0-9a-f]{64}\/messages$/.test(path) || same.some(id => path.startsWith("secretary/discussions/task:" + id + ":") && path.endsWith("/decision"))));
         const response = await app.api.inject({ method: req.method === "POST" ? "POST" : "GET",
           url: target.pathname + target.search, headers: req.owner ? { "x-snarkroute-owner-session": app.session } : {},
           ...(req.body ? { payload: req.body } : {}) });

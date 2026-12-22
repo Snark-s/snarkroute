@@ -184,9 +184,9 @@ export class ResourceDispatcher {
     return { vramMiB: 0, ramMiB: request.ramMiB ?? 0, source: "none", profileKey: key };
   }
 
-  /** The decision acquire() would make now, without reserving anything. */
-  async preview(request: ResourceRequest): Promise<Extract<Decision, { granted: false }> | { granted: true; estimate: ReturnType<ResourceDispatcher["estimate"]> }> {
-    const [telemetry, mode, activity] = await Promise.all([this.deps.telemetry(), this.deps.mode(), this.activityFor(request)]);
+  /** The decision acquire() would make now, without reserving anything. `as`: under a mode that is not switched on yet. */
+  async preview(request: ResourceRequest, as?: EffectiveMode): Promise<Extract<Decision, { granted: false }> | { granted: true; estimate: ReturnType<ResourceDispatcher["estimate"]> }> {
+    const [telemetry, mode, activity] = await Promise.all([this.deps.telemetry(), as ?? this.deps.mode(), this.activityFor(request)]);
     const admission = request.runtimeId && request.class === "heavy" ? await this.deps.runtimeAdmission?.(request.runtimeId, request.modelId).catch<RuntimeAdmission>(error => ({ allowed: false, requiresConfirmation: false, summary: String(error), blockers: [], warnings: [] })) : undefined;
     const denial = this.check(request, telemetry, mode, activity, admission);
     return denial ?? { granted: true, estimate: this.estimate(request, this.residentRam(admission, telemetry)) };

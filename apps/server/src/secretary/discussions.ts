@@ -9,6 +9,7 @@ import type { Goal, GoalService } from "../agent-ops/goals";
 import type { AgentOpsStore } from "../agent-ops/store";
 import { AgentOpsError, type AgentTaskService } from "../agent-ops/tasks";
 import { TASK_STATE_LABELS, type AgentIdentity, type AgentTask } from "../agent-ops/types";
+import { redactSecrets } from "../services/errors";
 import { secretaryInbox, type SecretaryQuestion, type SecretaryQuestions } from "../services/secretary-inbox";
 import { readPublicSource, type DiscussionSource } from "./sources";
 
@@ -20,14 +21,18 @@ export type DiscussionDecision = { id: string; answer: string; inputAnswer?: str
 export type DecisionDiscussion = { key: string; question: SecretaryQuestion; taskId?: string; agentId?: string; messages: DiscussionMessage[]; turns: DiscussionTurn[]; sources: DiscussionSource[]; brief?: DiscussionBrief; decision?: DiscussionDecision; partAnswers?: Record<string, string> };
 export type DiscussionState = Record<string, DecisionDiscussion>;
 type Reply = { answer: string; brief?: DiscussionBrief; readSources?: string[]; askAgent?: { question: string }; autonomy?: { action: "continue_task" | "needs_owner"; answer?: string; rationale: string; evidence?: string[] } };
-type Dependencies = { store: AgentOpsStore; goals?: GoalService; tasks: AgentTaskService; registry: AgentRegistry; mail?: AgentMail; work?: WorkRegistry; sandbox: string; inbox?: DiscussionInbox; save(): Promise<void>; reports(): Array<{ text: string; goalId?: string }>; now?: () => number; readSource?: typeof readPublicSource };
+/** Requests for a permission: they can be discussed, but only their own buttons decide. */
+export type RequestSources = { grants?: () => Array<{ id: string; agentId: string; agentLabel: string; scopes: string[]; reason: string; ttlMinutes: number; createdAt: string }>;
+  bridge?: () => Array<{ digest: string; client: string; operation: string; summary: string; reason: string; at: string }> };
+const permission = (key: string) => /^(grant|bridge):/.test(key);
+type Dependencies = RequestSources & { store: AgentOpsStore; goals?: GoalService; tasks: AgentTaskService; registry: AgentRegistry; mail?: AgentMail; work?: WorkRegistry; sandbox: string; inbox?: DiscussionInbox; save(): Promise<void>; reports(): Array<{ text: string; goalId?: string }>; now?: () => number; readSource?: typeof readPublicSource };
 const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 24);
 export const taskDiscussionKey = (task: Pick<AgentTask, "id" | "updatedAt" | "ownerQuestionAt" | "reason">) => `task:${task.id}:${digest(`${task.ownerQuestionAt ?? task.updatedAt}:${task.reason}`).slice(0, 16)}`;
 export const goalDiscussionKey = (goal: Pick<Goal, "id" | "ownerQuestion">) => {
   const q = goal.ownerQuestion;
   return "goal:" + goal.id + ":" + digest(JSON.stringify([q?.revision, q?.at, q?.by, q?.reason, q?.text])).slice(0, 16);
 };
-const validKey = (key: string) => /^(goal:g-\d{8}-[a-f0-9]{8}:[a-f0-9]{16}|sheet:\d{1,20}|task:t-\d{8}-[a-f0-9]{8}(?::[a-f0-9]{16})?)$/.test(key);
+const validKey = (key: string) => /^(grant:og-\d{8}-[a-f0-9]{8}|bridge:[a-f0-9]{64}|goal:g-\d{8}-[a-f0-9]{8}:[a-f0-9]{16}|sheet:\d{1,20}|task:t-\d{8}-[a-f0-9]{8}(?::[a-f0-9]{16})?)$/.test(key);
 const active = (turn: DiscussionTurn) => !["completed", "error"].includes(turn.status);
 const taskPattern = /\bt-\d{8}-[a-f0-9]{8}\b/;
 const text = (value: unknown, max = 10_000) => typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -52,6 +57,15 @@ export class SecretaryDiscussions {
   }
   private async question(key: string, fresh = false): Promise<{ question: SecretaryQuestion; task?: AgentTask; agentId?: string }> {
     if (!validKey(key)) fail("Некорректный идентификатор обсуждения.");
+    if (permission(key)) {
+      const id = key.slice(key.indexOf(":") + 1), gone = "Запрос уже решён, отозван или истёк. История доступна для чтения.";
+      if (key.startsWith("grant:")) {
+        const grant = this.deps.grants?.().find(item => item.id === id); if (!grant) return fail(gone, 409);
+        return { question: { id, date: grant.createdAt, agent: grant.agentLabel, question: grant.reason, suggestions: "Разрешить / отказать", answer: "", note: `Доверенность на ${grant.ttlMinutes} мин. Просит права: ${grant.scopes.join(", ")}`, closed: false }, agentId: grant.agentId };
+      }
+      const operation = this.deps.bridge?.().find(item => item.digest === id); if (!operation) return fail(gone, 409);
+      return { question: { id: id.slice(0, 12), date: operation.at, agent: operation.client, question: redactSecrets(operation.reason || operation.summary), suggestions: "Одобрить один раз / отказать", answer: "", note: redactSecrets(`Операция Моста ${operation.operation}. ${operation.summary}`).slice(0, 2000), closed: false } };
+    }
     if (key.startsWith("goal:")) {
       const goal = this.deps.goals?.require(key.split(":")[1], this.me());
       if (!goal?.ownerQuestion || goal.state !== "active" || key !== goalDiscussionKey(goal))
@@ -96,6 +110,7 @@ export class SecretaryDiscussions {
     return this.serial(key, async () => {
       const value = text(input.text), requestKey = text(input.requestKey, 200);
       if (!value || !requestKey || (input.text?.length ?? 0) > 10_000) fail("Нужны сообщение до 10 000 символов и requestKey.");
+      if (permission(key) && input.kind === "autonomy") fail("Разрешения и доверенности Секретарь сама не выдаёт.", 403);
       const d = await this.ensure(key), existing = d.turns.find(t => t.requestKey === requestKey);
       if (existing) { if (existing.text !== value || existing.kind !== (input.kind ?? "message") || Boolean(existing.askAgent) !== Boolean(input.askAgent)) fail("Этот requestKey уже использован для другого сообщения.", 409); await this.deps.save(); return structuredClone(d); }
       const current = await this.question(key, true);
@@ -272,6 +287,7 @@ export class SecretaryDiscussions {
     return this.serial(key, async () => { const d = await this.ensure(key); await this.commit(d, identity, input); return structuredClone(d); });
   }
   private async commit(d: DecisionDiscussion, identity: AgentIdentity, input: { answer: string; expectedQuestion: string; rationale?: string }): Promise<void> {
+    if (permission(d.key)) fail("Это запрос разрешения. Ответ словами его не выдаёт: нажми «Разрешить» или «Отказать» в карточке запроса.", 409);
     let answer = text(input.answer);
     if (!answer || input.answer.length > 10_000 || !input.expectedQuestion) fail("Нужны окончательный ответ и исходный вопрос.");
     if (d.decision) {

@@ -11,7 +11,7 @@ type Draft = { text: string; answer: string; requestKey: string; kind?: "message
 const names: Record<string, string> = { owner: "Ты", secretary: "Секретарь", agent: "Ответственный агент", system: "Состояние" };
 const unfinished = (d?: Discussion) => d?.turns.some(t => !["completed", "error"].includes(t.status)) ?? false;
 
-export function DecisionDialogue({ apiBase, questionKey, question, why = "", options = "", onDecision, decisionExtras, readOnly = false }: { apiBase: string; questionKey: string; question: string; why?: string; options?: string; onDecision?: () => void; decisionExtras?: ReactNode; readOnly?: boolean }) {
+export function DecisionDialogue({ apiBase, questionKey, question, why = "", options = "", onDecision, decisionExtras, readOnly = false, discussOnly = false }: { discussOnly?: boolean; apiBase: string; questionKey: string; question: string; why?: string; options?: string; onDecision?: () => void; decisionExtras?: ReactNode; readOnly?: boolean }) {
   const storageKey = `snarkroute:secretary:draft:${questionKey}`;
   const [draft, setDraft] = useState<Draft>(() => { try { return { text: "", answer: "", requestKey: "", ...JSON.parse(localStorage.getItem(storageKey) ?? "{}") }; } catch { return { text: "", answer: "", requestKey: "" }; } });
   const [discussion, setDiscussion] = useState<Discussion>(), [mode, setMode] = useState<"discussion" | "decision">("discussion");
@@ -70,7 +70,8 @@ export function DecisionDialogue({ apiBase, questionKey, question, why = "", opt
       <button type="button" className="secretaryButton" onClick={() => void load()}>Повторить загрузку обсуждения</button>
     </> : <p role="status">Загружаю обсуждение…</p>}
   </div>;
-  if (!readOnly && discussion.question.question !== question)
+  // A permission request is shown by its own number; the server hides secrets in its text.
+  if (!readOnly && !discussOnly && discussion.question.question !== question)
     return <p role="alert">Обсуждение относится к другому вопросу. Обнови источники.</p>;
   const final = discussion?.decision, waiting = unfinished(discussion), brief = discussion?.brief;
   return <div className="decisionDialogue">
@@ -78,18 +79,18 @@ export function DecisionDialogue({ apiBase, questionKey, question, why = "", opt
       <h3><span>Что требуется</span>{brief?.required || (question.length > 260 ? `${question.slice(0, 257)}…` : question)}</h3>
       {brief?.why || why ? <div><b>Почему возник вопрос</b><SecretaryMarkdown text={brief?.why || why} /></div> : null}
       {brief?.options.length || options ? <div><b>Варианты</b>{brief?.options.length ? <ul>{brief.options.map((option, i) => <li key={i}><SecretaryMarkdown text={option} /></li>)}</ul> : <SecretaryMarkdown text={options} />}</div> : null}
-      <div><b>Рекомендация Секретаря</b><SecretaryMarkdown text={brief?.recommendation || "Пока не сформирована. Можно сразу принять решение или попросить Секретаря изучить вопрос."} /></div>
+      <div><b>Рекомендация Секретаря</b><SecretaryMarkdown text={brief?.recommendation || (discussOnly ? "Пока не сформирована. Можно спросить Секретаря, чем рискуешь, до того как разрешать." : "Пока не сформирована. Можно сразу принять решение или попросить Секретаря изучить вопрос.")} /></div>
       <details><summary>Подробности и исходный вопрос</summary><SecretaryMarkdown text={question} />{discussion?.taskId ? <p>Исходная задача: {discussion.taskId}</p> : null}</details>
     </div> : null}
     <div className="dialogueTabs" role="tablist" aria-label="Режим карточки">
       <button type="button" role="tab" aria-selected={mode === "discussion"} onClick={() => setMode("discussion")}>Обсуждение{discussion?.messages.length ? ` (${discussion.messages.length})` : ""}</button>
-      <button type="button" role="tab" aria-selected={mode === "decision"} onClick={() => setMode("decision")}>Решение</button>
+      {discussOnly ? null : <button type="button" role="tab" aria-selected={mode === "decision"} onClick={() => setMode("decision")}>Решение</button>}
     </div>
     {error ? <div className="errorBanner" role="alert">{error}</div> : null}
     {mode === "discussion" ? <div role="tabpanel">
       <details className="dialogueHistory" open><summary>Переписка · {discussion?.messages.length ?? 0}</summary>
         <div className="dialogueMessages" aria-live="polite" aria-relevant="additions text">
-          {!discussion?.messages.length ? <p className="secretaryContext">Здесь можно уточнить смысл, проверить условия и обсудить последствия. Решение фиксируется отдельной кнопкой.</p> : null}
+          {!discussion?.messages.length ? <p className="secretaryContext">Здесь можно уточнить смысл, проверить условия и обсудить последствия. {discussOnly ? "Разрешение даёт только кнопка в карточке запроса." : "Решение фиксируется отдельной кнопкой."}</p> : null}
           {discussion?.messages.map(message => <article key={message.id} className={`dialogueMessage ${message.role}`}><header><strong>{names[message.role] ?? message.role}</strong><time dateTime={message.at}>{new Date(message.at).toLocaleString("ru-RU")}</time></header><SecretaryMarkdown text={message.text} /></article>)}
         </div>
       </details>
@@ -99,7 +100,7 @@ export function DecisionDialogue({ apiBase, questionKey, question, why = "", opt
         <textarea id={`discussion-${questionKey}`} rows={3} maxLength={10_000} placeholder="Объясни, пожалуйста, что означает это условие и какие у него последствия…" value={draft.text} disabled={busy} onChange={event => setDraft(d => ({ ...d, text: event.target.value, requestKey: "", kind: undefined, askAgent: undefined }))} />
         <div className="dialogueActions"><button className="secretaryButton primary" type="submit" disabled={busy || waiting || !draft.text.trim()}>{busy ? <LoaderCircle className="spin" /> : <Send />} Отправить сообщение</button>
           <button className="secretaryButton" type="button" disabled={busy || waiting || !draft.text.trim()} onClick={() => send("message", true)}>Уточнить у автора</button>
-          {!questionKey.startsWith("goal:") && <button className="secretaryButton" type="button" disabled={busy || waiting} onClick={() => send("autonomy")}>Реши сама</button>}</div>
+          {!discussOnly && !questionKey.startsWith("goal:") && <button className="secretaryButton" type="button" disabled={busy || waiting} onClick={() => send("autonomy")}>Реши сама</button>}</div>
       </form> : null}
       {discussion?.sources.length ? <details className="dialogueSources"><summary>Источники ({discussion.sources.length})</summary>{discussion.sources.map(source => <details key={source.id}><summary>{source.url ? <a href={/^(https?:\/\/|\/api\/)/i.test(source.url) ? source.url : undefined} target="_blank" rel="noopener noreferrer">{source.title}</a> : source.title}</summary>{source.error ? <p className="secretaryContext">Не прочитан: {source.error}</p> : <SecretaryMarkdown text={source.text ?? ""} />}<small>Проверено: {new Date(source.checkedAt).toLocaleString("ru-RU")}</small></details>)}</details> : null}
     </div> : <div role="tabpanel">

@@ -4,7 +4,7 @@ import runpy
 import subprocess
 import tempfile
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 pr = runpy.run_path(str(Path(__file__).with_name("project-context-check.py")))
@@ -53,7 +53,8 @@ class Stand(base["Stand"]):
         if path in [base["STATUS"], agents, prefix + "secretary", discussion] or path.startswith(discussion + "/"):
             if request.method != "GET":
                 self.writes.append(path.rsplit("/", 1)[1])
-                if not path.startswith(discussion + "/goal") or self.writes[-1] not in ["messages", "decision"]:
+                key = unquote(path[len(discussion) + 1:])
+                if not (key.startswith("goal:") and self.writes[-1] in ["messages", "decision"] or key.startswith("bridge:") and self.writes[-1] == "messages" or key.startswith("task:") and self.writes[-1] == "decision"):
                     self.errors.append("Unexpected write " + path)
                     return route.abort()
             self.calls[path] += 1
@@ -128,6 +129,15 @@ def run(browser, dist, queue):
     expect(cards).to_have_count(1)
     cards.get_by_text("Проверить запрос").click()
     expect(panel.get_by_text("Одобрить один раз")).to_have_count(1)
+    request = panel.locator(".bridgePanel .decisionDialogue")
+    expect(request).to_contain_text("Разрешение даёт только кнопка в карточке запроса")
+    expect(request.get_by_role("tab", name="Решение", exact=True)).to_have_count(0)
+    expect(request.get_by_role("button", name="Реши сама")).to_have_count(0)
+    request.get_by_label("Сообщение Секретарю").fill("Чем я рискую?")
+    request.get_by_role("button", name="Отправить сообщение").click()
+    expect(request.get_by_role("tab", name="Обсуждение (1)")).to_be_visible()
+    assert stand.writes == ["messages"] and queue.send(action="same-state")["bridge"] == [dict(messages=1, decided=False)]
+    stand.writes.clear()
     back.click()
     panel.get_by_label("Источник", exact=True).select_option("")
     panel.get_by_text("Отложить вопросы задач на час (2)").click()
@@ -203,6 +213,23 @@ def run(browser, dist, queue):
     expect(panel.locator(".attentionCard")).to_have_count(4)
     print("Ambiguous sheet number blocked, 401 cleared private data, login and fresh count restored", flush=True)
     assert stand.writes == ["messages", "decision"] and not stand.errors, (stand.writes, stand.errors)
+    queue.send(action="same")
+    refresh.click()
+    expect(badge).to_have_text("7")
+    same = panel.locator(".attentionSame")
+    expect(same).to_contain_text("Один и тот же вопрос · 2")
+    expect(same.get_by_role("button")).to_be_disabled()
+    same.get_by_label("Общий ответ").fill("Да, на дизайнерской")
+    same.get_by_label("Буклет").uncheck()
+    expect(same.get_by_role("button")).to_have_text("Ответить на выбранные (1)")
+    same.get_by_label("Буклет").check()
+    same.get_by_role("button", name="Ответить на выбранные (2)").click()
+    expect(badge).to_have_text("5")
+    expect(same).to_have_count(0)
+    answered = queue.send(action="same-state")["tasks"]
+    assert [row["answers"] for row in answered] == [1, 1] and all(row["attempts"] == 0 and row["state"] != "blocked" for row in answered), answered
+    assert stand.writes == ["messages", "decision", "decision", "decision"] and not stand.errors, (stand.writes, stand.errors)
+    print("Bridge request discussed without a grant, one answer recorded for two identical questions", flush=True)
     print("Separate message and decision, two queue restarts, single receipt, read-only history search and zero dispatches passed", flush=True)
     context.close()
 

@@ -72,6 +72,7 @@ export function OwnerQuestionsPanel({ apiBase, target }: { apiBase: string; targ
         <button type="button" className="secretaryButton primary" disabled={Boolean(busy)} onClick={() => void grantAction(grant.id, "approve")}>{busy === `${grant.id}:approve` ? <LoaderCircle className="spin" /> : <CheckCircle2 />} Разрешить</button>
         <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void grantAction(grant.id, "deny")}>{busy === `${grant.id}:deny` ? <LoaderCircle className="spin" /> : <X />} Отказать</button>
       </div>
+      <DecisionDialogue key={"grant:" + grant.id} discussOnly apiBase={apiBase} questionKey={"grant:" + grant.id} question={grant.reason} why={grant.scopes.map(scope => SCOPE[scope] ?? scope).join("; ")} />
     </article>)}
     {activeGrants.map(grant => <article key={grant.id} className="secretaryQuestion">
       <div className="secretaryMeta"><strong><KeyRound /> Действует доверенность: {grant.agentLabel}</strong><span>{grant.id} · до {grant.expiresAt ? new Date(grant.expiresAt).toLocaleString("ru-RU") : "—"} · действий: {grant.uses}</span></div>

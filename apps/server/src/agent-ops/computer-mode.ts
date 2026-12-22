@@ -1,3 +1,4 @@
+import type { AppRule } from "./activity";
 import { COMPUTER_MODE_LABELS, type ComputerMode } from "./types";
 
 export const OWNER_TIMEZONE = "Europe/Moscow";
@@ -25,6 +26,10 @@ export type ComputerModeState = {
   ownerApps: string[];
   /** Set when the owner edited ownerApps by hand; otherwise the current default list applies. */
   ownerAppsCustomized?: boolean;
+  /** Rules of single programs, by process name. */
+  appRules?: Record<string, AppRule>;
+  /** false: idle local models stay in memory when the owner starts working. */
+  releaseIdleModels?: boolean;
 };
 
 export type EffectiveMode = {

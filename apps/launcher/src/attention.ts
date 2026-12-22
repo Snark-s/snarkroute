@@ -17,7 +17,7 @@ export const sourceOf = (target: string) => target.split(":")[0] as keyof typeof
 export type Deferrals = Record<string, number>;
 type Entry = {
   id: string; title: string; reason: string; consequence: string; category: keyof typeof categories;
-  author: string; taskId?: string; projectId?: string; revision: string;
+  author: string; taskId?: string; projectId?: string; revision: string; discussionKey?: string;
 };
 export type AttentionRow = Entry & { targets: string[]; version: string; canDefer: boolean; until?: number };
 export type AttentionView = { rows: AttentionRow[]; count?: number; warnings: string[]; deferred: number; wakeAt?: number };
@@ -73,12 +73,12 @@ export function projectAttention(data: Sources, deferrals: Deferrals, now: numbe
   }
   for (const t of agents?.questions ?? []) {
     if (!t.ownerReason) continue;
-    add({ id: "task:" + t.id, title: t.title, taskId: t.id, projectId: t.projectId, author: t.agentId,
+    add({ id: "task:" + t.id, title: t.title, taskId: t.id, projectId: t.projectId, author: t.agentId, discussionKey: t.discussionKey,
       reason: t.reason, category: classify(t.reason, t.ownerReason), revision: t.discussionKey ?? t.updatedAt,
       consequence: t.nextStep || "После ответа задача вернётся в очередь." });
   }
   for (const g of agents?.goalQuestions ?? []) {
-    add({ id: "goal:" + g.goalId, title: g.title, author: g.by, reason: g.text, category: classify(g.text, g.reason),
+    add({ id: "goal:" + g.goalId, title: g.title, author: g.by, reason: g.text, category: classify(g.text, g.reason), discussionKey: g.discussionKey,
       revision: g.discussionKey ?? g.at, consequence: "Ответ сохранится в цели и будет доступен исполнителю." });
   }
   for (const g of agents?.grantRequests ?? []) {
@@ -108,7 +108,7 @@ export function projectAttention(data: Sources, deferrals: Deferrals, now: numbe
       linked.targets.push(id);
       continue;
     }
-    add({ id, title: "Вопрос №" + q.id + " · " + q.agent, author: q.agent, reason: q.question,
+    add({ id, discussionKey: id, title: "Вопрос №" + q.id + " · " + q.agent, author: q.agent, reason: q.question,
       revision: JSON.stringify([q.date, q.agent, q.note, q.suggestions]), category: classify(q.question),
       taskId: ref?.startsWith("t-") ? ref : undefined, consequence: "Окончательный ответ попадёт в исходный реестр." });
   }
@@ -130,6 +130,15 @@ export function projectAttention(data: Sources, deferrals: Deferrals, now: numbe
   const list = [...rows.values()].sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category));
   return { rows: list, warnings: [...new Set(warnings)], count: warnings.length ? undefined : list.length,
     deferred: list.filter(r => r.until).length, wakeAt };
+}
+
+/** One answer can close several questions only when they ask exactly the same and each has a single destination. */
+export function sameQuestions(rows: AttentionRow[]): AttentionRow[][] {
+  const groups = new Map<string, AttentionRow[]>();
+  for (const row of rows) if (!row.until && row.discussionKey && row.targets.length === 1 && row.category !== "technical" && ["task", "goal", "sheet"].includes(sourceOf(row.id))) {
+    const key = normalize(row.reason).toLowerCase(); groups.set(key, [...groups.get(key) ?? [], row]);
+  }
+  return [...groups.values()].filter(group => group.length > 1);
 }
 
 export function selectAttention(rows: AttentionRow[], filter: string, source: string, query: string) {

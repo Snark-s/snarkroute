@@ -31,6 +31,7 @@ import { registerWhiteRabbitRoutes } from "./white-rabbit";
 import { registerAdvancedDispatchRoutes } from "./advanced-dispatch";
 import { handoffStatus } from "../agent-ops/handoff";
 import { DesktopMemoryProfile } from "../agent-ops/desktop-memory-profile";
+import type { AppRule } from "../agent-ops/activity";
 import { readBridgeResourceProfiles, saveBridgeResourceProfiles } from "../services/snarkbridge-policy";
 import { readPassportVersion } from "../agent-ops/passport";
 import { routePreviewFor, runWorkshopPreflight } from "../agent-ops/preflight";
@@ -830,21 +831,29 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
     if (!Object.hasOwn(COMPUTER_PROFILES, id)) throw new AgentOpsError("BAD_REQUEST", "Неизвестный профиль.", {}, 400);
     return id as ComputerProfileId;
   }
+  const watching = (ops: AgentOps) => ({ rules: ops.modeState().appRules ?? {}, releaseIdleModels: ops.modeState().releaseIdleModels !== false, releases: ops.idleModelReleases() });
   app.get(`${ROOT}/mode/profiles`, handle(async (ops, identity) => {
     ownerOnly(identity, "Профили ресурсов");
-    return { ok: true, profiles: computeProfiles(ops.modeState()), active: (await ops.mode()).profileId, watchedApps: ops.modeState().ownerApps };
+    return { ok: true, profiles: computeProfiles(ops.modeState()), active: (await ops.mode()).profileId, watchedApps: ops.modeState().ownerApps, ...watching(ops) };
   }));
   app.put(`${ROOT}/mode/watched-apps`, handle(async (ops, identity, request) => {
     ownerOnly(identity, "Приложения владельца");
-    const apps = (request.body as { apps?: unknown } | undefined)?.apps;
-    if (apps === null) { await ops.setWatchedApps(identity, null); return { ok: true, watchedApps: ops.modeState().ownerApps }; }
+    const { apps, rules, releaseIdleModels } = (request.body ?? {}) as { apps?: unknown; rules?: unknown; releaseIdleModels?: unknown };
+    if (apps === null) { await ops.setWatchedApps(identity, null); return { ok: true, watchedApps: ops.modeState().ownerApps, ...watching(ops) }; }
     const names = Array.isArray(apps) ? apps.map(app => typeof app === "string"
       ? app.trim().toLowerCase().replace(/\.exe$/, "").trim() : "") : undefined;
     if (!names || names.length > 50 || names.some(name => !/^[\p{L}\p{N} ._-]{1,64}$/u.test(name) || !/[\p{L}\p{N}_-]/u.test(name))) {
       throw new AgentOpsError("BAD_REQUEST", "Нужны имена процессов без путей.", {}, 400);
     }
-    await ops.setWatchedApps(identity, [...new Set(names)]);
-    return { ok: true, watchedApps: ops.modeState().ownerApps };
+    const kept: Record<string, AppRule> = {}, bad = () => new AgentOpsError("BAD_REQUEST", "Правило приложения: доли GPU и процессора от 1 до 100 и ожидание, пока программа открыта.", {}, 400);
+    if (releaseIdleModels !== undefined && typeof releaseIdleModels !== "boolean" || rules !== undefined && (!rules || typeof rules !== "object" || Array.isArray(rules))) throw bad();
+    for (const [name, value] of Object.entries((rules ?? {}) as Record<string, AppRule>)) {
+      const share = (part: unknown) => part === undefined || typeof part === "number" && Number.isInteger(part) && part >= 1 && part <= 100;
+      if (!names.includes(name) || !value || typeof value !== "object" || Object.keys(value).some(key => !["gpuPercent", "cpuPercent", "holdWhenOpen"].includes(key)) || !share(value.gpuPercent) || !share(value.cpuPercent) || value.holdWhenOpen !== undefined && typeof value.holdWhenOpen !== "boolean") throw bad();
+      if (value.gpuPercent || value.cpuPercent || value.holdWhenOpen) kept[name] = { ...(value.gpuPercent ? { gpuPercent: value.gpuPercent } : {}), ...(value.cpuPercent ? { cpuPercent: value.cpuPercent } : {}), ...(value.holdWhenOpen ? { holdWhenOpen: true } : {}) };
+    }
+    await ops.setWatchedApps(identity, [...new Set(names)], { ...(rules !== undefined ? { rules: kept } : {}), ...(typeof releaseIdleModels === "boolean" ? { releaseIdleModels } : {}) });
+    return { ok: true, watchedApps: ops.modeState().ownerApps, ...watching(ops) };
   }));
 
   function profileSettings(input: unknown) {
@@ -864,6 +873,12 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
     ownerOnly(identity, "Профили ресурсов");
     await ops.setComputerProfile(identity, profileId(request), profileSettings(request.body));
     return { ok: true, profiles: computeProfiles(ops.modeState()), active: (await ops.mode()).profileId };
+  }));
+  /** Measured now, and what the dispatcher would answer under this profile. Changes nothing. */
+  app.post(`${ROOT}/mode/profiles/:id/preview`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Профили ресурсов");
+    const input = (request.body ?? {}) as { settings?: unknown };
+    return { ok: true, preview: await ops.previewComputerProfile(identity, profileId(request), input.settings === undefined ? undefined : profileSettings(input.settings)) };
   }));
   app.post(`${ROOT}/mode/profiles/:id/apply`, handle(async (ops, identity, request) => {
     ownerOnly(identity, "Профили ресурсов");

@@ -2,6 +2,7 @@ import { humanError } from "./workshopResource";
 import { useWorkshopResource, useWorkshopActive } from "./workshopActivity";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
+import { DecisionDialogue } from "./DecisionDialogue";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { LoaderCircle, RefreshCw, ShieldCheck, X } from "lucide-react";
 
@@ -74,6 +75,7 @@ export function BridgePanel({ apiBase, target }: { apiBase: string; target?: str
         </button>
         <button type="button" className="secretaryButton" disabled={!fresh || Boolean(busy)} onClick={() => void decide(item, "reject")}><X /> Отказать</button>
       </div>
+      <DecisionDialogue key={item.digest} discussOnly apiBase={apiBase} questionKey={"bridge:" + item.digest} question={item.reason || item.summary} why={OPERATION[item.operation] ?? item.operation} />
     </article>)}
     <details className="secretaryArchive" onToggle={event => setPolicyOpen(event.currentTarget.open)}>
       <summary>Уровни клиентов моста{clients ? " (" + clients.length + ")" : ""}</summary>

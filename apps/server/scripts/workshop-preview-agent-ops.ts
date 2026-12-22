@@ -13,10 +13,10 @@ const prefix = "/api/agent-ops";
 const reads = new Set(["/status", "/goals", "/tasks", "/whoami", "/mode/profiles", "/workshop-performance"]);
 const taskRead = /^\/tasks\/t-\d{8}-[a-f0-9]{8}(?:\/(?:log|tree|result|text-result|media-result|handoff))?$/;
 
-export async function createPreviewQueue(apiUrl: string, directory: string) {
+export async function createPreviewQueue(apiUrl: string, directory: string, extra: Pick<NonNullable<Parameters<typeof createAgentOps>[0]>, "bridgePending"> = {}) {
   const workspaces = join(directory, "projects");
   await mkdir(workspaces, { recursive: true });
-  return createAgentOps({
+  return createAgentOps({ ...extra,
     directory: join(directory, "agent-ops"), workspaceRoots: [workspaces], apiUrl, adapters: [],
     automaticTaskProcessing: false, ledger: new QuotaLedger(),
     activity: new ActivityMonitor(async () => ({

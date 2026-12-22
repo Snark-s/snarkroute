@@ -89,7 +89,7 @@ async function main() {
         const path = target.pathname;
         const local = path.startsWith(prefix) ? path.slice(prefix.length) : "";
         assert.ok(req.method === "GET" && (path === "/api/sentinel" || ["status", "mode/profiles", "workshop-performance"].includes(local))
-          || req.method === "POST" && /^mode\/profiles\/(night|free|render|regular|graphics|away)\/apply$/.test(local)
+          || req.method === "POST" && /^mode\/profiles\/(night|free|render|regular|graphics|away)\/(apply|preview)$/.test(local)
           || req.method === "PUT" && local === "mode/watched-apps");
         const response = await app.api.inject({ method: req.method,
           url: path + target.search, headers: req.owner ? { "x-snarkroute-owner-session": app.session } : {},

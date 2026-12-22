@@ -4,12 +4,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { freemem, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { AgentRegistry, agentBrief, type AgentRecord } from "./agents";
-import { ActivityMonitor, assessOwnerActivity, type OwnerActivity } from "./activity";
+import { ActivityMonitor, assessOwnerActivity, type AppRule, type OwnerActivity } from "./activity";
+import { IdleModels, type IdleModelRelease } from "./idle-models";
+import { listBridgePending, type BridgePending } from "../services/snarkbridge-policy";
 import { CallerAttribution } from "./caller-process";
 import { CapabilityCatalog, type ToolGroup } from "./catalog";
 import { createStatusProbe } from "../services/status-probe-cache";
 import { registerTesseractRuntime, tesseractService } from "../services/tesseract-local";
-import { defaultComputerModeState, effectiveComputerMode, computeProfiles, validateScheduleRule, type ComputerProfileId, type ProfileSettings, type ComputerModeState, type ManualMode, type ModeLimits, type ScheduleRule } from "./computer-mode";
+import { COMPUTER_PROFILES, defaultComputerModeState, effectiveComputerMode, computeProfiles, validateScheduleRule, type ComputerProfileId, type ProfileSettings, type ComputerModeState, type ManualMode, type ModeLimits, type ScheduleRule } from "./computer-mode";
 import { currentOpsContext, opsContext } from "./context";
 import { GoldfishReviewService } from "./goldfish";
 import { WorkshopScheduler, type ScheduleSource } from "./schedules";
@@ -86,7 +88,7 @@ export function setAgentOpsTextRunner(runner: TextRunner): void { textRunner = r
 /** SnarkRoute's own runtime processes: their load is our leased work, not the owner's. */
 const OWN_PROCESS_NAMES = ["ollama", "ollama app", "ollama_llama_server", "llama-server", "sd-server", "codex", "claude"];
 
-export async function createAgentOps(options: { directory?: string; apiUrl?: string; adapters?: ExecutorAdapter[]; secretaryInbox?: DiscussionInbox; tickMs?: number; automaticTaskProcessing?: false; telemetry?: () => Promise<Telemetry>; workspaceRoots?: string[]; ledger?: QuotaLedger; activity?: ActivityMonitor; runtimeAdmission?: RuntimeAdmissionCheck } = {}) {
+export async function createAgentOps(options: { directory?: string; apiUrl?: string; adapters?: ExecutorAdapter[]; secretaryInbox?: DiscussionInbox; tickMs?: number; automaticTaskProcessing?: false; telemetry?: () => Promise<Telemetry>; workspaceRoots?: string[]; ledger?: QuotaLedger; activity?: ActivityMonitor; runtimeAdmission?: RuntimeAdmissionCheck; bridgePending?: () => BridgePending[] } = {}) {
   if (options.automaticTaskProcessing === false && !options.adapters) {
     throw new Error("Disabling task processing requires explicitly supplied adapters.");
   }
@@ -153,10 +155,12 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
 
   const activityMonitor = options.activity ?? new ActivityMonitor();
   // What a running attempt really takes: the same sample, summed over the process it started and all its children.
-  activityMonitor.onSample = sample => tasks?.recordLoad(sample);
+  // Declared before the first sample: it can arrive while the rest of the service is still being built.
+  let idleModels: IdleModels | undefined;
+  activityMonitor.onSample = sample => { tasks?.recordLoad(sample); if (idleModels) void ownerActivity({ heavyLeaseActive: true }).then(now => idleModels?.check(now, activityMonitor.recent())).catch(() => undefined); };
   activityMonitor.start();
   const ownerActivity = async (context: { heavyLeaseActive: boolean }): Promise<OwnerActivity> =>
-    assessOwnerActivity(activityMonitor.recent(), { ownerApps: modeState.ownerApps, ownProcessNames: OWN_PROCESS_NAMES, heavyLeaseActive: context.heavyLeaseActive });
+    assessOwnerActivity(activityMonitor.recent(), { ownerApps: modeState.ownerApps, appRules: modeState.appRules, ownProcessNames: OWN_PROCESS_NAMES, heavyLeaseActive: context.heavyLeaseActive });
 
   const inlineHolders = new Set<string>();
   let tasks: AgentTaskService | undefined;
@@ -188,6 +192,16 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     persist: state => store.writeState("leases", state)
   });
   dispatcher.restore(await store.readState("leases", {}));
+
+  const releasedModels = (await store.readState<{ releases?: IdleModelRelease[] }>("idle-models", {})).releases ?? [];
+  // Test queues have no real runtimes and never unload anything.
+  if (!options.adapters) idleModels = new IdleModels({
+    enabled: () => modeState.releaseIdleModels !== false,
+    runtimes: async () => (await supervisor.readLocalRuntimeSnapshot()).runtimes, unload: async id => id === "ollama" ? (await import("../services/ollama-local")).releaseOllamaModels() : supervisor.stopLocalRuntime(id),
+    loadsOnDemand: id => id === "ollama" || Boolean(registryModule.localRuntimeController(id)?.canStartModel),
+    leases: () => dispatcher.list(), lastUsedAt: id => { const last = dispatcher.recentEvents().find(event => event.lease.runtimeId === id); return last ? Date.parse(last.at) : undefined; },
+    ownProcesses: OWN_PROCESS_NAMES.filter(name => !["codex", "claude"].includes(name)), save: releases => store.writeState("idle-models", { releases })
+  }, releasedModels);
 
   const ledger = options.ledger ?? await sharedQuotaLedgerReady();
   for (const id of ["buzha_codex", "buzha_claude"]) ledger.correctTaskBudgetFailure(id);
@@ -362,7 +376,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       });
     }
   });
-  const secretary = new SecretaryService({ store, tasks: taskService, goals, registry, mail, work, inbox: options.secretaryInbox, sandbox: join(directory, "sandbox"), dailyDigest: !options.adapters,
+  const secretary = new SecretaryService({ store, tasks: taskService, goals, registry, mail, work, inbox: options.secretaryInbox, grants: () => ownerGrants.pending(), bridge: options.bridgePending ?? (() => options.adapters ? [] : listBridgePending()), sandbox: join(directory, "sandbox"), dailyDigest: !options.adapters,
     ...(!options.adapters ? { factoryMetric: readFactoryMetric, mailDigest: () => ownerMail.morning() } : {}),
     workSummary: async () => {
       const { items: all, sources } = await work.list();
@@ -640,12 +654,31 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     });
   }
 
-  async function setWatchedApps(identity: AgentIdentity, apps: string[] | null) {
+  async function setWatchedApps(identity: AgentIdentity, apps: string[] | null, more: { rules?: Record<string, AppRule>; releaseIdleModels?: boolean } = {}) {
     if (!identity.policy.canSetComputerMode) throw new Error("Список приложений меняет только владелец.");
     await updateMode(draft => {
       draft.ownerApps = apps ? [...apps] : defaultComputerModeState().ownerApps;
       draft.ownerAppsCustomized = apps !== null;
+      if (more.rules || apps === null) draft.appRules = more.rules ?? {};
+      if (more.releaseIdleModels !== undefined) draft.releaseIdleModels = more.releaseIdleModels;
     });
+  }
+
+  /** What the profile would change right now. Nothing is switched, reserved or unloaded. */
+  async function previewComputerProfile(identity: AgentIdentity, id: ComputerProfileId, settings?: ProfileSettings) {
+    if (!identity.policy.canSetComputerMode) throw new Error("Режим компьютера переключает только владелец.");
+    const draft = structuredClone(modeState), preset = COMPUTER_PROFILES[id];
+    if (settings) draft.profiles = { ...draft.profiles, [id]: { minutes: settings.minutes, ...sanitizeLimits(settings) } };
+    draft.manual = { mode: preset.mode, profileId: id, setAt: new Date().toISOString(), by: identity.id };
+    const as = effectiveComputerMode(draft), measured = await statusTelemetry();
+    const base = { holder: "preview", agentId: "preview", purpose: "Оценка профиля", origin: "agent" as const }, heavyVramMiB = Math.min(8192, Math.round((measured.gpu?.totalMiB ?? 0) / 2));
+    const [heavy, light, current, models] = await Promise.all([
+      dispatcher.preview({ ...base, class: "heavy", vramMiB: heavyVramMiB, ramMiB: 4096 }, as), dispatcher.preview({ ...base, class: "light", ramMiB: 512 }, as),
+      dispatcher.preview({ ...base, class: "heavy", vramMiB: heavyVramMiB, ramMiB: 4096 }), idleModels?.idle(activityMonitor.recent()).catch(() => []) ?? []]);
+    const say = (decision: { granted: boolean; reason?: string }) => ({ granted: decision.granted, ...(decision.reason ? { reason: decision.reason } : {}) });
+    return { measured, typical: { heavyVramMiB, heavyRamMiB: 4096 }, heavy: say(heavy), light: say(light), heavyNow: say(current),
+      running: dispatcher.list().filter(lease => lease.class === "heavy").map(lease => lease.purpose),
+      models: models.map(row => ({ id: row.id, label: row.label, models: row.residentModelIds ?? [], vramMiB: Object.values(row.residentVramMiB ?? {}).reduce((sum, size) => sum + size, 0) })), releaseIdleModels: modeState.releaseIdleModels !== false };
   }
 
   async function setComputerProfile(identity: AgentIdentity, id: ComputerProfileId, input: ProfileSettings) {
@@ -689,7 +722,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   function close(): void { scheduler.close(); clearInterval(sampler); clearInterval(appPidTimer); activityMonitor.stop(); secretary.close(); telegram.stop(); taskService.close(); buzha.close(); void buzhaTools.close(); }
 
   toolCatalog = catalog;
-  return { apiUrl, callers, scheduler, ownerGrants, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, integration, advanced, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setWatchedApps, setComputerProfile, applyComputerProfile, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
+  return { apiUrl, callers, scheduler, ownerGrants, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, integration, advanced, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setWatchedApps, previewComputerProfile, idleModelReleases: () => idleModels?.releases() ?? releasedModels, setComputerProfile, applyComputerProfile, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
     modeState: () => modeState };
 }
 
