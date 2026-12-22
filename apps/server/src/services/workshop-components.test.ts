@@ -39,6 +39,15 @@ describe("versions of Workshop applications", () => {
     expect(await readComponent(item, running)).toMatchObject({ restart: "needed", localChanges: 1 });
     git(dir, "commit", "-qam", "code");
     expect(await readComponent(item, running)).toMatchObject({ restart: "needed", localChanges: 0, revision: git(dir, "rev-parse", "HEAD").slice(0, 12) });
+    await new Promise(done => setTimeout(done, 1100));
+    await writeFile(join(dir, "main.py"), "3");
+    await new Promise(done => setTimeout(done, 1100));
+    const relaunched = [process(`python "${join(dir, "main.py")}"`, new Date())];
+    await new Promise(done => setTimeout(done, 1100));
+    git(dir, "commit", "-qam", "the code that is already running");
+    expect(await readComponent(item, relaunched)).toMatchObject({ restart: "no", localChanges: 0 });
+    git(dir, "rm", "-q", "main.py");
+    expect(await readComponent(item, relaunched)).toMatchObject({ restart: "needed" });
     expect(await readComponent(item, [])).toMatchObject({ process: "not_found", restart: "no" });
     expect(await readComponent(item, undefined)).toMatchObject({ process: "unknown", restart: "unknown" });
   }, 60_000);

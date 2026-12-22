@@ -97,8 +97,10 @@ export async function readComponent(item: { id: string; label: string; path: str
       Object.assign(result, { revision: revision!.slice(0, 12), changedAt: new Date(changedAt!).toISOString(), localChanges: dirty.length });
       if (started) {
         const merged = (await git(item.path, "diff", "--name-only", "-z", `HEAD@{${active!.startedAt}}`, "HEAD")).split("\0").filter(isRunningCode);
-        const edited = await Promise.all(dirty.filter(isRunningCode).map(async path => ((await stat(join(item.path, path)).catch(() => undefined))?.mtimeMs ?? 0) > started));
-        const count = merged.length + edited.filter(Boolean).length;
+        // Committing code that already ran is not a change: the file itself must be newer than the process, or gone.
+        const newer = await Promise.all([...new Set([...merged, ...dirty.filter(isRunningCode)])]
+          .map(async path => ((await stat(join(item.path, path)).catch(() => undefined))?.mtimeMs ?? Infinity) > started));
+        const count = newer.filter(Boolean).length;
         result.restart = count ? "needed" : "no";
         if (count) result.reason = `После запуска изменились файлы программы: ${count}`;
       }
