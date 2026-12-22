@@ -120,3 +120,10 @@
 @media (max-width: 1100px) { .tasksPage .actionBrief { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 900px) { .tasksPage .taskColumns { grid-template-columns: 1fr; } .tasksPage .taskSide { order: -1; } .tasksPage .taskBlock, .tasksPage .taskSide .taskBlock { max-height: none; } }
 @media (max-width: 560px) { .tasksPage .actionBrief { grid-template-columns: 1fr; } .tasksPage .launchQueueRow { flex-direction: column; } }
+/* 22.12.2026, owner: tasks, his decisions and the queue stand in one row of equal height; each scrolls inside. */
+@media (min-width: 1101px) {
+  .tasksPage .taskColumns { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr); align-items: stretch; }
+  .tasksPage .taskSide { display: contents; }
+  .tasksPage .taskBlock, .tasksPage .taskSide .taskBlock { max-height: max(460px, calc(100vh - 300px)); }
+  .tasksPage .launchQueueRow { flex-direction: column; gap: 10px; }
+}

@@ -153,6 +153,14 @@ def queued_closes(page, stand, api):
     expect(page.locator(".tasksPage .successBanner")).to_contain_text("Подобрать музыку к маяку. Сохранено в очередь", timeout=5000)
     dispatches = api.send(method="GET", path=ROOT + "tasks/" + task_id + "/handoff", owner=True)["body"]["dispatches"]
     assert len(dispatches) == 1 and dispatches[0]["executor"], dispatches
+    size = page.viewport_size
+    for width in (1868, 1440, 1280):
+        page.set_viewport_size({"width": width, "height": 900})
+        boxes = [page.locator(f"[aria-labelledby={name}]").bounding_box() for name in ("tasks-working", "tasks-mine", "tasks-queue")]
+        assert len({round(box["y"]) for box in boxes}) == 1 and len({round(box["height"]) for box in boxes}) == 1, (width, boxes)
+        assert boxes[0]["x"] + boxes[0]["width"] <= boxes[1]["x"] and boxes[1]["x"] + boxes[1]["width"] <= boxes[2]["x"], (width, boxes)
+        shot(page, f"zadachi-{width}")
+    page.set_viewport_size(size)
     print("Queued: the task window closes with a notice; a refusal keeps it open", flush=True)
 
 
