@@ -105,7 +105,7 @@ def exercise(page, dist):
     task["title"] = "Новое поручение"
     refresh.click()
     page.get_by_text(task["title"], exact=True).wait_for()
-    page.get_by_text("Контроль расписания", exact=True).wait_for()
+    page.get_by_text("Контроль расписания", exact=True).wait_for(state="attached")
     page.get_by_text("Контроль отчёта", exact=True).wait_for(state="attached")
     page.get_by_text("Внешний реестр задач", exact=True).wait_for()
     assert page.locator("#tasks-mine small").inner_text() == "—"
@@ -118,7 +118,7 @@ def exercise(page, dist):
     failing.add("tasks")
     refresh.click()
     expect(stale).to_have_count(1)
-    expect(page.get_by_role("button", name="остановить", exact=True)).to_be_disabled()
+    expect(page.locator(".taskLine").get_by_role("button", name="Отменить", exact=True)).to_be_disabled()
     assert page.get_by_text(task["title"], exact=True).is_visible()
     assert page.locator("#tasks-mine small").inner_text() == "—"
     failing.clear()
@@ -173,6 +173,9 @@ def exercise(page, dist):
     expect(page.locator(".taskProgress")).to_have_count(1)
     expect(page.locator(".taskProgress")).to_contain_text("результат принят")
     parent_row = page.locator(".taskLine", has=page.locator(".goalStageTitle", has_text=parent_title))
+    # Technical details are folded on purpose; open the row the way a person would reach it.
+    parent_row.evaluate("""row => { for (let e = row; e; e = e.parentElement) if (e.tagName === 'DETAILS') e.open = true; }""")
+    parent_row.get_by_text("Технические подробности", exact=True).click()
     parent_row.get_by_text("Подзадачи (1)", exact=True).click()
     to_child = page.get_by_role("link", name=child_title, exact=True)
     expect(to_child).to_have_attribute("href", "/agent-ops?task=" + child_id)

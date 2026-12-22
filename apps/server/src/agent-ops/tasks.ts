@@ -1,4 +1,4 @@
-﻿import { taskNotice, taskView } from "./task-view";
+﻿import { awaitsIntegration, taskNotice, taskView } from "./task-view";
 import { expectedProof, planProof, prepareEnvironment, PROOF_OBSTACLE_LABELS, type Preparation, type ProofObstacleCode } from "./proof-plan";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
@@ -187,7 +187,6 @@ function dropProofPlan(task: AgentTask): void {
 }
 const MAX_PREPARE_ATTEMPTS = 2;
 export class AgentTaskService {
-  private readonly queueSeen = new Set<string>();
   private decisionWrites = new Map<string, Promise<AgentTask>>();
   private pendingSubmissions = new Map<string, Promise<SubmissionReceipt>>();
   // Reserve the fingerprint and budgets during the first write. Only durable tasks
@@ -540,8 +539,8 @@ export class AgentTaskService {
   private dependencyReady(task: AgentTask, id: string): boolean {
     const child = this.tasks.get(id);
     if (child?.state !== "verified") return false;
-    if (!child.worktree || !child.result?.changedFiles.length || child.integration?.state === "applied") return true;
-    return !task.workdir || resolve(task.worktree?.repo ?? task.workdir).toLowerCase() !== resolve(child.worktree.repo).toLowerCase();
+    if (!awaitsIntegration(child)) return true;
+    return !task.workdir || resolve(task.worktree?.repo ?? task.workdir).toLowerCase() !== resolve(child.worktree!.repo).toLowerCase();
   }
   private dependencyReason(id: string): string {
     const child = this.tasks.get(id), title = child ? `«${child.title}»` : id;
@@ -1596,7 +1595,7 @@ export class AgentTaskService {
       }
     }
     this.lastMode = mode.mode;
-    this.watchQueue();
+    await this.watchQueue();
     for (const id of [...this.watching]) await this.checkWatched(id);
     if (!this.auditing) {
       const due = [...this.tasks.values()].find(t => t.spec.foreman && t.state === "verified" && !t.pauseRequestedAt && !t.cancelRequestedAt && !this.verifying.has(t.id) && (!t.foreman?.nextCheckAt || Date.parse(t.foreman.nextCheckAt) <= this.now()));
@@ -2722,14 +2721,16 @@ export class AgentTaskService {
   }
 
   /** The owner's own work only; services keep running forever. */
-  private watchQueue(): void {
+  private async watchQueue(): Promise<void> {
     const mine = [...this.tasks.values()].filter(task => (task.spec.dispatch === "manual" || task.agentId === "owner") && !task.chain.parentTaskId && !task.scheduleJobId);
     const moving = mine.filter(task => taskView(task).automatic);
-    for (const task of moving) this.queueSeen.add(task.id);
-    if (moving.length || !this.queueSeen.size) return;
-    const seen = mine.filter(task => this.queueSeen.has(task.id) && task.state !== "cancelled"); this.queueSeen.clear();
-    // One task has its own message; a summary is useful for several.
-    if (seen.length > 1) try { this.deps.onQueueFinished?.({ done: seen.filter(task => task.state === "verified").map(task => task.title), waiting: seen.filter(task => task.state !== "verified").map(task => task.title) }); } catch { /* best effort */ }
+    for (const task of moving) if (!task.inQueueRun) { task.inQueueRun = true; await this.deps.store.saveTask(task); }
+    const seen = mine.filter(task => task.inQueueRun);
+    if (moving.length || !seen.length) return;
+    const counted = seen.filter(task => task.state !== "cancelled");
+    // One task has its own message; a summary is useful for several. Sent before the marks go: the letter is deduplicated.
+    if (counted.length > 1) try { this.deps.onQueueFinished?.({ done: counted.filter(task => task.state === "verified").map(task => task.title), waiting: counted.filter(task => task.state !== "verified").map(task => task.title) }); } catch { /* best effort */ }
+    for (const task of seen) { task.inQueueRun = undefined; await this.deps.store.saveTask(task); }
   }
 
   private async event(task: AgentTask, type: string, message: string, data?: Record<string, unknown>): Promise<void> {

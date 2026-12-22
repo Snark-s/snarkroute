@@ -1,4 +1,4 @@
-import {guide, boardMessage} from "./taskGuide";
+import { boardAnswers, boardSections, STATUS_ICON, viewOf } from "./taskGuide";
 import { useWorkshopResource } from "./workshopActivity";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import type { DataSnapshot } from "./workshopResource";
@@ -10,7 +10,7 @@ import { AdvancedDispatchPanel } from "./AdvancedDispatch";
 import { SecretaryBotPanel } from "./SecretaryBotPanel";
 import type { AttentionRow } from "./attention";
 import { ProgressNote, TaskLinks } from "./TaskLinks";
-import { launchQueue, moveQueueRank, taskUrl, attemptChips, readBoardPages, closedGoal, goalBucket, needsOwnerReview, OWNER_JOB, regularJobOf, reviewerLabels, taskGroups, manualStatus, dispatchNeedsReconciliation, usageByBucket, ownerAccepted, type Bucket, type Job, type QueueTask } from "./tasksModel";
+import { launchQueue, moveQueueRank, taskUrl, attemptChips, readBoardPages, closedGoal, goalBucket, needsOwnerReview, OWNER_JOB, regularJobOf, reviewerLabels, taskGroups, manualStatus, dispatchNeedsReconciliation, usageByBucket, ownerAccepted, modelLabel, type Bucket, type Job, type QueueTask } from "./tasksModel";
 import "./GoalsPanel.css";
 
 type Stage = { id: string; title: string; state: string; reason: string; after: string[]; agentId: string; updatedAt: string };
@@ -118,7 +118,6 @@ export function GoalsPanel({ apiBase, secretaryPending, attentionRows = [], onOp
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const { status: opsStatus } = useAgentOpsStatus(apiBase);
   const handoffRequest = useCallback(<T,>(path: string, init?: RequestInit) => agentOpsRequest<T>(apiBase, path, init), [apiBase]);
-  const [queueView, setQueueView] = useState(false);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState("");
@@ -208,7 +207,7 @@ export function GoalsPanel({ apiBase, secretaryPending, attentionRows = [], onOp
   const usage = usageByBucket(tasks, goalMap);
   const lastOf = (jobId: string) => tasks.filter(task => regularJobOf(task) === jobId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
 
-  const reviewTask = (task: QueueTask, decision: "accept" | "rework") => act("review:" + task.id, async () => {
+  const reviewTask = (task: QueueTask, decision: "accept" | "rework", move = false) => act("review:" + task.id, async () => {
     const reviewId = task.reviews?.at(-1)?.id;
     if (!reviewId) throw new Error("Нет версии проверки. Обнови карточку.");
     const note = (reviewNotes[task.id] ?? "").trim();
@@ -216,6 +215,7 @@ export function GoalsPanel({ apiBase, secretaryPending, attentionRows = [], onOp
     await call(apiBase, `/tasks/${encodeURIComponent(task.id)}/owner-review`, "POST", { reviewId, decision, note });
     setReviewNotes(current => { const next = { ...current }; delete next[task.id]; return next; });
     if (decision === "rework") openHandoff(task);
+    if (move) { await call(apiBase, `/tasks/${encodeURIComponent(task.id)}/integrate`, "POST", {}); return `Принято: ${task.title}. Проверяю вместе с основной веткой и переношу.`; }
     return decision === "accept" ? `Принято: ${task.title}` : `Замечания сохранены в задаче «${task.title}». Выбери исполнителя для доработки.`;
   });
   const pendingOther = work.items.filter(item => item.state === "needs_owner");
@@ -235,38 +235,43 @@ export function GoalsPanel({ apiBase, secretaryPending, attentionRows = [], onOp
     return "Приоритеты запуска сохранены.";
   });
   const completeAttention = boardComplete && !error && registry.state === "ready" && !offlineSources.length;
-  const visible = Array.from(new Map(tasks.filter(t=>!isClosed(t) && !t.archivedAt).map(t=>[t.id,t])).values());
-  const countKind = (kind:string)=>visible.filter(t=>guide(t).kind===kind).length;
-  const runningNow=countKind("active"), checking=countKind("check"), uncertain=countKind("unknown");
-  const held=visible.filter(t=>t.state==="paused" && !["queue","unknown","ready","plan","unstarted"].includes(guide(t).kind)).length;
-  const stalled=handoffReady.filter(t=>guide(t).kind==="proof");
-  const plans=handoffReady.filter(t=>guide(t).kind==="plan");
-  const nextProof=stalled[0]??plans[0];
-  const ready=handoffReady.filter(t=>guide(t).kind==="ready");
-  const unstarted=handoffReady.filter(t=>["ready","plan","unstarted"].includes(guide(t).kind)).length;
-  const decisions=reviewReady.length + extraQuestions.length + (secretaryPending ?? 0);
-  const reliable=completeAttention && secretaryPending!==undefined;
-  const question=visible.find(t=>t.state==="blocked");
-  const message=boardMessage({complete:boardComplete,running:runningNow,checking,unknown:uncertain,queue:launchRows.length,proof:stalled.length,plans:plans.length,reviews:reviewReady.length,questions:decisions+Number(!!question),ready:ready.length,held});
-  const knownDecisions=reliable ? String(decisions) : decisions ? "от "+decisions : "—";
-  const showReviews=()=>{setQueueView(false);requestAnimationFrame(()=>document.querySelector(".tasksPage .ownerReviewCard")?.scrollIntoView({block:"nearest"}));};
+  const owner = opsStatus?.identity?.kind === "owner";
+  const blockedTasks = tasks.filter(task => task.state === "blocked" && !isClosed(task) && !task.archivedAt);
+  const toMove = [...myDone, ...serviceDone].filter(task => !task.archivedAt && task.state === "verified" && viewOf(task).status !== "done");
+  const { main, decisions: asks } = boardSections([...handoffReady, ...myOpen, ...myPaused, ...agentWorking, ...reconciling, ...blockedTasks, ...toMove].filter(task => !isClosed(task) && !task.archivedAt), launchRows, reviewReady);
+  const decisions = asks.length + reviewReady.length + extraQuestions.length + (secretaryPending ?? 0);
+  const reliable = completeAttention && secretaryPending !== undefined;
+  const knownDecisions = reliable ? String(decisions) : decisions ? "от " + decisions : "—";
+  const answers4 = boardAnswers({ complete: boardComplete, main, queue: launchRows, decisions, firstDecision: (asks[0] ?? reviewReady[0])?.title ?? extraQuestions[0]?.title });
+  const [armedRestart, setArmedRestart] = useState(false);
+  /** One button per task; which one it is was decided by the server together with the reason. */
+  const doAction = (task: QueueTask) => {
+    const kind = viewOf(task).action.kind, path = `/tasks/${encodeURIComponent(task.id)}`;
+    if (kind === "dispatch") return openHandoff(task);
+    if (kind === "answer" || kind === "journal") { window.location.href = taskUrl(task.id); return; }
+    const busyNow = main.filter(item => viewOf(item).status === "running");
+    if (kind === "restart" && busyNow.length && !armedRestart) { setArmedRestart(true); setError(`Сейчас выполняется: ${busyNow[0]!.title}. Перезапуск прервёт работу. Нажми ещё раз, если всё равно нужно.`); return; }
+    void act(task.id, async () => {
+      if (kind === "recheck" || kind === "allow_network") { await call(apiBase, path + "/recheck", "POST", { allowNetwork: kind === "allow_network" }); return "Проверяю сохранённый результат. Исполнитель не запускается."; }
+      if (kind === "resume") { await call(apiBase, path + "/resume", "POST", {}); return `Продолжаю: ${task.title}`; }
+      if (kind === "integrate") { await call(apiBase, path + "/integrate", "POST", {}); return "Проверяю вместе с основной веткой и переношу."; }
+      if (kind === "restart") { setArmedRestart(false); await call(apiBase, "/restart", "POST", { service: "snarkroute", reason: `Владелец: запустить перенесённый результат ${task.id}` }); return "SnarkRoute перезапускается. Страница обновится сама."; }
+      return "";
+    });
+  };
+  const pause = (task: QueueTask) => act(task.id, async () => { await call(apiBase, `/tasks/${encodeURIComponent(task.id)}/pause`, "POST", {}); return `На паузе: ${task.title}`; });
+  const card = (task: QueueTask) => <TaskLine key={task.id} task={task} busy={taskBusy} owner={owner} onAction={() => doAction(task)} onStop={() => void stop(task)} onHandoff={() => openHandoff(task)} />;
+  const show = (id: string) => document.getElementById(id)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   return <section ref={pageRef} className="secretaryWorkspace goalsPanel tasksPage">
     <header className="secretaryHeader">
-      <div><h2>Задачи</h2><p>Лимиты и модель проверяются перед отправкой.</p></div>
-      <div className="queueHeaderActions"><button type="button" className={`secretaryButton ${queueView ? "primary" : ""}`} aria-pressed={queueView} onClick={() => setQueueView(value => !value)}>{queueView ? "Все задачи" : `Очередь запуска (${queueComplete ? launchRows.length : "—"})`}</button>
-      <button type="button" className="secretaryButton" onClick={() => void refresh()} disabled={Boolean(busy)}><RefreshCw /> Обновить</button></div>
+      <div><h2>Задачи</h2></div>
+      <div className="queueHeaderActions"><button type="button" className="secretaryButton" onClick={() => void refresh()} disabled={Boolean(busy)}><RefreshCw /> Обновить</button></div>
     </header>
-    <section className="actionBrief" aria-label="Что происходит">
-      <div><strong aria-live="polite">{message}</strong>
-      <div className="actionCounts">{[["Выполняется",runningNow],["На проверке",checking],["В очереди",launchRows.length],["На паузе",held],["Вопросов и приёмок",decisions],["Не запускались",unstarted],["Ошибки на паузе",visible.filter(t=>t.state==="paused" && guide(t).kind==="bad").length]].map(([name,n])=><span key={name}>{name} <b>{name==="Вопросов и приёмок" ? knownDecisions : boardComplete ? n : tasks.length ? n+"+" : "—"}</b></span>)}</div></div>
-      {!queueView && tasks.length < total && <button className="secretaryButton" disabled={board.state!=="ready"} onClick={()=>setRange({scope,pages:pages+1,previous:view})}>Загрузить ещё · {tasks.length} из {total}</button>}
-      {reviewReady.length>0 && <button type="button" className="secretaryButton" onClick={showReviews}>К приёмке ({reviewReady.length})</button>}
-      {nextProof && <button type="button" className="secretaryButton primary" disabled={!!taskBusy} onClick={()=>openHandoff(nextProof)} title={nextProof.title}>{stalled.length?"Открыть проверку":"Настроить проверку"}</button>}
-      {boardComplete && (question ? <a className="secretaryButton" href={taskUrl(question.id)}>Открыть вопрос</a> :
-        decisions && !reviewReady.length ? <button className="secretaryButton primary" onClick={()=>{setQueueView(false);requestAnimationFrame(()=>document.getElementById("tasks-mine")?.scrollIntoView({block:"nearest"}))}}>К решениям</button> :
-        uncertain ? <a className="secretaryButton" href={taskUrl(visible.find(t=>guide(t).kind==="unknown")!.id)}>Открыть журнал</a> :
-        launchRows.length ? <button className="secretaryButton" onClick={()=>setQueueView(!queueView)}>{queueView?"Все задачи":"Посмотреть очередь"}</button> :
-        !nextProof && ready.length ? <button className="secretaryButton primary" disabled={!!taskBusy} onClick={()=>openHandoff(ready[0]!)}>Проверить запуск · {ready[0]?.title}</button> : null)}
+    <section className="actionBrief" aria-label="Что происходит" aria-live="polite">
+      <div><small>Что выполняется</small><strong>{answers4.running}</strong></div>
+      <div><small>Что следующим</small><strong>{answers4.next}</strong></div>
+      <div><small>Что мешает</small><strong>{answers4.blocking}</strong></div>
+      <div data-owner={decisions > 0}><small>Что требуется от тебя</small><strong>{answers4.owner}</strong>{decisions ? <button type="button" className="linkButton" onClick={() => show("tasks-mine")}>Показать</button> : null}</div>
     </section>
     {error ? <div className="errorBanner" role="alert">{error}</div> : null}
     <FeedNotice label="Цели и поручения" data={board} />
@@ -285,53 +290,14 @@ export function GoalsPanel({ apiBase, secretaryPending, attentionRows = [], onOp
 
     {handoffTask && board.state === "ready" && taskMap.has(handoffTask.id) ? <TaskHandoffDialog key={handoffTask.id} task={handoffTask} request={handoffRequest} owner={opsStatus?.identity?.kind === "owner"} onChanged={handoffChanged} onClose={() => setHandoffTask(undefined)} /> : null}
 
-    {/* 30.11.2026, owner: «страница по-прежнему бесконечная… разбей по колонкам». Four columns, each scrolls inside itself. */}
-    {queueView ? <section className="taskBlock launchQueue" aria-label="Очередь автоматического запуска">
-      <h3>Очередь автоматического запуска <small>{queueComplete ? launchRows.length : "данные неполные"}</small></h3>
-      <p className="secretaryContext">Порядок базовых приоритетов. Прямые поручения идут первыми; планировщик может пропустить ожидающую задачу, учитывая лимиты, ресурсы и время ожидания.</p>
-      <a className="linkButton" href="/agent-ops">Лимиты, ресурсы и диспетчер</a>
-      {!queueComplete ? <p className="secretaryContext">Для смены порядка нужна актуальная очередь. Обнови данные или загрузи ещё.</p> : null}
-      {launchRows.map((task,index) => <article key={task.id} className="launchQueueRow">
-        <div><small>{index + 1}. {task.resourceOrigin === "owner" ? "Прямое поручение · " : ""}Приоритет {task.priority ?? "—"}</small><strong>{task.title}</strong>
-        <small>{taskStateText(task.state,task)} · {who(task.agentId)}{task.executor ? ` → ${task.executor}` : ""}</small>
-        <p>{task.reason || "Причина пока не сообщена"}</p>{task.nextAttemptAt ? <small>Следующая проверка не раньше {when(task.nextAttemptAt)}</small> : null}
-        <a href={taskUrl(task.id)}>Карточка и журнал</a></div>
-        <div className="queueRankActions"><button type="button" className="secretaryButton" aria-label={`Выше: ${task.title}`} disabled={!canRank || !moveQueueRank(launchRows,task.id,-1)} onClick={() => void moveQueue(task.id,-1)}>↑</button>
-        <button type="button" className="secretaryButton" aria-label={`Ниже: ${task.title}`} disabled={!canRank || !moveQueueRank(launchRows,task.id,1)} onClick={() => void moveQueue(task.id,1)}>↓</button></div>
-      </article>)}
-      {queueComplete && !launchRows.length ? <p>Нет задач, ожидающих автоматического запуска.</p> : null}
-    </section> : <div className="taskColumns">
-    <section className="taskBlock" aria-labelledby="tasks-mine">
-      <h3 id="tasks-mine">Вопросы и приёмка <small>{knownDecisions}</small></h3>
-      <FeedNotice label="Внешний реестр задач" data={registry} />
-      {offlineSources.length>0 && <p className="secretaryContext">Часть внешних вопросов может отсутствовать. Список задач загружается отдельно.</p>}
-      {offlineSources.map(source => <details key={source.label} role="status">
-        <summary>{source.label} · {source.lastSuccessAt ? "данные могут быть устаревшими" : "данные получены не полностью"}</summary>
-        {source.lastSuccessAt ? <p>Последнее полное обновление {new Date(source.lastSuccessAt).toLocaleString("ru-RU")}</p> : null}
-        {source.error ? <p>{source.error}</p> : null}
-      </details>)}
-      {reviewReady.length ? <><h4>Ожидают твоей приёмки ({reviewReady.length})</h4>{reviewReady.map(task => <OwnerReviewCard key={task.id + ":" + task.reviews?.at(-1)?.id} task={task} note={reviewNotes[task.id] ?? ""} onNote={note => setReviewNotes(current => ({...current, [task.id]: note}))} busy={Boolean(taskBusy)} owner={opsStatus?.identity?.kind === "owner"} onDecision={decision => void reviewTask(task, decision)} />)}</> : null}
-      {onOpenSecretary && <button type="button" className="secretaryButton primary" onClick={onOpenSecretary}>Вопросы и разрешения Секретаря ({secretaryPending ?? "—"})</button>}
-
-      {work.items.filter(item => item.state === "needs_owner").map(item => <article key={item.system+"/"+item.externalId} className="secretaryQuestion">
-        <strong>{work.sources[item.system]?.label ?? item.system}: {item.title}</strong><p className="secretaryContext">{item.detail}</p>
-        {item.taskId && taskMap.has(item.taskId) ? <a className="linkButton" href={taskUrl(item.taskId)}>К поручению</a> : null}
-        {item.system === "tove" && item.externalId.startsWith("obstacle:") ? <form className="secretaryForm obstacleAnswer" onSubmit={event => { event.preventDefault(); void answer(item, false); }}><input placeholder="Ответ Шорьку" value={answers[item.externalId] ?? ""} maxLength={2000} disabled={workBusy(item)} onChange={event => setAnswers(current => ({ ...current, [item.externalId]: event.target.value }))} /><button type="submit" className="secretaryButton primary" disabled={workBusy(item) || !(answers[item.externalId] ?? "").trim()}>Ответить</button><button type="button" className="secretaryButton" disabled={workBusy(item)} onClick={() => void answer(item, true)}>Снять</button></form> : <p className="secretaryContext">Подробности в разделе «Секретарь» или у соответствующего агента.</p>}
-      </article>)}
-      {completeAttention && !error && secretaryPending === 0 &&  !reviewReady.length && !pendingOther.length && !question && !nextProof ? <p className="secretaryContext">Нет вопросов и результатов для приёмки.</p> : null}
-    </section>
-
+    {/* 22.12.2026, owner: one main list, the queue and his own decisions; the rest is secondary and folded. */}
+    <div className="taskColumns">
     <section className="taskBlock" aria-labelledby="tasks-working">
-      <h3 id="tasks-working">Задачи и цели</h3>
-      {handoffReady.length ? <><h4>Ручной запуск и результаты ({handoffReady.length})</h4>{[...stalled,...plans,...handoffReady.filter(t=>!stalled.includes(t)&&!plans.includes(t))].map(task => <TaskLine key={task.id} task={task} busy={taskBusy} onStop={() => void stop(task)} onHandoff={() => openHandoff(task)} />)}</> : null}
-      {myGoals.map(goal => <GoalRow key={goal.id} goal={goal} tasks={taskMap} busy={taskBusy} onClose={state => void close(goal, state)} onHandoff={openHandoff} />)}
-      {myOpen.map(task => <TaskLine key={task.id} task={task} busy={taskBusy} onStop={() => void stop(task)} onHandoff={isClosed(task) ? undefined : () => openHandoff(task)} />)}
-      {agentWorking.length ? <><h4>Работа агентов ({agentWorking.length})</h4>{agentWorking.map(task => <TaskLine key={task.id} task={task} busy={taskBusy} onStop={() => void stop(task)} />)}</> : null}
-      {reconciling.length ? <><h4>Запуск не подтверждён ({reconciling.length})</h4><p className="secretaryContext">Посмотри журнал последней попытки. Повторная отправка заблокирована.</p>{reconciling.map(task => <TaskLine key={task.id} task={task} busy={taskBusy} />)}</> : null}
-      {boardComplete && !error && !myGoals.length && !myOpen.length && !agentWorking.length && !runningNow && !uncertain ? <p className="secretaryContext">Нет подтверждённых задач в работе.</p> : null}
-      {myPaused.length || heldGoals.length ? <h4>На паузе ({myPaused.length + heldGoals.length})</h4> : null}
-      {heldGoals.map(goal => <GoalRow key={goal.id} goal={goal} tasks={taskMap} busy={taskBusy} onClose={state => void close(goal, state)} onHandoff={openHandoff} />)}
-      {myPaused.map(task => <TaskLine key={task.id} task={task} busy={taskBusy} onStop={() => void stop(task)} onHandoff={isClosed(task) ? undefined : () => openHandoff(task)} />)}
+      <h3 id="tasks-working">Задачи <small>{boardComplete ? main.length : "—"}</small></h3>
+      {main.map(card)}
+      {boardComplete && !error && !main.length ? <p className="secretaryContext">Открытых задач вне очереди нет.</p> : null}
+      {myGoals.length || heldGoals.length ? <h4>Цели ({myGoals.length + heldGoals.length})</h4> : null}
+      {[...myGoals, ...heldGoals].map(goal => <GoalRow key={goal.id} goal={goal} tasks={taskMap} busy={taskBusy} onClose={state => void close(goal, state)} onHandoff={openHandoff} />)}
       <details className="secretaryArchive goalNew"><summary>Поставить цель</summary>
         <form className="secretaryForm goalForm" onSubmit={event => { event.preventDefault(); void create(); }}>
           <input placeholder="Что должно получиться" value={title} maxLength={200} onChange={event => setTitle(event.target.value)} disabled={Boolean(busy)} />
@@ -341,27 +307,64 @@ export function GoalsPanel({ apiBase, secretaryPending, attentionRows = [], onOp
       {history(myDone, "Завершённые", "mine")}
     </section>
 
-    <section className="taskBlock" aria-labelledby="tasks-regular">
-      <h3 id="tasks-regular">Регулярное <small>по расписанию</small></h3>
-      <FeedNotice label="Расписание" data={schedules} />
-      {ownerJobs.length ? <div className="jobTable">{ownerJobs.map(job => <JobLine key={job.id} job={job} last={lastOf(job.id)} />)}</div> : schedules.state === "ready" ? <p className="secretaryContext">Нет личных заданий по расписанию.</p> : null}
-      {regularOpen.map(task => <TaskLine key={task.id} task={task} busy={taskBusy} onHandoff={isClosed(task) ? undefined : () => openHandoff(task)} />)}
-      {history(regularDone, "Прошлые поручения", "regular")}
+    <div className="taskSide">
+    <section className="taskBlock" aria-labelledby="tasks-mine">
+      <h3 id="tasks-mine">Требуется от тебя <small>{knownDecisions}</small></h3>
+      <FeedNotice label="Внешний реестр задач" data={registry} />
+      {offlineSources.length>0 && <p className="secretaryContext">Часть внешних вопросов может отсутствовать. Список задач загружается отдельно.</p>}
+      {offlineSources.map(source => <details key={source.label} role="status">
+        <summary>{source.label} · {source.lastSuccessAt ? "данные могут быть устаревшими" : "данные получены не полностью"}</summary>
+        {source.lastSuccessAt ? <p>Последнее полное обновление {new Date(source.lastSuccessAt).toLocaleString("ru-RU")}</p> : null}
+        {source.error ? <p>{source.error}</p> : null}
+      </details>)}
+      {asks.map(card)}
+      {reviewReady.length ? <details className="secretaryArchive" open={reviewReady.length < 4 && !asks.length}><summary>Проверено, ждёт твоей оценки ({reviewReady.length})</summary>{reviewReady.map(task => <OwnerReviewCard key={task.id + ":" + task.reviews?.at(-1)?.id} task={task} note={reviewNotes[task.id] ?? ""} onNote={note => setReviewNotes(current => ({...current, [task.id]: note}))} busy={Boolean(taskBusy)} owner={opsStatus?.identity?.kind === "owner"} onDecision={(decision, move) => void reviewTask(task, decision, move)} />)}</details> : null}
+      {onOpenSecretary && secretaryPending !== 0 && <button type="button" className="secretaryButton primary" onClick={onOpenSecretary}>Вопросы и разрешения Секретаря ({secretaryPending ?? "—"})</button>}
+
+      {work.items.filter(item => item.state === "needs_owner").map(item => <article key={item.system+"/"+item.externalId} className="secretaryQuestion">
+        <strong>{work.sources[item.system]?.label ?? item.system}: {item.title}</strong><p className="secretaryContext">{item.detail}</p>
+        {item.taskId && taskMap.has(item.taskId) ? <a className="linkButton" href={taskUrl(item.taskId)}>К поручению</a> : null}
+        {item.system === "tove" && item.externalId.startsWith("obstacle:") ? <form className="secretaryForm obstacleAnswer" onSubmit={event => { event.preventDefault(); void answer(item, false); }}><input placeholder="Ответ Шорьку" value={answers[item.externalId] ?? ""} maxLength={2000} disabled={workBusy(item)} onChange={event => setAnswers(current => ({ ...current, [item.externalId]: event.target.value }))} /><button type="submit" className="secretaryButton primary" disabled={workBusy(item) || !(answers[item.externalId] ?? "").trim()}>Ответить</button><button type="button" className="secretaryButton" disabled={workBusy(item)} onClick={() => void answer(item, true)}>Снять</button></form> : <p className="secretaryContext">Подробности в разделе «Секретарь» или у соответствующего агента.</p>}
+      </article>)}
+      {completeAttention && !error && secretaryPending === 0 && !decisions && !pendingOther.length ? <p className="secretaryContext">Решений не ждёт ничего.</p> : null}
     </section>
 
-    <section className="taskBlock" aria-labelledby="tasks-usage">
-      <h3 id="tasks-usage">Расход <small>за 7 дней</small></h3>
+    <section className="taskBlock launchQueue" aria-labelledby="tasks-queue">
+      <h3 id="tasks-queue">Очередь <small>{queueComplete ? launchRows.length : "данные неполные"}</small></h3>
+      {launchRows.map((task, index) => { const view = viewOf(task), last = task.handoff?.dispatches?.at(-1); return <article key={task.id} className="launchQueueRow">
+        <div><strong>{index + 1}. {task.title}</strong>
+          <small>{last?.executor ? modelLabel(last.executor, last.model) : who(task.agentId)}{task.nextAttemptAt ? ` · проверю ${when(task.nextAttemptAt)}` : ""}</small>
+          <p>{view.reason}</p><a href={taskUrl(task.id)}>Подробности</a></div>
+        <div className="queueRankActions"><button type="button" className="secretaryButton" aria-label={`Выше: ${task.title}`} disabled={!canRank || !moveQueueRank(launchRows, task.id, -1)} onClick={() => void moveQueue(task.id, -1)}>↑</button>
+          <button type="button" className="secretaryButton" aria-label={`Ниже: ${task.title}`} disabled={!canRank || !moveQueueRank(launchRows, task.id, 1)} onClick={() => void moveQueue(task.id, 1)}>↓</button>
+          <button type="button" className="secretaryButton" aria-label={`Пауза: ${task.title}`} disabled={!owner || Boolean(taskBusy)} onClick={() => void pause(task)}>Пауза</button>
+          <button type="button" className="secretaryButton" aria-label={`Отменить: ${task.title}`} disabled={!owner || Boolean(taskBusy)} onClick={() => void stop(task)}><X /></button></div>
+      </article>; })}
+      {queueComplete && !launchRows.length ? <p className="secretaryContext">Очередь пуста.</p> : null}
+      {launchRows.length ? <p className="secretaryContext">Запуск сверху вниз. Если первой что-то мешает, система берёт следующую независимую. <a href="/agent-ops">Лимиты и ресурсы</a></p> : null}
+    </section>
+    </div>
+    </div>
+
+    <div className="taskSecondary">
+    <details className="secondaryBlock"><summary id="tasks-regular">Регулярное · {schedules.state === "ready" ? ownerJobs.length : "—"}</summary>
+      <FeedNotice label="Расписание" data={schedules} />
+      {ownerJobs.length ? <div className="jobTable">{ownerJobs.map(job => <JobLine key={job.id} job={job} last={lastOf(job.id)} />)}</div> : schedules.state === "ready" ? <p className="secretaryContext">Нет личных заданий по расписанию.</p> : null}
+      {regularOpen.map(task => card(task))}
+      {history(regularDone, "Прошлые поручения", "regular")}
+    </details>
+
+    <details className="secondaryBlock"><summary id="tasks-usage">Расход за 7 дней</summary>
       {view && usage.map(row => <article key={row.bucket} className={`usageCard usage-${row.bucket}`}>
         <strong>{BUCKET[row.bucket]} <small>· задач {row.tasks}</small></strong>
         <span className="usageNumbers"><span><b>{row.subscription}</b> умных попыток</span><span><b>{row.cheap}</b> бесплатных и локальных</span><span><b>{row.reviews}</b> проверок умной моделью</span></span>
         <span className="chips">{row.models.slice(0, 4).map(chip => <Chip key={chip.label} {...chip} />)}</span>
       </article>)}
-    </section>
+    </details>
 
-    <section className="taskBlock serviceBlock" aria-labelledby="tasks-service">
-      <h3 id="tasks-service">Служебное <small>{boardComplete ? `${serviceGoals.length} целей · ${serviceOpen.length} задач агентов` : "—"}</small></h3>
+    <details className="secondaryBlock"><summary id="tasks-service">Служебное · {boardComplete ? `${serviceGoals.length} целей, ${serviceOpen.length} задач агентов` : "—"}</summary>
       {serviceGoals.map(goal => <GoalRow key={goal.id} goal={goal} tasks={taskMap} busy={taskBusy} onClose={state => void close(goal, state)} onHandoff={openHandoff} service />)}
-      {serviceOpen.map(task => <TaskLine key={task.id} task={task} busy={taskBusy} onStop={() => void stop(task)} onHandoff={isClosed(task) ? undefined : () => openHandoff(task)} />)}
+      {serviceOpen.map(task => card(task))}
       {history(serviceDone, "Завершённые поручения агентов", "service")}
       <details className="secretaryArchive"><summary>Служебные такты ({schedules.state === "ready" ? serviceJobs.length : "—"})</summary><div className="jobTable">{serviceJobs.map(job => <JobLine key={job.id} job={job} last={lastOf(job.id)} />)}</div></details>
       {work.items.length > pendingOther.length ? <details className="secretaryArchive"><summary>Работа других агентов ({work.items.length - pendingOther.length})</summary>
@@ -382,8 +385,8 @@ export function GoalsPanel({ apiBase, secretaryPending, attentionRows = [], onOp
       {(goals ?? []).some(goal => goal.state !== "active") ? <details className="secretaryArchive"><summary>Закрытые цели ({(goals ?? []).filter(goal => goal.state !== "active").length})</summary>
         <div className="secretaryArchiveList">{(goals ?? []).filter(goal => goal.state !== "active").map(goal => <div key={goal.id} className="goalStage state-cancelled"><span className="goalStageState">{goal.state === "done" ? "достигнута" : "отменена"}</span><span className="goalStageTitle">{goal.title}</span><small>{originText(goal)}{goal.note ? ` · ${goal.note}` : ""}</small></div>)}</div></details> : null}
       <details className="secretaryArchive"><summary>Бот Секретаря в Telegram</summary><SecretaryBotPanel apiBase={apiBase} /></details>
-    </section>
-    </div>}
+    </details>
+    </div>
   </section>;
 }
 
@@ -430,14 +433,16 @@ function GoalRow({ goal, tasks, busy, onClose, service, onHandoff }: { goal: Goa
   </details>;
 }
 
-function TaskEvidence({ task }: { task: QueueTask }) {
-  const info=guide(task);
-  return <div className="taskGuide" data-kind={info.kind}>
-    <strong>{info.label}</strong>
-    <div>{info.hint}</div>
-    {task.nextAttemptAt && info.kind==="queue" && <small>Следующая проверка не раньше {when(task.nextAttemptAt)}</small>}
-    <a href={taskUrl(task.id)}>{info.kind==="done" || task.result ? "Открыть результат и журнал" : "Открыть карточку и журнал"}</a>
-    <details><summary>Технические подробности</summary><TaskTechnical task={task}/></details>
+function TaskEvidence({ task, brief }: { task: QueueTask; brief?: boolean }) {
+  const view = viewOf(task), last = task.attempts?.at(-1), chosen = task.handoff?.dispatches?.at(-1), files = task.result?.changedFiles?.length ?? 0;
+  const actor = last?.executor ? modelLabel(last.executor, last.model) : chosen?.executor ? modelLabel(chosen.executor, chosen.model) : "";
+  return <div className="taskGuide" data-status={view.status}>
+    <strong>{STATUS_ICON[view.status]} {view.label}{view.stage && view.stage !== view.label ? ` · ${view.stage}` : ""}</strong>
+    <div>{view.reason}</div>
+    {brief ? null : <div className="taskNext">{view.automatic ? "Система продолжит сама. " : ""}{view.next}</div>}
+    <small>{[actor, view.startedAt ? `начато ${when(view.startedAt)}` : "", `обновлено ${when(task.updatedAt)}`, files ? `файлов изменено: ${files}` : ""].filter(Boolean).join(" · ")}</small>
+    <a href={taskUrl(task.id)}>{task.result ? "Результат и журнал" : "Карточка и журнал"}</a>
+    <details><summary>Технические подробности</summary><TaskTechnical task={task} /></details>
   </div>;
 }
 function TaskTechnical({ task }: { task: QueueTask }) {
@@ -454,16 +459,18 @@ function TaskTechnical({ task }: { task: QueueTask }) {
   </div>;
 }
 
-/** A task without a goal: who set it, its state and the models that worked on it. */
-function TaskLine({ task, busy, onStop, onHandoff }: { task: QueueTask; busy: string; onStop?: () => void; onHandoff?: () => void }) {
-  return <div className={`goalStage taskLine state-${task.state}`}>
-
+/** One task: its answer first, one button for what is really possible now, everything else folded. */
+function TaskLine({ task, busy, owner, onAction, onStop, onHandoff }: { task: QueueTask; busy: string; owner: boolean; onAction: () => void; onStop: () => void; onHandoff: () => void }) {
+  const { action, status } = viewOf(task), open = !["done", "cancelled"].includes(status);
+  return <div className={`goalStage taskLine state-${task.state}`} data-status={status}>
     <span className="goalStageTitle" title={task.id}>{task.title}</span>
-    <small>Обновлено {when(task.updatedAt)}</small>
     <TaskEvidence task={task} />
-    {!busy && onHandoff && canHandoff(task.state, task) ? <button type="button" className="secretaryButton primary" onClick={onHandoff}>{guide(task).kind==="proof"?"Открыть проверку":guide(task).kind==="plan"?"Настроить проверку":"Проверки и передача"}</button> : null}
-    <details><summary>Исполнитель и модель</summary>{who(task.agentId)} <Models task={task} /></details>
-    {onStop && task.state==="running" ? <button type="button" className="linkButton" disabled={Boolean(busy)} onClick={onStop}>Отменить задачу</button> : null}
+    <div className="taskActions">
+      {action.kind !== "none" ? <button type="button" className="secretaryButton primary" disabled={Boolean(busy) || !owner} onClick={onAction}>{action.label}</button> : null}
+      {action.kind !== "dispatch" && canHandoff(task.state, task) ? <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={onHandoff}>Исполнитель и модель</button> : null}
+      {open && !["verified", "failed"].includes(task.state) ? <button type="button" className="linkButton" disabled={Boolean(busy) || !owner} onClick={onStop}>Отменить</button> : null}
+    </div>
+    <details><summary>Кто работал</summary>{who(task.agentId)} <Models task={task} /></details>
   </div>;
 }
 
@@ -491,14 +498,14 @@ function taskStateText(state: string, task?: QueueTask) {
   return (task && manualStatus(task)) ?? STATE[state] ?? state;
 }
 function HandoffButton({ onClick }: { onClick: () => void }) {
-  return <button type="button" className="secretaryButton primary taskHandoffButton" onClick={onClick}>Проверки и передача</button>;
+  return <button type="button" className="secretaryButton primary taskHandoffButton" onClick={onClick}>Исполнитель и модель</button>;
 }
 function TaskHandoffDialog({ task, request, owner, onChanged, onClose }: { task: { id: string; title: string }; request: <T>(path: string, init?: RequestInit) => Promise<T>; owner: boolean; onChanged: () => void; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [loginError, setLoginError] = useState("");
   useEffect(() => { const dialog = ref.current; if (dialog && !dialog.open) dialog.showModal(); }, []);
   return <dialog ref={ref} className="taskHandoffDialog" aria-labelledby="task-handoff-title" onClose={onClose}>
-    <header className="taskHandoffHeader"><div><small>Проверка и передача</small><h2 id="task-handoff-title">{task.title}</h2></div><button type="button" className="secretaryButton" onClick={() => ref.current?.close()} aria-label="Закрыть"><X /></button></header>
+    <header className="taskHandoffHeader"><div><small>Исполнитель, модель и проверка</small><h2 id="task-handoff-title">{task.title}</h2></div><button type="button" className="secretaryButton" onClick={() => ref.current?.close()} aria-label="Закрыть"><X /></button></header>
     {!owner ? <div className="opsActions"><button type="button" className="secretaryButton" onClick={() => { setLoginError(""); void requestOwnerLogin().catch(e => setLoginError(String(e))); }}>Войти как владелец</button>{loginError ? <p role="alert">{loginError}</p> : null}</div> : null}
     <AdvancedDispatchPanel taskId={task.id} request={request} owner={owner} onChanged={onChanged} />
   </dialog>;
@@ -535,15 +542,15 @@ function TaskResultView({ task }: { task: QueueTask }) {
     {task.ownerReviewHistory?.length ? <details><summary>История личной приёмки</summary>{task.ownerReviewHistory.map((item,index) => <p key={index} className="secretaryContext">{when(item.at)} · {item.decision === "accept" ? "Принято" : "На доработку"}{item.note ? ": " + item.note : ""}</p>)}</details> : null}
   </div>;
 }
-function OwnerReviewCard({task,note,onNote,busy,owner,onDecision}:{task:QueueTask;note:string;onNote:(note:string)=>void;busy:boolean;owner:boolean;onDecision:(decision:"accept"|"rework")=>void}) {
+function OwnerReviewCard({task,note,onNote,busy,owner,onDecision}:{task:QueueTask;note:string;onNote:(note:string)=>void;busy:boolean;owner:boolean;onDecision:(decision:"accept"|"rework",move?:boolean)=>void}) {
+  const move = viewOf(task).action.kind === "integrate";
   return <article className="secretaryQuestion ownerReviewCard">
     <strong>{task.title}</strong>
-    <small className="ownerReviewStatus">Приёмщик проверил результат. Принимаешь или вернуть на доработку?</small>
-    <details><summary>Исполнитель и модель</summary><Models task={task}/></details>
-    <TaskEvidence task={task} />
+    <small className="ownerReviewStatus">Приёмщик проверил результат. Последнее слово за тобой.</small>
+    <TaskEvidence task={task} brief />
     <details><summary>Посмотреть результат</summary><TaskResultView task={task}/></details>
     <textarea aria-label={"Замечания: "+task.title} placeholder="Что исправить или доделать…" rows={3} maxLength={6000} value={note} onChange={e=>onNote(e.target.value)} disabled={busy || !owner}/>
-    <div className="secretaryForm"><button type="button" className="secretaryButton primary" disabled={busy || !owner} onClick={()=>onDecision("accept")}>Принять</button><button type="button" className="secretaryButton" disabled={busy || !owner || !note.trim()} onClick={()=>onDecision("rework")}>На доработку</button></div>
+    <div className="secretaryForm"><button type="button" className="secretaryButton primary" disabled={busy || !owner} onClick={()=>onDecision("accept", move)}>{move ? "Принять и перенести в Мастерскую" : "Принять"}</button><button type="button" className="secretaryButton" disabled={busy || !owner || !note.trim()} onClick={()=>onDecision("rework")}>На доработку</button></div>
     {!owner ? <button type="button" className="secretaryButton" onClick={()=>void requestOwnerLogin()}>Войти как владелец</button> : null}
   </article>;
 }

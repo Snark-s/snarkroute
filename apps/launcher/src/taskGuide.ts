@@ -1,50 +1,45 @@
 import type { QueueTask } from "./tasksModel";
-import { dispatchNeedsReconciliation } from "./tasksModel";
 
-export function guide(t: QueueTask) {
-  const d = t.handoff?.dispatches?.at(-1);
-  const state = t.state;
-  const line = (kind:string,label:string,hint:string) => ({kind,label,hint});
-  if(state==="verified") return line("done","Готово",t.result?.summary || "Открой результат и список изменений.");
-  if(state==="cancelled") return line("idle","Отменено","Запуск отменён.");
-  if(state==="unknown_outcome" || dispatchNeedsReconciliation(t)) return line("unknown","Запуск не подтверждён","Не отправляй повторно. Проверь последнюю попытку в журнале.");
-  if(state==="paused" && t.attempts?.length && !t.result?.changedFiles?.length && /CreateProcessAsUserW|Windows error 1920/i.test(t.result?.summary??""))
-    return line("bad","Исполнитель не смог начать работу","По отчёту исполнителя Windows не запустила командную оболочку. Проверь доступ к рабочей папке. Изменений в отчёте нет.");
-  if(state==="paused" && !t.pauseRequestedAt && t.spec.dispatch==="manual" && !t.clientBound && d?.state!=="scheduled" && t.handoffStatus?.code!=="scheduled"
-    && (t.needsProof ?? /independentEvidence|независим.{0,15}доказательств|Нет независимых проверок/i.test(t.reason+" "+(t.reviews?.at(-1)?.reason??"")))) {
-    return t.attempts?.length ? line("proof","Проверка не настроена","Исполнитель остановился. Повторять работу не нужно. Открой проверку сохранённого результата.")
-      : line("plan","Сначала настрой проверку","Отправка заблокирована. Укажи, как проверить будущий результат.");
-  }
-  if(state==="blocked") return line("ask","Нужно твоё решение",t.reason || t.nextStep || "Открой вопрос у Секретаря.");
-  if(state==="running") {
-    if(t.spec.dispatch==="manual" && !d?.acceptedAt && t.handoffStatus?.code!=="running") return line("waiting","Ждём подтверждения","Повторно отправлять не нужно.");
-    const review=t.reviews?.at(-1), start=t.attempts?.at(-1)?.startedAt;
-    if(t.spec.dispatch==="auto" && review?.decision==="continue" && review.at && start && Date.parse(start)>Date.parse(review.at))
-      return line("active","Исправляется автоматически","Агент продолжил работу после проверки. Дождись результата.");
-    return line("active","Выполняется","Можешь заниматься своими делами.");
-  }
-  if(state==="awaiting_verification") return line("check","Ожидает проверки","Дождись заключения Приёмщика.");
-  if(t.pauseRequestedAt) return line("pause","На паузе","Продолжи в карточке, когда будешь готов.");
-  if(d?.state==="scheduled" || t.handoffStatus?.code==="scheduled" || ["queued","waiting_window","waiting_executor","waiting_resources"].includes(state)){
-    if(t.clientBound) return line("waiting","Ждёт исполнителя","Проверь связь с агентом в карточке.");
-    return line("queue","Ждёт очереди","Повторно отправлять не нужно. "+(t.reason || "Запуск после проверки условий."));
-  }
-  if(state==="failed" || (state==="paused" && ["failed","refused"].includes(d?.state ?? ""))) return line("bad","Не удалось выполнить", t.reason?.includes("Перед новым запуском") ? t.reason : (t.reason || "Причина в журнале.")+" Проверь результат перед повтором.");
-  if(state==="paused" && d?.state==="finished") return line("pause","Результат не принят","Попытка завершена. Сверь результат с требованиями до повторного запуска.");
-  if(state==="paused" && t.spec.dispatch==="manual" && !t.clientBound && !d && t.needsProof===undefined && !t.attempts?.length) return line("unstarted","Не запускалась","Открой условия запуска, чтобы проверить требования и доступность исполнителя.");
-  if(state==="paused" && t.spec.dispatch==="manual" && !t.clientBound && !d) return line("ready","Можно выбрать исполнителя","Проверь модель и лимиты перед отправкой.");
-  if(state==="paused") return line("pause","На паузе",t.reason || "Открой карточку, чтобы проверить причину.");
-  return line("idle","Проверь состояние",t.reason || "Открой журнал.");
+/** The server decides what a task's state means (agent-ops/task-view.ts); this file only arranges it on the page. */
+export type TaskViewStatus = "running" | "queued" | "checking" | "fixing" | "decision" | "failed" | "paused" | "done" | "cancelled";
+export type TaskViewAction = "none" | "answer" | "dispatch" | "recheck" | "allow_network" | "resume" | "accept" | "integrate" | "restart" | "journal";
+export type TaskView = { status: TaskViewStatus; label: string; reason: string; next: string; needsOwner: boolean; automatic: boolean; action: { kind: TaskViewAction; label: string }; stage: string; startedAt?: string };
+
+export const STATUS_ICON: Record<TaskViewStatus, string> = { running: "🟢", queued: "🔵", checking: "🟣", fixing: "🟠", decision: "🟡", failed: "🔴", paused: "⚪", done: "✅", cancelled: "⚪" };
+const LABEL: Record<TaskViewStatus, string> = { running: "Выполняется", queued: "В очереди", checking: "Проверяется", fixing: "Исправляется", decision: "Требуется решение", failed: "Не удалось", paused: "На паузе", done: "Готово", cancelled: "Отменено" };
+const BY_STATE: Record<string, TaskViewStatus> = { running: "running", queued: "queued", waiting_window: "queued", waiting_resources: "queued", waiting_executor: "queued", awaiting_verification: "checking", verified: "done", failed: "failed", cancelled: "cancelled", blocked: "decision", unknown_outcome: "decision", paused: "paused" };
+
+/** Without the server's verdict nothing is promised: no «continues by itself», no action. */
+export function viewOf(task: QueueTask): TaskView {
+  if (task.view) return task.view;
+  const status = BY_STATE[task.state] ?? "paused";
+  return { status, label: LABEL[status], reason: task.reason || "Сервер не сообщил причину.", next: "Сервер не передал следующий шаг.", needsOwner: false, automatic: false, action: { kind: "none", label: "" }, stage: "" };
 }
 
-export function boardMessage(x:{complete:boolean;running:number;checking:number;unknown:number;queue:number;proof:number;plans:number;reviews:number;questions:number;ready:number;held:number}) {
-  if (!x.complete) return "Список задач загружен не полностью. Счётчики предварительные.";
-  const status=x.running ? "Выполняется задач · "+x.running+"." : x.checking ? "Идёт проверка результатов." : x.queue ? "Очередь ждёт запуска." : "Сейчас ничего не выполняется.";
-  if(x.unknown) return status+" Есть неподтверждённый запуск. Проверь журнал перед повтором.";
-  if(x.proof) return status+" Без проверки на паузе · "+x.proof+". Открой проверку сохранённых результатов.";
-  if(x.reviews) return status+" Открой результат и реши, принять его или вернуть на доработку.";
-  if(x.questions) return status+" Есть вопросы для тебя.";
-  if(x.plans) return status+" Перед запуском настрой проверку результата.";
-  if(x.running||x.checking||x.queue) return status+" Повторно отправлять задачи не нужно.";
-  return status+(x.ready?" Можно проверить условия запуска.":x.held?" Есть задачи на паузе.":"");
+const ORDER: TaskViewStatus[] = ["running", "fixing", "checking", "queued", "paused", "decision", "failed", "done", "cancelled"];
+
+/** Every open task lands in exactly one place: the owner's decisions, the launch queue or the main list. */
+export function boardSections(open: QueueTask[], queue: QueueTask[], reviews: QueueTask[]) {
+  const taken = new Set([...queue, ...reviews].map(task => task.id));
+  const rest = [...new Map(open.filter(task => !taken.has(task.id)).map(task => [task.id, task])).values()];
+  const asks = (task: QueueTask) => { const view = viewOf(task); return view.needsOwner && (view.status === "decision" || view.status === "failed"); };
+  const sort = (a: QueueTask, b: QueueTask) => ORDER.indexOf(viewOf(a).status) - ORDER.indexOf(viewOf(b).status) || b.updatedAt.localeCompare(a.updatedAt);
+  return { decisions: rest.filter(asks).sort(sort), main: rest.filter(task => !asks(task)).sort(sort) };
+}
+
+const more = (count: number) => count > 1 ? ` и ещё ${count - 1}` : "";
+
+/** What is running, what is next, what is in the way, what is needed from the owner. */
+export function boardAnswers(input: { complete: boolean; main: QueueTask[]; queue: QueueTask[]; decisions: number; firstDecision?: string }) {
+  const busy = input.main.filter(task => ["running", "checking", "fixing"].includes(viewOf(task).status));
+  const next = input.queue[0], late = input.complete ? "" : " Список загружен не полностью.";
+  // Waiting for one's turn is not an obstacle.
+  const stuck = input.queue.filter(task => !/исполнитель (занят|сейчас)|раньше ждёт|Запуск не начат|безопасн/i.test(viewOf(task).reason));
+  const self = busy.length + input.queue.length > 0;
+  return {
+    running: busy.length ? `${viewOf(busy[0]!).label}: ${busy[0]!.title}${more(busy.length)}` : `Сейчас ничего не выполняется.${late}`,
+    next: next ? `${next.title}${more(input.queue.length)}` : `Очередь пуста.${late}`,
+    blocking: stuck.length ? `${stuck[0]!.title}: ${viewOf(stuck[0]!).reason}${more(stuck.length)}` : next && !busy.length ? viewOf(next).reason : `Ничего.${late}`,
+    owner: input.decisions ? `Решений: ${input.decisions}${input.firstDecision ? `. Первое: ${input.firstDecision}` : ""}` : !input.complete ? "Список загружен не полностью." : self ? "Ничего. Система продолжит сама." : "Ничего. Новых запусков не будет, пока не поставишь задачу."
+  };
 }

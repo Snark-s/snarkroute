@@ -17,6 +17,14 @@ const OWNER: Record<string, string> = { needs_money: "Нужно решение 
 const short = (value: string | undefined, fallback: string, limit = 360) => ((value ?? "").replace(/^(Готова к передаче|В очереди)[.:]\s*/, "").replace(/\s+/g, " ").trim() || fallback).slice(0, limit);
 const NONE = { kind: "none" as const, label: "" };
 
+/** Results accepted before this mechanism were merged by hand; they never ask for it. Substeps travel with their parent. */
+const INTEGRATION_SINCE = "2026-12-22";
+export function awaitsIntegration(task: AgentTask): boolean {
+  if (task.state !== "verified" || !task.worktree || task.chain.parentTaskId || task.integration?.state === "applied") return false;
+  if (!task.proof && !task.integration && (task.finishedAt ?? "") < INTEGRATION_SINCE) return false;
+  return Boolean(task.integration || task.result?.changedFiles.length || task.proof?.labels.some(label => label.startsWith("изменения")));
+}
+
 export function taskView(task: AgentTask): TaskView {
   const attempt = task.attempts.at(-1), review = task.reviews?.at(-1), dispatch = activeDispatch(task), manual = task.spec.dispatch === "manual", obstacle = task.proof?.obstacle;
   const view = (status: TaskViewStatus, stage: string, reason: string, next: string, extra: Partial<Pick<TaskView, "needsOwner" | "automatic" | "action" | "label">> = {}): TaskView =>
@@ -29,13 +37,13 @@ export function taskView(task: AgentTask): TaskView {
   if (task.state === "blocked") return ask("Вопрос владельцу", `${OWNER[task.ownerReason ?? ""] ?? "Нужен твой ответ"}. ${task.reason}`, "После ответа система продолжит сама.", "answer", "Ответить");
 
   if (task.state === "verified") {
-    const move = task.integration, own = task.attempts.some(item => item.changedFiles?.length) || Boolean(task.proof);
-    if (task.worktree && own && (task.result?.changedFiles.length || task.proof?.labels.some(label => label.startsWith("изменения")))) {
+    const move = task.integration;
+    if (awaitsIntegration(task) || move) {
       if (!move) return ask("Результат проверен", "Проверка пройдена, но изменения пока лежат в отдельной копии. В Мастерской их ещё нет.", "По кнопке система сверит их с основной веткой, проверит вместе и перенесёт.", "integrate", "Перенести в Мастерскую");
       if (move.state === "checking") return view("checking", "Перенос в Мастерскую", "Проверяю изменения вместе с текущей основной веткой.", "Перенесу, если всё сойдётся.", { automatic: true });
       if (move.state === "conflict") return ask("Перенос остановлен", move.reason ?? "Правки пересеклись.", "Основная ветка не изменена. Исполнитель может согласовать правки.", "dispatch", "Отдать на согласование");
       if (move.state === "blocked" || move.state === "failed") return ask("Перенос остановлен", move.reason ?? "Перенос не выполнен.", "Основная ветка не изменена.", "integrate", "Повторить перенос");
-      if (move.running === "restart_required") return ask("Ждёт перезапуска", move.reason ?? "Изменения уже в основной ветке, но работающий SnarkRoute запущен раньше.", "После перезапуска система сама проверит, что работает новая версия.", "restart", "Перезапустить SnarkRoute");
+      if (move.state === "applied" && move.running === "restart_required") return ask("Ждёт перезапуска", move.reason ?? "Изменения уже в основной ветке, но работающий SnarkRoute запущен раньше.", "После перезапуска система сама проверит, что работает новая версия.", "restart", "Перезапустить SnarkRoute");
     }
     return view("done", task.integration?.state === "applied" ? "Работает в Мастерской" : "Результат принят", task.reason, "Больше ничего не требуется.");
   }
@@ -58,14 +66,16 @@ export function taskView(task: AgentTask): TaskView {
     if (obstacle.action === "allow_network") return ask(stage, obstacle.text, "Готовый результат сохранён и ждёт только проверки.", "allow_network", "Разрешить загрузку пакетов");
     if (obstacle.code === "insufficient_evidence") return ask(stage, obstacle.text, "Это не ошибка в работе: по доступным данным нельзя судить о части требований.", "dispatch", "Уточнить или вернуть в работу");
     const redo = obstacle.code === "defect" || obstacle.code === "no_result";
-    return view("failed", stage, obstacle.text, redo ? "Автоповтора нет, чтобы не тратить квоту." : "Результат сохранён. Повторная проверка не запускает исполнителя.", { needsOwner: true, action: redo ? { kind: "dispatch", label: "Вернуть в работу" } : { kind: "recheck", label: "Проверить ещё раз" } });
+    // Only a real defect or an empty attempt is a failure of the work; everything else is a failure to check it.
+    return redo ? view("failed", stage, obstacle.text, "Автоповтора нет, чтобы не тратить квоту.", { needsOwner: true, action: { kind: "dispatch", label: "Вернуть в работу" } })
+      : ask(stage, obstacle.text, "Результат сохранён. Повторная проверка не запускает исполнителя.", "recheck", "Проверить ещё раз");
   }
   if (task.state === "failed") return view("failed", "Закончилась неудачей", task.reason, "Сама не продолжится.", { needsOwner: true, action: manual ? { kind: "dispatch", label: "Вернуть в работу" } : { kind: "journal", label: "Посмотреть причину" } });
   if (!attempt) return view("paused", "Ещё не запускалась", "Задача подготовлена, исполнитель не выбран.", "Сама не начнётся: выбери исполнителя или поставь в очередь.", { needsOwner: true, action: { kind: "dispatch", label: "Выбрать исполнителя" } });
   const last = task.handoff?.dispatches.at(-1);
   if (last && ["failed", "refused"].includes(last.state)) return view("failed", last.state === "refused" ? "Запуск не состоялся" : "Исполнитель остановился", last.reason ?? task.reason, "Автоповтора нет, чтобы не тратить квоту.", { needsOwner: true, action: { kind: "dispatch", label: "Вернуть в работу" } });
   // Results of the time before proof-plan.ts: finished, but never really checked.
-  if (!task.proof && !review?.criteria.some(item => item.status === "missing")) return view("failed", PROOF_OBSTACLE_LABELS.not_run, "Работа закончена, но независимая проверка её не видела.", "Повторная проверка не запускает исполнителя.", { needsOwner: true, action: { kind: "recheck", label: "Проверить результат" } });
+  if (!task.proof && !review?.criteria.some(item => item.status === "missing")) return ask(PROOF_OBSTACLE_LABELS.not_run, "Исполнитель остановился, а независимой проверки ещё не было. Хорош результат или нет, пока неизвестно.", "Проверка не запускает исполнителя заново.", "recheck", "Проверить результат");
   return view("failed", "Результат не принят", review?.reason ?? task.reason, "Автоповтора нет, чтобы не тратить квоту.", { needsOwner: true, action: { kind: "dispatch", label: "Вернуть в работу" } });
 }
 

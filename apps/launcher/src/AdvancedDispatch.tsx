@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronDown, ClipboardCopy, LoaderCircle, Send, Square, Undo2 } from "lucide-react";
+import { STATUS_ICON, type TaskView } from "./taskGuide";
 import {
   DISPATCH_STATE_LABELS, executorBadge, executorTooltip, loadChoice, newRequestKey, quotaBars, resolveChoice, saveChoice,
   type AdvancedExecutorView, type Choice
@@ -16,8 +17,8 @@ type Dispatch = { id: string; executor: string; model: string; effort?: string; 
 type RecommendationCandidate = { executor: string; label: string; model?: string; effort?: string; available: boolean; reason: string; quota?: AdvancedExecutorView["quota"] };
 type Recommendation = { taskKind: string; reason: string; recommended?: RecommendationCandidate; nextCandidate?: RecommendationCandidate; candidates: RecommendationCandidate[] };
 export type HandoffView = {
-  localReport?: { path:string; text:string };
-  proofPlan?: { revision:number; attempt:number } | null;
+  view: TaskView; integration?: { state: string; reason?: string; files: string[] } | null;
+  proof: { planned: string[]; omitted: string[]; obstacle: { code: string; label: string; text: string; action?: "recheck" | "allow_network" } | null; canRecheck: boolean };
   taskId: string; status: { code: string; label: string }; manual: boolean;
   taskState?: string; reason?: string; result?: { summary?: string; changedFiles?: string[]; workdir?: string; branch?: string } | null;
   verification?: { decision: string; reason: string; nextStep?: string } | null;
@@ -82,8 +83,6 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
   const [view, setView] = useState<HandoffView>();
   const [executors, setExecutors] = useState<AdvancedExecutorView[]>([]);
   const [choice, setChoice] = useState<Choice>();
-  const [proofText,setProofText] = useState("");
-  useEffect(()=>setProofText(""),[taskId]);
   const [draft, setDraft] = useState<string>();
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -97,22 +96,21 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
   const load = useCallback(async (refresh = false) => {
     const handoff = await request<HandoffView>(`/tasks/${encodeURIComponent(taskId)}/handoff`);
     setView(handoff);
-    if(handoff.proofPlan?.attempt && handoff.blocked && !handoff.active && handoff.taskState==="paused" && owner) return;
     const [list, advice] = await Promise.all([
       request<{ executors: AdvancedExecutorView[] }>(`/advanced-executors${refresh ? "?refresh=1" : ""}`),
       request<{ recommendation: Recommendation }>(`/tasks/${encodeURIComponent(taskId)}/dispatch/recommendation${refresh ? "?refresh=1" : ""}`)
     ]);
     setExecutors(list.executors); setRecommendation(advice.recommendation);
     setChoice(current => current && list.executors.some(item => item.id === current.executor && item.enabled) ? current : resolveChoice(loadChoice(), list.executors));
-  }, [request, taskId, owner]);
+  }, [request, taskId]);
 
   useEffect(() => { void load().catch(reason => setError(String(reason instanceof Error ? reason.message : reason))); }, [load]);
   // While a dispatch is in flight the panel follows its receipt and end without a manual refresh.
   useEffect(() => {
-    if (!view?.active) return;
+    if (!view?.active && !view?.view.automatic) return;
     const timer = setInterval(() => { void load().catch(() => undefined); }, 4000);
     return () => clearInterval(timer);
-  }, [view?.active, load]);
+  }, [view?.active, view?.view.automatic, load]);
 
   const executor = executors.find(item => item.id === choice?.executor);
   const model = executor?.models.find(item => item.id === choice?.model);
@@ -160,57 +158,30 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
   const history = useMemo(() => [...(view?.dispatches ?? [])].reverse(), [view?.dispatches]);
   if (!view) return <div className="dispatchPanel">{error ? <p className="errorBanner" role="alert">{error}</p> : <p className="secretaryContext"><LoaderCircle className="spin" /> Загружаю карточку передачи…</p>}</div>;
 
-  const plan=view.proofPlan;
-  const report=view.localReport;
-  if (owner && plan && plan.attempt>0 && view.blocked && !view.active && view.taskState==="paused") {
-    const files=proofText.trim()?proofText.split("\n").map(p=>p.trim()).filter(Boolean):report?[report.path]:[];
-    return <section className="dispatchPanel" style={{display:"grid",gap:16,overflowWrap:"anywhere"}}>
-      <strong style={{fontSize:19}}>Исполнитель завершил работу. Результат не принят.</strong>
-      {report ? <>
-        <div>Локальный отчёт найден. Выбирать файлы вручную не нужно. Можно посмотреть отчёт бесплатно и закрыть это окно.</div>
-        <details><summary>Посмотреть отчёт без расхода квоты</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{report.text}</pre></details>
-      </> : <>
-        <div role="status">Сервер не передал отчёт этой попытки. Если сервер запущен до обновления, перезапусти SnarkRoute целиком и открой проверку снова.</div>
-        <button className="secretaryButton" type="button" disabled={!!busy} onClick={()=>void run("refresh",async()=>{})}>Обновить данные проверки</button>
-      </>}
-      <details><summary>Отчёт исполнителя и требования</summary><p style={{whiteSpace:"pre-wrap"}}>{view.result?.summary}</p><ol>{view.card.doneCriteria?.map((c,i)=><li key={i}>{c}</li>)}</ol></details>
-      <details><summary>Другие файлы для проверки</summary>
-        <div style={{display:"grid",gap:10,paddingTop:12}}>
-          <label>Вместо отчёта можно указать файлы до 12 000 символов. Каждый путь с новой строки.
-          <textarea style={{display:"block",width:"100%",boxSizing:"border-box"}} rows={3} value={proofText} onChange={e=>setProofText(e.target.value)}/></label>
-          {view.result?.changedFiles?.map(path=><label key={path} style={{display:"flex",gap:8,alignItems:"baseline"}}><input type="checkbox" checked={proofText.split("\n").includes(path)} onChange={e=>setProofText([...proofText.split("\n").filter(p=>p && p!==path),...(e.target.checked?[path]:[])].join("\n"))}/><span>{path}</span></label>)}
-        </div>
-      </details>
-      {!!files.length && <div style={{display:"grid",gap:10}}>
-        <div>Приёмщик получит {proofText.trim()?"выбранные файлы ("+files.length+")":"только локальный отчёт из списка файлов"}. Оценка моделью может расходовать квоту. Исполнитель повторно не запустится. Проверь, что в материалах нет секретов.</div>
-        <button type="button" className="secretaryButton primary" disabled={!!busy} onClick={()=>void run("proof",()=>request("/tasks/"+encodeURIComponent(taskId)+"/proof-files",{method:"POST",body:JSON.stringify({...plan,files})}),"Запрошена проверка сохранённого результата.")}>{busy==="proof"?"Отправляю…":"Передать Приёмщику без повторного запуска"}</button>
-      </div>}
-      {error && <p role="alert" className="errorBanner">{error}</p>}
-      {notice && <p role="status">{notice}</p>}
-    </section>;
-  }
+  const now = view.view, obstacle = view.proof.obstacle;
+  const post = (path: string, body: unknown = {}) => request(`/tasks/${encodeURIComponent(taskId)}/${path}`, { method: "POST", body: JSON.stringify(body) });
   return <div className="dispatchPanel">
-    {view.proofPlan && owner && <section className="secretaryQuestion">
-      <strong>{view.proofPlan.attempt ? "Проверка сохранённого результата без повторной генерации" : "До запуска укажи, что проверять"}</strong>
-      {view.localReport && <><details><summary>Посмотреть локальный отчёт без расхода квоты</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{view.localReport.text}</pre></details>
-        <button type="button" className="secretaryButton" onClick={()=>setProofText(view.localReport!.path)}>Выбрать локальный отчёт</button>
-        <small>Отчёт содержит частичные результаты. Отправка на проверку не гарантирует приёмку.</small></>}
-      <p>Содержимое выбранных файлов будет доступно проверяющей модели. Проверка может расходовать квоту. Не указывай секреты. Проверка кода не заменяет запуск тестов.</p>
-      <label>Файлы до 12 000 символов каждый. По одному пути относительно рабочей папки на строку
-        <textarea rows={3} value={proofText} onChange={e=>setProofText(e.target.value)} placeholder="src/example.ts" /></label>
-      {view.result?.changedFiles?.map(path=><label key={path}><input type="checkbox" checked={proofText.split("\n").includes(path)} onChange={e=>setProofText([...proofText.split("\n").filter(p=>p && p!==path),...(e.target.checked?[path]:[])].join("\n"))}/>{path}</label>)}
-      <button className="secretaryButton primary" type="button" disabled={!!busy || !proofText.trim()} onClick={()=>void run("proof",()=>request("/tasks/"+encodeURIComponent(taskId)+"/proof-files",{method:"POST",body:JSON.stringify({...view.proofPlan,files:proofText.split("\n").map(p=>p.trim()).filter(Boolean)})}),"Проверки сохранены. Исполнитель не запускался.")}>{view.proofPlan.attempt ? "Проверить без повторного запуска" : "Сохранить проверки"}</button>
-    </section>}
-    <p className="secretaryContext"><strong>Состояние: {view.status.label}</strong>{view.blocked ? ` · ${view.blocked}` : ""}</p>
-    {view.reason && <p className="secretaryContext">{view.reason}</p>}
+    <section className="taskNow" data-status={now.status}>
+      <strong>{STATUS_ICON[now.status]} {now.label}{now.stage ? ` · ${now.stage}` : ""}</strong>
+      <p>{now.reason}</p>
+      <p>{now.automatic ? "Система продолжит сама. " : ""}{now.next}</p>
+      {owner ? <div className="opsActions">
+        {view.proof.canRecheck && obstacle?.action !== "allow_network" ? <button type="button" className="secretaryButton primary" disabled={Boolean(busy)} onClick={() => void run("recheck", () => post("recheck"), "Проверяю сохранённый результат. Исполнитель не запускается.")}>{busy === "recheck" ? <LoaderCircle className="spin" /> : null} Проверить ещё раз без исполнителя</button> : null}
+        {obstacle?.action === "allow_network" ? <button type="button" className="secretaryButton primary" disabled={Boolean(busy)} onClick={() => void run("network", () => post("recheck", { allowNetwork: true }), "Скачиваю недостающие пакеты по файлу зависимостей и проверяю результат.")}>Разрешить загрузку пакетов для проверки</button> : null}
+        {now.action.kind === "integrate" ? <button type="button" className="secretaryButton primary" disabled={Boolean(busy)} onClick={() => void run("integrate", () => post("integrate"), "Проверяю вместе с основной веткой и переношу.")}>{now.action.label}</button> : null}
+      </div> : null}
+    </section>
+    <details className="dispatchHistory"><summary>Как проверю результат</summary><ul>{view.proof.planned.map(line => <li key={line}>{line}</li>)}</ul>
+      {view.proof.omitted.length ? <p>Не вошло в проверку: {view.proof.omitted.join(", ")}</p> : null}<small>План составляет система. Выбирать файлы не нужно.</small></details>
+    {view.blocked ? <p className="secretaryContext">{view.blocked}</p> : null}
     {view.queue ? <div className="secretaryContext" role="status"><strong>Позиция в очереди: {view.queue.position} из {view.queue.total}</strong> · приоритет {view.queue.priority}<br />{view.queue.reason}</div> : null}
     {view.dependencies?.length ? <p className="secretaryContext">Зависимости: {view.dependencies.join(", ")} · старт после принятого результата.</p> : null}
-    {recommendation ? <div className="dispatchRecommendation" role="status"><strong>Рекомендация router/лестницы</strong>: {recommendation.reason}
+    {recommendation ? <div className="dispatchRecommendation" role="status"><strong>Рекомендую</strong>: {recommendation.reason}
       {recommendation.recommended ? <><br />{recommendation.recommended.label} · {recommendation.recommended.model}{recommendation.recommended.effort ? ` · ${recommendation.recommended.effort}` : ""} · {recommendation.recommended.reason}
         <button type="button" className="linkButton" disabled={Boolean(busy)} onClick={applyRecommendation}>Выбрать рекомендацию</button></> : null}
       {recommendation.nextCandidate ? <small><br />Следующий кандидат: {recommendation.nextCandidate.label} · {recommendation.nextCandidate.model ?? "модель не доступна"} · {recommendation.nextCandidate.reason}</small> : null}
     </div> : null}
-    {view.result && <details className="dispatchHistory" open={view.status.code === "rework"}><summary>Отчёт исполнителя (не подтверждение приёмки)</summary><p style={{whiteSpace:"pre-wrap"}}>{view.result.summary}</p>{view.result.workdir && <p>Рабочая папка: {view.result.workdir}</p>}{view.result.branch && <p>Ветка: {view.result.branch}</p>}{view.result.changedFiles?.length ? <p>Изменены: {view.result.changedFiles.join(", ")}</p> : null}</details>}
+    {view.result && <details className="dispatchHistory"><summary>Отчёт исполнителя (не подтверждение приёмки)</summary><p style={{whiteSpace:"pre-wrap"}}>{view.result.summary}</p>{view.result.workdir && <p>Рабочая папка: {view.result.workdir}</p>}{view.result.branch && <p>Ветка: {view.result.branch}</p>}{view.result.changedFiles?.length ? <p>Изменены: {view.result.changedFiles.join(", ")}</p> : null}</details>}
     {view.verification && <div className="secretaryContext"><strong>Решение Приёмщика: {view.verification.decision === "accept" ? "Принято" : "Не принято"}</strong><p>{view.verification.reason}</p>{view.verification.nextStep && <p>Следующий шаг: {view.verification.nextStep}</p>}</div>}
     {card ? <dl className="dispatchCard">
       <dt>Что сделать</dt><dd>{card.summary || card.title}</dd>

@@ -6,13 +6,13 @@
 export type Bucket = "mine" | "regular" | "service";
 export type Attempt = { executor?: string; model?: string; outcome?: string; resourceWait?: boolean; budgetContinued?: boolean; startedAt?: string };
 export type Review = { id?: string; at?: string; decision?: string; reason?: string; reviewer?: { executor?: string; model?: string; level?: string } | null };
-export type QueueTask = { needsProof?: boolean; id: string; title: string; state: string; reason: string; agentId: string; createdAt?: string; updatedAt: string;
+export type QueueTask = { view?: import("./taskGuide").TaskView; integration?: { state: string; running?: string }; id: string; title: string; state: string; reason: string; agentId: string; createdAt?: string; updatedAt: string;
   spec: { goalId?: string; inputs?: string[]; dispatch?: "manual" | "auto" }; chain?: { parentTaskId?: string }; attempts?: Attempt[]; reviews?: Review[];
   priority?: number; nextAttemptAt?: string; resourceOrigin?: "owner" | "agent"; ownerReason?: string; finishedAt?: string; workdir?: string; executor?: string;
   reviewRetryAt?: string; clientBound?: boolean; goalState?: string; scheduleJobId?: string | null; source?: string; archivedAt?: string; nextStep?: string; pauseRequestedAt?: string;
   relations?: TaskRelations;
   lastProgress?: { at: string; kind: string }; handoffStatus?: { code: string; label: string };
-  handoff?: { dispatches?: Array<{ state: string; acceptedAt?: string }> };
+  handoff?: { dispatches?: Array<{ state: string; acceptedAt?: string; executor?: string; model?: string }> };
   ownerReviewHistory?: Array<{ reviewId: string; at: string; by: string; decision: "accept" | "rework"; note: string }>;
   foreman?: { ownerAcceptance?: { reviewId: string; at: string; quote: string } };
   result?: { summary?: string; changedFiles?: string[]; branch?: string; checks?: Array<{ ok: boolean; detail: string; check: { type: string; path?: string; command?: string; url?: string } }> };

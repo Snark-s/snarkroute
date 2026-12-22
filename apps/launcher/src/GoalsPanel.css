@@ -74,23 +74,47 @@
 .tasksPage .launchQueueRow p { margin:0; color:#c4c8e2; }
 .tasksPage .queueRankActions { display:flex; gap:6px; flex-shrink:0; }
 
-.tasksPage .actionBrief{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;flex:none;padding:14px 18px;border:1px solid #393f61;border-radius:14px;background:linear-gradient(110deg,#1e2540,#15192b);color:#f4f6ff;font-size:16px}
-.actionBrief .secretaryButton{max-width:min(100%,360px);white-space:normal;overflow-wrap:anywhere;height:auto}
-.actionCounts{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px;color:#bdc5df;margin-top:8px}
-.actionCounts b{color:white;font-size:14px}
 .tasksPage .taskGuide{grid-column:1/-1;display:grid;gap:6px;border-left:3px solid #919abd;padding:4px 10px;overflow-wrap:anywhere;color:#ced5ee;font-size:13px;line-height:1.45}
 .taskGuide strong{color:#eef1ff}
 .taskGuide a{color:#afcaff}
 .taskGuide summary{cursor:pointer;color:#abb3cf;font-size:12px}
-.tasksPage .taskGuide:is([data-kind=active],[data-kind=done]){border-color:#53ca99}
-.tasksPage .taskGuide:is([data-kind=ask],[data-kind=unknown]){border-color:#f1bb58}
-.tasksPage .taskGuide[data-kind=bad]{border-color:#fa8585}
-.tasksPage .taskGuide[data-kind=queue]{border-color:#72adff}
 .tasksPage .goalStage.taskLine{display:flex;flex-direction:column;align-items:stretch;gap:7px}
 .tasksPage .taskLine .goalStageTitle{font-size:15px;font-weight:600}
 
 .tasksPage .taskBlock > * {min-width:0;overflow-wrap:anywhere}
 .tasksPage .taskBlock :is(.modelChip,.modelTag,.usageCard small,.ownerReviewCard small,.taskLine small){max-width:100%;white-space:normal;overflow-wrap:anywhere}
-.tasksPage .actionBrief > div:first-child{flex:1 1 460px;min-width:0}
 .tasksPage .taskLine summary,.tasksPage .ownerReviewCard summary{cursor:pointer;color:#bfc8e5;font-size:13px}
-.tasksPage .taskGuide:is([data-kind=proof],[data-kind=plan]){border-color:#efb858}
+
+
+/* 22.12.2026: four answers on top, one main list, the queue and the owner's decisions beside it, the rest folded. */
+.secretaryWorkspace.tasksPage { height: auto !important; overflow: visible; }
+.tasksPage .actionBrief { flex: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; border: 1px solid #393f61; border-radius: 14px; overflow: hidden; background: #393f61; }
+.tasksPage .actionBrief > div { min-width: 0; padding: 12px 16px; background: #171c31; display: flex; flex-direction: column; gap: 5px; overflow-wrap: anywhere; }
+.tasksPage .actionBrief small { color: #a9b2d0; font-size: 12px; }
+.tasksPage .actionBrief strong { color: #f4f6ff; font-size: 15px; line-height: 1.35; font-weight: 600; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.tasksPage .actionBrief [data-owner=true] { background: #2b2618; }
+.tasksPage .actionBrief .linkButton { margin: 0; padding: 0; text-align: left; }
+.tasksPage .taskColumns { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); align-items: start; }
+.tasksPage .taskSide { min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.tasksPage .taskBlock { max-height: max(460px, calc(100vh - 300px)); }
+.tasksPage .taskSide .taskBlock { max-height: max(300px, calc(50vh - 60px)); }
+.tasksPage .taskGuide[data-status=running], .tasksPage .taskGuide[data-status=done] { border-color: #53ca99; }
+.tasksPage .taskGuide[data-status=queued] { border-color: #72adff; }
+.tasksPage .taskGuide[data-status=checking] { border-color: #b18cff; }
+.tasksPage .taskGuide[data-status=fixing] { border-color: #ff9f5a; }
+.tasksPage .taskGuide[data-status=decision] { border-color: #f1bb58; }
+.tasksPage .taskGuide[data-status=failed] { border-color: #fa8585; }
+.tasksPage .taskNext { color: #a9b2d0; }
+.tasksPage .goalStage .taskGuide, .tasksPage .taskGuide { display: flex; flex-direction: column; gap: 5px; }
+.tasksPage .ownerReviewCard { margin: 8px 0; }
+.tasksPage .taskActions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.tasksPage .taskSecondary { display: flex; flex-direction: column; gap: 8px; }
+.tasksPage .secondaryBlock { border: 1px solid #2a2e48; border-radius: 12px; background: #0f1222; padding: 0 14px; }
+.tasksPage .secondaryBlock > summary { cursor: pointer; padding: 11px 0; color: #c4c8e2; font-size: 14px; }
+.tasksPage .secondaryBlock[open] { padding-bottom: 14px; }
+.tasksPage .secondaryBlock > *:not(summary) { margin-bottom: 8px; }
+.taskNow { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid #38415f; border-radius: 12px; background: #171c31; overflow-wrap: anywhere; }
+.taskNow p { margin: 0; }
+@media (max-width: 1100px) { .tasksPage .actionBrief { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 900px) { .tasksPage .taskColumns { grid-template-columns: 1fr; } .tasksPage .taskSide { order: -1; } .tasksPage .taskBlock, .tasksPage .taskSide .taskBlock { max-height: none; } }
+@media (max-width: 560px) { .tasksPage .actionBrief { grid-template-columns: 1fr; } .tasksPage .launchQueueRow { flex-direction: column; } }

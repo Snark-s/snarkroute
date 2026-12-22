@@ -111,6 +111,7 @@ it("runs a mixed queue through restart, reordering, quota, a missing model, miss
     await until(quotaTask, "decision"); await until(modelTask, "decision");
     expect(task(modelTask).attempts[0]).toMatchObject({ executor: "codex_cli", requestedModel: "model-b" });
 
+    await vi.waitFor(() => expect(finished).toHaveLength(1), { timeout: 5000 });
     // SnarkRoute dies in the middle of a run whose process id was never confirmed.
     hold = new Promise(resolve => { release = resolve; });
     await queue(unknown); await vi.waitFor(() => expect(runs).toContain("Unknown"), { timeout: 40_000 });
@@ -129,6 +130,7 @@ it("runs a mixed queue through restart, reordering, quota, a missing model, miss
     expect([...runs].sort()).toEqual(["A", "B", "C", "Deps", "Model", "Quota", "Unknown"]);
     expect(new Set(notices).size).toBeGreaterThan(5);
     expect(notices.filter(item => item === "A|Результат проверен")).toHaveLength(1); expect(notices.filter(item => item === "A|Готово")).toHaveLength(1);
-    expect(finished.length).toBeGreaterThan(0);
+    // One summary for the six tasks queued together, although the server restarted after they had been queued.
+    expect(finished).toHaveLength(1); expect([...finished[0]!.done].sort()).toEqual(["A", "B", "C", "Deps", "Model", "Quota"]);
   } finally { release(); await live.stop(); await rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 }).catch(() => undefined); }
 }, 170_000);

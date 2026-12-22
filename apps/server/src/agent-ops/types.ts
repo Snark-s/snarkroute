@@ -273,6 +273,8 @@ export type AgentTask = {
   result?: TaskResult;
   contract?: TaskContract;
   integration?: IntegrationState;
+  /** Belongs to the queue that is being worked off now; kept in the task so a restart does not lose the summary. */
+  inQueueRun?: boolean;
   /** Key of the last message to the owner: one episode, one message. */
   noticeKey?: string;
   /** The Acceptor's own plan for criteria that came without checks. */
