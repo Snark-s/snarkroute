@@ -13,6 +13,17 @@ const IMAGE = new Set(["gemini-3.1-flash-lite-image", "gemini-3.1-flash-image", 
 const PRICE_CHECKED = "2026-12-16T00:00:00.000Z";
 const PRICE_EXPIRES = "2027-01-01T00:00:00.000Z";
 const PRICE_SOURCE = "https://aistudio.google.com/docs/pricing";
+
+/** Same single source of truth for the Workshop panel: which exact ids the adapter can actually drive. */
+export function geminiAdapterSupport(): {
+  text: Record<string, { prompt: number; completion: number }>;
+  image: string[];
+  priceCheckedAt: string;
+  priceExpiresAt: string;
+  priceSourceUrl: string;
+} {
+  return { text: { ...TEXT }, image: [...IMAGE], priceCheckedAt: PRICE_CHECKED, priceExpiresAt: PRICE_EXPIRES, priceSourceUrl: PRICE_SOURCE };
+}
 let cache: { identity: string; at: number; value: Promise<ProviderModelInfoV1[]> } | undefined;
 
 export async function geminiModelsForCatalogV1(): Promise<ProviderModelInfoV1[]> {
