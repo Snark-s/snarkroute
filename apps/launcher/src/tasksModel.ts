@@ -87,6 +87,14 @@ const EXECUTOR: Record<string, string> = { codex_cli: "Codex", buzha_codex: "Cod
   opencode_cli: "OpenCode", qoder_cli: "Qoder", external: "внешний" };
 /** Smart, counted against a subscription: the owner watches these. */
 export const isSubscription = (executor?: string) => /codex|claude|chatgpt|freehand/i.test(executor ?? "");
+type Worker = { executor?: string; model?: string; state?: string };
+/** Who is on the task: a choice that has not started yet comes first, the previous worker is only history. */
+export function workerLabel(last?: Worker, chosen?: Worker): string {
+  const worked = last?.executor ? modelLabel(last.executor, last.model) : "", picked = chosen?.executor ? modelLabel(chosen.executor, chosen.model) : "";
+  if (!picked || !["scheduled", "sending"].includes(chosen?.state ?? "")) return worked || picked;
+  return `выбран ${picked}${worked && worked !== picked ? ` · раньше работал ${worked}` : ""}`;
+}
+
 export function modelLabel(executor?: string, model?: string): string {
   const who = EXECUTOR[executor ?? ""] ?? executor ?? "?";
   const name = model ? model.split("/").pop()!.replace(/:free$/, "").replace(/^~/, "") : "";

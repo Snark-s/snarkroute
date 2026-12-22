@@ -29,6 +29,7 @@ export function taskView(task: AgentTask): TaskView {
   const attempt = task.attempts.at(-1), review = task.reviews?.at(-1), dispatch = activeDispatch(task), manual = task.spec.dispatch === "manual", obstacle = task.proof?.obstacle;
   const view = (status: TaskViewStatus, stage: string, reason: string, next: string, extra: Partial<Pick<TaskView, "needsOwner" | "automatic" | "action" | "label">> = {}): TaskView =>
     ({ status, label: TASK_VIEW_LABELS[status], stage, reason: short(reason, "Причина не указана"), next, needsOwner: false, automatic: false, action: NONE, ...(attempt?.startedAt ? { startedAt: attempt.startedAt } : {}), ...extra });
+  const why = task.handoff?.dispatches.at(-1)?.stopped, stopped = why ? `Дальше сама не продолжаю: ${why}.` : "Сама не продолжится.";
   const ask = (stage: string, reason: string, next: string, kind: TaskViewAction, label: string) => view("decision", stage, reason, next, { needsOwner: true, action: { kind, label } });
 
   if (task.state === "cancelled") return view("cancelled", "Закрыта", task.reason, "Запусков больше не будет.");
@@ -59,7 +60,7 @@ export function taskView(task: AgentTask): TaskView {
   if (task.pauseRequestedAt) return view("paused", "Остановлена тобой", "Ты поставил задачу на паузу.", "Сама не продолжится.", { needsOwner: false, action: { kind: "resume", label: "Продолжить" } });
   if (dispatch?.state === "scheduled" || ["queued", "waiting_window", "waiting_resources", "waiting_executor"].includes(task.state)) {
     const returned = review && ["continue", "change_approach"].includes(review.decision);
-    return view(returned && !manual ? "fixing" : "queued", "Ждёт запуска", task.reason, "Запустится сама, когда условия выполнятся.", { automatic: true });
+    return view(returned && !manual ? "fixing" : "queued", dispatch?.auto ? "Доработка ждёт запуска" : "Ждёт запуска", task.reason, "Запустится сама, когда условия выполнятся.", { automatic: true });
   }
   if (obstacle) {
     const stage = PROOF_OBSTACLE_LABELS[obstacle.code];
@@ -67,16 +68,16 @@ export function taskView(task: AgentTask): TaskView {
     if (obstacle.code === "insufficient_evidence") return ask(stage, obstacle.text, "Это не ошибка в работе: по доступным данным нельзя судить о части требований.", "dispatch", "Уточнить или вернуть в работу");
     const redo = obstacle.code === "defect" || obstacle.code === "no_result";
     // Only a real defect or an empty attempt is a failure of the work; everything else is a failure to check it.
-    return redo ? view("failed", stage, obstacle.text, "Автоповтора нет, чтобы не тратить квоту.", { needsOwner: true, action: { kind: "dispatch", label: "Вернуть в работу" } })
+    return redo ? view("failed", stage, obstacle.text, stopped, { needsOwner: true, action: { kind: "dispatch", label: "Вернуть в работу" } })
       : ask(stage, obstacle.text, "Результат сохранён. Повторная проверка не запускает исполнителя.", "recheck", "Проверить ещё раз");
   }
   if (task.state === "failed") return view("failed", "Закончилась неудачей", task.reason, "Сама не продолжится.", { needsOwner: true, action: manual ? { kind: "dispatch", label: "Вернуть в работу" } : { kind: "journal", label: "Посмотреть причину" } });
   if (!attempt) return view("paused", "Ещё не запускалась", "Задача подготовлена, исполнитель не выбран.", "Сама не начнётся: выбери исполнителя или поставь в очередь.", { needsOwner: true, action: { kind: "dispatch", label: "Выбрать исполнителя" } });
   const last = task.handoff?.dispatches.at(-1);
-  if (last && ["failed", "refused"].includes(last.state)) return view("failed", last.state === "refused" ? "Запуск не состоялся" : "Исполнитель остановился", last.reason ?? task.reason, "Автоповтора нет, чтобы не тратить квоту.", { needsOwner: true, action: { kind: "dispatch", label: "Вернуть в работу" } });
+  if (last && ["failed", "refused"].includes(last.state)) return view("failed", last.state === "refused" ? "Запуск не состоялся" : "Исполнитель остановился", last.reason ?? task.reason, stopped, { needsOwner: true, action: { kind: "dispatch", label: "Вернуть в работу" } });
   // Results of the time before proof-plan.ts: finished, but never really checked.
   if (!task.proof && !review?.criteria.some(item => item.status === "missing")) return ask(PROOF_OBSTACLE_LABELS.not_run, "Исполнитель остановился, а независимой проверки ещё не было. Хорош результат или нет, пока неизвестно.", "Проверка не запускает исполнителя заново.", "recheck", "Проверить результат");
-  return view("failed", "Результат не принят", review?.reason ?? task.reason, "Автоповтора нет, чтобы не тратить квоту.", { needsOwner: true, action: { kind: "dispatch", label: "Вернуть в работу" } });
+  return view("failed", "Результат не принят", review?.reason ?? task.reason, stopped, { needsOwner: true, action: { kind: "dispatch", label: "Вернуть в работу" } });
 }
 
 /** What deserves a message to the owner; the key makes one episode one message. Questions of blocked tasks have their own channel. */

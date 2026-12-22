@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, LoaderCircle, Send, X } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
 
-type BotStatus = { configured: boolean; botName?: string | null; paired?: boolean; pairingCode?: string | null; minIntervalMinutes?: number; queued?: number; error?: string | null };
+type BotStatus = { configured: boolean; botName?: string | null; paired?: boolean; pairingCode?: string | null; minIntervalMinutes?: number; queued?: number; quiet?: boolean; error?: string | null };
 
 async function call(apiBase: string, method = "GET", body?: unknown): Promise<BotStatus> {
   const response = await fetch(`${apiBase}/api/agent-ops/secretary/telegram`, {
@@ -31,7 +31,7 @@ export function SecretaryBotPanel({ apiBase }: { apiBase: string }) {
     finally { setBusy(false); }
   }
   return <details className="secretaryArchive" open={!status?.paired}>
-    <summary>Бот Секретаря в Telegram {status?.paired ? `· @${status.botName} подключён` : status?.configured ? "· ждёт код" : "· не подключён"}</summary>
+    <summary>Бот Секретаря в Telegram {status?.paired ? `· @${status.botName} ${status.quiet ? "молчит" : "подключён"}` : status?.configured ? "· ждёт код" : "· не подключён"}</summary>
     <div className="secretaryArchiveList">
       {error ? <div className="errorBanner" role="alert">{error}</div> : null}
       {status?.error ? <div className="errorBanner" role="alert">Telegram: {status.error}</div> : null}
@@ -51,6 +51,7 @@ export function SecretaryBotPanel({ apiBase }: { apiBase: string }) {
         <select value={status.minIntervalMinutes ?? 15} disabled={busy} onChange={event => void run({ minIntervalMinutes: Number(event.target.value) })}>
           {[5, 15, 30, 60, 180, 720].map(minutes => <option key={minutes} value={minutes}>{minutes < 60 ? `${minutes} мин` : `${minutes / 60} ч`}</option>)}
         </select>
+        <label className="secretaryContext"><input type="checkbox" checked={Boolean(status.quiet)} disabled={busy} onChange={event => void run({ quiet: event.target.checked })} /> Не писать мне. Отвечать только на мои сообщения; всё остальное видно в Мастерской.</label>
         <button type="button" className="secretaryButton" disabled={busy} onClick={() => void run({ disconnect: true })}><X /> Отключить</button>
       </div>}
     </div>

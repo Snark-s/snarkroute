@@ -652,8 +652,9 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
   app.get(`${ROOT}/secretary/telegram`, handle(async (ops, identity) => { ownerOnly(identity, "бот Секретаря"); return { ok: true, telegram: ops.telegram.status() }; }));
   app.post(`${ROOT}/secretary/telegram`, handle(async (ops, identity, request) => {
     ownerOnly(identity, "бот Секретаря");
-    const body = (request.body ?? {}) as { token?: string; minIntervalMinutes?: number; disconnect?: boolean };
+    const body = (request.body ?? {}) as { token?: string; minIntervalMinutes?: number; disconnect?: boolean; quiet?: boolean };
     if (body.disconnect) return { ok: true, telegram: await ops.telegram.disconnect() };
+    if (typeof body.quiet === "boolean") return { ok: true, telegram: await ops.telegram.setQuiet(body.quiet) };
     if (typeof body.token === "string" && body.token.trim()) return { ok: true, telegram: await ops.telegram.connect(body.token) };
     if (body.minIntervalMinutes !== undefined) {
       if (!ops.telegram.channel) throw new AgentOpsError("BAD_REQUEST", "Сначала подключи бота.", {}, 400);

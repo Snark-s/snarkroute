@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { TelegramChannel, telegramConfigFromEnv, type TelegramSettings } from "./telegram";
+import { SecretaryTelegram, TelegramChannel, telegramConfigFromEnv, type TelegramSettings } from "./telegram";
 
 const TOKEN = "123456:ABCDEFGHIJKLMNOPQRSTUVWX";
 
@@ -93,5 +93,33 @@ describe("D2: the Secretary's Telegram bot", () => {
     channel.urgent("Нужен ты: доверенность");
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(sent.at(-1)).toMatchObject({ chat_id: "42", text: "Нужен ты: доверенность" });
+  });
+
+  it("writes nothing of its own while the owner asked for silence, still answers him, and remembers it after a restart", async () => {
+    vi.useFakeTimers();
+    const updates: unknown[] = [], { sent, fetchImpl } = fakeTelegram(updates);
+    // The real server holds a long poll open; an instant empty answer would spin the loop.
+    const fetch = ((url: string, init: RequestInit) => url.endsWith("/getUpdates") && !updates.length ? new Promise(() => undefined) : fetchImpl(url, init)) as typeof globalThis.fetch;
+    try {
+      const states: Record<string, unknown> = { "telegram-bot": { token: TOKEN, chatId: "42", minIntervalMinutes: 0 } };
+      const store = { readState: async (key: string, fallback: unknown) => states[key] ?? fallback, writeState: async (key: string, value: unknown) => { states[key] = value; } };
+      const start = async () => { const bot = new SecretaryTelegram({ store, fetch, onGoal: async () => "Цель принята" } as unknown as ConstructorParameters<typeof SecretaryTelegram>[0]); await bot.init(); return bot; };
+      const bot = await start();
+      expect(bot.status()).toMatchObject({ quiet: false });
+      bot.notify("ждёт отправки");
+      expect(await bot.setQuiet(true)).toMatchObject({ quiet: true });
+      bot.notify("итог"); bot.urgent("вопрос");
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(sent).toEqual([]);
+      bot.stop();
+      updates.push({ update_id: 7, message: { message_id: 7, chat: { id: 42 }, text: "/goal Найти заказ" } });
+      const again = await start();
+      expect(again.status()).toMatchObject({ quiet: true });
+      again.urgent("после перезапуска"); await vi.advanceTimersByTimeAsync(3_600_000);
+      expect(sent.map(item => item.text)).toEqual([expect.stringContaining("Цель принята")]);
+      await again.setQuiet(false); again.urgent("снова можно"); await vi.advanceTimersByTimeAsync(60_000);
+      expect(sent.at(-1)!.text).toContain("снова можно");
+      again.stop();
+    } finally { vi.useRealTimers(); }
   });
 });

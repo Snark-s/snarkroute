@@ -70,15 +70,17 @@ describe("the Acceptor plans and runs the proof itself", () => {
     } finally { await h.close(); }
   }, 30_000);
 
-  it("reports a real defect from a failing check, does not ask the model and never reruns the executor", async () => {
+  it("reports a real defect from a failing check without asking the model; the same defect ends the retries and a recheck never starts the executor", async () => {
     const h = await harness(dir => put(dir, "app/extra.mjs", "export const value = ;\n"));
     try {
       const task = await h.submit(); await h.send(task.id); await settled(task, "paused");
       expect(task.proof?.obstacle?.code).toBe("defect");
-      expect(h.reviews).toHaveLength(0); expect(h.run).toHaveBeenCalledTimes(1);
+      // D-31: the executor gets the defect back; the third identical result stops it.
+      await vi.waitFor(() => expect(task.handoff!.dispatches.at(-1)!.stopped, task.reason).toMatch(/три раза подряд/), { timeout: 15_000 });
+      expect(h.reviews).toHaveLength(0); expect(h.run).toHaveBeenCalledTimes(3);
       await put(task.worktree!.path, "app/extra.mjs", "export const value = 2;\n");
       await whenFree(() => h.service.recheck(task.id, h.owner)); await settled(task, "verified");
-      expect(h.run).toHaveBeenCalledTimes(1);
+      expect(h.run).toHaveBeenCalledTimes(3);
     } finally { await h.close(); }
   }, 30_000);
 
@@ -114,7 +116,9 @@ describe("the Acceptor plans and runs the proof itself", () => {
     const h = await harness(async () => undefined);
     try {
       const task = await h.submit(); await h.send(task.id); await settled(task, "paused");
-      expect(task.proof?.obstacle?.code).toBe("no_result"); expect(h.reviews).toHaveLength(0);
+      expect(h.reviews).toHaveLength(0);
+      await vi.waitFor(() => expect(task.handoff!.dispatches.at(-1)!.stopped, task.reason).toMatch(/три раза подряд/), { timeout: 15_000 });
+      await vi.waitFor(() => expect(task.proof?.obstacle?.code).toBe("no_result")); expect(h.run).toHaveBeenCalledTimes(3);
     } finally { await h.close(); }
   }, 30_000);
 

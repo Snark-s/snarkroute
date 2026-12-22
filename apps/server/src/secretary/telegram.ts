@@ -91,6 +91,8 @@ export class TelegramChannel {
     }
   }
 
+  dropPending(): void { this.pending = []; if (this.flushTimer) clearTimeout(this.flushTimer); this.flushTimer = undefined; }
+
   /** A question that cannot wait for the batch (a grant request lapses in 15 minutes). */
   urgent(text: string): void {
     if (!this.settings.chatId) return;
@@ -165,29 +167,38 @@ export class TelegramChannel {
 /** Keeps the bot settings in the agent-ops store (git-ignored, like the agent token secret). */
 export class SecretaryTelegram {
   channel?: TelegramChannel;
+  /** The owner asked not to be written to. Answers to his own messages still come; everything else stays in the Workshop. */
+  private quiet = false;
   constructor(private readonly deps: { store: AgentOpsStore; onGoal: (text: string, requestKey: string) => Promise<string>; onCommand?: OnCommand; fetch?: Fetch }) {}
 
   private save = (settings: TelegramSettings | undefined) => this.deps.store.writeState("telegram-bot", settings ?? {});
 
+  async setQuiet(quiet: boolean) {
+    this.quiet = quiet; if (quiet) this.channel?.dropPending();
+    await this.deps.store.writeState("telegram-quiet", { quiet, at: new Date().toISOString() });
+    return this.status();
+  }
+
   async init(): Promise<void> {
+    this.quiet = (await this.deps.store.readState<{ quiet?: boolean }>("telegram-quiet", {})).quiet === true;
     const saved = await this.deps.store.readState<Partial<TelegramSettings>>("telegram-bot", {});
     const env = telegramConfigFromEnv();
     const settings = saved.token ? saved as TelegramSettings : env ? { token: env.token, chatId: env.chatId } : undefined;
     if (settings) { this.channel = new TelegramChannel(settings, { fetch: this.deps.fetch, save: this.save, onCommand: this.deps.onCommand }); this.channel.start(this.deps.onGoal); }
   }
 
-  status() { return this.channel?.status() ?? { configured: false }; }
+  status() { return this.channel ? { ...this.channel.status(), quiet: this.quiet } : { configured: false, quiet: this.quiet }; }
 
   async connect(token: string) {
     const next = await TelegramChannel.connect(token, { fetch: this.deps.fetch, save: this.save, onCommand: this.deps.onCommand });
     this.channel?.stop();
     this.channel = next;
     next.start(this.deps.onGoal);
-    return next.status();
+    return this.status();
   }
 
   async disconnect() { this.channel?.stop(); this.channel = undefined; await this.save(undefined); return this.status(); }
-  notify(text: string) { this.channel?.notify(text); }
-  urgent(text: string) { this.channel?.urgent(text); }
+  notify(text: string) { if (!this.quiet) this.channel?.notify(text); }
+  urgent(text: string) { if (!this.quiet) this.channel?.urgent(text); }
   stop() { this.channel?.stop(); }
 }
