@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { useEffect, useState } from "react";
 import { ArrowLeft, ArrowUpRight, Rabbit, LoaderCircle } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -43,7 +44,7 @@ export function WhiteRabbitPage({ apiBase }: { apiBase: string }) {
         finally { setSummarizing(false); }
       } else setSummaries({});
     }
-    catch (e) { setError(String(e)); }
+    catch (e) { setError(humanError(e)); }
     finally { setBusy(false); }
   }
   useEffect(() => { void refresh(); }, [apiBase]);
@@ -52,7 +53,7 @@ export function WhiteRabbitPage({ apiBase }: { apiBase: string }) {
     try { const result = await request<{ folders: string[] }>(apiBase, "/prepare", { ids: checked });
       setChecked([]); setNotice("Папок с черновиками: " + result.folders.length + ". Ничего не отправлено.");
       setData(await request<Snapshot>(apiBase));
-    } catch (e) { setError(String(e)); } finally { setBusy(false); }
+    } catch (e) { setError(humanError(e)); } finally { setBusy(false); }
   }
   async function skip(item: Call) {
     if (!confirm("Не участвуем в «" + item.title + "»? Опенколл уйдёт из ленты и не вернётся при новом импорте.")) return;
@@ -61,7 +62,7 @@ export function WhiteRabbitPage({ apiBase }: { apiBase: string }) {
       setChecked(old => old.filter(id => id !== item.id));
       setData(old => ({ ...old, items: old.items.filter(i => i.id !== item.id), count: Math.max(0, old.count - 1), skipped: (old.skipped || 0) + 1 }));
       setNotice("«" + item.title + "» — не участвуем, убран из ленты.");
-    } catch (e) { setError(String(e)); } finally { setBusy(false); }
+    } catch (e) { setError(humanError(e)); } finally { setBusy(false); }
   }
   async function inspectForm(id: string) {
     setBusy(true); setError(""); setNotice("");
@@ -69,7 +70,7 @@ export function WhiteRabbitPage({ apiBase }: { apiBase: string }) {
       const r = await request<{form:{state:string; note?:string; error?:{message:string}}}>(apiBase, "/inspect-form", {id});
       setNotice("Чтение формы: " + ({read:"поля получены",partial:"частично",unavailable:"не удалось"} as Record<string,string>)[r.form.state] + (r.form.note ? " · " + r.form.note : "") + (r.form.error?.message ? " · " + r.form.error.message : ""));
       setData(await request<Snapshot>(apiBase));
-    } catch(e) {setError(String(e));} finally {setBusy(false);}
+    } catch(e) {setError(humanError(e));} finally {setBusy(false);}
   }
   return <main className="launcherPage">
     <header className="workshopHeader"><div className="workshopMasthead"><button onClick={() => { location.href = "/"; }}><ArrowLeft /> Мастерская</button><h1><Rabbit /> Белый Кролик</h1></div>

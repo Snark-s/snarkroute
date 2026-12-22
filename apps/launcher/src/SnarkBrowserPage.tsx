@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { ArrowLeft, ArrowRight, Camera, Globe, Maximize, Minimize, RotateCw, X } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -122,7 +123,7 @@ export function SnarkBrowserPage({ apiBase }: { apiBase: string }) {
           });
         }
       } catch (reason) {
-        if (!stopped) setError(String(reason instanceof Error ? reason.message : reason));
+        if (!stopped) setError(humanError(reason));
       } finally { if (!stopped) timer = window.setTimeout(poll, 650); }
     };
     void poll();
@@ -169,7 +170,7 @@ export function SnarkBrowserPage({ apiBase }: { apiBase: string }) {
     return operation.then(({ tab: next }) => {
       if (!quiet || next.privateInput && !tab.privateInput) updateTab(next);
       return next;
-    }).catch(reason => { if (!quiet) setError(reason instanceof Error ? reason.message : String(reason)); });
+    }).catch(reason => { if (!quiet) setError(humanError(reason)); });
   }
 
   async function control(control: "take" | "private" | "release" | "close") {
@@ -178,7 +179,7 @@ export function SnarkBrowserPage({ apiBase }: { apiBase: string }) {
     setError("");
     generation.current++;
     try { updateTab((await json<{ tab: Tab }>(`/live/${id}/control`, { control })).tab); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    catch (reason) { setError(humanError(reason)); }
     finally { generation.current++; setBusy(false); }
   }
 
@@ -188,7 +189,7 @@ export function SnarkBrowserPage({ apiBase }: { apiBase: string }) {
     try {
       await json("/live/mode", { mode });
       setStatus(previous => previous && { ...previous, mode });
-    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    } catch (reason) { setError(humanError(reason)); }
     finally { generation.current++; setBusy(false); }
   }
 
@@ -273,7 +274,7 @@ export function SnarkBrowserPage({ apiBase }: { apiBase: string }) {
       const response = await request("/screenshots/" + file);
       if (!response.ok) throw new Error("Снимок недоступен.");
       setSnapshot(URL.createObjectURL(await response.blob()));
-    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    } catch (reason) { setError(humanError(reason)); }
   }
 
   const shownCursor = canInput ? cursor ?? tab?.cursor : tab?.cursor;

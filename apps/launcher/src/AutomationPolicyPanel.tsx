@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { useEffect, useRef, useState } from "react";
 import type { AutomationPolicyUpdate, QuotaLedger } from "../../server/src/agent-ops/quota-ledger";
 import { ownerHeaders } from "./ownerSession";
@@ -35,7 +36,7 @@ export function AutomationPolicyPanel({ apiBase, owner, initialPolicy, compact =
       window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
     } catch (reason) {
       pending.current = merge(update, pending.current);
-      if (alive.current) setError(reason instanceof Error ? reason.message : String(reason));
+      if (alive.current) setError(humanError(reason));
     } finally { busy.current = false; if (alive.current) setSaving(false); if (succeeded && Object.keys(pending.current).length) void flush(); }
   }
   flushRef.current = () => { void flush(); };
@@ -49,7 +50,7 @@ export function AutomationPolicyPanel({ apiBase, owner, initialPolicy, compact =
       const next = await request(undefined, signal);
       if (!signal.aborted) { accept(next); setReadError(""); }
     } catch (reason) {
-      if (!signal.aborted) setReadError(reason instanceof Error ? reason.message : String(reason));
+      if (!signal.aborted) setReadError(humanError(reason));
       throw reason;
     }
   }, 15_000);

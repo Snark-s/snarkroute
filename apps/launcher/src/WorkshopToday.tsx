@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { TodayAttention } from "./AttentionBoard";
 import type { AttentionView } from "./attention";
 import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
@@ -84,7 +85,7 @@ function ResultMediaItem({ apiBase, taskId, index, name }: { apiBase: string; ta
       .then(reply => {
         if (!controller.signal.aborted) setMedia({ key, src: "data:" + reply.mime + ";base64," + reply.data });
       }).catch(error => {
-        if (!controller.signal.aborted) setMedia({ key, error: error instanceof Error ? error.message : "Предпросмотр недоступен." });
+        if (!controller.signal.aborted) setMedia({ key, error: humanError(error, "Предпросмотр недоступен.") });
       });
     return () => controller.abort();
   }, [apiBase, hasToken, index, key, path]);
@@ -115,7 +116,7 @@ function ResultActions({ apiBase, task, reviewId }: { apiBase: string; task: Age
   const post = async (path: string, body: object, done: string) => {
     setBusy(true); setMessage("");
     try { await workshopRequest(apiBase, base + path, { method: "POST", body: JSON.stringify(body) }, true, 20_000); setMessage(done); window.dispatchEvent(new Event("snarkroute:agent-ops-changed")); return true; }
-    catch (reason) { setMessage(reason instanceof Error ? reason.message : String(reason)); return false; }
+    catch (reason) { setMessage(humanError(reason)); return false; }
     finally { setBusy(false); }
   };
   return <div className="taskResultActions">
@@ -141,7 +142,7 @@ function ActiveTask({ apiBase, task, taskLink }: { apiBase: string; task: AgentO
   const act = async (path: string) => {
     setBusy(true); setError("");
     try { await workshopRequest(apiBase, "/api/agent-ops/tasks/" + encodeURIComponent(task.id) + path, { method: "POST", body: "{}" }, true, 20_000); window.dispatchEvent(new Event("snarkroute:agent-ops-changed")); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    catch (reason) { setError(humanError(reason)); }
     finally { setBusy(false); }
   };
   return <article className="todayActive">
@@ -326,7 +327,7 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
       }
       window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(humanError(reason));
     } finally { setSending(false); }
   }
   const tasks = owner ? data.value?.tasks : undefined;

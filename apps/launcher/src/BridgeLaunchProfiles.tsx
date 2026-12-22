@@ -1,3 +1,5 @@
+import { humanError } from "./workshopResource";
+import { usePanelPolling } from "./workshopActivity";
 import { useEffect, useRef, useState } from "react";
 
 const launchLabels = {
@@ -73,16 +75,11 @@ export function BridgeLaunchProfiles({ request, visible }: { request: Request; v
   const current = useRef({ request, dirty, busy });
   current.current = { request, dirty, busy };
 
-  useEffect(() => {
-    if (!expanded || !visible) return;
-    let pending = false;
-    let active = true;
-    async function refresh() {
-      if (pending || current.current.busy) return;
-      pending = true;
+  usePanelPolling(async signal => {
+      if (current.current.busy) return;
       try {
         const next = await current.current.request(endpoint) as Status;
-        if (!active || current.current.busy) return;
+        if (signal.aborted || current.current.busy) return;
         setStatus(next);
         if (!current.current.dirty) {
           setDraft(toDraft(next.policy));
@@ -90,15 +87,10 @@ export function BridgeLaunchProfiles({ request, visible }: { request: Request; v
           setError("");
         }
       } catch (err) {
-        if (active) setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        pending = false;
+        if (!signal.aborted) setError(humanError(err));
+        throw err;
       }
-    }
-    void refresh();
-    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 3000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [expanded, visible]);
+  }, 3000, expanded && visible);
 
   function edit(next: Draft) {
     current.current.dirty = true;
@@ -130,7 +122,7 @@ export function BridgeLaunchProfiles({ request, visible }: { request: Request; v
       setDirty(false);
       setMessage("Профили сохранены. Они применяются к новым запускам.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(humanError(err));
     } finally {
       current.current.busy = false;
       setBusy(false);

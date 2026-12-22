@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { useEffect, useState } from "react";
 import { PersonStanding, LoaderCircle, ArrowUpRight, ArrowLeft } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -42,7 +43,7 @@ export function AnymovePage({ apiBase }: { apiBase: string }) {
   const [stage, setStage] = useState("");
   const [captured, setCaptured] = useState<{ job: string; overlay: string; confidence: number }>();
   const path = apiBase + "/api/system/apps/anymove";
-  async function refresh() { try { const s = await getStatus(apiBase); setStatus(s); if (s && !creature && s.creatures.length) setCreature(s.creatures[0].id); } catch (e) { setError(String(e)); } }
+  async function refresh() { try { const s = await getStatus(apiBase); setStatus(s); if (s && !creature && s.creatures.length) setCreature(s.creatures[0].id); } catch (e) { setError(humanError(e)); } }
   useEffect(() => { document.title = "AnyMove · Мастерская"; void refresh(); }, []);
   const current = status?.creatures.find(c => c.id === creature);
   useEffect(() => { setExample(current?.examples[0]?.id ?? ""); setSolved(undefined); setApplied(undefined); setCaptured(undefined); setVideoJob(undefined); setStage(""); }, [creature]);
@@ -73,17 +74,17 @@ export function AnymovePage({ apiBase }: { apiBase: string }) {
         setStage("Экспорт GLB"); const a = await post("/apply", { creature, job: s.job }); setApplied(a);
         setStage("Анимация готова"); break;
       }
-    } catch (e) { setError(String(e)); setStage("Остановлено"); }
+    } catch (e) { setError(humanError(e)); setStage("Остановлено"); }
     finally { setBusy(false); void refresh(); }
   }
-  async function cancelVideo() { if (!videoJob) return; try { setVideoJob(await post("/video/" + encodeURIComponent(videoJob.job) + "/cancel", {})); } catch (e) { setError(String(e)); } }
-  async function solve() { setBusy(true); setError(""); try { setApplied(undefined); setSolved(await post("/solve", captured ? { creature, captureJob: captured.job } : { creature, example })); } catch (e) { setError(String(e)); } finally { setBusy(false); void refresh(); } }
-  async function apply() { if (!solved) return; setBusy(true); setError(""); try { setApplied(await post("/apply", { creature: solved.creature, job: solved.job })); } catch (e) { setError(String(e)); } finally { setBusy(false); void refresh(); } }
-  async function buildRig() { setBusy(true); setError(""); try { await post("/build-rig", { creature }); await refresh(); } catch (e) { setError(String(e)); } finally { setBusy(false); } }
-  async function reference() { setBusy(true); setError(""); try { await post("/reference", { creature }); await refresh(); } catch (e) { setError(String(e)); } finally { setBusy(false); } }
-  async function train() { setBusy(true); setError(""); try { await post("/train", { creature, samples: 64, epochs: 2, batch: 4 }); await refresh(); } catch (e) { setError(String(e)); } finally { setBusy(false); } }
-  async function capture() { setBusy(true); setError(""); try { setCaptured(await post("/capture", { creature, video })); } catch (e) { setError(String(e)); } finally { setBusy(false); void refresh(); } }
-  async function download() { if (!applied) return; try { const r = await fetch(path + "/artifact/" + encodeURIComponent(applied.job) + "/animation.glb", { headers: await ownerHeaders() }); if (!r.ok) throw new Error("Файл недоступен"); const url = URL.createObjectURL(await r.blob()); const a = document.createElement("a"); a.href = url; a.download = "animation.glb"; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); } catch (e) { setError(String(e)); } }
+  async function cancelVideo() { if (!videoJob) return; try { setVideoJob(await post("/video/" + encodeURIComponent(videoJob.job) + "/cancel", {})); } catch (e) { setError(humanError(e)); } }
+  async function solve() { setBusy(true); setError(""); try { setApplied(undefined); setSolved(await post("/solve", captured ? { creature, captureJob: captured.job } : { creature, example })); } catch (e) { setError(humanError(e)); } finally { setBusy(false); void refresh(); } }
+  async function apply() { if (!solved) return; setBusy(true); setError(""); try { setApplied(await post("/apply", { creature: solved.creature, job: solved.job })); } catch (e) { setError(humanError(e)); } finally { setBusy(false); void refresh(); } }
+  async function buildRig() { setBusy(true); setError(""); try { await post("/build-rig", { creature }); await refresh(); } catch (e) { setError(humanError(e)); } finally { setBusy(false); } }
+  async function reference() { setBusy(true); setError(""); try { await post("/reference", { creature }); await refresh(); } catch (e) { setError(humanError(e)); } finally { setBusy(false); } }
+  async function train() { setBusy(true); setError(""); try { await post("/train", { creature, samples: 64, epochs: 2, batch: 4 }); await refresh(); } catch (e) { setError(humanError(e)); } finally { setBusy(false); } }
+  async function capture() { setBusy(true); setError(""); try { setCaptured(await post("/capture", { creature, video })); } catch (e) { setError(humanError(e)); } finally { setBusy(false); void refresh(); } }
+  async function download() { if (!applied) return; try { const r = await fetch(path + "/artifact/" + encodeURIComponent(applied.job) + "/animation.glb", { headers: await ownerHeaders() }); if (!r.ok) throw new Error("Файл недоступен"); const url = URL.createObjectURL(await r.blob()); const a = document.createElement("a"); a.href = url; a.download = "animation.glb"; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); } catch (e) { setError(humanError(e)); } }
   return <main className="launcherPage emberWorkspace">
     <header className="emberWorkspaceHeader">
       <button type="button" className="emberBack" onClick={() => { location.href = "/"; }}><ArrowLeft size={18} /> Мастерская</button>

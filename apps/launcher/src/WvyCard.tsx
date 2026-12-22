@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { useEffect, useState } from "react";
 import { Box, LoaderCircle, ArrowUpRight, ArrowLeft } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -22,11 +23,11 @@ export function WvyPage({apiBase}:{apiBase:string}) {
   const [edit,setEdit]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
-  useEffect(()=>{let active=true;fetch(apiBase+"/api/system/apps/wvy/status").then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.json();}).then(r=>{if(active)setInstalled(r.installed);}).catch(e=>{if(active)setError(String(e));});return()=>{active=false;};},[apiBase]);
+  useEffect(()=>{let active=true;fetch(apiBase+"/api/system/apps/wvy/status").then(r=>{if(!r.ok)throw new Error("HTTP "+r.status);return r.json();}).then(r=>{if(active)setInstalled(r.installed);}).catch(e=>{if(active)setError(humanError(e));});return()=>{active=false;};},[apiBase]);
   async function generate(){
     setBusy(true);setError("");
     try { const r=await fetch(apiBase+"/api/system/apps/wvy/generate",{method:"POST",headers:{...await ownerHeaders(),"Content-Type":"application/json"},body:JSON.stringify({prompt,previousId:edit?previous:undefined})});const data=await r.json();if(!r.ok)throw new Error(data.error||"HTTP "+r.status);setResult(data);if(data.mode==="scene")setPrevious(data.id); }
-    catch(e){setError(String(e));}finally{setBusy(false);}
+    catch(e){setError(humanError(e));}finally{setBusy(false);}
   }
   useEffect(()=>{document.title="WVY Blender 5m · Мастерская";},[]);
   return <main className="launcherPage emberWorkspace">

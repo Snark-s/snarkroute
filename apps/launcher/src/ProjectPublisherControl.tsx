@@ -1,4 +1,5 @@
 import { ArrowUpRight, CheckCircle2, Circle, LoaderCircle, Play, Square } from "lucide-react";
+import { humanError } from "./workshopResource";
 import { useProjectPublisher } from "./projectPublisherStore";
 
 export function ProjectPublisherControl({ logAlert = false }: { logAlert?: boolean }) {
@@ -17,7 +18,7 @@ export function ProjectPublisherControl({ logAlert = false }: { logAlert?: boole
         {working ? <LoaderCircle className="spin" /> : running ? <Square /> : <Play />}
       </button>
     </span>
-    {error ? <span className="publisherError" role="alert">{error}</span> : null}
+    {error ? <span className="publisherError" role="alert">{humanError(error)}</span> : null}
   </span>;
 }
 
@@ -35,6 +36,6 @@ export function ProjectPublisherCard() {
         {busy ? <LoaderCircle className="spin" /> : <ArrowUpRight />}
       </span>
     </button>
-    {error ? <p className="publisherCardError" role="alert">{error}</p> : null}
+    {error ? <p className="publisherCardError" role="alert">{humanError(error)}</p> : null}
   </div>;
 }

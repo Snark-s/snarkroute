@@ -17,6 +17,17 @@ export const dataMessages: Record<DataState, string> = {
   error: "Не удалось получить данные.",
 };
 
+/** What the owner reads when a request fails. Messages of our own server are already Russian and pass as they are. */
+export function humanError(error: unknown, fallback = "Не получилось. Попробуй ещё раз."): string {
+  const name = error instanceof Error ? error.name : "", text = (error instanceof Error ? error.message : typeof error === "string" ? error : "").trim();
+  if (name === "TimeoutError" || /timed? ?out/i.test(text)) return "Сервер не ответил вовремя.";
+  if (name === "AbortError" || /aborted/i.test(text)) return "Запрос прерван.";
+  if (/^(Failed to fetch|NetworkError|Load failed|fetch failed)/i.test(text)) return "Нет связи с сервером Мастерской.";
+  const status = Number(text.match(/^(?:Error: )?HTTP (\d{3})\b/)?.[1]), rest = text.replace(/^(?:Error: )?HTTP \d{3}\s*[:·]?\s*/, "");
+  if (status) return /[а-яё]/i.test(rest) ? rest : status === 401 ? "Войди как владелец." : status === 403 ? "Для этого нужны права владельца." : status === 404 ? "Этого на сервере нет." : status >= 500 || status === 429 ? "Источник временно недоступен." : "Сервер отклонил запрос.";
+  return /[а-яё]/i.test(text) ? text : text ? `${fallback} (${text.slice(0, 200)})` : fallback;
+}
+
 export function dataFailure(error: unknown): Pick<DataSnapshot<never>, "state" | "detail"> {
   const detail = error instanceof Error ? error.message : String(error);
   if (error instanceof WorkshopHttpError) {

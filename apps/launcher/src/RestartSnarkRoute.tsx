@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import {useEffect,useRef,useState} from 'react';
 import {readRestartStatus,restartSnarkRoute,watchRestart,type RestartStatus} from './restartClient';
 export function RestartSnarkRoute({apiPort,onHealthy}:{apiPort:number;onHealthy?:()=>void}){
@@ -13,13 +14,13 @@ export function RestartSnarkRoute({apiPort,onHealthy}:{apiPort:number;onHealthy?
         await watchRestart(base,apiPort,value,next=>{if(!disposed)setStatus(next);});
         if(!disposed){setNotice('SnarkRoute готов');onHealthy?.();}
       }
-    }).catch(reason=>{if(!disposed){setNotice('');setError(reason instanceof Error?reason.message:'Перезапуск доступен после запуска через launcher.');setStatus(current=>current?.operation?{...current,operation:{...current.operation,state:'error'}}:current);}});
+    }).catch(reason=>{if(!disposed){setNotice('');setError(humanError(reason, 'Перезапуск доступен после запуска через launcher.'));setStatus(current=>current?.operation?{...current,operation:{...current.operation,state:'error'}}:current);}});
     return()=>{disposed=true;};
   },[base,apiPort]);
   async function restart(){
     if(running.current)return;running.current=true;setBusy(true);setError('');setNotice('Перезапускаю SnarkRoute…');
     try{await restartSnarkRoute(base,apiPort,setStatus);setNotice('SnarkRoute готов');onHealthy?.();}
-    catch(reason){setNotice('');setError(reason instanceof Error?reason.message:'Не удалось перезапустить SnarkRoute');setStatus(current=>current?.operation?{...current,operation:{...current.operation,state:'error'}}:current);}
+    catch(reason){setNotice('');setError(humanError(reason, 'Не удалось перезапустить SnarkRoute'));setStatus(current=>current?.operation?{...current,operation:{...current.operation,state:'error'}}:current);}
     finally{running.current=false;setBusy(false);}
   }
   const active=busy||Boolean(status?.operation&&!['healthy','error'].includes(status.operation.state));

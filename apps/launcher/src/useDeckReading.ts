@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { useEffect, useState } from "react";
 import { workshopRequest } from "./ownerSession";
 import { usePanelPolling } from "./workshopActivity";
@@ -13,7 +14,7 @@ export function useDeckReading<T>(apiBase: string, path: string, changing: boole
       const next = await workshopRequest<T>(apiBase, path, { signal }, false, 12_000);
       if (!signal.aborted) { setValue(next); setError(""); setPending(false); }
     } catch (reason) {
-      if (!signal.aborted) { setError(reason instanceof Error ? reason.message : String(reason)); setPending(false); }
+      if (!signal.aborted) { setError(humanError(reason)); setPending(false); }
       throw reason;
     }
   }, value !== undefined && active?.(value) ? 3000 : 60_000, !changing, "snarkroute:apps-changed");

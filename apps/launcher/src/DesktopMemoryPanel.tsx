@@ -1,4 +1,5 @@
-import { useWorkshopActive } from "./workshopActivity";
+import { humanError } from "./workshopResource";
+import { useWorkshopActive, usePanelPolling } from "./workshopActivity";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { explainProcess } from "./process-explanations";
 import { BridgeLaunchProfiles } from "./BridgeLaunchProfiles";
@@ -71,15 +72,10 @@ export function DesktopMemoryPanel({ owner, request, onChanged }: { owner:boolea
       setStatus(data);
       if(!dirtyRef.current){setPrefs(data.preferences);setDirty(false);}
       setRefreshError("");
-    }catch(e){if(version===refreshRef.current)setRefreshError(e instanceof Error?e.message:String(e));}
+    }catch(e){if(version===refreshRef.current)setRefreshError(humanError(e));}
     finally{if(version===refreshRef.current){refreshPendingRef.current=false;setRefreshing(false);}}
   }
-  useEffect(()=>{
-    if(!active||!open||!owner)return;
-    void refresh();
-    const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},15000);
-    return ()=>window.clearInterval(timer);
-  },[active,open,owner]);
+  usePanelPolling(refresh,15_000,Boolean(active&&open&&owner));
   useEffect(()=>{
     const onHash=()=>{if(location.hash==="#desktop-memory")setOpen(true);};
     window.addEventListener("hashchange",onHash);return ()=>window.removeEventListener("hashchange",onHash);
@@ -109,7 +105,7 @@ export function DesktopMemoryPanel({ owner, request, onChanged }: { owner:boolea
         setMessage("Настройки сохранены.");
       }
       onChanged();
-    }catch(e){setMessage(e instanceof Error?e.message:String(e));}
+    }catch(e){setMessage(humanError(e));}
     finally{actionRef.current=false;setActionInProgress(undefined);void refresh();}
   }
   function toggle(i:Item){

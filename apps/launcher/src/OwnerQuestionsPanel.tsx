@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { useWorkshopResource } from "./workshopActivity";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
@@ -44,7 +45,7 @@ export function OwnerQuestionsPanel({ apiBase, target }: { apiBase: string; targ
     try {
       await workshopRequest(apiBase, inboxPath + "/" + encodeURIComponent(question.id), { method: "POST", body: JSON.stringify({ action, note: "", discussionKey: question.discussionKey }) }, true);
       setNotice(action === "stop" ? `Задача ${question.id} остановлена.` : `Запас задачи ${question.id} продлён. Продолжение поставлено в очередь.`);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    } catch (reason) { setError(humanError(reason)); }
     finally { setBusy(""); source.refresh(); }
   }
   async function grantAction(id: string, action: "approve" | "deny" | "revoke") {
@@ -54,7 +55,7 @@ export function OwnerQuestionsPanel({ apiBase, target }: { apiBase: string; targ
       await workshopRequest(apiBase, "/api/agent-ops/owner-grants/" + encodeURIComponent(id),
         { method: "POST", body: JSON.stringify({ action }) }, true, 30_000);
       setNotice(action === "approve" ? `Доверенность ${id} выдана.` : action === "deny" ? `Отказано: ${id}.` : `Доверенность ${id} отозвана.`);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    } catch (reason) { setError(humanError(reason)); }
     finally { setBusy(""); source.refresh(); }
   }
   if (!questions.length && !goalQuestions.length && !grantRequests.length && !activeGrants.length && !error && !notice) return null;

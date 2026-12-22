@@ -8,8 +8,8 @@ import { WorkshopPerformance } from "./WorkshopPerformance";
 import { BookOpen, ChevronDown, FolderOpen, Home, Library, ListTodo, Search, Settings, Wrench } from "lucide-react";
 import { useOwnerSession, redeemOwnerCode, requestOwnerLogin, workshopRequest } from "./ownerSession";
 import { useDeckReading } from "./useDeckReading";
-import { WorkshopPanelActivity, useWorkshopResource } from "./workshopActivity";
-import { readWorkshopJson } from "./workshopResource";
+import { WorkshopPanelActivity, useWorkshopResource, usePanelPolling } from "./workshopActivity";
+import { readWorkshopJson, humanError } from "./workshopResource";
 import { WorkshopToday } from "./WorkshopToday";
 import { updateShortcuts, withApp } from "./shortcuts";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
@@ -573,16 +573,11 @@ function BonsaiRuntimeControl({ onStatusChange }: { onStatusChange?: (status: Bo
     previousStatus.current = next.status;
   }
 
-  useEffect(() => {
-    let disposed = false;
-    const poll = async () => {
-      try { if (!disposed) await refresh(); }
-      catch (reason) { if (!disposed) setLocalError(message(reason)); }
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 2_000);
-    return () => { disposed = true; window.clearInterval(timer); };
-  }, []);
+  // Often only while the model is being started or stopped; a settled state is checked calmly.
+  usePanelPolling(async signal => {
+    try { await refresh(); }
+    catch (reason) { if (!signal.aborted) setLocalError(message(reason)); throw reason; }
+  }, action || runtime && !["ready", "stopped", "error"].includes(runtime.status) ? 2_000 : 15_000);
 
   async function change(nextAction: "start" | "stop") {
     setAction(nextAction); setLocalError("");
@@ -907,7 +902,7 @@ async function api<T = unknown>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) throw new ApiRequestError(response.status, body);
   return body as T;
 }
-function message(value: unknown) { return value instanceof Error ? value.message : String(value); }
+function message(value: unknown) { return humanError(value); }
 function acceptsImages(inputTypes?: string[]) { return (inputTypes ?? []).some((type) => type.toLowerCase().includes("image")); }
 function modelIsOffline(model: Model) { return Boolean(model.providerRoutes?.length) && model.providerRoutes!.every((route) => route.availability?.status === "unavailable" || route.availability?.configured === false); }
 function readDataUrl(file: File): Promise<string> { return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(reader.error ?? new Error("Не удалось прочитать изображение.")); reader.readAsDataURL(file); }); }

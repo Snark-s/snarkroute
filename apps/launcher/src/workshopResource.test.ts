@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { WorkshopResource, WorkshopHttpError } from "./workshopResource";
+import { WorkshopResource, WorkshopHttpError, dataMessages, humanError } from "./workshopResource";
 
 describe("shared Workshop data", () => {
   beforeEach(() => { vi.useFakeTimers(); });
@@ -63,6 +63,32 @@ describe("shared Workshop data", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(source.getSnapshot()).toMatchObject({ state: "ready", value: { count: 2 } });
     stop();
+  });
+
+  it("names every state before, during and after a read", async () => {
+    let settle: { resolve: (value: string[]) => void; reject: (error: unknown) => void } | undefined;
+    const load = vi.fn(() => new Promise<string[]>((resolve, reject) => { settle = { resolve, reject }; }));
+    const source = new WorkshopResource(load, items => !items.length);
+    expect(source.getSnapshot()).toEqual({ state: "idle" });
+    const stop = source.subscribe(() => {}, () => 5000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(source.getSnapshot()).toEqual({ state: "loading" });
+    for (const [error, state] of [[new WorkshopHttpError(503, "нет"), "unavailable"], [new WorkshopHttpError(429, "нет"), "unavailable"], [new TypeError("Failed to fetch"), "unavailable"], [new WorkshopHttpError(404, "нет"), "error"], [new Error("не JSON"), "error"], [new WorkshopHttpError(401, "нет"), "unauthorized"]] as const) {
+      settle!.reject(error); await vi.advanceTimersByTimeAsync(0);
+      expect(source.getSnapshot()).toMatchObject({ state, detail: expect.any(String) }); expect(source.getSnapshot().value).toBeUndefined();
+      source.invalidate(); await vi.advanceTimersByTimeAsync(1);
+    }
+    settle!.resolve([]); await vi.advanceTimersByTimeAsync(0);
+    expect(source.getSnapshot().state).toBe("empty");
+    for (const [state, text] of Object.entries(dataMessages)) if (!["ready", "empty"].includes(state)) expect(text).toMatch(/[а-я]/);
+    stop();
+  });
+
+  it("tells the owner about a failure in words, and passes our own messages as they are", () => {
+    const timeout = Object.assign(new Error("signal timed out"), { name: "TimeoutError" });
+    expect([new TypeError("Failed to fetch"), timeout, new Error("HTTP 503"), new Error("HTTP 503: Временный сбой"), new Error("HTTP 403"), "Error: HTTP 404", new Error("Файл занят."), new Error("ENOENT"), undefined].map(item => humanError(item))).toEqual([
+      "Нет связи с сервером Мастерской.", "Сервер не ответил вовремя.", "Источник временно недоступен.", "Временный сбой", "Для этого нужны права владельца.", "Этого на сервере нет.", "Файл занят.", "Не получилось. Попробуй ещё раз. (ENOENT)", "Не получилось. Попробуй ещё раз."]);
+    expect(humanError(new Error("boom"), "Не удалось сохранить.")).toBe("Не удалось сохранить. (boom)");
   });
 
   it("discards a cached result when permission is lost", async () => {

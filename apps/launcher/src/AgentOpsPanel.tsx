@@ -1,9 +1,10 @@
+import { humanError } from "./workshopResource";
 import { gaugeWindows, memoryPercent, validPercent, type QuotaReading } from "./dashboardReadings";
 import { ProgressNote, TaskLinks } from "./TaskLinks";
 import { TaskBudgetEditor, TaskReworkControl, TaskTree } from "./TaskTree";
 import type { TaskRelations } from "./tasksModel";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
-import { useWorkshopResource } from "./workshopActivity";
+import { useWorkshopResource, usePanelPolling } from "./workshopActivity";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
 export { OwnerLoginRequired, ownerHeaders, redeemOwnerCode, requestOwnerLogin } from "./ownerSession";
 import { requestOwnerLogin } from "./ownerSession";
@@ -84,7 +85,7 @@ export function AdditionalAttemptControl({apiBase,task,onDone}:{apiBase:string;t
     <p>Использовано попыток: {budget.attemptsUsed}/{budget.attemptsLimit}. Подписочные шаги: {budget.subscriptionRunsUsed}/{budget.subscriptionRunsLimit}.</p>
     <p>{extra?`Предел попыток станет ${budget.attemptsLimit+1}. `:"Выделенная попытка ещё доступна. "}История, использованные шаги и общий подписочный лимит сохранятся. Результат проверит общий Приёмщик.</p>
     {stepsExhausted?<p role="status">Подписочный бюджет исчерпан. Дополнительная попытка не добавляет шаги; для продолжения требуется отдельное решение владельца о бюджете.</p>:null}
-    <form onSubmit={event=>{event.preventDefault();if(busy)return;setBusy(true);setError("");void continueWithAdditionalAttempt(task.id,note,(path,init)=>call(apiBase,path,init)).catch(reason=>setError(reason instanceof Error?reason.message:String(reason))).finally(()=>{setBusy(false);onDone();});}}>
+    <form onSubmit={event=>{event.preventDefault();if(busy)return;setBusy(true);setError("");void continueWithAdditionalAttempt(task.id,note,(path,init)=>call(apiBase,path,init)).catch(reason=>setError(humanError(reason))).finally(()=>{setBusy(false);onDone();});}}>
       <textarea aria-label={`Уточнение владельца для ${task.id}`} placeholder="Основание владельца и конкретный следующий шаг исполнителю" rows={5} maxLength={6000} required value={note} onChange={event=>setNote(event.target.value)} />
       <button type="submit" className="secretaryButton" disabled={busy||!note.trim()||stepsExhausted}>{busy?"Сохраняю решение…":extra?"Разрешить одну попытку и продолжить":"Продолжить с уточнением"}</button>
       {error?<p className="errorBanner" role="alert">{error}</p>:null}
@@ -203,22 +204,15 @@ function LeaseDetails({ lease, tasks }: { lease: Lease; tasks: TaskSummary[] }) 
 function ResourceUsagePanel({apiBase,status}: {apiBase:string;status:AgentOpsStatus}) {
   const [runtime,setRuntime]=useState<{rows:RuntimeOccupancy[];at:string}>();
   const [error,setError]=useState("");
-  useEffect(()=>{
-    if(status.identity?.kind !== "owner")return;
-    let active=true,pending=false;
-    const refresh=async()=>{
-      if(pending)return;pending=true;
+  usePanelPolling(async signal=>{
       try {
-        const r=await fetch(apiBase+"/api/system/local-runtimes",{signal:AbortSignal.timeout(12000)});
+        const r=await fetch(apiBase+"/api/system/local-runtimes",{signal:AbortSignal.any([signal,AbortSignal.timeout(12000)])});
         if(!r.ok)throw Error("HTTP "+r.status);
         const j=await r.json() as {runtimes:RuntimeOccupancy[];capturedAt:string};
         if(!Array.isArray(j.runtimes))throw Error("Нет списка рантаймов");
-        if(active){setRuntime({rows:j.runtimes,at:j.capturedAt});setError("");}
-      }catch(e){if(active)setError(String(e));}finally{pending=false;}
-    };
-    void refresh();const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},15000);
-    return()=>{active=false;window.clearInterval(timer);};
-  },[apiBase,status.identity?.kind]);
+        if(!signal.aborted){setRuntime({rows:j.runtimes,at:j.capturedAt});setError("");}
+      }catch(e){if(!signal.aborted)setError(humanError(e));throw e;}
+  },15_000,status.identity?.kind === "owner");
   if(status.identity?.kind !== "owner")return null;
   const resident=runtime?.rows.filter(r=>r.resourceClaim!=="none")??[];
   const latest=status.resourceEvents??[];
@@ -264,7 +258,7 @@ export function AgentOpsStatusBar({ apiBase, showResources = true, ownerQuestion
   async function setMode(value: string) {
     setBusy(true); setLocalError("");
     try { await call(apiBase, "/mode", { method: "PUT", body: JSON.stringify({ mode: value === "schedule" ? null : value }) }); changed(); }
-    catch (reason) { setLocalError(reason instanceof Error ? reason.message : String(reason)); }
+    catch (reason) { setLocalError(humanError(reason)); }
     finally { setBusy(false); }
   }
   if (!status) return <div className="opsBar" title={error}>{error ? "Диспетчер задач недоступен" : "Диспетчер задач…"}</div>;
@@ -273,7 +267,7 @@ export function AgentOpsStatusBar({ apiBase, showResources = true, ownerQuestion
   const gpu = status.resources?.gpu;
   const ownerWaits = status.tasks.filter(t => t.resourceOrigin === "owner" && ["waiting_resources","waiting_window","waiting_executor"].includes(t.state));
   return <div className={`opsBar mode-${error ? "offline" : status.mode.mode}`} title={localError || error || `${status.mode.reason} · ${status.mode.localTime} МСК`}>
-    {!owner ? <button type="button" className="opsLogin" onClick={() => void requestOwnerLogin().catch(reason => setLocalError(reason instanceof Error ? reason.message : String(reason)))}>Войти как владелец</button> : null}
+    {!owner ? <button type="button" className="opsLogin" onClick={() => void requestOwnerLogin().catch(reason => setLocalError(humanError(reason)))}>Войти как владелец</button> : null}
     <label className="opsModeSelect">
       <span className="opsDot" />
       <select aria-label="Режим компьютера" value={error ? "offline" : status.mode.source === "manual" ? status.mode.mode : "schedule"} disabled={busy || !owner || Boolean(error)} title={owner ? undefined : "Переключает только владелец: войдите"} onChange={event => void setMode(event.target.value)}>
@@ -332,7 +326,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
   async function act(key: string, run: () => Promise<unknown>, done?: string) {
     setAction(key); setNotice("");
     try { await run(); if (done) setNotice(done); changed(); }
-    catch (reason) { setNotice(reason instanceof Error ? reason.message : String(reason)); }
+    catch (reason) { setNotice(humanError(reason)); }
     finally { setAction(""); }
   }
   const setManual = (mode: Mode | null, minutes?: number) => act(`mode:${mode}`, () => call(apiBase, "/mode", { method: "PUT", body: JSON.stringify({ mode, minutes }) }));

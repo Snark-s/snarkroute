@@ -1,4 +1,5 @@
-import { useWorkshopActive } from "./workshopActivity";
+import { humanError } from "./workshopResource";
+import { usePanelPolling } from "./workshopActivity";
 import { ArrowUpRight, LoaderCircle, RefreshCw, Wallet, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -56,11 +57,10 @@ export function ProviderMoneyCard({ apiBase }: { apiBase: string }) {
   async function load(refresh = false) {
     setLoading(true);
     try { setView(await request<View>(`/provider-money${refresh ? "?refresh=1" : ""}`)); setError(""); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "Остатки недоступны"); }
+    catch (reason) { setError(humanError(reason, "Остатки недоступны")); }
     finally { setLoading(false); }
   }
-  const pollingActive = useWorkshopActive();
-  useEffect(() => { if (!pollingActive) return; void load(); const poll = window.setInterval(() => { if (!document.hidden) void load(); }, 5 * 60_000); return () => window.clearInterval(poll); }, [apiBase, pollingActive]);
+  usePanelPolling(() => load(), 5 * 60_000);
 
   async function save(provider: Provider) {
     const draft = drafts[provider.id]; if (!draft) return;
@@ -71,7 +71,7 @@ export function ProviderMoneyCard({ apiBase }: { apiBase: string }) {
       await request(`/provider-money/${provider.id}/limit`, { method: "PUT", body: JSON.stringify({ amount, currency: draft.currency }) });
       setDrafts(current => { const { [provider.id]: _saved, ...rest } = current; return rest; });
       await load();
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "Лимит не сохранён"); }
+    } catch (reason) { setError(humanError(reason, "Лимит не сохранён")); }
     finally { setSaving(""); }
   }
 

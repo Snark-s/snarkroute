@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { useWorkshopResource, useWorkshopActive } from "./workshopActivity";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
@@ -43,7 +44,7 @@ export function BridgePanel({ apiBase, target }: { apiBase: string; target?: str
     if (busy) return;
     setBusy(key); setError(""); setNotice("");
     try { const message = await run(); if (mounted.current) setNotice(message); await refresh(); }
-    catch (reason) { if (mounted.current) setError(reason instanceof Error ? reason.message : "Действие не выполнено."); }
+    catch (reason) { if (mounted.current) setError(humanError(reason, "Действие не выполнено.")); }
     finally { if (mounted.current) setBusy(""); }
   }
   const decide = (item: Pending, decision: "approve" | "reject") => act(item.digest, async () => {
@@ -108,14 +109,14 @@ function SecretsSection({ apiBase }: { apiBase: string }) {
   const [message, setMessage] = useState<{ error?: string; notice?: string }>({});
   const load = useCallback(async () => {
     try { setSecrets((await call<{ secrets: Secret[] }>(apiBase, "/secrets")).secrets); }
-    catch (reason) { setMessage({ error: reason instanceof Error ? reason.message : "Хранилище не ответило." }); }
+    catch (reason) { setMessage({ error: humanError(reason, "Хранилище не ответило.") }); }
   }, [apiBase]);
   useEffect(() => { if (active && open) void load(); }, [load, active, open]);
   async function run(action: () => Promise<string>) {
     if (busy) return;
     setBusy(true); setMessage({});
     try { const notice = await action(); setMessage({ notice }); await load(); }
-    catch (reason) { setMessage({ error: reason instanceof Error ? reason.message : "Не получилось." }); }
+    catch (reason) { setMessage({ error: humanError(reason, "Не получилось.") }); }
     finally { setBusy(false); }
   }
   const save = () => run(async () => {

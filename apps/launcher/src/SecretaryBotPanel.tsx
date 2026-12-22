@@ -1,4 +1,5 @@
-import { useWorkshopActive } from "./workshopActivity";
+import { humanError } from "./workshopResource";
+import { usePanelPolling } from "./workshopActivity";
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, LoaderCircle, Send, X } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -20,18 +21,13 @@ export function SecretaryBotPanel({ apiBase }: { apiBase: string }) {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const load = useCallback(async () => { try { setStatus(await call(apiBase)); setError(""); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } }, [apiBase]);
-  const pollingActive = useWorkshopActive();
-  useEffect(() => { if (!pollingActive) return;
-    void load();
-    // While pairing, check often so the panel flips to «подключён» right after the code is sent.
-    const timer = window.setInterval(() => { if (!document.hidden) void load(); }, status?.configured && !status.paired ? 4000 : 60_000);
-    return () => window.clearInterval(timer);
-  }, [load, status?.configured, status?.paired, pollingActive]);
+  const load = useCallback(async () => { try { setStatus(await call(apiBase)); setError(""); } catch (reason) { setError(humanError(reason)); } }, [apiBase]);
+  // While pairing, check often so the panel flips to «подключён» right after the code is sent.
+  usePanelPolling(load, status?.configured && !status.paired ? 4000 : 60_000);
   async function run(body: unknown) {
     setBusy(true); setError("");
     try { setStatus(await call(apiBase, "POST", body)); setToken(""); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    catch (reason) { setError(humanError(reason)); }
     finally { setBusy(false); }
   }
   return <details className="secretaryArchive" open={!status?.paired}>

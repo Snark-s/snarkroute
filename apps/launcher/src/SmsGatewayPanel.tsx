@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, LoaderCircle, Smartphone, X } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -23,12 +24,12 @@ export function SmsGatewayPanel({ apiBase }: { apiBase: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const load = useCallback(async () => { try { setStatus((await call(apiBase)).sms); setError(""); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); } }, [apiBase]);
+  const load = useCallback(async () => { try { setStatus((await call(apiBase)).sms); setError(""); } catch (reason) { setError(humanError(reason)); } }, [apiBase]);
   useEffect(() => { void load(); }, [load]);
   async function run(body: unknown, done: (reply: Reply) => string) {
     setBusy(true); setError(""); setNotice("");
     try { const reply = await call(apiBase, "POST", body); setStatus(reply.sms); setPassword(""); setNotice(done(reply)); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    catch (reason) { setError(humanError(reason)); }
     finally { setBusy(false); }
   }
   return <details className="secretaryArchive" open={!status?.configured}>

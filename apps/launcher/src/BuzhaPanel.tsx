@@ -1,3 +1,5 @@
+import { humanError } from "./workshopResource";
+import { usePanelPolling } from "./workshopActivity";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Send, Play, Square, LoaderCircle } from "lucide-react";
 import { AgentOpsStatusBar, ownerHeaders, AdditionalAttemptControl, useAgentOpsStatus, requestOwnerLogin } from "./AgentOpsPanel";
@@ -26,10 +28,10 @@ export function BuzhaPage({ apiBase }: { apiBase: string }) {
   const [prepared, setPrepared] = useState<Prepared[]>([]); const [submitted, setSubmitted] = useState<Record<string, string>>({});
   useEffect(() => { void call<{ prepared: Prepared[] }>(apiBase, "/api/agents/buzha/prepared").then(data => setPrepared(data.prepared)).catch(() => undefined); }, [apiBase]);
   const refresh = useCallback(async () => { const next = await call<Status>(apiBase, "/api/agents/buzha"); setStatus(next); setConnectionError(""); }, [apiBase]);
-  useEffect(() => { void refresh().catch(e => setConnectionError(String(e))); const timer = window.setInterval(() => void refresh().catch(e => setConnectionError(String(e))), 3000); return () => clearInterval(timer); }, [refresh]);
+  usePanelPolling(signal => refresh().catch(e => { if (!signal.aborted) setConnectionError(humanError(e)); throw e; }), 3000);
   useEffect(() => { const element = conversation.current; if (element) element.scrollTop = element.scrollHeight; }, [status?.messages.at(-1)?.id]);
   useEffect(() => { void call<{ models: typeof models }>(apiBase, "/api/system/buzha/models").then(data => setModels(data.models.filter(m => ["local_openai", "chatgpt_subscription", "claude_subscription"].includes(m.provider)))).catch(() => undefined); }, [apiBase]);
-  async function act(name: string, run: () => Promise<unknown>) { setBusy(name); setError(""); try { await run(); await refresh(); } catch (e) { setError(String(e instanceof Error ? e.message : e)); } finally { setBusy(""); } }
+  async function act(name: string, run: () => Promise<unknown>) { setBusy(name); setError(""); try { await run(); await refresh(); } catch (e) { setError(humanError(e)); } finally { setBusy(""); } }
   async function send(demo = false) {
     const content = demo ? "Проверь рабочий цикл Бужи на безопасном примере: реальные инструменты SnarkBridge и Profile 13, предусмотренный недочёт, автоматическое продолжение и независимая приёмка. Ничего не отправляй и не меняй на площадках." : text.trim();
     if (!content) return;
@@ -67,7 +69,7 @@ export function BuzhaPage({ apiBase }: { apiBase: string }) {
         <div className="opsColumn"><h2>Задачи и Приёмщик</h2>{status.tasks.length ? status.tasks.map(task => <article className={`opsTask state-${task.state}`} key={task.id} id={`task-${task.id}`}>
           <div className="opsTaskHead"><strong>{task.title}</strong><span className="opsState">{labels[task.state] ?? task.state}</span></div><p>{task.reason}</p>
           <p className="secretaryMeta">{task.id} · {task.executor ?? "маршрутизация"}</p>{task.taskBudget ? <p>Попытки: {task.taskBudget.attemptsUsed}/{task.taskBudget.attemptsLimit} · подписочные шаги: {task.taskBudget.subscriptionRunsUsed}/{task.taskBudget.subscriptionRunsLimit}<br />Активная работа: {Number(task.taskBudget.activeMinutesUsed??0).toFixed(1)}/{task.taskBudget.activeMinutesLimit??task.taskBudget.wallMinutesLimit} мин · ожидание ресурса: {Number(task.taskBudget.resourceWaitingMinutes??0).toFixed(1)} мин<br />Общее время: {task.taskBudget.wallMinutesUsed}/{task.taskBudget.wallMinutesLimit} мин</p> : null}
-          <AdditionalAttemptControl apiBase={apiBase} task={task} onDone={()=>void refresh().catch(reason=>setError(String(reason)))} />
+          <AdditionalAttemptControl apiBase={apiBase} task={task} onDone={()=>void refresh().catch(reason=>setError(humanError(reason)))} />
           {task.nextStep ? <p>Следующий шаг: {task.nextStep}</p> : null}
           {task.links?.map(link=><p key={link.url}><a href={link.url} target="_blank" rel="noreferrer">{link.label}</a> · {link.verified?"задача принята":"наблюдаемая страница; приёмка не завершена"}</p>)}
           <ul className="opsChecks">{task.contract?.criteria.map(c => { const v = task.reviews?.at(-1)?.criteria.find(v => v.criterionId === c.id); return <li key={c.id} className={v?.status === "confirmed" ? "ok" : "bad"}>{v?.status === "confirmed" ? "✓" : "○"} {c.description} · {v?.status ?? "ожидает проверки"}</li>; })}</ul>

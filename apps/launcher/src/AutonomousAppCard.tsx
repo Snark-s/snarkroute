@@ -1,4 +1,5 @@
-import { useWorkshopActive } from "./workshopActivity";
+import { humanError } from "./workshopResource";
+import { usePanelPolling } from "./workshopActivity";
 import { ArrowUpRight, LoaderCircle, Play, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -26,21 +27,15 @@ export function AutonomousAppCard({ app, apiBase, index, openPath }: { app: Card
   const [action, setAction] = useState<"start" | "stop" | "open" | "">("");
   const [error, setError] = useState("");
 
-  const pollingActive = useWorkshopActive();
-  useEffect(() => { if (!pollingActive) return;
-    let disposed = false;
-    const poll = async () => {
-      try {
-        const next = await call(apiBase, `/api/system/apps/${app.id}/status`, { signal: AbortSignal.timeout(4000) });
-        if (!disposed) { setStatus(next); setError(next.error ?? ""); }
-      } catch (reason) {
-        if (!disposed) setError(reason instanceof Error ? reason.message : "Статус недоступен");
-      }
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 15_000);
-    return () => { disposed = true; window.clearInterval(timer); };
-  }, [apiBase, app.id, pollingActive]);
+  usePanelPolling(async signal => {
+    try {
+      const next = await call(apiBase, `/api/system/apps/${app.id}/status`, { signal: AbortSignal.any([signal, AbortSignal.timeout(4000)]) });
+      if (!signal.aborted) { setStatus(next); setError(next.error ?? ""); }
+    } catch (reason) {
+      if (!signal.aborted) setError(humanError(reason, "Статус недоступен"));
+      throw reason;
+    }
+  }, 15_000, true, undefined, app.id);
 
   async function change(next: "start" | "stop") {
     if (action) return; // one operation at a time; the server also refuses duplicate starts
@@ -48,20 +43,20 @@ export function AutonomousAppCard({ app, apiBase, index, openPath }: { app: Card
     try {
       setStatus(await call(apiBase, `/api/system/apps/${app.id}/${next}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal: AbortSignal.timeout(70_000) }));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Не удалось изменить состояние");
+      setError(humanError(reason, "Не удалось изменить состояние"));
     } finally { setAction(""); }
   }
 
   async function open() {
     if (action) return;
     setAction("open"); setError("");
-    if (openPath) { try { await call(apiBase, `/api/system/apps/${app.id}/open`, { method: "POST", signal: AbortSignal.timeout(70000) }); location.href = openPath; } catch (reason) { setError(String(reason)); } finally { setAction(""); } return; }
+    if (openPath) { try { await call(apiBase, `/api/system/apps/${app.id}/open`, { method: "POST", signal: AbortSignal.timeout(70000) }); location.href = openPath; } catch (reason) { setError(humanError(reason)); } finally { setAction(""); } return; }
     const popup = window.open("about:blank", `snarkroute-${app.id}`);
     try {
       const result = await call(apiBase, `/api/system/apps/${app.id}/open`, { method: "POST", signal: AbortSignal.timeout(70_000) });
       if (popup) popup.location.href = result.url; else location.href = result.url;
     } catch (reason) {
-      popup?.close(); setError(reason instanceof Error ? reason.message : "Не удалось открыть");
+      popup?.close(); setError(humanError(reason, "Не удалось открыть"));
     } finally { setAction(""); }
   }
 

@@ -1,3 +1,5 @@
+import { humanError } from "./workshopResource";
+import { usePanelPolling } from "./workshopActivity";
 /**
  * D-28: the owner's handoff of one task to an advanced executor. Card in plain Russian, the technical prompt
  * (view, edit, copy), executor with quota bars, live model, effort, «Отправить исполнителю». No fallback, no retry:
@@ -104,13 +106,9 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
     setChoice(current => current && list.executors.some(item => item.id === current.executor && item.enabled) ? current : resolveChoice(loadChoice(), list.executors));
   }, [request, taskId]);
 
-  useEffect(() => { void load().catch(reason => setError(String(reason instanceof Error ? reason.message : reason))); }, [load]);
+  useEffect(() => { void load().catch(reason => setError(humanError(reason))); }, [load]);
   // While a dispatch is in flight the panel follows its receipt and end without a manual refresh.
-  useEffect(() => {
-    if (!view?.active && !view?.view.automatic) return;
-    const timer = setInterval(() => { void load().catch(() => undefined); }, 4000);
-    return () => clearInterval(timer);
-  }, [view?.active, view?.view.automatic, load]);
+  usePanelPolling(() => load(), 4000, Boolean(view?.active || view?.view.automatic), undefined, taskId);
 
   const executor = executors.find(item => item.id === choice?.executor);
   const model = executor?.models.find(item => item.id === choice?.model);
@@ -125,7 +123,7 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
   const run = async (key: string, action: () => Promise<unknown>, done?: string) => {
     setBusy(key); setError(""); setNotice("");
     try { await action(); if (done) setNotice(done); await load(); onChanged(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); await load().catch(() => undefined); }
+    catch (reason) { setError(humanError(reason)); await load().catch(() => undefined); }
     finally { setBusy(""); }
   };
 
@@ -264,9 +262,9 @@ export function AdvancedExecutorsSettings({ request, owner }: { request: Request
     const answer = await request<{ executors: AdvancedExecutorView[]; candidates: Array<{ id: string; label: string }> }>("/advanced-executors");
     setExecutors(answer.executors); setCandidates(answer.candidates);
   }, [request]);
-  useEffect(() => { void load().catch(reason => setError(reason instanceof Error ? reason.message : String(reason))); }, [load]);
+  useEffect(() => { void load().catch(reason => setError(humanError(reason))); }, [load]);
   const change = (id: string, action: string) => { setBusy(true); setError(""); void request(`/advanced-executors/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ action }) })
-    .then(load).catch(reason => setError(reason instanceof Error ? reason.message : String(reason))).finally(() => setBusy(false)); };
+    .then(load).catch(reason => setError(humanError(reason))).finally(() => setBusy(false)); };
   return <div className="dispatchSettings">
     {executors.map(view => <div key={view.id} className="opsExecutor" title={executorTooltip(view)}>
       <ExecutorRow view={view} />

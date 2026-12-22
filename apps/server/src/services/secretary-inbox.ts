@@ -121,6 +121,16 @@ export function createSecretaryInboxService(options: Options = {}) {
     catch (error) { return { pending: cached?.snapshot.pending ?? null, checkedAt: new Date(now()).toISOString(), error: (error as Error).message }; }
   }
 
+  /** For lists that must not wait for Google: the last known count with its own time, refreshed behind it. */
+  async function quick(waitMs = 800): Promise<SecretaryInbox> {
+    if (now() < cacheUntil) return summary();
+    const refresh = summary();
+    if (cached) return { pending: cached.snapshot.pending, checkedAt: cached.snapshot.checkedAt, ...(lastError ? { error: lastError.message } : {}) };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try { return await Promise.race([refresh, new Promise<SecretaryInbox>(resolve => { timer = setTimeout(() => resolve({ pending: null, checkedAt: new Date(now()).toISOString(), error: "Реестр Секретаря ещё загружается." }), waitMs); })]); }
+    finally { clearTimeout(timer); }
+  }
+
   function answer(id: string, text: string, expectedQuestion: string): Promise<SecretaryQuestions> {
     const value = text.trim();
     if (!/^\d{1,20}$/.test(id) || !value || value.length > 10_000 || !expectedQuestion.trim() || expectedQuestion.length > 20_000) {
@@ -162,10 +172,12 @@ export function createSecretaryInboxService(options: Options = {}) {
     return operation;
   }
 
-  return { summary, questions: async (fresh = false) => { await writeQueue; return (await load(fresh)).snapshot; }, answer };
+  return { summary, quick, questions: async (fresh = false) => { await writeQueue; return (await load(fresh)).snapshot; }, answer };
 }
 
 export const secretaryInbox = createSecretaryInboxService();
+/** Never holds a page that shows more than the Secretary. */
+export const readSecretaryInboxQuick = (): Promise<SecretaryInbox> => secretaryInbox.quick();
 export function readSecretaryInbox(options?: Options): Promise<SecretaryInbox> {
   return (options ? createSecretaryInboxService(options) : secretaryInbox).summary();
 }

@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { ArrowUpRight, Boxes, ChevronRight, LoaderCircle, RefreshCw, Save, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -38,7 +39,7 @@ export function ModelCatalogCard({ apiBase, index }: { apiBase: string; index: n
   async function load() {
     setLoading(true);
     try { setView(await call<View>(apiBase, "/api/system/model-exposure", { signal: AbortSignal.timeout(60_000) })); setError(""); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "Каталог недоступен"); }
+    catch (reason) { setError(humanError(reason, "Каталог недоступен")); }
     finally { setLoading(false); }
   }
   useEffect(() => { void load(); }, [apiBase]);
@@ -95,7 +96,7 @@ function ModelCatalogDialog({ apiBase, view, loading, error, onReload, onSaved, 
     try {
       const next = await call<View>(apiBase, "/api/system/model-exposure", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(draft), signal: AbortSignal.timeout(60_000) });
       onSaved(next); setDraft(next.policy);
-    } catch (reason) { setSaveError(reason instanceof Error ? reason.message : "Не сохранено"); }
+    } catch (reason) { setSaveError(humanError(reason, "Не сохранено")); }
     finally { setSaving(false); }
   }
 

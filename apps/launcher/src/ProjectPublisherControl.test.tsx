@@ -26,7 +26,7 @@ it("renders the actual error in both surfaces, outside the disabled button", () 
   for (const component of [<ProjectPublisherCard />, <ProjectPublisherControl />]) {
     const html = renderToStaticMarkup(component);
     expect(html).toContain('role="alert"');
-    expect(html).toContain("HTTP 401: Owner authorization required");
+    expect(html).toContain("Войди как владелец."); expect(html).not.toContain("Owner authorization");
   }
 });
 

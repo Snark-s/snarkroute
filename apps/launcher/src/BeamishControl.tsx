@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { useDeckReading } from "./useDeckReading";
 import { LoaderCircle, Play, Square } from "lucide-react";
 import { useState } from "react";
@@ -33,7 +34,7 @@ export function BeamishControl({ apiBase, logAlert = false }: { apiBase: string;
       await call(apiBase, path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal: AbortSignal.timeout(60_000) });
       window.dispatchEvent(new Event("snarkroute:apps-changed")); // the app card shows the new state too
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Не удалось изменить состояние Бимиша");
+      setError(humanError(reason, "Не удалось изменить состояние Бимиша"));
     } finally {
       setAction("");
     }

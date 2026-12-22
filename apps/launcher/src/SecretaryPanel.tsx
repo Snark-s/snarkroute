@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { useWorkshopResource } from "./workshopActivity";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
@@ -29,7 +30,7 @@ export function SecretaryPanel({ apiBase, target }: { apiBase: string; target?: 
     setRefreshing(true);
     setError("");
     try { await workshopRequest<Inbox>(apiBase, inboxPath + "?refresh=1", undefined, true, 45_000); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+    catch (reason) { setError(humanError(reason)); }
     finally { source.refresh(); setRefreshing(false); }
   }
 

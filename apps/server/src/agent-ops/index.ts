@@ -951,14 +951,15 @@ async function pickBuzhaTextModel(tier: BuzhaTier, prompt: string): Promise<Loca
 const modelCatalogProbe = createStatusProbe(async () => {
   const { loadLiveModelCatalogV1 } = await import("../routes/models");
   return loadLiveModelCatalogV1();
-}, 60_000);
+}, 60_000, Date.now, 10 * 60_000);
 
 async function loadModelGroups() {
   const [catalog, exposure] = await Promise.all([modelCatalogProbe.read(), import("../services/model-exposure")]);
   const policy = await exposure.readModelExposurePolicy();
   const entries = exposure.modelExposureEntries(catalog, policy).filter(entry => entry.exposed);
+  const checkedAt = new Date(modelCatalogProbe.updatedAt() ?? Date.now()).toISOString();
   return exposure.groupModelExposure(entries, policy).map(group => ({
-    type: group.type, label: group.label,
+    type: group.type, label: group.label, checkedAt,
     models: group.providers.flatMap(provider => provider.models.map(model => ({ id: model.id, provider: provider.provider, providerModelId: model.providerModelId, name: model.displayName, local: provider.local, available: model.available })))
   }));
 }

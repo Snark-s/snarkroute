@@ -1,3 +1,5 @@
+import { humanError } from "./workshopResource";
+import { usePanelPolling } from "./workshopActivity";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { call, requestOwnerLogin } from "./AgentOpsPanel";
 import "./dk-neuro-live.css";
@@ -26,12 +28,11 @@ export function DkNeuroLivePage({apiBase}:{apiBase:string}) {
   const [cursor,setCursor]=useState(-1);const [playing,setPlaying]=useState(false);const [refreshKey,setRefreshKey]=useState(0);
   const drag=useRef<{id:number;x:number;y:number;rot:number;pitch:number;taskId?:string;moved:boolean}>();
   const [orbiting,setOrbiting]=useState(false);
-  useEffect(()=>{let alive=true;let busy=false;
-    const load=async()=>{if(busy)return;busy=true;try{const result=await call<Snapshot>(apiBase,"/dk-neuro/snapshot");if(alive){setData(result);setError("");}}catch(e){if(alive)setError(String(e));}finally{busy=false;}};
-    void load();const timer=setInterval(()=>void load(),5000);return()=>{alive=false;clearInterval(timer);};
-  },[apiBase,refreshKey]);
+  usePanelPolling(async signal=>{
+    try{const result=await call<Snapshot>(apiBase,"/dk-neuro/snapshot",{signal});if(!signal.aborted){setData(result);setError("");}}catch(e){if(!signal.aborted)setError(humanError(e));throw e;}
+  },5000,true,undefined,String(refreshKey));
   useEffect(()=>{let alive=true;setDetail(undefined);setDetailError("");setCursor(-1);setPlaying(false);
-    if(selected)void call<Replay>(apiBase,"/dk-neuro/tasks/"+encodeURIComponent(selected)).then(r=>{if(alive)setDetail(r);},e=>{if(alive)setDetailError(String(e));});
+    if(selected)void call<Replay>(apiBase,"/dk-neuro/tasks/"+encodeURIComponent(selected)).then(r=>{if(alive)setDetail(r);},e=>{if(alive)setDetailError(humanError(e));});
     return()=>{alive=false;};
   },[apiBase,selected,refreshKey]);
   const events=useMemo(()=>detail?timeline(detail):[],[detail]);

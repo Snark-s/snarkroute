@@ -1,5 +1,6 @@
+import { humanError } from "./workshopResource";
 import { boardAnswers, boardSections, STATUS_ICON, viewOf } from "./taskGuide";
-import { useWorkshopResource } from "./workshopActivity";
+import { Folded, useWorkshopResource } from "./workshopActivity";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import type { DataSnapshot } from "./workshopResource";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -151,7 +152,7 @@ export function GoalsPanel({ apiBase, secretaryPending, attentionRows = [], onOp
     if (busy) return;
     setBusy(key); setError(""); setNotice("");
     try { setNotice(await run()); refresh(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "Не получилось."); }
+    catch (reason) { setError(humanError(reason, "Не получилось.")); }
     finally { setBusy(""); }
   }
   const create = () => act("create", async () => {
@@ -387,7 +388,7 @@ export function GoalsPanel({ apiBase, secretaryPending, attentionRows = [], onOp
         <div className="secretaryArchiveList">{reports.slice(0, 30).map(report => <div key={report.id} className={`goalStage report-${report.kind}`}><span className="goalStageState">{when(report.at)}</span><span className="goalStageTitle">{report.text}</span></div>)}</div></details> : null}
       {(goals ?? []).some(goal => goal.state !== "active") ? <details className="secretaryArchive"><summary>Закрытые цели ({(goals ?? []).filter(goal => goal.state !== "active").length})</summary>
         <div className="secretaryArchiveList">{(goals ?? []).filter(goal => goal.state !== "active").map(goal => <div key={goal.id} className="goalStage state-cancelled"><span className="goalStageState">{goal.state === "done" ? "достигнута" : "отменена"}</span><span className="goalStageTitle">{goal.title}</span><small>{originText(goal)}{goal.note ? ` · ${goal.note}` : ""}</small></div>)}</div></details> : null}
-      <details className="secretaryArchive"><summary>Бот Секретаря в Telegram</summary><SecretaryBotPanel apiBase={apiBase} /></details>
+      <Folded summary="Бот Секретаря в Telegram"><SecretaryBotPanel apiBase={apiBase} /></Folded>
     </details>
     </div>
   </section>;
@@ -509,7 +510,7 @@ function TaskHandoffDialog({ task, request, owner, onChanged, onClose }: { task:
   useEffect(() => { const dialog = ref.current; if (dialog && !dialog.open) dialog.showModal(); }, []);
   return <dialog ref={ref} className="taskHandoffDialog" aria-labelledby="task-handoff-title" onClose={onClose}>
     <header className="taskHandoffHeader"><div><small>Исполнитель, модель и проверка</small><h2 id="task-handoff-title">{task.title}</h2></div><button type="button" className="secretaryButton" onClick={() => ref.current?.close()} aria-label="Закрыть"><X /></button></header>
-    {!owner ? <div className="opsActions"><button type="button" className="secretaryButton" onClick={() => { setLoginError(""); void requestOwnerLogin().catch(e => setLoginError(String(e))); }}>Войти как владелец</button>{loginError ? <p role="alert">{loginError}</p> : null}</div> : null}
+    {!owner ? <div className="opsActions"><button type="button" className="secretaryButton" onClick={() => { setLoginError(""); void requestOwnerLogin().catch(e => setLoginError(humanError(e))); }}>Войти как владелец</button>{loginError ? <p role="alert">{loginError}</p> : null}</div> : null}
     <AdvancedDispatchPanel taskId={task.id} request={request} owner={owner} onChanged={onChanged} />
   </dialog>;
 }
@@ -522,13 +523,13 @@ export function OwnerMailPanel({ apiBase }: { apiBase: string }) {
   const [busy,setBusy] = useState("");
   const load = useCallback(async () => {
     try { const data = await call<{letters: Letter[]}>(apiBase,"/mail?unacknowledged=1"); setLetters(data.letters);setError(""); }
-    catch (e) { setError(String(e)); }
+    catch (e) { setError(humanError(e)); }
   },[apiBase]);
   useEffect(() => { if(open) void load(); },[open,load]);
   return <details className="secretaryWorkspace secretaryArchive" open={open} onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary>Письма и уведомления (справочно)</summary>
     {open ? <><button type="button" className="secretaryButton" onClick={()=>void load()}>Обновить</button>{error?<p role="alert">{error}</p>:null}
-    {letters.map(letter=><article key={letter.id} className="secretaryQuestion"><div className="secretaryMeta"><strong>{letter.subject}</strong><span>{who(letter.from)} · {when(letter.at)}</span></div><p className="secretaryContext">{letter.body}</p><button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={()=>{setBusy(letter.id);void call(apiBase,`/mail/${letter.id}/ack`,"POST",{}).then(load).catch(e=>setError(String(e))).finally(()=>setBusy(""));}}>Прочитано</button></article>)}</>:null}
+    {letters.map(letter=><article key={letter.id} className="secretaryQuestion"><div className="secretaryMeta"><strong>{letter.subject}</strong><span>{who(letter.from)} · {when(letter.at)}</span></div><p className="secretaryContext">{letter.body}</p><button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={()=>{setBusy(letter.id);void call(apiBase,`/mail/${letter.id}/ack`,"POST",{}).then(load).catch(e=>setError(humanError(e))).finally(()=>setBusy(""));}}>Прочитано</button></article>)}</>:null}
   </details>;
 }
 

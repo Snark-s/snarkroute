@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { useState } from "react";
 import { DecisionDialogue } from "./DecisionDialogue";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
@@ -92,7 +93,7 @@ export function TaskReworkControl({ apiBase, task, reviewId, onDone }: { apiBase
   const send = async () => {
     setBusy(true); setStatus("");
     try { await workshopRequest(apiBase, `/api/agent-ops/tasks/${encodeURIComponent(task.id)}/owner-review`, { method: "POST", body: JSON.stringify({ reviewId, decision: "rework", note: note.trim() }) }, true, 20_000); setNote(""); setStatus("Замечания сохранены. Выбери исполнителя, чтобы продолжить."); onDone(); }
-    catch (error) { setStatus(error instanceof Error ? error.message : "Не удалось вернуть на доработку."); }
+    catch (error) { setStatus(humanError(error, "Не удалось вернуть на доработку.")); }
     finally { setBusy(false); }
   };
   return <details><summary>Вернуть на доработку</summary>
@@ -109,7 +110,7 @@ export function TaskBudgetEditor({ apiBase, task, onDone }: { apiBase: string; t
   const save = async () => {
     setBusy(true); setStatus("");
     try { await workshopRequest(apiBase, `/api/agent-ops/tasks/${encodeURIComponent(task.id)}/budget`, { method: "POST", body: JSON.stringify({ budget: { activeMinutes: Number(minutes) }, reason: reason.trim() }) }, true, 20_000); setStatus(`Новый предел ${minutes} мин. Уже потраченное сохранено.`); setMinutes(""); setReason(""); onDone(); }
-    catch (error) { setStatus(error instanceof Error ? error.message : "Не удалось изменить бюджет."); }
+    catch (error) { setStatus(humanError(error, "Не удалось изменить бюджет.")); }
     finally { setBusy(false); }
   };
   return <details><summary>Бюджет времени: {limit} мин, потрачено {Math.round(task.taskBudget?.activeMinutesUsed ?? 0)}</summary>

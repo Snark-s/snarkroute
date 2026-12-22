@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { useEffect, useState } from "react";
 import { Terminal, LoaderCircle, ArrowUpRight, ArrowLeft } from "lucide-react";
 import { ownerHeaders, requestOwnerLogin } from "./AgentOpsPanel";
@@ -16,13 +17,13 @@ export function FreehandPage({apiBase}:{apiBase:string}) {
   const [needsOwner,setNeedsOwner]=useState(false);
   async function refresh() {
     try { const r=await fetch(apiBase+"/api/system/apps/freehand/status"); if(!r.ok)throw Error("HTTP "+r.status);setStatus(await r.json()); }
-    catch(e){setStatus(undefined);setMessage(String(e));}
+    catch(e){setStatus(undefined);setMessage(humanError(e));}
   }
   useEffect(()=>{document.title="Freehand · Мастерская";void refresh();},[apiBase]);
   async function run(action:Action) {
     setBusy(action);setMessage("");setNeedsOwner(false);
     try {const r=await fetch(apiBase+"/api/system/apps/freehand/"+action,{method:"POST",headers:await ownerHeaders()});const data=await r.json();if(r.status===401||r.status===403){setNeedsOwner(true);throw Error("Нужен действующий вход владельца Мастерской. Войди как владелец, затем повтори действие.");}if(!r.ok)throw Error(data.error||"HTTP "+r.status);setMessage("Команда запуска принята. Проверь открытое окно терминала; результат сборки или авторизации появится в нём.");}
-    catch(e){setMessage(String(e));}finally{setBusy(undefined);void refresh();}
+    catch(e){setMessage(humanError(e));}finally{setBusy(undefined);void refresh();}
   }
   return <main className="launcherPage emberWorkspace">
     <header className="emberWorkspaceHeader"><button type="button" className="emberBack" onClick={()=>{location.href="/";}}><ArrowLeft size={18}/> Мастерская</button>
@@ -37,7 +38,7 @@ export function FreehandPage({apiBase}:{apiBase:string}) {
       <p>Отдельные тома Docker, без подключения рабочих дисков и сокета Docker. Модель видит свои файлы сессии и имеет сетевой доступ. Авторизация и модельные вызовы не проверены; это ручной эксперимент, не исполнитель очереди SnarkRoute.</p>
       <p><a href="https://github.com/microsoft/FreeHand" target="_blank" rel="noreferrer">Документация Microsoft</a></p>
       {message?<p role="status">{message}</p>:null}
-      {needsOwner?<button type="button" onClick={()=>void requestOwnerLogin().catch(e=>setMessage(String(e)))}>Войти как владелец Мастерской</button>:null}
+      {needsOwner?<button type="button" onClick={()=>void requestOwnerLogin().catch(e=>setMessage(humanError(e)))}>Войти как владелец Мастерской</button>:null}
     </div></section>
   </main>;
 }

@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { useState } from "react";
 import type { AgentOpsStatus } from "./AgentOpsPanel";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
@@ -41,7 +42,7 @@ function ProfileEdit({ apiBase, profile, resources, onDone }: { apiBase: string;
       }
       setMessage(apply ? "Профиль действует." : "Настройки профиля сохранены.");
       onDone();
-    } catch (reason) { setMessage(reason instanceof Error ? reason.message : String(reason)); }
+    } catch (reason) { setMessage(humanError(reason)); }
     finally { setBusy(false); }
   }
   return <form onSubmit={event => { event.preventDefault(); void change(false); }}>
@@ -83,7 +84,7 @@ function WatchedApps({ apiBase, apps, onDone }: { apiBase: string; apps: string[
       setText(result.watchedApps.join(", "));
       setMessage("Список сохранён.");
       onDone();
-    } catch (reason) { setMessage(reason instanceof Error ? reason.message : String(reason)); }
+    } catch (reason) { setMessage(humanError(reason)); }
     finally { setBusy(false); }
   }
   return <details><summary>Наблюдение за нагрузкой приложений</summary>

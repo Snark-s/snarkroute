@@ -1,4 +1,5 @@
-import { useWorkshopActive } from "./workshopActivity";
+import { humanError } from "./workshopResource";
+import { usePanelPolling } from "./workshopActivity";
 import { useEffect, useState } from "react";
 import { AlertTriangle, ArrowUpRight, CheckCircle2, Circle, Clock, LoaderCircle } from "lucide-react";
 
@@ -38,16 +39,9 @@ export function TechRadarCard({ apiBase, running, busy, index, onOpen }: {
 }) {
   const [health, setHealth] = useState<TechRadarHealth>();
   const [error, setError] = useState("");
-  const pollingActive = useWorkshopActive();
-  useEffect(() => { if (!pollingActive) return;
-    let alive = true;
-    const load = () => fetch(`${apiBase}/api/tech-radar/health`, { signal: AbortSignal.timeout(10_000) })
-      .then(async response => { const body = await response.json(); if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`); return body as TechRadarHealth; })
-      .then(value => { if (alive) { setHealth(value); setError(""); } }, reason => { if (alive) setError(reason instanceof Error ? reason.message : String(reason)); });
-    void load();
-    const timer = setInterval(load, 30_000);
-    return () => { alive = false; clearInterval(timer); };
-  }, [apiBase, pollingActive]);
+  usePanelPolling(signal => fetch(`${apiBase}/api/tech-radar/health`, { signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) })
+    .then(async response => { const body = await response.json(); if (!response.ok) throw new Error(body.error || `HTTP ${response.status}`); return body as TechRadarHealth; })
+    .then(value => { if (!signal.aborted) { setHealth(value); setError(""); } }, reason => { if (!signal.aborted) setError(humanError(reason)); throw reason; }), 30_000);
   const status = techRadarStatus(health, error);
   const Icon = status.tone === "on" ? (health?.active ? LoaderCircle : CheckCircle2) : status.tone === "wait" ? Clock : status.tone === "bad" ? AlertTriangle : Circle;
   return <div className="appCard cyan" style={{ animationDelay: `${index * 55}ms` }}>

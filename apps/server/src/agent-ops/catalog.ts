@@ -40,7 +40,7 @@ export type CatalogEntry = {
 
 export type CatalogDetail = CatalogEntry & { details: Record<string, unknown> };
 
-export type ModelGroupSource = () => Promise<Array<{ type: string; label: string; models: Array<{ id: string; provider: string; providerModelId: string; name: string; local: boolean; available: boolean }> }>>;
+export type ModelGroupSource = () => Promise<Array<{ type: string; label: string; /** When the catalog behind it was read. */ checkedAt?: string; models: Array<{ id: string; provider: string; providerModelId: string; name: string; local: boolean; available: boolean }> }>>;
 export type RuntimeSource = () => Promise<Array<{ id: string; label: string; online: boolean; discovered?: boolean; demand: string; state: string; detail?: string; recommendedFreeVramMiB?: number; endpoint?: string }>>;
 export type AgentAppSource = () => Promise<Array<{ id: string; title: string; summary: string; running: boolean | null; state?: string; invoke: string }>>;
 export type ToolGroup = { id: string; title: string; summary: string; tools: string[]; available: () => Promise<boolean | null>; probe?: () => Promise<CatalogStatus>; cost: CatalogEntry["cost"]; resources?: string };
@@ -60,7 +60,7 @@ export class CapabilityCatalog {
   // Exposure and permissions are projected afresh. Only the concurrent model read is shared here.
   private readonly modelProbe = createStatusProbe(() => this.deps.models().catch(() => []), 0);
   private readonly runtimeProbe = createStatusProbe(() => this.deps.runtimes().catch(() => []), 0);
-  private readonly toolsProbe = createStatusProbe(() => this.toolGroups(), 5_000);
+  private readonly toolsProbe = createStatusProbe(() => this.toolGroups(), 5_000, Date.now, 5 * 60_000);
   private readonly agentsProbe = createStatusProbe(() => this.agentApps(), 5_000);
 
   constructor(private readonly deps: CatalogDeps) {}
@@ -151,7 +151,7 @@ export class CapabilityCatalog {
         kind: "model_group" as const,
         title: `Модели: ${group.label}`,
         summary: `${available.length} доступно из ${group.models.length} (локальных ${local}). Подробности: agent_capability_detail.`,
-        status: { registered: true, discovered: group.models.length > 0, available: available.length > 0, verified: null, checkedAt: new Date().toISOString(), source: "Model Catalog V1 + доступ для сетей" },
+        status: { registered: true, discovered: group.models.length > 0, available: available.length > 0, verified: null, checkedAt: group.checkedAt ?? new Date().toISOString(), source: "Model Catalog V1 + доступ для сетей" },
         permitted: true,
         cost: local === available.length && local > 0 ? "local" : "mixed",
         invoke: group.type === "image" ? "image_generate / Model Gateway" : "models_list, затем Model Gateway"

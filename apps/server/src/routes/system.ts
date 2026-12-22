@@ -25,7 +25,7 @@ import { cozyClayUrl, cozyClayManagedLog, cozyClayManualLog, readCozyClayStatus,
 import { listServiceLogs, managedLogPath, readServiceLogChunk, registerServiceLogProvider, startServiceLogMaintenance, type ServiceLogSourceDef } from "../services/service-logs";
 import { createStatusProbe } from "../services/status-probe-cache";
 import { componentVersions } from "../services/workshop-components";
-import { readSecretaryInbox } from "../services/secretary-inbox";
+import { readSecretaryInboxQuick } from "../services/secretary-inbox";
 import { registerSecretaryRoutes } from "./secretary";
 import { registerBuzhaModelGateway } from "./buzha-model-gateway";
 import { registerModelExposureRoutes } from "./model-exposure";
@@ -591,7 +591,7 @@ export async function registerSystemRoutes(app: FastifyInstance) {
     apps: await Promise.all(systemAppCatalog.map(async ({ packageName: _packageName, port, service, ...entry }) => {
       if (entry.id === "snarksculpt") { const state=snarksculptStatus(); return { ...entry, running: state.installed, status: state.installed?"ready":"unavailable", generating: state.busy }; }
       if (service === "external") {
-        const inbox = entry.id === "secretary" ? await readSecretaryInbox() : undefined;
+        const inbox = entry.id === "secretary" ? await readSecretaryInboxQuick() : undefined;
         return { ...entry, running: false, status: "external", generating: false, external: true,
           ...(inbox ? { pending: inbox.pending, ...(inbox.error ? { error: inbox.error } : {}) } : {}) };
       }

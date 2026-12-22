@@ -38,6 +38,24 @@ describe("createStatusProbe", () => {
     expect(load).toHaveBeenCalledTimes(3);
   });
 
+  it("answers with the known value at once while one refresh runs behind it, and says when it was read", async () => {
+    let now = 0;
+    const next = deferred<number>();
+    const load = vi.fn().mockResolvedValueOnce(1).mockReturnValueOnce(next.value).mockRejectedValueOnce(new Error("offline")).mockResolvedValue(9);
+    const probe = createStatusProbe(load, 100, () => now, 1000);
+    expect(probe.updatedAt()).toBeUndefined();
+    expect(await probe.read()).toBe(1);
+    now = 500;
+    expect(await Promise.all([probe.read(), probe.read()])).toEqual([1, 1]);
+    expect(load).toHaveBeenCalledTimes(2); expect(probe.updatedAt()).toBe(0);
+    next.resolve(2); await new Promise(done => setTimeout(done));
+    expect(await probe.read()).toBe(2); expect(probe.updatedAt()).toBe(500);
+    now = 700; expect(await probe.read()).toBe(2); await new Promise(done => setTimeout(done));
+    expect(await probe.read()).toBe(2); // the failed refresh changed nothing
+    now = 5000; probe.invalidate(); expect(await probe.read()).toBe(9);
+    now = 7000; expect(await probe.read()).toBe(9); expect(probe.updatedAt()).toBe(7000); // too old to be shown: waited for
+  });
+
   it("lets a read following invalidation replace an unfinished old read", async () => {
     const old = deferred<number>();
     const load = vi.fn().mockReturnValueOnce(old.value).mockResolvedValue(2);

@@ -1,4 +1,5 @@
-import { useWorkshopActive } from "./workshopActivity";
+import { humanError } from "./workshopResource";
+import { usePanelPolling } from "./workshopActivity";
 import { FileText, LoaderCircle, Play, RefreshCw, RotateCw, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -60,39 +61,25 @@ export function SnarkBridgeCard({ apiBase }: { apiBase: string }) {
       setState(await call<BridgeStatus>(apiBase, "/api/system/snarkbridge", { signal: AbortSignal.timeout(8000) }));
       setPollError("");
     } catch (reason) {
-      setPollError(reason instanceof Error ? reason.message : "Статус SnarkBridge недоступен");
+      setPollError(humanError(reason, "Статус SnarkBridge недоступен"));
     }
   }
 
-  const pollingActive = useWorkshopActive();
-  useEffect(() => { if (!pollingActive) return;
-    let disposed = false;
-    const poll = async () => {
-      try {
-        const next = await call<BridgeStatus>(apiBase, "/api/system/snarkbridge", { signal: AbortSignal.timeout(8000) });
-        if (!disposed) { setState(next); setPollError(""); }
-      } catch (reason) {
-        if (!disposed) setPollError(reason instanceof Error ? reason.message : "Статус SnarkBridge недоступен");
-      }
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 15_000);
-    return () => { disposed = true; window.clearInterval(timer); };
-  }, [apiBase, pollingActive]);
-
-  const pollingActive2 = useWorkshopActive();
-  useEffect(() => { if (!pollingActive2) return;
-    let disposed = false;
-    const poll = async () => {
-      try {
-        const next = await call<YAccess>(apiBase, "/api/system/snarkbridge/y-access");
-        if (!disposed) setYAccess(next);
-      } catch { if (!disposed) setYAccess(undefined); }
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 30_000);
-    return () => { disposed = true; window.clearInterval(timer); };
-  }, [apiBase, pollingActive2]);
+  usePanelPolling(async signal => {
+    try {
+      const next = await call<BridgeStatus>(apiBase, "/api/system/snarkbridge", { signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) });
+      if (!signal.aborted) { setState(next); setPollError(""); }
+    } catch (reason) {
+      if (!signal.aborted) setPollError(humanError(reason, "Статус SnarkBridge недоступен"));
+      throw reason;
+    }
+  }, 15_000);
+  usePanelPolling(async signal => {
+    try {
+      const next = await call<YAccess>(apiBase, "/api/system/snarkbridge/y-access", { signal });
+      if (!signal.aborted) setYAccess(next);
+    } catch (reason) { if (!signal.aborted) setYAccess(undefined); throw reason; }
+  }, 30_000);
 
   async function toggleYAccess(next: boolean) {
     setAccessRequest(true); setAccessError("");
@@ -100,13 +87,13 @@ export function SnarkBridgeCard({ apiBase }: { apiBase: string }) {
       const action = next ? "request" : "revoke";
       await call(apiBase, `/api/system/snarkbridge/y-access/${action}`, { method: "POST" });
       setYAccess(await call<YAccess>(apiBase, "/api/system/snarkbridge/y-access"));
-    } catch (reason) { setAccessError(reason instanceof Error ? reason.message : "Доступ не изменён"); }
+    } catch (reason) { setAccessError(humanError(reason, "Доступ не изменён")); }
     finally { setAccessRequest(false); }
   }
 
   async function loadLogs() {
     try { setLogs((await call<{ sources: LogSource[] }>(apiBase, "/api/system/snarkbridge/logs")).sources); }
-    catch (reason) { setActionError(reason instanceof Error ? reason.message : "Журнал недоступен"); }
+    catch (reason) { setActionError(humanError(reason, "Журнал недоступен")); }
   }
 
   async function change(next: "start" | "stop" | "restart") {
@@ -118,7 +105,7 @@ export function SnarkBridgeCard({ apiBase }: { apiBase: string }) {
       else if (next === "stop") await call(apiBase, "/api/system/local-runtimes/snarkbridge/stop", { ...init, body: "{}" });
       else await call(apiBase, "/api/system/snarkbridge/restart", { ...init, body: "{}" });
     } catch (reason) {
-      setActionError(reason instanceof Error ? reason.message : "Команда SnarkBridge не выполнена");
+      setActionError(humanError(reason, "Команда SnarkBridge не выполнена"));
     } finally {
       setAction("");
       await refresh();

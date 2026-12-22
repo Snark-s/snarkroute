@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { countPending, readSecretaryInbox, signedAssertion } from "./secretary-inbox";
+import { countPending, createSecretaryInboxService, readSecretaryInbox, signedAssertion } from "./secretary-inbox";
 
 describe("secretary inbox", () => {
   it("counts numbered questions without an answer", () => {
@@ -43,6 +43,31 @@ describe("secretary inbox", () => {
       const inbox = await readSecretaryInbox({ fetchImpl, keyPath, now: () => 5_000_000 });
       expect(inbox).toMatchObject({ pending: 1 });
       expect(JSON.stringify(inbox)).not.toContain("PRIVATE KEY");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("does not hold a list while Google is slow: first says it is loading, later shows the last count with its own time", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 }), dir = mkdtempSync(join(tmpdir(), "sec-"));
+    let clock = 5_000_000, release: (() => void) | undefined, slow = true, sheets = 0;
+    try {
+      const keyPath = join(dir, "key.json");
+      writeFileSync(keyPath, JSON.stringify({ client_email: "a@b", private_key: privateKey.export({ type: "pkcs8", format: "pem" }).toString() }));
+      const fetchImpl = (async (url: string) => {
+        if (String(url).includes("oauth2")) return new Response(JSON.stringify({ access_token: "t", expires_in: 36_000 }));
+        sheets++; if (slow) await new Promise<void>(done => { release = done; });
+        return new Response(JSON.stringify({ values: [["1", "", "", "Q", "", ""]] }));
+      }) as unknown as typeof fetch;
+      const inbox = createSecretaryInboxService({ fetchImpl, keyPath, now: () => clock });
+      expect(await inbox.quick(20)).toMatchObject({ pending: null, error: expect.stringContaining("загружается") });
+      while (!release) await new Promise(done => setTimeout(done, 5));
+      release(); release = undefined; await new Promise(done => setTimeout(done, 20));
+      expect(await inbox.quick(20)).toMatchObject({ pending: 1 });
+      const readAt = (await inbox.quick(20)).checkedAt; clock += 120_000;
+      const started = Date.now(), known = await inbox.quick(5_000);
+      expect(known).toEqual({ pending: 1, checkedAt: readAt }); expect(Date.now() - started).toBeLessThan(1_000);
+      while (!release) await new Promise(done => setTimeout(done, 5));
+      expect(sheets).toBe(2);
+      slow = false; (release as () => void)();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

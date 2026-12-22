@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useSyncExternalStore } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { WorkshopResource, type DataSnapshot } from "./workshopResource";
 
 export const WorkshopPanelActivity = createContext(true);
@@ -11,6 +11,15 @@ function subscribeVisibility(refresh: () => void) {
 export function useWorkshopActive() {
   const panelActive = useContext(WorkshopPanelActivity);
   return useSyncExternalStore(subscribeVisibility, () => !document.hidden, () => false) && panelActive;
+}
+
+/** A folded block. Its content is created on the first opening, keeps its input afterwards and stops polling when folded again. */
+export function Folded({ summary, className = "secretaryArchive", children }: { summary: ReactNode; className?: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false), [used, setUsed] = useState(false), outer = useContext(WorkshopPanelActivity);
+  return <details className={className} onToggle={event => { if (event.target !== event.currentTarget) return; setOpen(event.currentTarget.open); if (event.currentTarget.open) setUsed(true); }}>
+    <summary>{summary}</summary>
+    {used ? <WorkshopPanelActivity.Provider value={outer && open}>{children}</WorkshopPanelActivity.Provider> : null}
+  </details>;
 }
 
 const cache = new Map<string, WorkshopResource<unknown>>();
@@ -61,8 +70,12 @@ export function useWorkshopResource<T>(key: string, load: (signal: AbortSignal) 
   return { ...(enabled ? snapshot : inactive), refresh };
 }
 
-/** Keeps an existing panel's transient UI while stopping its poll in a hidden tab. */
-export function usePanelPolling(job: (signal: AbortSignal) => Promise<unknown>, interval: number, enabled = true, changeEvent?: string) {
+/**
+ * The only way a panel repeats a request: it stops in a hidden tab, a closed section and while disabled, never overlaps
+ * itself, slows down after a failure (the job must throw) and starts anew when `scope` names another subject.
+ * polling-inventory.test.ts refuses a timer of one's own.
+ */
+export function usePanelPolling(job: (signal: AbortSignal) => Promise<unknown>, interval: number, enabled = true, changeEvent?: string, scope = "") {
   const active = useWorkshopActive() && enabled;
   const run = useRef(job);
   run.current = job;
@@ -93,5 +106,5 @@ export function usePanelPolling(job: (signal: AbortSignal) => Promise<unknown>, 
       window.removeEventListener("online", refresh);
       if (changeEvent) window.removeEventListener(changeEvent, refresh);
     };
-  }, [active, interval, changeEvent]);
+  }, [active, interval, changeEvent, scope]);
 }

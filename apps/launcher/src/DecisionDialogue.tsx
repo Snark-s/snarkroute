@@ -1,8 +1,8 @@
-import { useWorkshopActive } from "./workshopActivity";
+import { useWorkshopActive, usePanelPolling } from "./workshopActivity";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { LoaderCircle, Send } from "lucide-react";
 import { workshopRequest } from "./ownerSession";
-import { WorkshopHttpError } from "./workshopResource";
+import { WorkshopHttpError, humanError } from "./workshopResource";
 import { SecretaryMarkdown } from "./SecretaryMarkdown";
 
 type Brief = { required: string; why: string; options: string[]; recommendation: string; issues?: Array<{ id: string; title: string; why: string; options: string[]; recommendation: string }> };
@@ -31,12 +31,13 @@ export function DecisionDialogue({ apiBase, questionKey, question, why = "", opt
     catch (reason) {
       if (alive.current && current === version.current) {
         setDiscussion(undefined);
-        setError(reason instanceof Error ? reason.message : String(reason));
+        setError(humanError(reason));
       }
     }
   }, [call]);
   const pollingActive = useWorkshopActive();
-  useEffect(() => { if (!pollingActive) return; alive.current = true; void load(); const timer = window.setInterval(() => { if (!document.hidden) void load(); }, unfinished(discussion) ? 3000 : 20_000); return () => { alive.current = false; window.clearInterval(timer); }; }, [load, unfinished(discussion), pollingActive]);
+  useEffect(() => { if (!pollingActive) return; alive.current = true; return () => { alive.current = false; }; }, [load, pollingActive]);
+  usePanelPolling(load, unfinished(discussion) ? 3000 : 20_000, true, undefined, questionKey);
   useEffect(() => { if (!readOnly && discussion?.decision && discussion.decision.id !== notified.current) { notified.current = discussion.decision.id; onDecision?.(); } }, [discussion?.decision, onDecision, readOnly]);
   async function act(path: string, body: unknown, sent?: { requestKey: string }) {
     if (mutation.current) return;
@@ -50,7 +51,7 @@ export function DecisionDialogue({ apiBase, questionKey, question, why = "", opt
     } catch (reason) {
       if (alive.current) {
         if (reason instanceof WorkshopHttpError && [401, 403, 409].includes(reason.status)) setDiscussion(undefined);
-        setError(reason instanceof Error ? reason.message : String(reason));
+        setError(humanError(reason));
       }
     }
     finally { mutation.current = false; setBusy(false); }

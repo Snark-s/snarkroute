@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { useWorkshopActive } from "./workshopActivity";
 import { ChevronDown, ChevronUp, Copy, Eraser, ExternalLink, Pause, Play, Search, SquareTerminal, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
@@ -77,7 +78,7 @@ async function pollSummary() {
     if (changed) writeJson(SEEN_KEY, seen);
     emit({ services, seen, error: undefined });
   } catch (reason) {
-    if (!request.signal.aborted) emit({ error: reason instanceof Error ? reason.message : String(reason) });
+    if (!request.signal.aborted) emit({ error: humanError(reason) });
   } finally {
     if (summaryRequest === request) summaryRequest = undefined;
   }
@@ -257,7 +258,7 @@ export function TerminalView({ apiBase, service, height, standalone = false, ini
           });
         }
       } catch (reason) {
-        if (!disposed) setError(reason instanceof Error ? reason.message : String(reason));
+        if (!disposed) setError(humanError(reason));
       } finally {
         if (!disposed) timer = window.setTimeout(() => void poll(), 1000);
       }

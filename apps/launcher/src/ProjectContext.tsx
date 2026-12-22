@@ -3,7 +3,7 @@ import type { ProjectView } from "../../server/src/libraries/project-view";
 import { type ProjectLink, projectFilePath, projectPayload } from "./projectLinks";
 import { useWorkshopActive } from "./workshopActivity";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
-import { dataFailure, type DataSnapshot } from "./workshopResource";
+import { dataFailure, type DataSnapshot, humanError } from "./workshopResource";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import "./projectContext.css";
 
@@ -25,7 +25,7 @@ type Versions = { current: { modified: string; bytes: number }; changed?: boolea
 function FileActions({ apiBase, link, file }: { apiBase: string; link: ProjectLink; file: string }) {
   const [versions, setVersions] = useState<Versions>(), [message, setMessage] = useState("");
   const send = (action: "show" | "versions") => workshopRequest<Versions>(apiBase, "/api/agent-ops/project-file", { method: "POST", body: JSON.stringify({ ...projectPayload(link), file, action }) }, true, 30_000);
-  const run = (job: Promise<unknown>) => { setMessage(""); void job.catch(reason => setMessage(reason instanceof Error ? reason.message : String(reason))); };
+  const run = (job: Promise<unknown>) => { setMessage(""); void job.catch(reason => setMessage(humanError(reason))); };
   return <>
     <button type="button" onClick={() => run(send("show"))}>Показать в папке</button>
     <button type="button" aria-expanded={Boolean(versions)} onClick={() => versions ? setVersions(undefined) : run(send("versions").then(setVersions))}>Версии</button>

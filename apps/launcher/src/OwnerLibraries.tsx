@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { useEffect, useMemo, useState } from "react";
 import { BookOpen, Lightbulb, Trophy, Search, RefreshCw, LockKeyhole, Library, UserRound, Palette, Clapperboard, Wrench, FlaskConical, UsersRound, Boxes, Compass, FolderOpen } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -27,7 +28,7 @@ export function OwnerLibraries({apiBase,active}:{apiBase:string;active:boolean})
     void(async()=>{try{
       const response=await fetch(apiBase+"/api/workshop/owner-libraries",{headers:await ownerHeaders(),cache:"no-store",signal:controller.signal});
       const body=await response.json();if(!response.ok||!body.ok)throw new Error(body.error||"HTTP "+response.status);if(alive)setData(body);
-    }catch(reason){if(alive){setData(undefined);setError(reason instanceof Error?reason.message:String(reason))}}finally{if(alive)setBusy(false)}})();
+    }catch(reason){if(alive){setData(undefined);setError(humanError(reason))}}finally{if(alive)setBusy(false)}})();
     return()=>{alive=false;controller.abort()};
   },[apiBase,active,revision]);
   const entries=useMemo<Entry[]>(()=>data?[

@@ -1,3 +1,4 @@
+import { humanError } from "./workshopResource";
 import { useState, useEffect } from "react";
 import { ArrowLeft, ArrowUpRight, Box, CheckCircle2, Circle } from "lucide-react";
 import { ownerHeaders, requestOwnerLogin } from "./AgentOpsPanel";
@@ -12,13 +13,13 @@ export function UnrealCard(){
 }
 export function UnrealPage({apiBase}:{apiBase:string}){
  const [s,setS]=useState<Status>(),[path,setPath]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
- async function refresh(){setBusy(true);setError("");try{setS(await call<Status>(apiBase));}catch(e){setError(String(e));}finally{setBusy(false);}}
+ async function refresh(){setBusy(true);setError("");try{setS(await call<Status>(apiBase));}catch(e){setError(humanError(e));}finally{setBusy(false);}}
  useEffect(()=>{document.title="Unreal Engine · Мастерская";void refresh();},[apiBase]);
- async function action(endpoint:string,body:unknown){setBusy(true);setError("");setNotice("");try{const result=await call<{backup?:string;changed?:boolean}>(apiBase,endpoint,body);setNotice(endpoint==="/prepare"?(result.changed?"Плагины включены. Резервная копия: "+result.backup:"Плагины уже включены."):endpoint==="/select"?"Редактирование разрешено.":"Доступ отозван.");setS(await call<Status>(apiBase));}catch(e){setError(String(e));}finally{setBusy(false);}}
+ async function action(endpoint:string,body:unknown){setBusy(true);setError("");setNotice("");try{const result=await call<{backup?:string;changed?:boolean}>(apiBase,endpoint,body);setNotice(endpoint==="/prepare"?(result.changed?"Плагины включены. Резервная копия: "+result.backup:"Плагины уже включены."):endpoint==="/select"?"Редактирование разрешено.":"Доступ отозван.");setS(await call<Status>(apiBase));}catch(e){setError(humanError(e));}finally{setBusy(false);}}
  const connected=s?.ueagent.project;
  return <main className="launcherPage workshopHome">
  <header className="workshopHeader"><div className="workshopMasthead"><a href="/"><ArrowLeft/> Мастерская</a><h1>Unreal Engine</h1><button disabled={busy} onClick={()=>void refresh()}>Обновить</button></div></header>
- {error&&<div className="errorBanner">{error} <button onClick={()=>void requestOwnerLogin().catch(e=>setError(String(e)))}>Войти как владелец</button></div>}
+ {error&&<div className="errorBanner">{error} <button onClick={()=>void requestOwnerLogin().catch(e=>setError(humanError(e)))}>Войти как владелец</button></div>}
  {notice&&<p>{notice}</p>}
  <section className="opsTask" style={{padding:20,marginTop:16}}>
  <h2>Подключение к UE 5.8</h2>

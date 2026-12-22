@@ -1,4 +1,5 @@
-import { useWorkshopActive } from "./workshopActivity";
+import { humanError } from "./workshopResource";
+import { usePanelPolling } from "./workshopActivity";
 import { Globe, LoaderCircle } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { ownerHeaders } from "./AgentOpsPanel";
@@ -51,20 +52,20 @@ export function SnarkBrowserCard({ apiBase }: { apiBase: string }) {
 
   async function refreshOwner() {
     try { setOwner(await ownerRequest()); }
-    catch (reason) { setOwnerError(reason instanceof Error ? reason.message : "Управление недоступно."); }
+    catch (reason) { setOwnerError(humanError(reason, "Управление недоступно.")); }
   }
 
   async function change(path: string, body?: Record<string, unknown>, method = "POST") {
     setPending(true);
     setOwnerError("");
     try { await ownerRequest(path, { method, body: body ? JSON.stringify(body) : undefined }); }
-    catch (reason) { setOwnerError(reason instanceof Error ? reason.message : "Операция не выполнена."); }
+    catch (reason) { setOwnerError(humanError(reason, "Операция не выполнена.")); }
     finally { await refreshOwner(); setPending(false); }
   }
 
   async function showScreenshot(file: string) {
     try { setPreview(URL.createObjectURL(await ownerRequest("/screenshots/" + file))); }
-    catch (reason) { setOwnerError(reason instanceof Error ? reason.message : "Снимок недоступен."); }
+    catch (reason) { setOwnerError(humanError(reason, "Снимок недоступен.")); }
   }
 
   function startLogin(event: FormEvent) {
@@ -72,21 +73,14 @@ export function SnarkBrowserCard({ apiBase }: { apiBase: string }) {
     void change("/login", { url, account });
   }
 
-  const pollingActive = useWorkshopActive();
-  useEffect(() => { if (!pollingActive) return;
-    let disposed = false;
-    const poll = async () => {
-      try {
-        const response = await fetch(`${apiBase}/api/snarkbrowser/status`, { signal: AbortSignal.timeout(8000) });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const body = await response.json() as Status;
-        if (!disposed) { setState(body); setError(""); }
-      } catch (reason) { if (!disposed) setError(reason instanceof Error ? reason.message : "Статус недоступен"); }
-    };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 15_000);
-    return () => { disposed = true; window.clearInterval(timer); };
-  }, [apiBase, pollingActive]);
+  usePanelPolling(async signal => {
+    try {
+      const response = await fetch(`${apiBase}/api/snarkbrowser/status`, { signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const body = await response.json() as Status;
+      if (!signal.aborted) { setState(body); setError(""); }
+    } catch (reason) { if (!signal.aborted) setError(humanError(reason, "Статус недоступен")); throw reason; }
+  }, 15_000);
 
   const latestDraft = owner?.journal.find(entry => entry.action === "draft_snapshot" && entry.screenshot);
   const status = state ? CLASS[state.state] : undefined;
