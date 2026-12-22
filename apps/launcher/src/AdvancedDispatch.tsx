@@ -13,14 +13,19 @@ import {
 type Request = <T>(path: string, init?: RequestInit) => Promise<T>;
 type Dispatch = { id: string; executor: string; model: string; effort?: string; promptVersion: number; state: string; requestedAt: string; acceptedAt?: string; endedAt?: string;
   sessionId?: string; actualModel?: string; reason?: string; changedFiles?: string[]; attemptN?: number; by: string };
+type RecommendationCandidate = { executor: string; label: string; model?: string; effort?: string; available: boolean; reason: string; quota?: AdvancedExecutorView["quota"] };
+type Recommendation = { taskKind: string; reason: string; recommended?: RecommendationCandidate; nextCandidate?: RecommendationCandidate; candidates: RecommendationCandidate[] };
 export type HandoffView = {
+  localReport?: { path:string; text:string };
+  proofPlan?: { revision:number; attempt:number } | null;
   taskId: string; status: { code: string; label: string }; manual: boolean;
   taskState?: string; reason?: string; result?: { summary?: string; changedFiles?: string[]; workdir?: string; branch?: string } | null;
   verification?: { decision: string; reason: string; nextStep?: string } | null;
   card: { title: string; summary?: string; why?: string; benefit?: string; expectedResult?: string; doneCriteria: string[]; priorityLabel: string; source?: string; missing: string[] };
   prompt: { text: string; version: number | null; generated: boolean; versions: Array<{ n: number; at: string; by: string; source: string; chars: number }> };
   dispatches: Dispatch[]; active: Dispatch | null; promptCopiedAt: string | null; workspace: string | null; worktree: unknown; isolation: string;
-  permissions: { shell?: string; network?: boolean }; blocked: string | null;
+  permissions: { shell?: string; network?: boolean }; blocked: string | null; pauseRequestedAt?: string | null;
+  queue?: { position: number; total: number; priority: number; reason: string; safeNow: boolean } | null; dependencies?: string[];
 };
 
 /** Custom listbox: each row's background carries the two quota bars (5 hours, week). Keyboard: arrows, Enter, Escape. */
@@ -77,6 +82,8 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
   const [view, setView] = useState<HandoffView>();
   const [executors, setExecutors] = useState<AdvancedExecutorView[]>([]);
   const [choice, setChoice] = useState<Choice>();
+  const [proofText,setProofText] = useState("");
+  useEffect(()=>setProofText(""),[taskId]);
   const [draft, setDraft] = useState<string>();
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -85,15 +92,19 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
   const [isolation, setIsolation] = useState("");
   const [timeoutMinutes, setTimeoutMinutes] = useState(90);
   const [freehandGrant, setFreehandGrant] = useState(false);
+  const [recommendation, setRecommendation] = useState<Recommendation>();
 
   const load = useCallback(async (refresh = false) => {
-    const [handoff, list] = await Promise.all([
-      request<HandoffView>(`/tasks/${encodeURIComponent(taskId)}/handoff`),
-      request<{ executors: AdvancedExecutorView[] }>(`/advanced-executors${refresh ? "?refresh=1" : ""}`)
+    const handoff = await request<HandoffView>(`/tasks/${encodeURIComponent(taskId)}/handoff`);
+    setView(handoff);
+    if(handoff.proofPlan?.attempt && handoff.blocked && !handoff.active && handoff.taskState==="paused" && owner) return;
+    const [list, advice] = await Promise.all([
+      request<{ executors: AdvancedExecutorView[] }>(`/advanced-executors${refresh ? "?refresh=1" : ""}`),
+      request<{ recommendation: Recommendation }>(`/tasks/${encodeURIComponent(taskId)}/dispatch/recommendation${refresh ? "?refresh=1" : ""}`)
     ]);
-    setView(handoff); setExecutors(list.executors);
+    setExecutors(list.executors); setRecommendation(advice.recommendation);
     setChoice(current => current && list.executors.some(item => item.id === current.executor && item.enabled) ? current : resolveChoice(loadChoice(), list.executors));
-  }, [request, taskId]);
+  }, [request, taskId, owner]);
 
   useEffect(() => { void load().catch(reason => setError(String(reason instanceof Error ? reason.message : reason))); }, [load]);
   // While a dispatch is in flight the panel follows its receipt and end without a manual refresh.
@@ -109,6 +120,7 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
   const changedPrompt = draft !== undefined && draft !== view?.prompt.text;
   const freehand = choice?.executor === "freehand_cli";
   const canSend = owner && Boolean(view && executor && model && model.available && !view.blocked && !busy && !executor.blocker && (!freehand || freehandGrant));
+  const canQueue = owner && Boolean(view && executor && executor.enabled && model && model.available && !view.blocked && !busy && executor.blocker?.kind !== "disabled" && executor.blocker?.kind !== "no_transport" && (!freehand || freehandGrant));
 
   const update = (next: Choice) => { setChoice(next); saveChoice(next); };
   const pickExecutor = (id: string) => { const next = resolveChoice({ ...loadChoice(), executor: id, model: id === choice?.executor ? choice.model : undefined }, executors); if (next) update(next); };
@@ -119,14 +131,23 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
     finally { setBusy(""); }
   };
 
-  const send = () => run("send", async () => {
+  const applyRecommendation = () => {
+    const item = recommendation?.recommended;
+    if (!item) return;
+    const next = resolveChoice({ executor: item.executor, model: item.model, effort: item.effort }, executors);
+    if (next) update(next);
+  };
+
+  const send = (mode: "now" | "queue") => run(mode, async () => {
     if (!choice || !executor || !model) return;
-    const body = { executor: choice.executor, model: choice.model, effort: choice.effort, requestKey: newRequestKey(taskId), timeoutMinutes,
+    const body = { executor: choice.executor, model: choice.model, effort: choice.effort, mode, requestKey: newRequestKey(taskId), timeoutMinutes,
       prompt: changedPrompt ? promptText : undefined, workspace: workspace.trim() || undefined, isolation: isolation || undefined,
       ...(freehand && freehandGrant ? { permissions: { shell: "workspace", network: true } } : {}) };
     const answer = await request<{ deduplicated: boolean; dispatch: Dispatch; reason: string }>(`/tasks/${encodeURIComponent(taskId)}/dispatch`, { method: "POST", body: JSON.stringify(body) });
     setDraft(undefined);
-    setNotice(answer.deduplicated ? "Эта отправка уже была принята раньше: второй запуск не создан." : `Отправлено: ${executor.label} · ${model.label}${choice.effort ? ` · ${choice.effort}` : ""}. Ждём подтверждения приёма исполнителем.`);
+    setNotice(answer.deduplicated ? "Это поручение уже сохранено по этому ключу: второй запуск не создан." : mode === "queue"
+      ? `Сохранено в очередь: ${executor.label} · ${model.label}${choice.effort ? ` · ${choice.effort}` : ""}. Запуск не начат; диспетчер проверит безопасный момент.`
+      : `Запуск отправлен: ${executor.label} · ${model.label}${choice.effort ? ` · ${choice.effort}` : ""}. Ждём подтверждения приёма исполнителем.`);
   });
 
   const copy = () => run("copy", async () => {
@@ -139,9 +160,56 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
   const history = useMemo(() => [...(view?.dispatches ?? [])].reverse(), [view?.dispatches]);
   if (!view) return <div className="dispatchPanel">{error ? <p className="errorBanner" role="alert">{error}</p> : <p className="secretaryContext"><LoaderCircle className="spin" /> Загружаю карточку передачи…</p>}</div>;
 
+  const plan=view.proofPlan;
+  const report=view.localReport;
+  if (owner && plan && plan.attempt>0 && view.blocked && !view.active && view.taskState==="paused") {
+    const files=proofText.trim()?proofText.split("\n").map(p=>p.trim()).filter(Boolean):report?[report.path]:[];
+    return <section className="dispatchPanel" style={{display:"grid",gap:16,overflowWrap:"anywhere"}}>
+      <strong style={{fontSize:19}}>Исполнитель завершил работу. Результат не принят.</strong>
+      {report ? <>
+        <div>Локальный отчёт найден. Выбирать файлы вручную не нужно. Можно посмотреть отчёт бесплатно и закрыть это окно.</div>
+        <details><summary>Посмотреть отчёт без расхода квоты</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{report.text}</pre></details>
+      </> : <>
+        <div role="status">Сервер не передал отчёт этой попытки. Если сервер запущен до обновления, перезапусти SnarkRoute целиком и открой проверку снова.</div>
+        <button className="secretaryButton" type="button" disabled={!!busy} onClick={()=>void run("refresh",async()=>{})}>Обновить данные проверки</button>
+      </>}
+      <details><summary>Отчёт исполнителя и требования</summary><p style={{whiteSpace:"pre-wrap"}}>{view.result?.summary}</p><ol>{view.card.doneCriteria?.map((c,i)=><li key={i}>{c}</li>)}</ol></details>
+      <details><summary>Другие файлы для проверки</summary>
+        <div style={{display:"grid",gap:10,paddingTop:12}}>
+          <label>Вместо отчёта можно указать файлы до 12 000 символов. Каждый путь с новой строки.
+          <textarea style={{display:"block",width:"100%",boxSizing:"border-box"}} rows={3} value={proofText} onChange={e=>setProofText(e.target.value)}/></label>
+          {view.result?.changedFiles?.map(path=><label key={path} style={{display:"flex",gap:8,alignItems:"baseline"}}><input type="checkbox" checked={proofText.split("\n").includes(path)} onChange={e=>setProofText([...proofText.split("\n").filter(p=>p && p!==path),...(e.target.checked?[path]:[])].join("\n"))}/><span>{path}</span></label>)}
+        </div>
+      </details>
+      {!!files.length && <div style={{display:"grid",gap:10}}>
+        <div>Приёмщик получит {proofText.trim()?"выбранные файлы ("+files.length+")":"только локальный отчёт из списка файлов"}. Оценка моделью может расходовать квоту. Исполнитель повторно не запустится. Проверь, что в материалах нет секретов.</div>
+        <button type="button" className="secretaryButton primary" disabled={!!busy} onClick={()=>void run("proof",()=>request("/tasks/"+encodeURIComponent(taskId)+"/proof-files",{method:"POST",body:JSON.stringify({...plan,files})}),"Запрошена проверка сохранённого результата.")}>{busy==="proof"?"Отправляю…":"Передать Приёмщику без повторного запуска"}</button>
+      </div>}
+      {error && <p role="alert" className="errorBanner">{error}</p>}
+      {notice && <p role="status">{notice}</p>}
+    </section>;
+  }
   return <div className="dispatchPanel">
+    {view.proofPlan && owner && <section className="secretaryQuestion">
+      <strong>{view.proofPlan.attempt ? "Проверка сохранённого результата без повторной генерации" : "До запуска укажи, что проверять"}</strong>
+      {view.localReport && <><details><summary>Посмотреть локальный отчёт без расхода квоты</summary><pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{view.localReport.text}</pre></details>
+        <button type="button" className="secretaryButton" onClick={()=>setProofText(view.localReport!.path)}>Выбрать локальный отчёт</button>
+        <small>Отчёт содержит частичные результаты. Отправка на проверку не гарантирует приёмку.</small></>}
+      <p>Содержимое выбранных файлов будет доступно проверяющей модели. Проверка может расходовать квоту. Не указывай секреты. Проверка кода не заменяет запуск тестов.</p>
+      <label>Файлы до 12 000 символов каждый. По одному пути относительно рабочей папки на строку
+        <textarea rows={3} value={proofText} onChange={e=>setProofText(e.target.value)} placeholder="src/example.ts" /></label>
+      {view.result?.changedFiles?.map(path=><label key={path}><input type="checkbox" checked={proofText.split("\n").includes(path)} onChange={e=>setProofText([...proofText.split("\n").filter(p=>p && p!==path),...(e.target.checked?[path]:[])].join("\n"))}/>{path}</label>)}
+      <button className="secretaryButton primary" type="button" disabled={!!busy || !proofText.trim()} onClick={()=>void run("proof",()=>request("/tasks/"+encodeURIComponent(taskId)+"/proof-files",{method:"POST",body:JSON.stringify({...view.proofPlan,files:proofText.split("\n").map(p=>p.trim()).filter(Boolean)})}),"Проверки сохранены. Исполнитель не запускался.")}>{view.proofPlan.attempt ? "Проверить без повторного запуска" : "Сохранить проверки"}</button>
+    </section>}
     <p className="secretaryContext"><strong>Состояние: {view.status.label}</strong>{view.blocked ? ` · ${view.blocked}` : ""}</p>
     {view.reason && <p className="secretaryContext">{view.reason}</p>}
+    {view.queue ? <div className="secretaryContext" role="status"><strong>Позиция в очереди: {view.queue.position} из {view.queue.total}</strong> · приоритет {view.queue.priority}<br />{view.queue.reason}</div> : null}
+    {view.dependencies?.length ? <p className="secretaryContext">Зависимости: {view.dependencies.join(", ")} · старт после принятого результата.</p> : null}
+    {recommendation ? <div className="dispatchRecommendation" role="status"><strong>Рекомендация router/лестницы</strong>: {recommendation.reason}
+      {recommendation.recommended ? <><br />{recommendation.recommended.label} · {recommendation.recommended.model}{recommendation.recommended.effort ? ` · ${recommendation.recommended.effort}` : ""} · {recommendation.recommended.reason}
+        <button type="button" className="linkButton" disabled={Boolean(busy)} onClick={applyRecommendation}>Выбрать рекомендацию</button></> : null}
+      {recommendation.nextCandidate ? <small><br />Следующий кандидат: {recommendation.nextCandidate.label} · {recommendation.nextCandidate.model ?? "модель не доступна"} · {recommendation.nextCandidate.reason}</small> : null}
+    </div> : null}
     {view.result && <details className="dispatchHistory" open={view.status.code === "rework"}><summary>Отчёт исполнителя (не подтверждение приёмки)</summary><p style={{whiteSpace:"pre-wrap"}}>{view.result.summary}</p>{view.result.workdir && <p>Рабочая папка: {view.result.workdir}</p>}{view.result.branch && <p>Ветка: {view.result.branch}</p>}{view.result.changedFiles?.length ? <p>Изменены: {view.result.changedFiles.join(", ")}</p> : null}</details>}
     {view.verification && <div className="secretaryContext"><strong>Решение Приёмщика: {view.verification.decision === "accept" ? "Принято" : "Не принято"}</strong><p>{view.verification.reason}</p>{view.verification.nextStep && <p>Следующий шаг: {view.verification.nextStep}</p>}</div>}
     {card ? <dl className="dispatchCard">
@@ -189,8 +257,12 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
       {executor?.blocker ? <p className="dispatchMissing" role="status">{executor.label}: {executor.blocker.reason}</p> : null}
       {executor?.automationNote ? <small className="secretaryContext">{executor.automationNote}</small> : null}
       <div className="opsActions">
-        <button type="button" className="secretaryButton primary" disabled={!canSend} onClick={() => void send()}>{busy === "send" ? <LoaderCircle className="spin" /> : <Send />} Отправить исполнителю</button>
+        <button type="button" className="secretaryButton primary" disabled={!canSend} onClick={() => void send("now")}>{busy === "now" ? <LoaderCircle className="spin" /> : <Send />} Запустить сейчас</button>
+        <button type="button" className="secretaryButton" disabled={!canQueue} onClick={() => void send("queue")}>{busy === "queue" ? <LoaderCircle className="spin" /> : <Send />} В очередь</button>
         <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void run("refresh", () => load(true))}>Обновить квоты</button>
+        {!view.pauseRequestedAt && view.status.code === "scheduled" ? <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void run("pause", () => request(`/tasks/${encodeURIComponent(taskId)}/pause`, { method: "POST", body: "{}" }), "Очередь поставлена на паузу.")}>Пауза</button> : null}
+        {view.pauseRequestedAt ? <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void run("resume", () => request(`/tasks/${encodeURIComponent(taskId)}/resume`, { method: "POST", body: "{}" }), "Проверка очереди возобновлена.")}>Продолжить очередь</button> : null}
+        {!['verified', 'cancelled'].includes(view.status.code) ? <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void run("cancel", () => request(`/tasks/${encodeURIComponent(taskId)}/cancel`, { method: "POST", body: "{}" }), "Задача отменена.")}>Отменить</button> : null}
         {view.active && !view.active.acceptedAt ? <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void run("withdraw", () => request(`/tasks/${encodeURIComponent(taskId)}/dispatch/withdraw`, { method: "POST", body: "{}" }), "Отправка отозвана до приёма.")}><Undo2 /> Отозвать</button> : null}
         {view.active?.acceptedAt ? <button type="button" className="secretaryButton" disabled={Boolean(busy)} onClick={() => void run("stop", () => request(`/tasks/${encodeURIComponent(taskId)}/dispatch/stop`, { method: "POST", body: "{}" }), "Попытка остановлена; задача снова ждёт решения.")}><Square /> Остановить</button> : null}
       </div>

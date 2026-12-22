@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { progressText, readBoardPages, taskGroups, manualStatus, needsOwnerReview, ownerAccepted, attemptChips, goalBucket, modelLabel, OWNER_JOB, taskBucket, usageByBucket, type GoalLike, type QueueTask } from "./tasksModel";
+import { launchQueue, moveQueueRank, progressText, readBoardPages, taskGroups, manualStatus, needsOwnerReview, ownerAccepted, attemptChips, goalBucket, modelLabel, OWNER_JOB, taskBucket, usageByBucket, type GoalLike, type QueueTask } from "./tasksModel";
 
 const NOW = Date.parse("2026-11-30T00:00:00Z");
 const task = (id: string, patch: Partial<QueueTask> = {}): QueueTask => ({ id, title: "Задача", state: "verified", reason: "", agentId: "app:tove", createdAt: "2026-11-29T10:00:00Z", updatedAt: "2026-11-29T10:00:00Z", spec: {}, ...patch });
@@ -159,6 +159,23 @@ describe("Tasks board", () => {
     expect(rows.myPaused.map(t => t.id)).toEqual(["hold", "draft"]);
   });
 
+  it("separates active agent work and unresolved dispatches from owner actions", () => {
+    const disputed = task("disputed", { state: "paused", spec: { dispatch: "manual" }, handoffStatus: { code: "accepted", label: "Принята исполнителем" } });
+    const rows = taskGroups([disputed,
+      task("running-agent", { state: "running" }),
+      task("checking-agent", { state: "awaiting_verification", scheduleJobId: "owner.daily" }),
+      task("ready", { state: "paused", spec: { dispatch: "manual" }, handoffStatus: { code: "ready", label: "Готова к передаче" } }),
+      task("running-owner", { state: "running", spec: { dispatch: "manual" } })
+    ], new Map());
+    expect(rows.reconciling.map(t => t.id)).toEqual(["disputed"]);
+    expect(rows.handoffReady.map(t => t.id)).toEqual(["ready"]);
+    expect(rows.agentWorking.map(t => t.id)).toEqual(["running-agent", "checking-agent"]);
+    expect(rows.myOpen.map(t => t.id)).toEqual(["running-owner"]);
+    expect(manualStatus(disputed)).toBe("Состояние запуска не подтверждено");
+    expect(rows.regularOpen).toHaveLength(0);
+    expect(rows.serviceOpen).toHaveLength(0);
+  });
+
   it("does not call a manual dispatch running until the executor confirms receipt", () => {
     const sending = task("manual", { state: "running", spec: { dispatch: "manual" },
       handoffStatus: { code: "sending", label: "Отправляется" } });
@@ -188,5 +205,15 @@ describe("owner delivery review", () => {
   it("counts direct owner work and Freehand correctly", () => {
     expect(taskBucket(task("direct", { resourceOrigin: "owner" }), new Map(), new Map())).toBe("mine");
     expect(attemptChips([{executor: "freehand_cli", model: "gpt-6.2-sol", outcome: "succeeded"}])[0]).toMatchObject({label: "Freehand · gpt-6.2-sol", subscription: true});
+  });
+});
+
+
+describe("owner launch queue", () => {
+  it("includes only automatic pending launches and honors owner precedence, priority and FIFO", () => {
+    const rows = launchQueue([task("low", { state: "queued", priority: 4 }), task("wait", { state: "waiting_resources", priority: 90 }), task("owner", { state: "waiting_executor", priority: 1, resourceOrigin: "owner" }), task("manual", { state: "queued", spec: { dispatch: "manual" } }), task("running", { state: "running" }), task("client", { state: "queued", clientBound: true }), task("paused", { state: "paused" })]);
+    expect(rows.map(row => row.id)).toEqual(["owner", "wait", "low"]);
+    expect(moveQueueRank(rows, "low", -1)).toEqual(["low", "wait"]);
+    expect(moveQueueRank(rows, "wait", -1)).toBeUndefined();
   });
 });

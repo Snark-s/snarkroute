@@ -66,3 +66,31 @@
 .ownerResult { min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
 .ownerResultText { white-space: pre-wrap; max-height: 360px; overflow-y: auto; }
 .ownerResult code { white-space: normal; }
+
+.tasksPage .queueHeaderActions { display:flex; gap:8px; flex-wrap:wrap; }
+.tasksPage .launchQueue { flex:1 1 auto; min-height:0; }
+.tasksPage .launchQueueRow { display:flex; justify-content:space-between; align-items:flex-start; gap:14px; padding:12px; border:1px solid #2a2e48; border-radius:10px; }
+.tasksPage .launchQueueRow > div:first-child { min-width:0; display:flex; flex-direction:column; gap:5px; overflow-wrap:anywhere; }
+.tasksPage .launchQueueRow p { margin:0; color:#c4c8e2; }
+.tasksPage .queueRankActions { display:flex; gap:6px; flex-shrink:0; }
+
+.tasksPage .actionBrief{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;flex:none;padding:14px 18px;border:1px solid #393f61;border-radius:14px;background:linear-gradient(110deg,#1e2540,#15192b);color:#f4f6ff;font-size:16px}
+.actionBrief .secretaryButton{max-width:min(100%,360px);white-space:normal;overflow-wrap:anywhere;height:auto}
+.actionCounts{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px;color:#bdc5df;margin-top:8px}
+.actionCounts b{color:white;font-size:14px}
+.tasksPage .taskGuide{grid-column:1/-1;display:grid;gap:6px;border-left:3px solid #919abd;padding:4px 10px;overflow-wrap:anywhere;color:#ced5ee;font-size:13px;line-height:1.45}
+.taskGuide strong{color:#eef1ff}
+.taskGuide a{color:#afcaff}
+.taskGuide summary{cursor:pointer;color:#abb3cf;font-size:12px}
+.tasksPage .taskGuide:is([data-kind=active],[data-kind=done]){border-color:#53ca99}
+.tasksPage .taskGuide:is([data-kind=ask],[data-kind=unknown]){border-color:#f1bb58}
+.tasksPage .taskGuide[data-kind=bad]{border-color:#fa8585}
+.tasksPage .taskGuide[data-kind=queue]{border-color:#72adff}
+.tasksPage .goalStage.taskLine{display:flex;flex-direction:column;align-items:stretch;gap:7px}
+.tasksPage .taskLine .goalStageTitle{font-size:15px;font-weight:600}
+
+.tasksPage .taskBlock > * {min-width:0;overflow-wrap:anywhere}
+.tasksPage .taskBlock :is(.modelChip,.modelTag,.usageCard small,.ownerReviewCard small,.taskLine small){max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.tasksPage .actionBrief > div:first-child{flex:1 1 460px;min-width:0}
+.tasksPage .taskLine summary,.tasksPage .ownerReviewCard summary{cursor:pointer;color:#bfc8e5;font-size:13px}
+.tasksPage .taskGuide:is([data-kind=proof],[data-kind=plan]){border-color:#efb858}

@@ -27,7 +27,10 @@ export type Research = {
 export type Job = { id: string; projectId: string; status: "queued" | "fetching" | "analysing" | "completed" | "failed"; createdAt: string; updatedAt: string; error?: string; snapshot?: Snapshot;
   /** A queued job that may not run before `until`: quota of the analysing subscription, a network failure, GitHub limits. */
   waiting?: { reason: string; until: string }; retries?: number };
+export type ReviewEntry = { projectId: string; action: "keep" | "archive" | "synthesis" | "uncertain"; reason: string; relatedIds: string[]; proposal: string };
+export type CatalogReview = { id: string; status: "queued" | "running" | "completed" | "failed" | "applied"; createdAt: string; updatedAt: string; waiting?: { reason: string; until: string }; error?: string; entries?: ReviewEntry[]; model?: string; fingerprint?: string };
 export type Project = {
+  reviewArchive?: { reviewId: string; at: string; reason: string };
   id: string; sourceType: "github"; sourceKey: string; canonicalUrl: string; name: string; createdAt: string;
   research: Research[]; decisions: Array<{ status: Decision; note: string; at: string }>;
   watch: { enabled: boolean; intervalDays: number; lastQueuedAt?: string; configuredByOwner?: boolean };
@@ -40,7 +43,7 @@ export type Project = {
   testHandoff?: { taskId: string; researchId: string; at: string };
 };
 export type RadarChoice = { provider: "codex-subscription" | "claude-subscription"; model: string; effort?: string; updatedAt: string };
-export type Catalog = { schemaVersion: 1; projects: Project[]; jobs: Job[]; inventory: InventoryTool[]; telegram?: import("./telegram").TelegramSource[]; groupMigrationV1?: boolean;
+export type Catalog = { schemaVersion: 1; review?: CatalogReview; projects: Project[]; jobs: Job[]; inventory: InventoryTool[]; telegram?: import("./telegram").TelegramSource[]; groupMigrationV1?: boolean;
   /** Messages waiting for White Rabbit, his last run and the tools he picked (owner, 09.12.2026). */
   rabbitPending?: import("./rabbit").RabbitMessage[];
   /** Owner's choice of the analysis model (09.12.2026); absent = old order: Codex default, then Claude. */

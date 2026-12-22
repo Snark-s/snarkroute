@@ -143,6 +143,8 @@ export type TaskServiceDeps = {
   council?: { advise(task: AgentTask, why: string, mode: "council" | "top"): Promise<import("./ladder").CouncilAdvice> };
   preferredTier?: () => "local" | "subscription";
   prepareLocal?: (task: AgentTask) => Promise<{ id: string; state: TaskState } | undefined>;
+  /** D-28 queue boundary: re-check the owner's exact live advanced executor/model choice before starting. */
+  validateManualDispatch?: (request: { executor: string; model: string; effort?: string }) => Promise<string | undefined>;
 };
 
 const PROBE_TTL_MS = 60_000;
@@ -154,11 +156,16 @@ const DEFAULT_WALL_MINUTES = 30;
 const MANUAL_REVIEW_MS = 30 * 60_000;
 const READY_REASON = "Готова к передаче: выберите продвинутого исполнителя, модель и нажмите «Отправить исполнителю».";
 /** D-28: what the owner chose in the dispatch form; validated against the live model list before it reaches here. */
-export type DispatchRequest = { executor: string; model: string; effort?: string; requestKey: string; prompt?: string; workspace?: string; isolation?: "shared" | "worktree";
+export type DispatchRequest = { executor: string; model: string; effort?: string; requestKey: string; mode?: "now" | "queue"; prompt?: string; workspace?: string; isolation?: "shared" | "worktree";
   permissions?: { shell?: "none" | "tests" | "workspace"; network?: boolean }; timeoutMinutes?: number };
 const AGING_POINTS_PER_MINUTE = 2;
 const STARVATION_MINUTES = 10;
 
+export function missingProofPlan(task: AgentTask) {
+  if (task.spec.dispatch !== "manual") return false;
+  return (task.contract ?? contractFor(task.spec)).criteria.some(c => c.required !== false && c.review === "model" && !c.checkIndexes?.length);
+}
+const proofMessage = "Нет независимых проверок для обязательных требований. Повторный запуск исполнителя не поможет.";
 export class AgentTaskService {
   private decisionWrites = new Map<string, Promise<AgentTask>>();
   private pendingSubmissions = new Map<string, Promise<SubmissionReceipt>>();
@@ -184,6 +191,10 @@ export class AgentTaskService {
   private goals?: { assertCanAttach(goalId: string, identity: AgentIdentity): void; closedState?(goalId: string): string | undefined; ownerGoal?(goalId: string): boolean };
 
   constructor(private readonly deps: TaskServiceDeps) {}
+
+  setManualDispatchValidator(validator: NonNullable<TaskServiceDeps["validateManualDispatch"]>): void {
+    this.deps.validateManualDispatch = validator;
+  }
 
   /** D1: the goal layer checks that a stage may join its goal. */
   attachGoals(goals: { assertCanAttach(goalId: string, identity: AgentIdentity): void; closedState?(goalId: string): string | undefined; ownerGoal?(goalId: string): boolean }): void { this.goals = goals; }
@@ -286,14 +297,25 @@ export class AgentTaskService {
   /** The owner card, the prompt (saved version or a generated draft), dispatch history and whether a dispatch may start. */
   handoffView(task: AgentTask) {
     const prompt = currentHandoffPrompt(task, () => buildHandoffPrompt(task, { describeCheck }));
+    const queued = activeDispatch(task)?.state === "scheduled" ? activeDispatch(task) : undefined;
+    const queuedTasks = queued ? [...this.tasks.values()].filter(item => activeDispatch(item)?.state === "scheduled")
+      .sort((a, b) => this.effectivePriority(b) - this.effectivePriority(a) || a.createdAt.localeCompare(b.createdAt)) : [];
+    const queueReason = queued ? (task.pauseRequestedAt ? "Поставлена на паузу владельцем." : this.dispatchPrecheck(task, queued.executor) ?? "Ждёт ресурсного допуска и безопасной границы запуска.") : undefined;
     return {
       status: handoffStatus(task), card: handoffCardView(task), manual: task.spec.dispatch === "manual",
       taskState: task.state, reason: task.reason, result: task.result ?? null,
       verification: task.reviews?.at(-1) ?? null,
+      proofPlan: task.spec.dispatch === "manual" && ((!task.spec.criteria?.length && !task.spec.checks?.length && missingProofPlan(task))
+        || (task.spec.checks?.length && task.spec.checks.every(c=>c.type==="file_content") && task.contract?.criteria.every(c=>c.review==="model" && c.checkIndexes?.length===task.spec.checks?.length)))
+        && !task.callerExecution && !task.archivedAt && !task.reviewPending && task.state === "paused" && !activeDispatch(task) && !task.pauseRequestedAt && !task.cancelRequestedAt && !task.effects?.some(e=>e.state==="unknown" || e.state==="started") && !this.running.has(task.id) && !this.watching.has(task.id) && !this.verifying.has(task.id)
+        ? { revision: task.contract?.revision ?? 1, attempt: task.attempts.length } : null,
       prompt: { text: prompt.text, version: prompt.version?.n ?? null, generated: prompt.generated, versions: (task.handoff?.prompts ?? []).map(({ text, ...meta }) => ({ ...meta, chars: text.length })) },
       dispatches: task.handoff?.dispatches ?? [], active: activeDispatch(task) ?? null, promptCopiedAt: task.handoff?.promptCopiedAt ?? null,
       workspace: task.workdir ?? null, worktree: task.worktree ?? null, isolation: task.spec.isolation ?? "shared", permissions: task.spec.permissions ?? {},
-      blocked: this.dispatchBlocker(task) ?? null
+      pauseRequestedAt: task.pauseRequestedAt ?? null,
+      dependencies: task.dependsOn ?? [],
+      blocked: this.dispatchBlocker(task) ?? null,
+      queue: queued ? { position: queuedTasks.findIndex(item => item.id === task.id) + 1, total: queuedTasks.length, priority: task.priority, reason: queueReason, safeNow: !queueReason || queueReason === "Ждёт ресурсного допуска и безопасной границы запуска." } : null
     };
   }
 
@@ -354,7 +376,14 @@ export class AgentTaskService {
     if (this.watching.has(task.id)) return "Процесс прошлой попытки ещё жив; повтор запрещён до его завершения.";
     if (this.verifying.has(task.id)) return "Приёмщик сейчас проверяет результат; дождитесь решения.";
     if (task.state === "unknown_outcome") return "Исход прошлой попытки неизвестен: сначала сверьте его («Продолжить с текущего состояния» или «Отметить ошибкой»).";
-    if (activeDispatch(task) && ["queued", "waiting_window", "waiting_resources", "waiting_executor", "running"].includes(task.state)) return "Задача уже отправлена исполнителю; дождитесь подтверждения или отзовите отправку.";
+    if (activeDispatch(task)?.state === "scheduled") return "Уже в очереди. Для изменения выбора отзови отправку.";
+    if (activeDispatch(task)) {
+      if (task.state === "paused") return "Состояние задачи расходится с незавершённой передачей. Повтор запрещён до сверки исхода предыдущей попытки.";
+      return "Задача уже отправлена исполнителю; дождитесь подтверждения или отзовите отправку.";
+    }
+
+    if (missingProofPlan(task)) return proofMessage;
+    if (task.state==="paused" && task.reason.startsWith("Нет целиком прочитанных файлов")) return task.reason;
     return undefined;
   }
 
@@ -446,7 +475,9 @@ export class AgentTaskService {
       if (recorded) return { task, dispatch: recorded, deduplicated: true };
     }
     const permissionProblem = request.executor === FREEHAND_ID ? freehandPermissionProblem({ spec: { ...task.spec, permissions: { ...task.spec.permissions, ...request.permissions } } }, workdir) : undefined;
-    const refused = permissionProblem ?? this.dispatchPrecheck(task, request.executor, workdir);
+    // «В очередь» is a saved owner authorization. Dynamic availability is checked again by
+    // the scheduler at the safe start boundary; immediate dispatch keeps the old refusal.
+    const refused = permissionProblem ?? (request.mode === "queue" ? undefined : this.dispatchPrecheck(task, request.executor, workdir));
     if (refused) {
       await this.event(task, "handoff_refused", `Отправка не начата: ${refused}`, { executor: request.executor, model: request.model, effort: request.effort });
       throw new AgentOpsError("DISPATCH_REFUSED", refused, { executor: request.executor }, 409);
@@ -467,22 +498,62 @@ export class AgentTaskService {
       if (JSON.stringify(previous) !== JSON.stringify(task.spec.permissions)) changes.push(["handoff_permissions", `Права исполнителя заданы владельцем: ${JSON.stringify(task.spec.permissions)} (было ${JSON.stringify(previous)}).`]);
     }
     const promptVersion = this.pushPromptVersion(task, text, identity.id, request.prompt?.trim() ? "owner_edit" : task.handoff.prompts.length || task.spec.handoff?.prompt ? "submitted" : "generated");
+    const deferred = request.mode === "queue";
     const dispatch: HandoffDispatch = { id: randomUUID(), requestKey: request.requestKey, by: identity.id, requestedAt: this.iso(), executor: request.executor, model: request.model,
       ...(request.effort ? { effort: request.effort } : {}), promptVersion, workspace: task.workdir, isolation: task.spec.isolation ?? "shared", permissions: { shell: task.spec.permissions?.shell, network: task.spec.permissions?.network },
-      timeoutMinutes: Math.max(10, Math.min(600, Math.round(request.timeoutMinutes ?? 180))), state: "sending" };
+      timeoutMinutes: Math.max(10, Math.min(600, Math.round(request.timeoutMinutes ?? 180))), state: deferred ? "scheduled" : "sending", ...(deferred ? { deferred: true } : {}) };
     task.handoff.dispatches.push(dispatch);
     // The owner took the task over: no automatic routing, ladder or retries from now on; the previous attempts stay.
     task.spec.dispatch = "manual"; task.spec.executor = request.executor;
     delete task.excludedExecutors[request.executor];
-    task.modelTier = undefined; task.resourceOrigin = "owner"; task.dependsOn = undefined; task.ownerReason = undefined;
+    task.modelTier = undefined; task.resourceOrigin = "owner"; task.ownerReason = undefined;
     task.strategy = `manual-${task.handoff.dispatches.length}`; task.strategyStartAttempt = task.attempts.at(-1)?.n ?? 0;
     if (task.attempts.some(attempt => attempt.changedFiles?.length)) task.spec.onPartial = "continue";
     task.finishedAt = undefined; task.pauseRequestedAt = undefined; task.nextAttemptAt = undefined; task.reviewPending = false;
-    await this.setState(task, "queued", `Отправляется: ${request.executor} · ${request.model}${request.effort ? ` · усилие ${request.effort}` : ""}. Исполнитель ещё не подтвердил приём.`, "handoff_dispatch",
+    const queuedText = `В очереди: ${request.executor} · ${request.model}${request.effort ? ` · усилие ${request.effort}` : ""}. Запуск не начат; доступность, locks и ресурсы проверю в безопасный момент.`;
+    await this.setState(task, deferred ? "paused" : "queued", deferred ? queuedText : `Отправляется: ${request.executor} · ${request.model}${request.effort ? ` · усилие ${request.effort}` : ""}. Исполнитель ещё не подтвердил приём.`, "handoff_dispatch",
       { dispatchId: dispatch.id, executor: dispatch.executor, model: dispatch.model, effort: dispatch.effort ?? null, promptVersion, by: identity.id });
     for (const [type, message] of changes) await this.event(task, type, message);
     this.kick();
     return { task, dispatch, deduplicated: false };
+  }
+
+  /** A queued authorization waits here instead of becoming a failed manual dispatch when a slot is busy. */
+  private async activateScheduledDispatch(task: AgentTask, dispatch: HandoffDispatch): Promise<void> {
+    if (missingProofPlan(task)) { dispatch.state = "refused"; dispatch.reason = proofMessage; dispatch.endedAt = this.iso(); await this.setState(task, "paused", proofMessage, "verification_not_configured"); return; }
+    if (task.pauseRequestedAt || task.cancelRequestedAt || task.state === "verified" || task.state === "cancelled") return;
+    if (task.nextAttemptAt && Date.parse(task.nextAttemptAt) > this.now()) return;
+    const dependency = task.dependsOn?.find(id => this.tasks.get(id)?.state !== "verified");
+    if (dependency) {
+      const child = this.tasks.get(dependency);
+      const reason = `ждёт принятого результата зависимости ${dependency}${child ? ` (состояние ${child.state})` : ""}`;
+      if (task.reason !== `В очереди: ${reason}`) await this.setState(task, "paused", `В очереди: ${reason}.`, "handoff_wait_dependency");
+      return;
+    }
+    const adapter = this.adapter(dispatch.executor);
+    const selectionProblem = this.deps.validateManualDispatch
+      ? await this.deps.validateManualDispatch({ executor: dispatch.executor, model: dispatch.model, effort: dispatch.effort }).catch(error => "Не удалось повторно проверить модель: " + (error instanceof Error ? error.message : String(error)))
+      : undefined;
+    if (selectionProblem) {
+      if (task.reason !== "В очереди: " + selectionProblem) await this.setState(task, "paused", "В очереди: " + selectionProblem, "handoff_wait_model");
+      return;
+    }
+    const blocked = this.dispatchPrecheck(task, dispatch.executor, task.workdir);
+    if (blocked || !adapter) {
+      const reason = blocked ?? `Исполнитель ${dispatch.executor} больше недоступен в каталоге.`;
+      if (task.reason !== `В очереди: ${reason}`) await this.setState(task, "paused", `В очереди: ${reason}`, "handoff_wait_safe_moment");
+      return;
+    }
+    const preview = await this.deps.dispatcher.preview({ ...adapter.resourceRequest(task, this.probes.get(adapter.id)), holder: task.id, agentId: task.agentId,
+      purpose: `${task.id} · отложенная ручная отправка`, origin: "owner", requiresExplicitRuntimeConfirmation: true }).catch(() => ({ granted: false, reason: "Ресурсный допуск не подтверждён." }));
+    if (!preview.granted) {
+      const reason = ("reason" in preview ? preview.reason : undefined) ?? "Ресурсный допуск не подтверждён.";
+      if (task.reason !== `В очереди: ${reason}`) await this.setState(task, "paused", `В очереди: ${reason}`, "handoff_wait_resources");
+      return;
+    }
+    if (activeDispatch(task) !== dispatch || dispatch.state !== "scheduled" || task.pauseRequestedAt || task.cancelRequestedAt || !["paused","queued"].includes(task.state)) return;
+    dispatch.state = "sending";
+    await this.setState(task, "queued", `Безопасный момент найден: отправляется ${dispatch.executor} · ${dispatch.model}.`, "handoff_queue_release", { dispatchId: dispatch.id });
   }
 
   /** Withdraws a dispatch that has not started; a running attempt is stopped with stopDispatch. */
@@ -510,11 +581,35 @@ export class AgentTaskService {
   private async tryStartManual(task: AgentTask): Promise<void> {
     const dispatch = activeDispatch(task);
     if (!dispatch || dispatch.attemptN !== undefined) { await this.holdManual(task, dispatch ? "Попытка этой отправки уже состоялась." : "Выберите продвинутого исполнителя и отправьте."); return; }
+    if (dispatch.state === "scheduled") return;
+    const dependency = task.dependsOn?.find(id => this.tasks.get(id)?.state !== "verified");
+    if (dependency) {
+      await this.setState(task, dispatch.deferred ? "paused" : "waiting_executor", `Ждёт принятого результата зависимости ${dependency}.`, "handoff_wait_dependency");
+      return;
+    }
+    const selectionProblem = this.deps.validateManualDispatch
+      ? await this.deps.validateManualDispatch({ executor: dispatch.executor, model: dispatch.model, effort: dispatch.effort }).catch(error => "Не удалось повторно проверить модель: " + (error instanceof Error ? error.message : String(error)))
+      : undefined;
+    if (selectionProblem) {
+      if (dispatch.deferred) {
+        dispatch.state = "scheduled"; dispatch.reason = selectionProblem.slice(0, 2000); task.nextAttemptAt = new Date(this.now() + 30_000).toISOString();
+        await this.setState(task, "paused", "В очереди: " + selectionProblem, "handoff_wait_model", { dispatchId: dispatch.id });
+      } else {
+        dispatch.state = "refused"; dispatch.endedAt = this.iso(); dispatch.reason = selectionProblem.slice(0, 2000);
+        await this.holdManual(task, "Отправка не состоялась: " + selectionProblem);
+      }
+      return;
+    }
     // An owner may withdraw or replace this exact dispatch during any asynchronous admission step.
     const current = () => activeDispatch(task) === dispatch && WAITING_STATES.has(task.state)
       && !task.cancelRequestedAt && !task.pauseRequestedAt && !this.closed;
     const refuse = async (reason: string) => {
       if (!current()) return;
+      if (dispatch.deferred) {
+        dispatch.state = "scheduled"; dispatch.reason = reason.slice(0, 2000); task.nextAttemptAt = new Date(this.now() + 30_000).toISOString();
+        await this.setState(task, "paused", `В очереди: ${reason}`, "handoff_wait_safe_moment", { dispatchId: dispatch.id });
+        return;
+      }
       dispatch.state = "refused"; dispatch.endedAt = this.iso(); dispatch.reason = reason.slice(0, 2000);
       await this.event(task, "handoff_refused", `Отправка не состоялась: ${reason}`, { dispatchId: dispatch.id });
       await this.holdManual(task, `Отправка не состоялась: ${reason}`);
@@ -554,6 +649,7 @@ export class AgentTaskService {
     }
     if (!decision.granted) { this.deps.locks.releaseOwner(task.id); task.lockKeys = []; await refuse(`Недостаточно системных ресурсов: ${decision.reason}`); return; }
     task.routing = { checkedAt: this.iso(), preference: "subscription", candidates: [], selected: adapter.id };
+    dispatch.deferred = false;
     await this.launch(task, adapter, decision.lease, dispatch);
   }
 
@@ -1059,6 +1155,17 @@ export class AgentTaskService {
     await this.setState(task, task.reviewPending ? "awaiting_verification" : "queued", "Возобновлена поручителем."); this.kick(); return task;
   }
 
+  async configureProofFiles(id: string, identity: AgentIdentity, revision: unknown, attempt: unknown, checks: NonNullable<TaskSpec["checks"]>) {
+    if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Проверки выбирает владелец.", {}, 403);
+    const task = this.require(id);
+    const plan = this.handoffView(task).proofPlan;
+    if (!plan || plan.revision !== revision || plan.attempt !== attempt || task.callerExecution || task.reviewPending && task.attempts.length || task.archivedAt
+      || !checks.length || checks.some(c=>c.type!=="file_content"))
+      throw new AgentOpsError("BAD_STATE", "Карточка изменилась или исход не подтверждён. Обнови список.");
+    const criteria = (task.contract ?? contractFor(task.spec)).criteria.map(c=>({...c,checkIndexes:checks.map((_,i)=>i)}));
+    return this.amend(id,identity,{checks, criteria},"Независимое чтение файлов без повторной генерации");
+  }
+
   async amend(id: string, identity: AgentIdentity, patch: Partial<TaskSpec>, note: string): Promise<AgentTask> {
     const task = this.require(id); this.assertControl(task, identity);
     if (identity.taskId === task.id || identity.id.startsWith("acceptor:")) throw new AgentOpsError("EXECUTOR_CANNOT_AMEND", "Исполнитель и Приёмщик не могут менять требования поручителя.", {}, 403);
@@ -1072,9 +1179,9 @@ export class AgentTaskService {
     const previous = structuredClone(task.spec), next = normalizeSpec({ ...task.spec, ...patch });
     const contract = contractFor(next); contract.originalGoal = task.contract!.originalGoal; contract.revision = task.contract!.revision + 1;
     contract.amendments = [...task.contract!.amendments, { at: this.iso(), by: identity.id, note, previous }];
-    task.spec = next; task.contract = contract; task.reviewPending = true;
+    task.spec = next; task.contract = contract; task.reviewPending = task.attempts.length > 0;
     task.finishedAt = undefined; task.nextAttemptAt = undefined;
-    await this.setState(task, task.pauseRequestedAt ? "paused" : task.attempts.length ? "awaiting_verification" : "queued", `Контракт уточнён (${identity.id}): ${note}`, "contract_amended"); this.kick(); return task;
+    await this.setState(task, task.pauseRequestedAt || (task.spec.dispatch === "manual" && !task.attempts.length) ? "paused" : task.attempts.length ? "awaiting_verification" : "queued", `Контракт уточнён (${identity.id}): ${note}`, "contract_amended"); this.kick(); return task;
   }
 
   /** Write-ahead external-effect receipt. A duplicate reservation never grants execution. */
@@ -1413,6 +1520,10 @@ export class AgentTaskService {
       && (!task.nextAttemptAt || Date.parse(task.nextAttemptAt) <= this.now())) void this.runVerification(task).catch(error => this.recoverVerificationError(task, error));
 
     await this.reapOrphans();
+    const scheduled = [...this.tasks.values()].filter(task => ["paused", "queued"].includes(task.state) && !task.pauseRequestedAt && !task.callerExecution && !isLegacyChatgptBrowserTask(task) && !this.running.has(task.id))
+      .map(task => ({ task, dispatch: activeDispatch(task) })).filter((item): item is { task: AgentTask; dispatch: HandoffDispatch } => item.dispatch?.state === "scheduled")
+      .sort((a, b) => this.effectivePriority(b.task) - this.effectivePriority(a.task) || a.task.createdAt.localeCompare(b.task.createdAt));
+    for (const item of scheduled) await this.activateScheduledDispatch(item.task, item.dispatch);
     const waiting = [...this.tasks.values()].filter(task => WAITING_STATES.has(task.state) && !task.callerExecution && !isLegacyChatgptBrowserTask(task) && !this.running.has(task.id) && !task.pauseRequestedAt && !this.verifying.has(task.id) && (!task.nextAttemptAt || Date.parse(task.nextAttemptAt) <= this.now()))
       .sort((a, b) => Number(b.resourceOrigin === "owner") - Number(a.resourceOrigin === "owner") || this.effectivePriority(b) - this.effectivePriority(a) || a.createdAt.localeCompare(b.createdAt));
     // A heavy task that has waited long blocks lower-priority heavy work from overtaking it again.
@@ -1908,6 +2019,14 @@ export class AgentTaskService {
       for (const run of task.reviewRuns ?? []) if (!run.endedAt && run.pid && await this.alive(run.pid, run.pidImage)) { if (run.leaseId) this.deps.dispatcher.heartbeat(run.leaseId); task.nextAttemptAt = this.retryAt(task); await this.setState(task, "awaiting_verification", `Проверяющий процесс ${run.pid} ещё работает после потери связи; второй не запускается.`); return; }
       for (const run of task.reviewRuns ?? []) if (!run.endedAt && (run.pid || !run.leaseId || !this.deps.dispatcher.get(run.leaseId))) { if (run.leaseId) this.deps.dispatcher.release(run.leaseId); run.endedAt = this.iso(); run.outcome = "unknown"; }
       if (task.reviewRuns?.some(run => !run.endedAt && !run.pid && run.leaseId && this.deps.dispatcher.get(run.leaseId))) { task.nextAttemptAt = this.retryAt(task, 30000); await this.setState(task, "awaiting_verification", "После потери связи проверяющей модели исход генерации ещё сверяется по ресурсу; второй запуск запрещён."); return; }
+      if (missingProofPlan(task)) {
+        const step = "Уточнить проверки сохранённого результата. Не запускать исполнителя повторно.";
+        await this.saveReview(task, makeReview(task, machineVerdicts(task, [], this.now()), "continue", proofMessage, step, this.iso()));
+        task.reviewPending = false;
+        task.nextAttemptAt = undefined;
+        await this.setState(task, "paused", proofMessage, "verification_not_configured");
+        return;
+      }
       const checks = task.spec.checks ?? [];
       await this.setState(task, "awaiting_verification", `Приёмщик: независимо проверяю ${checks.length} условий и ${task.contract.criteria.length} критериев.`, "verification");
       const results = [];
@@ -1943,6 +2062,15 @@ export class AgentTaskService {
       let modelOwnerReason: OwnerReason | undefined;
       let reason = "", nextStep = "", reviewer: import("./types").AcceptanceReview["reviewer"];
       // Deterministic failure is decisive; an LLM cannot override it or waive a criterion.
+      if (task.spec.dispatch === "manual" && checks.length && checks.every(c=>c.type==="file_content")
+        && !evidence.some(e=>e.ok && !e.truncated && e.content?.trim())) {
+        const why = "Нет целиком прочитанных файлов. Проверь пути и выбери материалы до 12 000 символов. Проверяющая модель не запускалась.";
+        await this.saveReview(task, makeReview(task, verdicts, "continue", why, "Уточнить файлы проверки без повторной генерации.", this.iso()));
+        task.reviewPending = false;
+        task.nextAttemptAt = undefined;
+        await this.setState(task, "paused", why, "verification_no_content");
+        return;
+      }
       if (!missing().length && (task.contract.criteria.some(c => c.review === "model") || task.spec.review?.forceStrong)) {
         const level = task.spec.review?.forceStrong || task.reviews?.some(r => r.decision === "change_approach") ? "strong" : "local";
         // A finished result must always get its independent check: the work is already spent, and blocking it
@@ -2181,8 +2309,25 @@ export class AgentTaskService {
 
   // ---------------------------------------------------------------- restart recovery
 
+  private async closeInterruptedDispatch(task: AgentTask): Promise<boolean> {
+    const d = activeDispatch(task), a = task.attempts.at(-1), r = task.reviews?.at(-1);
+    if (task.spec.dispatch !== "manual" || d?.state !== "running" || !a?.endedAt || a.outcome !== "unknown"
+      || a.dispatchId !== d.id || d.attemptN !== a.n || !a.pid || a.pid !== d.pid || task.effects?.length
+      || r?.attempt !== a.n || r.decision !== "continue" || !(Date.parse(r.at) >= Date.parse(a.endedAt))
+      || task.reviewPending || this.running.has(task.id) || this.watching.has(task.id) || this.verifying.has(task.id)
+      || await this.alive(a.pid, a.pidImage)) return false;
+    d.state = "failed";
+    d.endedAt = a.endedAt;
+    d.reason = "Исполнитель остановился. Результат не подтверждён. Автоповтора нет. Перед новым запуском проверь изменения в рабочей папке.";
+    task.nextStep = d.reason;
+    return true;
+  }
+
   private async reconcileAfterRestart(): Promise<void> {
     for (const task of this.tasks.values()) {
+      if (task.state === "paused" && await this.closeInterruptedDispatch(task)) {
+        await this.setState(task, "paused", task.handoff!.dispatches.at(-1)!.reason!, "dispatch_reconciled");
+      }
       // A crash can leave the first manifest on disk before the publication check.
       // Never release a running attempt or discard its evidence through this path.
       if (!task.attempts.length && (WAITING_STATES.has(task.state) || task.state === "paused") && this.hasCancelledParent(task)) {

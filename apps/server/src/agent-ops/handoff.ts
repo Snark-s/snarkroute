@@ -174,13 +174,13 @@ export function currentHandoffPrompt(task: AgentTask, generate: () => string): {
 
 export function activeDispatch(task: AgentTask): HandoffDispatch | undefined {
   const last = task.handoff?.dispatches.at(-1);
-  return last && ["sending", "accepted", "running"].includes(last.state) ? last : undefined;
+  return last && ["scheduled", "sending", "accepted", "running"].includes(last.state) ? last : undefined;
 }
 
-export type HandoffStatusCode = "preparing" | "ready" | "sending" | "accepted" | "running" | "awaiting_verification" | "done" | "error" | "paused" | "unknown" | "automatic" | "cancelled" | "blocked" | "rework";
+export type HandoffStatusCode = "preparing" | "ready" | "scheduled" | "sending" | "accepted" | "running" | "awaiting_verification" | "done" | "error" | "paused" | "unknown" | "automatic" | "cancelled" | "blocked" | "rework";
 
 export const HANDOFF_STATUS_LABELS: Record<HandoffStatusCode, string> = {
-  preparing: "Подготовка", ready: "Готова к передаче", sending: "Отправляется", accepted: "Принята исполнителем", running: "Выполняется",
+  preparing: "Подготовка", ready: "Готова к передаче", scheduled: "В очереди", sending: "Отправляется", accepted: "Принята исполнителем", running: "Выполняется",
   awaiting_verification: "Ожидает проверки", done: "Выполнена", error: "Ошибка", paused: "Приостановлена", unknown: "Неизвестный результат",
   automatic: "В автоматической очереди", cancelled: "Отменена", blocked: "Нужно решение владельца", rework: "Требуется доработка"
 };
@@ -194,10 +194,13 @@ export function handoffStatus(task: AgentTask): { code: HandoffStatusCode; label
     if (task.state === "unknown_outcome") return "unknown";
     if (task.state === "awaiting_verification") return "awaiting_verification";
     if (task.state === "blocked") return "blocked";
+    if (last?.state === "scheduled") return task.pauseRequestedAt ? "paused" : "scheduled";
     if (last && ["sending", "accepted", "running"].includes(last.state)) {
       // Running without the executor's own session id is a started process, not yet a confirmed receipt.
       if (task.state === "running") return last.acceptedAt ? "running" : "sending";
       if (["queued", "waiting_window", "waiting_resources", "waiting_executor"].includes(task.state)) return "sending";
+      // A paused task with an unfinished dispatch is contradictory, not evidence of a live executor.
+      if (task.state === "paused") return "unknown";
       if (last.acceptedAt) return "accepted";
     }
     if (task.state === "failed") return "error";

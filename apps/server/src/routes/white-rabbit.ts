@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AgentOps } from "../agent-ops";
 import type { AgentIdentity } from "../agent-ops/types";
 import { z } from "zod";
+import { summarizeOpportunities } from "./white-rabbit-summary";
 import { readRabbitForm } from "./white-rabbit-form";
 
 type Handler = (fn: (ops: AgentOps, identity: AgentIdentity, request: FastifyRequest, reply: FastifyReply) => Promise<unknown>) =>
@@ -39,6 +40,10 @@ export function registerWhiteRabbitRoutes(app: FastifyInstance, handle: Handler,
   app.get("/api/agent-ops/white-rabbit", handle(async (_ops, identity) => {
     ownerOnly(identity, "Белый Кролик");
     return serial(() => runner(["--list"]));
+  }));
+  app.post("/api/agent-ops/white-rabbit/summaries", handle(async (_ops, identity) => {
+    ownerOnly(identity, "Белый Кролик");
+    return serial(async () => ({ summaries: await summarizeOpportunities(app, home, await calls()) }));
   }));
   app.post("/api/agent-ops/white-rabbit/inspect-form", handle(async (_ops, identity, request, reply) => {
     ownerOnly(identity, "Белый Кролик");

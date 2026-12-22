@@ -89,7 +89,7 @@ export function newRequestKey(taskId: string): string {
 }
 
 export const DISPATCH_STATE_LABELS: Record<string, string> = {
-  sending: "отправляется", accepted: "принята исполнителем", running: "выполняется", finished: "попытка завершена", failed: "ошибка", refused: "отказ", withdrawn: "отозвана"
+  scheduled: "в очереди", sending: "отправляется", accepted: "принята исполнителем", running: "выполняется", finished: "попытка завершена", failed: "ошибка", refused: "отказ", withdrawn: "отозвана"
 };
 
 function formatTime(value: string): string {

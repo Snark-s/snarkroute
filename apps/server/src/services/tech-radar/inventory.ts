@@ -47,6 +47,7 @@ export function capabilityCatalog(state: Catalog): CapabilityEntry[] {
     entry.providers.push({ id: tool.id, name: tool.name, local: true, evidence: tool.evidence, source: tool.source }); entries.set(id, entry);
   }
   for (const project of state.projects) {
+    if (project.reviewArchive) continue;
     const research = project.research.at(-1); if (!research) continue;
     for (const capability of research.analysis.capabilities) {
       const entry = entries.get(capability.id) ?? { id: capability.id, name: capability.name, providers: [] };

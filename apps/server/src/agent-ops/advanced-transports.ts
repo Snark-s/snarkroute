@@ -11,6 +11,10 @@ import type { QuotaLedger } from "./quota-ledger";
 import type { AgentOpsStore } from "./store";
 import type { AgentTask } from "./types";
 import { AgentOpsError, type AgentTaskService, type DispatchRequest } from "./tasks";
+import type { AgentIdentity } from "./types";
+
+export type AdvancedRecommendationCandidate = { executor: string; label: string; model?: string; effort?: string; available: boolean; reason: string; quota?: import("./advanced-executors").QuotaView };
+export type AdvancedRecommendation = { taskKind: string; reason: string; recommended?: AdvancedRecommendationCandidate; nextCandidate?: AdvancedRecommendationCandidate; candidates: AdvancedRecommendationCandidate[] };
 
 export function codexTransport(): AdvancedTransport {
   return { executorId: "codex_cli", transport: "Codex CLI по подписке ChatGPT (codex exec)", models: async () => {
@@ -44,6 +48,23 @@ export class AdvancedDispatch {
     this.executors = new AdvancedExecutors({ store: deps.store, ledger: deps.ledger, adapters: deps.adapters, transports: deps.transports ?? [codexTransport(), claudeTransport(), freehandTransport()],
       probes: () => deps.tasks.probeSnapshot(), refreshProbes: () => deps.tasks.refreshExecutorProbes(true),
       runningTasks: () => deps.tasks.list({ states: ["running"], limit: 1000 }).map((task: AgentTask) => ({ id: task.id, executor: task.executor })) });
+    deps.tasks.setManualDispatchValidator(request => this.validateSelection(request));
+  }
+
+  private async validateSelection(request: { executor: string; model: string; effort?: string }): Promise<string | undefined> {
+    const members = await this.executors.list();
+    const member = members.find(item => item.id === request.executor);
+    if (!member) return request.executor + " больше не входит в список продвинутых исполнителей.";
+    if (!member.enabled) return request.executor + " отключён владельцем в настройках продвинутых исполнителей.";
+    const transport = this.executors.transport(request.executor);
+    if (!transport) return "У " + request.executor + " больше нет адаптера передачи.";
+    let models: AdvancedModel[];
+    try { models = await transport.models(); } catch (error) { return "Список моделей " + request.executor + " недоступен: " + (error instanceof Error ? error.message : String(error)); }
+    const model = models.find(item => item.id === request.model);
+    if (!model) return "Модель " + request.model + " больше не доступна в списке " + request.executor + ".";
+    if (!model.available) return "Модель " + request.model + " сейчас недоступна: " + (model.reason ?? "без причины от исполнителя") + ".";
+    if (request.effort && !model.efforts.includes(request.effort)) return "Уровень усилия " + request.effort + " больше не поддерживается моделью " + request.model + ".";
+    return undefined;
   }
 
   async dispatch(taskId: string, identity: Parameters<AgentTaskService["startDispatch"]>[1], request: DispatchRequest) {
@@ -63,6 +84,29 @@ export class AdvancedDispatch {
     // Fresh login and quota before an irreversible start (at most once a minute).
     await this.executors.refresh();
     return this.deps.tasks.startDispatch(taskId, identity, request);
+  }
+
+  /** Deterministic, no-model-call advice: router/ladder order first, then the live advanced model catalog. */
+  async recommend(taskId: string, identity: AgentIdentity, refresh = false): Promise<AdvancedRecommendation> {
+    const task = this.deps.tasks.requireReadable(taskId, identity);
+    const views = await this.executors.views({ refresh });
+    const byId = new Map(views.map(view => [view.id, view]));
+    const candidates: AdvancedRecommendationCandidate[] = [];
+    for (const route of this.deps.tasks.rank(task)) {
+      const view = byId.get(route.executorId);
+      if (!view || !view.enabled) continue;
+      const model = view.models.find(item => item.available);
+      const reason = route.suitable ? (view.blocker?.reason ?? route.reasons[0] ?? "подходит по маршруту") : (route.reasons[0] ?? "не подходит по маршруту");
+      candidates.push({ executor: view.id, label: view.label, ...(model ? { model: model.id, ...(model.defaultEffort && model.efforts.includes(model.defaultEffort) ? { effort: model.defaultEffort } : {}) } : {}),
+        available: Boolean(route.suitable && view.available && model), reason, quota: view.quota });
+    }
+    const available = candidates.filter(candidate => candidate.available);
+    const recommended = available[0];
+    const nextCandidate = candidates.find(candidate => candidate !== recommended);
+    return { taskKind: task.spec.requirements?.kind ?? "text", reason: recommended
+      ? `Router/лестница выбрали первый доступный подходящий вариант: ${recommended.reason}. Квота взята из общего журнала.`
+      : "Нет доступного подходящего кандидата: сохранённые причины и квоты показаны, запуск не предлагается.",
+      ...(recommended ? { recommended } : {}), ...(nextCandidate ? { nextCandidate } : {}), candidates };
   }
 }
 

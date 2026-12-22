@@ -1,3 +1,4 @@
+import { runCheck as readReviewFile } from "../agent-ops/workspace";
 /**
  * D-28: HTTP surface of the owner's dispatch to advanced executors. The same queue, Acceptor, ledger and locks;
  * routes only translate. Preparing a task is open to any identified agent (ChatGPT via SnarkBridge, Buzha, Tech Radar);
@@ -16,7 +17,7 @@ type Handler = (fn: (ops: AgentOps, identity: AgentIdentity, request: FastifyReq
 type OwnerOnly = (identity: AgentIdentity, what: string) => void;
 const ROOT = "/api/agent-ops";
 
-export type PrepareInput = { deadline?: unknown; title?: unknown; summary?: unknown; why?: unknown; benefit?: unknown; expectedResult?: unknown; doneCriteria?: unknown; priority?: unknown; prompt?: unknown; workspace?: unknown; source?: unknown; idempotencyKey?: unknown; kind?: unknown; isolation?: unknown };
+export type PrepareInput = { evidenceFiles?: unknown; deadline?: unknown; title?: unknown; summary?: unknown; why?: unknown; benefit?: unknown; expectedResult?: unknown; doneCriteria?: unknown; priority?: unknown; prompt?: unknown; workspace?: unknown; source?: unknown; idempotencyKey?: unknown; kind?: unknown; isolation?: unknown };
 
 const text = (value: unknown, max: number) => typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined;
 
@@ -33,6 +34,8 @@ export function preparedTaskSpec(input: PrepareInput): TaskSpec {
   if (Array.isArray(input.doneCriteria) && (input.doneCriteria.length > 30 || input.doneCriteria.some(item => typeof item !== "string" || item.trim().length > 1000))) {
     throw new AgentOpsError("BAD_SPEC", "Укажите до 30 критериев длиной до 1 000 символов каждый.", {}, 400);
   }
+  const paths = input.evidenceFiles;
+  if (paths !== undefined && (!Array.isArray(paths) || paths.length > 12 || paths.some(p => typeof p !== "string" || !p.trim() || p.length > 400 || /[:\\\r\n]/.test(p) || p.startsWith("/") || p.split("/").some((part:string)=>part.startsWith("."))))) throw new AgentOpsError("BAD_SPEC", "Нужны относительные пути файлов проверки.", {}, 400);
   const doneCriteria = Array.isArray(input.doneCriteria) ? input.doneCriteria.map(item => text(item, 1000)).filter((item): item is string => Boolean(item)).slice(0, 30) : undefined;
   const priority = ["low", "normal", "high", "urgent"].includes(String(input.priority)) ? input.priority as HandoffCard["priority"] : undefined;
   const card: HandoffCard = { title, summary: text(input.summary, 4000), why: text(input.why, 4000), benefit: text(input.benefit, 4000), expectedResult: text(input.expectedResult, 4000),
@@ -40,6 +43,7 @@ export function preparedTaskSpec(input: PrepareInput): TaskSpec {
   const kind = ["code_edit", "code_review", "text", "analysis"].includes(String(input.kind)) ? input.kind as "code_edit" : "code_edit";
   return {
     title, goal: [title, card.summary].filter(Boolean).join("\n\n"), expectedResult: card.expectedResult, acceptance: doneCriteria,
+    ...(Array.isArray(paths) && paths.length ? { checks: paths.map(path=>({type:"file_content" as const,path})), acceptance: doneCriteria?.length ? doneCriteria : [card.expectedResult || title] } : {}),
     dispatch: "manual", handoff: { card, prompt },
     ...(typeof input.deadline === "string" ? { deadline: input.deadline } : {}),
     requirements: { kind, quality: "high" }, permissions: { fileWrite: kind === "code_edit", shell: "tests", network: false },
@@ -56,7 +60,8 @@ export function parseDispatchRequest(body: Record<string, unknown>): DispatchReq
   if (!requestKey) throw new AgentOpsError("BAD_REQUEST", "Нужен requestKey: защита от повторной отправки.", {}, 400);
   const permissions = body.permissions && typeof body.permissions === "object" ? body.permissions as { shell?: unknown; network?: unknown } : undefined;
   const shell = ["none", "tests", "workspace"].includes(String(permissions?.shell)) ? permissions!.shell as "none" | "tests" | "workspace" : undefined;
-  return { executor, model, requestKey, effort: text(body.effort, 40), prompt: typeof body.prompt === "string" && body.prompt.trim() ? body.prompt : undefined,
+  const mode = body.mode === "queue" ? "queue" : "now";
+  return { executor, model, requestKey, mode, effort: text(body.effort, 40), prompt: typeof body.prompt === "string" && body.prompt.trim() ? body.prompt : undefined,
     workspace: text(body.workspace, 1000), isolation: body.isolation === "worktree" || body.isolation === "shared" ? body.isolation : undefined,
     permissions: permissions ? { ...(shell ? { shell } : {}), ...(typeof permissions.network === "boolean" ? { network: permissions.network } : {}) } : undefined,
     timeoutMinutes: typeof body.timeoutMinutes === "number" && Number.isFinite(body.timeoutMinutes) ? body.timeoutMinutes : undefined };
@@ -82,7 +87,24 @@ export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Han
     return { ok: true, executors: await ops.advanced.executors.views(), candidates: ops.advanced.executors.candidates(await ops.advanced.executors.list()) };
   }));
 
-  app.get(`${ROOT}/tasks/:id/handoff`, handle(async (ops, identity, request) => ({ ok: true, taskId: id(request), ...ops.tasks.handoffView(ops.tasks.requireReadable(id(request), identity)) })));
+  app.get(`${ROOT}/tasks/:id/handoff`, handle(async (ops, identity, request) => {
+    const task = ops.tasks.requireReadable(id(request), identity);
+    const view = ops.tasks.handoffView(task);
+    let localReport: {path:string; text:string} | undefined;
+    if (identity.kind==="owner" && view.proofPlan && task.worktree && task.workdir===task.worktree.path && /^t-[0-9]{8}-[a-f0-9]{8}$/.test(task.id)) {
+      const path = "reports/review-"+task.id+"-"+task.attempts.length+".json";
+      const file = await readReviewFile({type:"file_content",path},task.workdir);
+      if(file.ok && file.content && !file.truncated) {
+        try {
+          const data=JSON.parse(file.content);
+          if(data?.task===task.id && data.attempt===task.attempts.length) localReport={path,text:file.content};
+        } catch { /* Invalid reports cannot be suggested. */ }
+      }
+    }
+    return {ok:true,taskId:task.id,...view,localReport};
+  }));
+  app.get(`${ROOT}/tasks/:id/dispatch/recommendation`, handle(async (ops, identity, request) => ({ ok: true,
+    recommendation: await ops.advanced.recommend(id(request), identity, (request.query as { refresh?: string }).refresh === "1") })));
   app.put(`${ROOT}/tasks/:id/handoff/prompt`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.saveHandoffPrompt(id(request), identity, String(body(request).text ?? ""))) })));
   app.post(`${ROOT}/tasks/:id/handoff/continuation`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.prepareContinuation(id(request), identity)) })));
   app.post(`${ROOT}/tasks/:id/handoff/copied`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.markPromptCopied(id(request), identity)) })));
@@ -103,10 +125,21 @@ export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Han
     return { ok: true, context: await projectContext(ops, identity, body(request), projectCatalog) };
   }));
 
+  app.post(`${ROOT}/tasks/:id/proof-files`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Файлы независимой проверки");
+    const input = body(request);
+    const { id } = request.params as { id: string };
+    const files = preparedTaskSpec({title:"Проверка",prompt:"Проверка",evidenceFiles:input.files}).checks;
+    if (!files?.length) throw new AgentOpsError("BAD_SPEC","Выбери файлы проверки.",{},400);
+    await ops.tasks.configureProofFiles(id,identity,input.revision,input.attempt,files);
+    return { ok:true };
+  }));
+
   /** ChatGPT (SnarkBridge), agents and Tech Radar put a ready prompt in the shared queue for the owner. */
   app.post(`${ROOT}/handoff/prepare`, { bodyLimit: 12 * 1024 * 1024 }, handle(async (ops, identity, request, reply) => {
     identified(identity);
     const input = body(request);
+    if (input.evidenceFiles !== undefined) ownerOnly(identity, "Файлы независимой проверки");
     const spec = preparedTaskSpec(input);
     if (input.attachments !== undefined || input.links !== undefined) ownerOnly(identity, "Материалы поручения");
     const materials = parseManualInputs(input.attachments, input.links);

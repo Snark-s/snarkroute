@@ -195,6 +195,10 @@ export function createRemoteImageNodeRunner(modelResolver: ReturnType<typeof cre
       const capability = hasImages && model?.capabilities.includes("image.edit") ? "image.edit" : model?.capabilities.includes("image.generate") ? "image.generate" : "image.edit";
       return guardProviderRunner("kie", createKieNodeRunner(capability))({ ...input, params: { ...input.params, model: providerModelId, providerModelId } });
     }
+    if (executionProvider === "gemini" && providerModelId.startsWith("gemini-")) {
+      if (!isGeminiEnabled()) throw new Error("Direct Gemini API credentials are missing.");
+      return geminiRunner({ ...input, params: { ...input.params, model: providerModelId, providerModelId } });
+    }
     if (executionProvider === "polza") return polzaRunner({ ...input, params: { ...input.params, model: providerModelId } });
     if (executionProvider === "segmind") return segmindRunner({ ...input, params: { ...input.params, model: providerModelId } });
     const providerMode = providerModeParam(input.params.providerMode);

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, ArrowUpRight, Rabbit, LoaderCircle } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
 
-type Call = { id: string; title: string; status: string; deadline?: string; fee?: string; work?: string; official_url: string; form_url?: string; ai_policy?: string; eligibility?: string; requirements?: string; folder?: string; form_read?: {state:string; checked_at?:string; note?:string; error?:{message:string}}; generation?: { state: string; mode?: string; model?: string; title?: string; files?: string[]; error?: string } };
+type Call = { description?: string; form_questions?: { description?: string }; id: string; title: string; status: string; deadline?: string; fee?: string; work?: string; official_url: string; form_url?: string; ai_policy?: string; eligibility?: string; requirements?: string; folder?: string; form_read?: {state:string; checked_at?:string; note?:string; error?:{message:string}}; generation?: { state: string; mode?: string; model?: string; title?: string; files?: string[]; error?: string } };
 type Snapshot = { items: Call[]; errors: string[]; count: number; skipped?: number };
 const labels: Record<string, string> = { new: "Новый", selected: "Выбран", draft: "Черновик", ready: "Готов", submitted: "Подан", rejected: "Отказ", accepted: "Принят", skipped: "Пропущен" };
 const locked = new Set(["submitted", "accepted", "rejected", "skipped", "ready"]);
@@ -22,13 +22,27 @@ export function WhiteRabbitCard() {
 }
 export function WhiteRabbitPage({ apiBase }: { apiBase: string }) {
   const [data, setData] = useState<Snapshot>({ count: 0, items: [], errors: [] });
+  const [summaries, setSummaries] = useState<Record<string, string>>({});
+  const [summarizing, setSummarizing] = useState(false);
   const [checked, setChecked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   async function refresh() {
     setBusy(true); setError("");
-    try { const next = await request<Snapshot>(apiBase); setData(next); setChecked(old => old.filter(id => next.items.some(i => i.id === id && !locked.has(i.status)))); }
+    try {
+      const next = await request<Snapshot>(apiBase);
+      setData(next);
+      setChecked(old => old.filter(id => next.items.some(i => i.id === id && !locked.has(i.status))));
+      if (next.items.length) {
+        setSummarizing(true);
+        try {
+          const result = await request<{summaries: Record<string, string>}>(apiBase, "/summaries", {});
+          setSummaries(result.summaries);
+        } catch { setSummaries({}); }
+        finally { setSummarizing(false); }
+      } else setSummaries({});
+    }
     catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   }
@@ -71,6 +85,7 @@ export function WhiteRabbitPage({ apiBase }: { apiBase: string }) {
     <section style={{display:"grid",gap:12,marginTop:16}}>
       {[...data.items].sort((a,b)=>(a.deadline || "9999").localeCompare(b.deadline || "9999")).map(item => <article key={item.id} className="appCard" style={{padding:18}}>
         <label style={{display:"flex",alignItems:"center",gap:12}}><input type="checkbox" disabled={busy || locked.has(item.status)} checked={checked.includes(item.id)} onChange={e=>setChecked(old=>e.target.checked?[...new Set([...old,item.id])]:old.filter(id=>id!==item.id))} /><strong>{item.title}</strong></label>
+        <p><strong>О конкурсе</strong> · {summaries[item.id] || (summarizing ? "Готовлю краткий пересказ…" : "Пересказ пока недоступен. Проверь официальные условия.")}</p>
         <p>{labels[item.status] || item.status} · Дедлайн: {item.deadline || "не проверен"} · Взнос: {item.fee || "не проверен"}</p>
         <p>Работа: {item.work || "не выбрана"}</p>
         <details><summary>Требования</summary><p>ИИ: {item.ai_policy || "не проверено"}</p><p>География: {item.eligibility || "не проверено"}</p><p>{typeof item.requirements === "string" ? item.requirements : JSON.stringify(item.requirements || "")}</p></details>

@@ -91,6 +91,18 @@ export function createGeminiClient(options: GeminiClientOptions = {}) {
   }
 
   return {
+    async listModels(signal?: AbortSignal): Promise<Array<{ name: string; displayName?: string; inputTokenLimit?: number; outputTokenLimit?: number; supportedGenerationMethods?: string[] }>> {
+      const models: Array<{ name: string; displayName?: string; inputTokenLimit?: number; outputTokenLimit?: number; supportedGenerationMethods?: string[] }> = [];
+      let pageToken = "";
+      for (let page = 0; page < 10; page += 1) {
+        const response = await request("/models?pageSize=100" + (pageToken ? "&pageToken=" + encodeURIComponent(pageToken) : ""), { signal });
+        if (!response || !Array.isArray(response.models)) throw new Error("Gemini returned a malformed models response.");
+        models.push(...response.models.filter((model: unknown) => model && typeof model === "object" && typeof (model as { name?: unknown }).name === "string"));
+        pageToken = typeof response.nextPageToken === "string" ? response.nextPageToken : "";
+        if (!pageToken) return models;
+      }
+      throw new Error("Gemini model catalog exceeded pagination limit.");
+    },
     async testConnection(): Promise<{ ok: true; modelCount: number }> {
       const output = await request("/models?pageSize=1", { signal: AbortSignal.timeout(10_000) });
       if (!output || typeof output !== "object" || !Array.isArray((output as Record<string, unknown>).models)) {
@@ -120,14 +132,14 @@ export function createGeminiClient(options: GeminiClientOptions = {}) {
         text: firstText(output)
       };
     },
-    async generateText(model: string, parts: unknown[], systemPrompt?: string, signal?: AbortSignal): Promise<GeminiGenerateResult> {
+    async generateText(model: string, parts: unknown[], systemPrompt?: string, signal?: AbortSignal, maxOutputTokens?: number): Promise<GeminiGenerateResult> {
       const output = await request(`/models/${encodeURIComponent(model)}:generateContent`, {
         method: "POST",
         signal,
         body: JSON.stringify({
           systemInstruction: stringParam(systemPrompt) ? { parts: [{ text: String(systemPrompt) }] } : undefined,
           contents: [{ role: "user", parts }],
-          generationConfig: { responseModalities: ["TEXT"] }
+          generationConfig: filterDefined({ responseModalities: ["TEXT"], maxOutputTokens })
         })
       });
       return {
@@ -141,7 +153,8 @@ export function createGeminiClient(options: GeminiClientOptions = {}) {
 
 export function createNanoBanana2NodeRunner(options: GeminiClientOptions = {}): NodeRunner {
   return async ({ node, params, inputs, context }) => {
-    const model = NANO_BANANA_2_DEFAULT_MODEL;
+    const requestedModel = stringParam(params.providerModelId) ?? stringParam(params.model);
+    const model = requestedModel?.startsWith("gemini-") ? requestedModel : NANO_BANANA_2_DEFAULT_MODEL;
     const prompt = firstInputText(inputs.prompt) ?? String(params.prompt ?? "Create a polished image.");
     const images = collectInputImages(params.image ?? params.images ?? inputs.images ?? firstInputImage(inputs));
     if (images.length > 14) throw new Error(`gemini.nano-banana-2 accepts at most 14 input images, got ${images.length}.`);
@@ -221,7 +234,9 @@ export function createGeminiLlmNodeRunner(options: GeminiClientOptions = {}): No
   return async ({ node, params, inputs, context }) => {
     const model = stringParam(params.model) ?? GEMINI_LLM_DEFAULT_MODEL;
     const prompt = firstInputText(inputs.prompt) ?? String(params.prompt ?? "");
-    const systemPrompt = firstInputText(inputs.systemPrompt) ?? String(params.systemPrompt ?? GEMINI_LLM_DEFAULT_SYSTEM_PROMPT);
+    const systemPrompt = firstInputText(inputs.systemPrompt) ?? String(params.systemPrompt ?? (node.type === "gemini.llm" ? GEMINI_LLM_DEFAULT_SYSTEM_PROMPT : ""));
+    const requestedMax = numberValue(params.max_tokens ?? params.maxOutputTokens);
+    const maxOutputTokens = requestedMax !== null && requestedMax > 0 ? Math.max(1, Math.floor(requestedMax)) : undefined;
     const images = collectInputImages(params.image ?? params.images ?? inputs.images ?? firstInputImage(inputs));
     if (images.length > 14) throw new Error(`gemini.llm accepts at most 14 input images, got ${images.length}.`);
     const gateway = options.modelGateway ?? createGeminiModelGateway(options, model, "text.generate");
@@ -229,6 +244,7 @@ export function createGeminiLlmNodeRunner(options: GeminiClientOptions = {}): No
       capability: "text.generate",
       modelRef: `model://gemini/${model}`,
       input: { prompt, images, systemPrompt },
+      parameters: { maxOutputTokens },
       metadata: { nodeId: node.id, nodeType: node.type, signal: context.signal }
     });
     const result = geminiGenerateResultFromGateway(gatewayResult, model);
@@ -304,7 +320,8 @@ export function createGeminiProviderAdapter(options: GeminiClientOptions = {}): 
       if (images.length > 14) throw new Error(`gemini provider adapter accepts at most 14 input images, got ${images.length}.`);
       if (request.capability === "text.generate") {
         const parts = await buildNanoBanana2Parts({ prompt, images, fetchImpl: options.fetchImpl });
-        const result = await client.generateText(request.model.id, parts, stringParam(request.input.systemPrompt), request.metadata?.signal as AbortSignal | undefined);
+        const maxOutputTokens = numberValue(request.parameters?.maxOutputTokens);
+        const result = await client.generateText(request.model.id, parts, stringParam(request.input.systemPrompt), request.metadata?.signal as AbortSignal | undefined, maxOutputTokens !== null && maxOutputTokens > 0 ? Math.floor(maxOutputTokens) : undefined);
         return {
           modelId: request.model.id,
           providerId: "gemini",

@@ -124,7 +124,7 @@ export function groundAnalysis(value: unknown, snapshot: Snapshot): { analysis: 
 export function compareCapabilities(analysis: Analysis, state: Catalog, projectId: string): Comparison[] {
   return analysis.capabilities.map(capability => {
     const local = state.inventory.filter(t => t.capabilityIds.includes(capability.id)).map(t => ({ id: t.id, name: t.name, evidence: t.evidence, source: t.source, local: true }));
-    const known = state.projects.filter(p => p.id !== projectId && p.research.at(-1)?.analysis.capabilities.some(c => c.id === capability.id)).map(p => ({ id: p.id, name: p.name, evidence: p.research.at(-1)!.analysis.capabilities.find(c => c.id === capability.id)!.evidence, source: p.canonicalUrl, local: false }));
+    const known = state.projects.filter(p => !p.reviewArchive && p.id !== projectId && p.research.at(-1)?.analysis.capabilities.some(c => c.id === capability.id)).map(p => ({ id: p.id, name: p.name, evidence: p.research.at(-1)!.analysis.capabilities.find(c => c.id === capability.id)!.evidence, source: p.canonicalUrl, local: false }));
     return { capabilityId: capability.id, name: capability.name, newToCatalog: !local.length && !known.length, overlaps: [...local, ...known] };
   });
 }

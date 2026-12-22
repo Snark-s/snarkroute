@@ -97,6 +97,8 @@ Workshop: top status bar on every tab and "Диспетчер задач аге�
 `apps/server/scripts/agent-ops-mcp-smoke.ts`, `apps/server/scripts/agent-ops-smoke.ts`; details
 `docs/agent-capabilities-and-delegation.md`.
 
+Subscription quota awareness (all agents): before costly work, model selection, delegation or retry, read the existing `usage_status` MCP tool (SnarkRoute or SnarkBridge), or `node scripts/usage-status.mjs` from SnarkRoute when MCP is unavailable. No inference calls; distinguish provider quota from owner reserve and stale/unknown data; obey dispatcher policy. See `docs/usage-monitor.md`.
+
 Owner's dispatch to advanced executors (D-28, 09.12.2026): every task has a plain-Russian card and a versioned
 self-contained prompt. Ready tasks from ChatGPT (SnarkBridge route `workshop-task`), agents (`agent_task_prepare`)
 and Tech Radar wait «Готова к передаче» and never run by themselves. In the Workshop the owner picks an advanced

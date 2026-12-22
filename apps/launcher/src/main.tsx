@@ -48,6 +48,7 @@ import { UnlimitedSVGCard, UnlimitedSVGPage } from "./UnlimitedSVGCard";
 import { EmberWorkshopTile, EmberWorkshopPage } from "./EmberWorkshopCard";
 import { ModelCatalogCard } from "./ModelCatalogCard";
 import { ProviderMoneyCard } from "./ProviderMoneyCard";
+import { ProviderKeysCard } from "./ProviderKeysCard";
 import { TechRadarCard } from "./TechRadarCard";
 import { useSecretaryInbox } from "./SecretaryPanel";
 import { OwnerLibraries } from "./OwnerLibraries";
@@ -79,16 +80,16 @@ type LocalRuntimeDecision = { allowed: boolean; requiresConfirmation: boolean; b
 const iconMap = { sparkles: Sparkles, route: Route, wand: Wand2, hexagon: Hexagon, brain: Brain, music: Music };
 
 const workshopTabs = [
+  { id: "today", label: "Сегодня", icon: Home, appIds: [] },
   { id: "secretary", label: "Секретарь", icon: BookOpen, appIds: [] },
   { id: "goals", label: "Задачи", icon: ListTodo, appIds: [] },
-  { id: "agents", label: "Агенты", icon: Brain, appIds: ["tove", "factory", "buzha", "persona"] },
+  { id: "research", label: "Исследования", icon: Search, appIds: [] },
   { id: "tools", label: "Инструменты", icon: Wrench, appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "stable_diffusion", "beamish", "cozyclay", "snarksculpt", "dance2music"] },
-  { id: "studio", label: "Студия", icon: Sparkles, appIds: [] },
+  { id: "agents", label: "Агенты", icon: Brain, appIds: ["tove", "factory", "buzha", "persona"] },
   { id: "libraries", label: "Библиотеки", icon: Library, appIds: [] },
-  { id: "system", label: "Система", icon: Settings, appIds: ["snarkroute"] },
-  { id: "today", label: "Сегодня", icon: Home, appIds: [] },
+  { id: "studio", label: "Студия", icon: Sparkles, appIds: [] },
   { id: "projects", label: "Проекты", icon: FolderOpen, appIds: [] },
-  { id: "research", label: "Исследования", icon: Search, appIds: [] }
+  { id: "system", label: "Система", icon: Settings, appIds: ["snarkroute"] }
 ];
 
 const previewMode = import.meta.env.VITE_WORKSHOP_PREVIEW === "1";
@@ -345,6 +346,7 @@ function Launcher({ loginError }: { loginError: string }) {
       {tab.id === "libraries" ? <OwnerLibraries apiBase={apiBase} active={activeTab === "libraries"} /> : null}
       {tab.id === "tools" ? <EmberWorkshopTile /> : null}
       {tab.id === "tools" ? <FreehandCard /> : null}
+      {tab.id === "system" ? <ProviderKeysCard apiBase={apiBase} owner={owner} /> : null}
       {tab.id === "system" ? <DkNeuroCard apiBase={apiBase} /> : null}
       {tab.id === "tools" ? <ImageLabCard /> : null}
       {tab.id === "tools" ? <PatchyCard apiBase={apiBase} /> : null}
@@ -359,11 +361,11 @@ function Launcher({ loginError }: { loginError: string }) {
       {tab.id === "system" ? <BackupCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <DesktopMemoryCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <AgentOpsCard apiBase={apiBase} /> : null}
-      {tab.id === "agents" ? <WhiteRabbitCard /> : null}
       {tab.id === "research" && livingCanvas ? <TechRadarCard apiBase={apiBase} running={livingCanvas.running} busy={busy === "tech-radar"} index={0} onOpen={() => void openApp(livingCanvas, "/tech-radar")} /> : null}
+      {tab.id === "research" ? <WhiteRabbitCard /> : null}
       {tab.id === "research" && !livingCanvas ? <WorkshopDataNotice data={appsData} /> : null}
       {tab.appIds.flatMap(id => apps.filter(app => app.id === id)).map((app, appIndex) => {
-        const index = appIndex + (tab.id === "agents" ? 1 : 0);
+        const index = appIndex;
         if (app.controllable) return <AutonomousAppCard key={app.id} app={app.id === "buzha" ? { ...app, description: "Поручения, постоянная память, инструменты и Приёмщик" } : app} apiBase={apiBase} index={index} openPath={app.id === "buzha" ? "/buzha" : undefined} />;
         const Icon = iconMap[app.icon as keyof typeof iconMap] ?? Sparkles;
         return <div key={app.id} className={`appCard ${app.accent}`} style={{ animationDelay: `${index * 55}ms` }}>

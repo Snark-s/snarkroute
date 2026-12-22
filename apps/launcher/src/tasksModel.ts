@@ -6,9 +6,9 @@
 export type Bucket = "mine" | "regular" | "service";
 export type Attempt = { executor?: string; model?: string; outcome?: string; resourceWait?: boolean; budgetContinued?: boolean; startedAt?: string };
 export type Review = { id?: string; at?: string; decision?: string; reason?: string; reviewer?: { executor?: string; model?: string; level?: string } | null };
-export type QueueTask = { id: string; title: string; state: string; reason: string; agentId: string; createdAt?: string; updatedAt: string;
+export type QueueTask = { needsProof?: boolean; id: string; title: string; state: string; reason: string; agentId: string; createdAt?: string; updatedAt: string;
   spec: { goalId?: string; inputs?: string[]; dispatch?: "manual" | "auto" }; chain?: { parentTaskId?: string }; attempts?: Attempt[]; reviews?: Review[];
-  resourceOrigin?: "owner" | "agent"; ownerReason?: string; finishedAt?: string; workdir?: string; executor?: string;
+  priority?: number; nextAttemptAt?: string; resourceOrigin?: "owner" | "agent"; ownerReason?: string; finishedAt?: string; workdir?: string; executor?: string;
   reviewRetryAt?: string; clientBound?: boolean; goalState?: string; scheduleJobId?: string | null; source?: string; archivedAt?: string; nextStep?: string; pauseRequestedAt?: string;
   relations?: TaskRelations;
   lastProgress?: { at: string; kind: string }; handoffStatus?: { code: string; label: string };
@@ -134,11 +134,20 @@ export function needsOwnerReview(task: QueueTask, bucket: Bucket): boolean {
     && (bucket === "mine" || task.spec.dispatch === "manual");
 }
 
+export function dispatchNeedsReconciliation(task: QueueTask): boolean {
+  if (task.spec.dispatch !== "manual" || task.state !== "paused") return false;
+  const code = task.handoffStatus?.code;
+  const last = task.handoff?.dispatches?.at(-1);
+  return ["sending", "accepted", "running", "unknown"].includes(code ?? "") || ["sending", "accepted", "running"].includes(last?.state ?? "");
+}
+
 export function manualStatus(task: QueueTask): string | undefined {
   if (task.spec.dispatch !== "manual") return undefined;
+  if (dispatchNeedsReconciliation(task)) return "Состояние запуска не подтверждено";
   if (task.handoffStatus) return task.handoffStatus.label;
   // Older APIs returned the complete dispatch record. A process alone does not prove receipt.
   const last = task.handoff?.dispatches?.at(-1);
+  if (task.state === "paused" && last?.state === "scheduled") return task.pauseRequestedAt ? "На паузе" : "В очереди";
   if (task.state === "running" && !last?.acceptedAt) return "Приём не подтверждён";
   if (task.state === "paused" && last?.state === "finished" && task.reviews?.at(-1)?.decision !== "accept") return "Требуется доработка";
   if (task.state === "paused" && !task.pauseRequestedAt && !last) return "Готова к передаче";
@@ -184,21 +193,41 @@ export function taskGroups(tasks: QueueTask[], goals: Map<string, GoalLike & { s
   const staged = new Set([...goals.values()].filter(g => g.state === "active").flatMap(g => g.stages?.map(s => s.id) ?? []));
   const myOpen: QueueTask[] = [], myPaused: QueueTask[] = [], serviceOpen: QueueTask[] = [], regularOpen: QueueTask[] = [];
   const myDone: QueueTask[] = [], serviceDone: QueueTask[] = [], regularDone: QueueTask[] = [];
-  const handoffReady: QueueTask[] = [], reviewReady: QueueTask[] = [];
+  const handoffReady: QueueTask[] = [], reviewReady: QueueTask[] = [], agentWorking: QueueTask[] = [], reconciling: QueueTask[] = [];
   for (const task of byId.values()) {
     const bucket = taskBucket(task, goals, byId);
     const manual = task.spec.dispatch === "manual" && !task.clientBound;
     const done = ["verified", "failed", "cancelled"].includes(task.state);
     const closed = closedGoal(task, goals);
-    if (!closed && manual && task.state === "paused" && !task.pauseRequestedAt) handoffReady.push(task);
+    if (!closed && manual && dispatchNeedsReconciliation(task)) reconciling.push(task);
+    else if (!closed && manual && task.state === "paused" && !task.pauseRequestedAt && task.handoff?.dispatches?.at(-1)?.state !== "scheduled") handoffReady.push(task);
     else if (!closed && needsOwnerReview(task, bucket)) reviewReady.push(task);
     else if (staged.has(task.id) || (task.state === "blocked" && task.ownerReason)) continue;
     else if (manual || bucket === "mine") {
       if (task.state === "paused") myPaused.push(task);
       else (done ? myDone : myOpen).push(task);
     }
+    else if (!closed && ["running", "awaiting_verification"].includes(task.state)) agentWorking.push(task);
     else if (bucket === "regular") (done ? regularDone : regularOpen).push(task);
     else (done ? serviceDone : serviceOpen).push(task);
   }
-  return { myOpen, myPaused, myDone, serviceOpen, serviceDone, regularOpen, regularDone, handoffReady, reviewReady };
+  return { myOpen, myPaused, myDone, serviceOpen, serviceDone, regularOpen, regularDone, handoffReady, reviewReady, agentWorking, reconciling };
+}
+
+/** Display base priority; the dispatcher still determines actual admission. */
+export function launchQueue(tasks: QueueTask[]): QueueTask[] {
+  return tasks.filter(task => ((task.state === "paused" && !task.pauseRequestedAt && task.handoff?.dispatches?.at(-1)?.state === "scheduled") || (["queued","waiting_window","waiting_resources","waiting_executor"].includes(task.state)
+    && task.spec.dispatch !== "manual")) && !task.clientBound && !task.archivedAt && !["done","cancelled"].includes(task.goalState ?? ""))
+    .sort((a,b) => Number(b.resourceOrigin === "owner") - Number(a.resourceOrigin === "owner")
+      || (b.priority ?? 50) - (a.priority ?? 50) || (a.createdAt ?? a.updatedAt).localeCompare(b.createdAt ?? b.updatedAt) || a.id.localeCompare(b.id));
+}
+export function moveQueueRank(queue: QueueTask[], id: string, delta: -1 | 1): string[] | undefined {
+  const row = queue.find(task => task.id === id);
+  if (!row) return;
+  const group = queue.filter(task => (task.resourceOrigin === "owner") === (row.resourceOrigin === "owner"));
+  if (group.length > 100 || group.some(task => task.priority == null)) return;
+  const index = group.findIndex(task => task.id === id), next = index + delta;
+  if (next < 0 || next >= group.length) return;
+  [group[index],group[next]] = [group[next],group[index]];
+  return group.map(task => task.id);
 }

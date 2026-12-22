@@ -9,6 +9,8 @@ import type { AgentPolicy, AgentTask, ExecutorTier, FailureClass, TaskKind, Agen
 import {randomUUID} from "node:crypto";
 import {basename} from "node:path";
 import { fileURLToPath } from "node:url";
+import type { AdvancedModel } from "./advanced-executors";
+import { selectAutomaticModel } from "./advanced-executors";
 
 export function foremanHookSettings() {
   const script = fileURLToPath(new URL("../../../../scripts/foreman-registry.mjs", import.meta.url)).replaceAll("\\", "/");
@@ -134,7 +136,7 @@ export class CodexExecutor implements ExecutorAdapter {
   readonly label = "Codex CLI (подписка ChatGPT)";
   readonly profile: ExecutorProfile = { kinds: ["code_edit", "code_review", "analysis", "text"], editsFiles: true, shell: true, maxContextTokens: 200_000, quality: "high", pause: "none", costTier: "subscription", order: 1, web: true };
 
-  constructor(private readonly deps: { auth: AuthReader; run?: typeof runCodexExec; model?: () => string | undefined; refreshQuota?: () => Promise<void> }) {}
+  constructor(private readonly deps: { auth: AuthReader; run?: typeof runCodexExec; model?: () => string | undefined; modelCatalog?: () => Promise<AdvancedModel[]>; refreshQuota?: () => Promise<void> }) {}
 
   async probe(force = false): Promise<ExecutorProbe> {
     const auth = await this.deps.auth(force);
@@ -151,9 +153,13 @@ export class CodexExecutor implements ExecutorAdapter {
     const permissions = context.task.spec.permissions ?? {};
     const nativeToolWrites:Promise<void>[]=[];
     try {
+      const configuredModel = this.deps.model?.();
+      const automaticModel = !context.model && !configuredModel && this.deps.modelCatalog
+        ? selectAutomaticModel(await this.deps.modelCatalog().catch(() => []), context.modelTier === "top" || context.task.spec.requirements?.quality === "high" || context.task.ladder?.rung === "stronger" || context.task.ladder?.rung === "council" || context.task.ladder?.rung === "top" ? "strong" : "normal")?.id
+        : undefined;
       const result: CodexExecResult = await (this.deps.run ?? runCodexExec)({
         // D-28: an owner's choice wins; "default" is his explicit choice of the CLI default (no -m flag).
-        model: context.model ? (context.model === "default" ? undefined : context.model) : context.modelTier === "top" ? process.env.AGENT_OPS_CODEX_TOP_MODEL?.trim() || this.deps.model?.() : this.deps.model?.(),
+        model: context.model ? (context.model === "default" ? undefined : context.model) : context.modelTier === "top" ? process.env.AGENT_OPS_CODEX_TOP_MODEL?.trim() || configuredModel || automaticModel : configuredModel || automaticModel,
         effort: context.effort,
         images:context.images,
         prompt: context.prompt,

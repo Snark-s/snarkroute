@@ -11,6 +11,22 @@ import type { QuotaLedger } from "./quota-ledger";
 import type { AgentOpsStore } from "./store";
 
 export type AdvancedModel = { id: string; label: string; description?: string; efforts: string[]; defaultEffort?: string; available: boolean; reason?: string; resolvedModel?: string; cliDefault?: boolean };
+export type AutomaticModelTier = "normal" | "strong";
+
+/**
+ * Pick an automatic Codex model from the live executor list. This is a policy
+ * helper only: manual/owner model choices are handled by the caller first.
+ * Keep aliases out of the selection when the CLI reports a reserve or review
+ * entry; those are not general-purpose automatic work models.
+ */
+export function selectAutomaticModel(models: readonly AdvancedModel[], tier: AutomaticModelTier): AdvancedModel | undefined {
+  const available = models.filter(model => model.available && !/reserve|auto.?review/i.test(model.id));
+  if (tier === "normal") return available.find(model => /luna/i.test(model.id)) ?? available.find(model => !/sol|terra/i.test(model.id)) ?? available[0];
+  return available.find(model => /sol/i.test(model.id))
+    ?? available.find(model => /terra/i.test(model.id))
+    ?? available.find(model => !/luna/i.test(model.id))
+    ?? available[0];
+}
 export type AdvancedTransport = { executorId: string; transport: string; models(): Promise<AdvancedModel[]> };
 export type AdvancedMember = { id: string; enabled: boolean; addedAt: string };
 export type QuotaWindowView = { id: string; label: string; usedPercent: number | null; remainingPercent: number | null; resetsAt: string | null; observedAt: string | null; stale: boolean };
@@ -101,7 +117,7 @@ export class AdvancedExecutors {
   }
 
   async views(options: { refresh?: boolean } = {}): Promise<AdvancedExecutorView[]> {
-    if (options.refresh) await this.refresh();
+    if (options.refresh) await this.refresh(true);
     const members = await this.list();
     return Promise.all(members.map(member => this.view(member)));
   }

@@ -22,8 +22,11 @@ export function registerTechRadarRoutes(app: FastifyInstance, service: TechRadar
   };
   app.get("/api/tech-radar", async (_request, reply) => handle(reply, async () => {
     const state = await service.catalog();
-    return { projects: state.projects.map(p => publicProject(p, false)), jobs: state.jobs.map(({ snapshot, ...job }) => ({ ...job, savedSourceCount: snapshot?.sources.length ?? 0 })), inventory: state.inventory, capabilities: await service.capabilities() };
+    return { review: state.review ?? null, projects: state.projects.map(p => publicProject(p, false)), jobs: state.jobs.map(({ snapshot, ...job }) => ({ ...job, savedSourceCount: snapshot?.sources.length ?? 0 })), inventory: state.inventory, capabilities: await service.capabilities() };
   }));
+  app.post("/api/tech-radar/review", async (_request, reply) => handle(reply, async () => ({ review: await service.startReview() })));
+  app.post<{Params:{id:string}}>("/api/tech-radar/review/:id/apply", async (request,reply)=>handle(reply,async()=>({review:await service.applyReview(request.params.id)})));
+  app.post<{Params:{id:string}}>("/api/tech-radar/projects/:id/restore", async (request,reply)=>handle(reply,async()=>({project:publicProject(await service.restoreReviewProject(request.params.id))})));
   app.post("/api/tech-radar/projects", { bodyLimit: 16_384 }, async (request, reply) => {
     const parsed = enqueueSchema.safeParse(request.body); if (!parsed.success) return reply.code(400).send({ error: "Нужна GitHub-ссылка и необязательный флаг repeat." });
     return handle(reply, async () => { const result = await service.enqueue(parsed.data.url, parsed.data.repeat); reply.code(result.duplicate ? 200 : 202); return result; });

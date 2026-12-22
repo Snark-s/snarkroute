@@ -14,6 +14,14 @@ function jsonResponse(body: unknown, ok = true, status = 200): Response {
 }
 
 describe("Gemini adapter", () => {
+  it("reads paginated models from the configured Google account", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ models: [{ name: "models/gemini-one" }], nextPageToken: "page 2" }))
+      .mockResolvedValueOnce(jsonResponse({ models: [{ name: "models/gemini-two" }] }));
+    const models = await createGeminiClient({ token: "fixture", fetchImpl }).listModels();
+    expect(models.map(model => model.name)).toEqual(["models/gemini-one", "models/gemini-two"]);
+    expect(fetchImpl.mock.calls[1][0]).toContain("pageToken=page%202");
+  });
   it("verifies credentials with the lightweight models endpoint", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ models: [{ name: "models/gemini-test" }] }));
     const result = await createGeminiProviderAdapter({ token: "gemini-test-key", fetchImpl }).testConnection?.();
@@ -184,7 +192,7 @@ describe("Gemini adapter", () => {
     const runner = createGeminiLlmNodeRunner({ token: "token", fetchImpl });
     const result = await runner({
       node: { id: "llm", type: "gemini.llm", params: {} },
-      params: { systemPrompt: "Rewrite safely.", prompt: "rough joke", model: "gemini-test" },
+      params: { systemPrompt: "Rewrite safely.", prompt: "rough joke", model: "gemini-test", max_tokens: 123 },
       inputs: {},
       context: { runId: "r", route: {} as never, outputDirectory: "", nodeOutputs: {}, log: () => undefined }
     });
@@ -195,6 +203,7 @@ describe("Gemini adapter", () => {
     expect(body.systemInstruction.parts[0].text).toBe("Rewrite safely.");
     expect(body.contents[0].parts[0].text).toBe("rough joke");
     expect(body.generationConfig.responseModalities).toEqual(["TEXT"]);
+    expect(body.generationConfig.maxOutputTokens).toBe(123);
     expect(JSON.stringify(result.providerUsage)).not.toContain("token");
   });
 

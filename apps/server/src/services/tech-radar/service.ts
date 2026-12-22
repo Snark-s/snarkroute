@@ -11,6 +11,7 @@ import type { RadarPick } from "./analysis";
 import type { RadarChoice } from "./types";
 import { RABBIT_BATCH, RABBIT_PENDING_LIMIT, runRabbitTriage, type RabbitFinding, type RabbitMessage, type RabbitTriage } from "./rabbit";
 import { matchUpstream, upstreamChanges } from "./upstream";
+import { analyseCatalogReview, protectedProject, reviewFingerprint } from "./review";
 import type { Analysis, AnalysisResult, Catalog, Decision, InventoryTool, Job, Snapshot } from "./types";
 
 /** Before a model call: which subscription may analyse now, or why the job must wait (quota ledger, owner's automation limits). */
@@ -103,6 +104,7 @@ export class TechRadarService {
         latest.comparison = compareCapabilities(latest.analysis, state, project.id);
         latest.recommendation = recommend(latest.analysis, latest.comparison, latest.snapshot, latest.upstream);
       }
+      if (state.review?.status === "running") state.review.status = "queued";
       for (const job of state.jobs) if (["fetching", "analysing"].includes(job.status)) { job.status = "queued"; job.updatedAt = this.timestamp(); }
     });
     this.kick();
@@ -124,6 +126,7 @@ export class TechRadarService {
         project = { id: `tech_${createHash("sha256").update(link.sourceKey).digest("hex").slice(0, 24)}`, sourceType: link.sourceType, sourceKey: link.sourceKey, canonicalUrl: link.canonicalUrl, name: link.repo, createdAt: now, research: [], decisions: [], watch: { enabled: false, intervalDays: 7 } };
         state.projects.push(project);
       }
+      delete project.reviewArchive;
       const job: Job = { id: randomUUID(), projectId: project.id, status: "queued", createdAt: now, updatedAt: now };
       project.watch.lastQueuedAt = now; state.jobs.push(job);
       return { projectId: project.id, jobId: job.id, duplicate: false };
@@ -341,6 +344,42 @@ export class TechRadarService {
     });
   }
 
+  async startReview() {
+    await this.init();
+    if (this.closed) throw new Error("Технорадар остановлен.");
+    const review = await this.change(state => {
+      if (state.review && ["queued","running"].includes(state.review.status)) return state.review;
+      const now=this.timestamp(); return state.review={id:randomUUID(),status:"queued",createdAt:now,updatedAt:now};
+    }); this.kick(); return review;
+  }
+  async applyReview(id: string) {
+    await this.init();
+    return this.change(state => {
+      const review=state.review;
+      if (!review || review.id!==id || review.status!=="completed" || !review.entries) throw new Error("Ревизия не готова к применению.");
+      if (review.fingerprint!==reviewFingerprint(state)) throw new Error("Каталог изменился с момента ревизии. Запусти новую ревизию.");
+      for(const row of review.entries) if(row.action==="archive") {
+        const p=this.project(state,row.projectId);
+        if(!protectedProject(state,p)) p.reviewArchive={reviewId:id,at:this.timestamp(),reason:row.reason};
+      }
+      review.status="applied"; review.updatedAt=this.timestamp(); return review;
+    });
+  }
+  async restoreReviewProject(id: string) {
+    await this.init(); return this.change(state=>{const p=this.project(state,id);delete p.reviewArchive;return p;});
+  }
+  private async runReview() {
+    const review=this.state.review; if(!review)return;
+    try {
+      const choice=this.state.analysisChoice, gate=await this.gate?.(choice);
+      if(gate?.wait){await this.change(state=>{if(state.review?.id===review.id){state.review.status="queued";state.review.waiting={reason:gate.wait!.reason,until:new Date(gate.wait!.until).toISOString()};state.review.updatedAt=this.timestamp();}});return;}
+      const snapshot=structuredClone(this.state), fingerprint=reviewFingerprint(snapshot);
+      await this.change(state=>{if(state.review?.id===review.id){state.review.status="running";delete state.review.waiting;state.review.updatedAt=this.timestamp();}});
+      const result=await analyseCatalogReview(snapshot,gate?.provider??choice?.provider,choice?{model:choice.model,effort:choice.effort}:{});
+      await this.change(state=>{if(state.review?.id===review.id){Object.assign(state.review,{...result,status:"completed",fingerprint,updatedAt:this.timestamp()});}});
+    } catch(error) {await this.change(state=>{if(state.review?.id===review.id){state.review.status="failed";state.review.error=errorMessage(error).slice(0,1000);state.review.updatedAt=this.timestamp();}});}
+  }
+
   async recordHandoff(id: string, taskId: string, researchId: string, purpose: "integration" | "test" = "integration") {
     await this.init();
     return this.change(state => { const project = this.project(state, id); project[purpose === "test" ? "testHandoff" : "handoff"] = { taskId, researchId, at: this.timestamp() }; return project; });
@@ -414,13 +453,13 @@ export class TechRadarService {
         if(this.state.jobs.filter(j=>ACTIVE_JOB.includes(j.status)).length>=20)break;
         const added=await this.enqueue(link.canonicalUrl);
         await this.change(s=>{const p=this.project(s,added.projectId);if(!p.watch.configuredByOwner)p.watch={...p.watch,enabled:true,intervalDays:7};});
-      } else if(!existing.watch.enabled&&!existing.watch.configuredByOwner&&!existing.decisions.length){
+      } else if(!existing.reviewArchive&&!existing.watch.enabled&&!existing.watch.configuredByOwner&&!existing.decisions.length){
         await this.change(s=>{const p=this.project(s,existing.id);if(!p.watch.configuredByOwner)p.watch.enabled=true;});
       }
     }
     for (const project of (await this.catalog()).projects) {
       if(this.state.jobs.filter(j=>ACTIVE_JOB.includes(j.status)).length>=20)break;
-      if (project.watch.enabled && this.now().getTime() - Date.parse(project.watch.lastQueuedAt ?? project.createdAt) >= project.watch.intervalDays * 86_400_000) await this.enqueue(project.canonicalUrl, true);
+      if (!project.reviewArchive && project.watch.enabled && this.now().getTime() - Date.parse(project.watch.lastQueuedAt ?? project.createdAt) >= project.watch.intervalDays * 86_400_000) await this.enqueue(project.canonicalUrl, true);
     }
   }
   startScheduler() {
@@ -446,8 +485,10 @@ export class TechRadarService {
       await this.writes;
       const nowMs = this.now().getTime();
       const due = (j: Job) => j.status === "queued" && (!j.waiting || Date.parse(j.waiting.until) <= nowMs);
+      const review=this.state.review;
+      if(review?.status==="queued" && (!review.waiting || Date.parse(review.waiting.until)<=nowMs)){await this.runReview();continue;}
       const job = this.state.jobs.find(due);
-      if (!job) { this.wakeAt(this.state.jobs.filter(j => j.status === "queued" && j.waiting).map(j => Date.parse(j.waiting!.until))); return; }
+      if (!job) { this.wakeAt([...this.state.jobs.filter(j => j.status === "queued" && j.waiting).map(j => Date.parse(j.waiting!.until)), ...(review?.status==="queued"&&review.waiting?[Date.parse(review.waiting.until)]:[])]); return; }
       try {
         await this.change(state => { const j = this.job(state, job.id); j.status = j.snapshot ? "analysing" : "fetching"; j.updatedAt = this.timestamp(); });
         const project = this.project(this.state, job.projectId);

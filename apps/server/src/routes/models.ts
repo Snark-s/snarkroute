@@ -6,6 +6,7 @@ import type { FastifyInstance } from "fastify";
 import { readOpenRouterModelCatalogCache, refreshOpenRouterModelCatalog } from "@snarkroute/openrouter";
 import { createPolzaClient } from "@snarkroute/polza";
 import { listSegmindModels } from "@snarkroute/segmind";
+import { geminiModelsForCatalogV1 } from "../providers/gemini-catalog";
 import { listDocumentedKieModels } from "@snarkroute/kie";
 import { documentedRuTronixModels } from "@snarkroute/rutronix";
 import { createLocalUpscaleWorkerClient } from "@snarkroute/local-upscale";
@@ -208,6 +209,7 @@ function legacyModelFromV1(model: ReturnType<typeof assembleModelCatalogV1>[numb
 
 export async function loadLiveModelCatalogV1(nodeType?: string) {
   const polzaTypes = polzaTypesForCatalogV1(nodeType);
+  const geminiModels = await geminiModelsForCatalogV1();
   const [localOpenAiModels, experientialModels, openRouterModels, polzaModels, localUpscaleModels, localVideoUpscaleModels, h3Models, claudeSubscriptionModels, chatGptSubscriptionModels, stableDiffusionModels, segmindModels, telaModels] = await Promise.all([
     nodeType === undefined || nodeType === "ai.text" ? discoverLocalOpenAiModels() : Promise.resolve([]),
     experientialConfigured() && (nodeType === undefined || nodeType === "ai.text") ? createExperientialClient().getModels().catch(() => []) : Promise.resolve([]),
@@ -237,7 +239,7 @@ export async function loadLiveModelCatalogV1(nodeType?: string) {
     localVideoUpscaleModels,
     kieModels,
     rutronixModels: nodeType === undefined || nodeType === "ai.text" ? documentedRuTronixModels() : [],
-    fallbackModels: [...fallbackProviderModelsForCatalogV1(), ...h3Models, ...claudeSubscriptionModels, ...chatGptSubscriptionModels, ...stableDiffusionModels, ...telaModels]
+    fallbackModels: [...geminiModels, ...fallbackProviderModelsForCatalogV1().filter(model => model.provider !== "gemini" || model.providerModelId === "image.nano-banana"), ...h3Models, ...claudeSubscriptionModels, ...chatGptSubscriptionModels, ...stableDiffusionModels, ...telaModels]
   });
   registerLocalRuntimesFromModels(catalog);
   return catalog;

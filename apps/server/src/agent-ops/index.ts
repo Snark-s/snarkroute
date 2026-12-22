@@ -49,7 +49,7 @@ import { GRANT_SCOPE_LABELS, OwnerGrantService, parseOwnerReply, type OwnerGrant
 
 const moscowTime = (iso: string) => new Date(iso).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 import { AgentTaskService } from "./tasks";
-import { AdvancedDispatch } from "./advanced-transports";
+import { AdvancedDispatch, codexTransport } from "./advanced-transports";
 import { FreehandExecutor } from "./freehand-executor";
 import { CouncilService, estimateTextCostUsd, type AdvisorModel } from "./ladder";
 import { ProviderSpendService } from "./provider-spend";
@@ -199,7 +199,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   const workspaceProofs = localWorkspaceProofs(store);
   const adapters: ExecutorAdapter[] = options.adapters ?? [
     new LocalRouteExecutor({ pickModel: pickLocalTextModel, runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }),
-    new CodexExecutor({ auth: force => subscriptions[1].chatGptSubscription().auth(force), refreshQuota: () => subscriptions[1].chatGptSubscription().refreshQuota(), model: () => process.env.AGENT_OPS_CODEX_MODEL?.trim() || undefined }),
+    new CodexExecutor({ auth: force => subscriptions[1].chatGptSubscription().auth(force), refreshQuota: () => subscriptions[1].chatGptSubscription().refreshQuota(), model: () => process.env.AGENT_OPS_CODEX_MODEL?.trim() || undefined,
+      modelCatalog: () => codexTransport().models() }),
     new ClaudeCodeExecutor({ auth: force => subscriptions[0].claudeSubscription().auth(force), refreshQuota: () => subscriptions[0].claudeSubscription().refreshQuota(), model: () => process.env.AGENT_OPS_CLAUDE_MODEL?.trim() || "sonnet" }),
     new FreehandExecutor(),
     new JabberwockExecutor({ pickModel: () => pickLocalTextModel("Scoped local agent: read files, patch code, run package tests"), proof: workspaceProofs.read, saveProof: workspaceProofs.save }),

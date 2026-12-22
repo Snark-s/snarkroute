@@ -185,6 +185,48 @@ describe("D-28 owner dispatch to advanced executors", () => {
     } finally { await h.close(); }
   });
 
+  it("saves one concrete deferred authorization, waits on quota, then starts exactly once at a safe moment", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      h.ledger.recordQuotaReport("codex_cli", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 100, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }, { id: "week", label: "неделя", usedPercent: 40 }] });
+      const queued = await h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", effort: "low", requestKey: "queue-click-1", mode: "queue", prompt: "Сохранённый промпт" });
+      await new Promise(resolve => setTimeout(resolve, 120));
+      expect(queued.dispatch).toMatchObject({ state: "scheduled", deferred: true, executor: "codex_cli", model: "gpt-x", effort: "low" });
+      expect(task.state).toBe("paused"); expect(task.handoff!.dispatches).toHaveLength(1); expect(h.calls).toHaveLength(0);
+      expect(h.service.handoffView(task).status.label).toBe("В очереди");
+      const advice = await h.advanced.recommend(task.id, h.owner);
+      expect(advice.candidates.some(candidate => candidate.reason.includes("квот") || candidate.available)).toBe(true);
+      h.ledger.recordQuotaReport("codex_cli", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 0 }, { id: "week", label: "неделя", usedPercent: 40 }] });
+      h.service.kick();
+      await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 5000 });
+      await vi.waitFor(() => expect(task.state, task.reason).toBe("verified"), { timeout: 5000 });
+      expect(task.handoff!.dispatches).toHaveLength(1); expect(task.handoff!.dispatches[0]!.attemptN).toBe(1);
+    } finally { await h.close(); }
+  });
+
+  it("rechecks the exact queued model and effort before starting", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      const transport = h.advanced.executors.transport("codex_cli")!;
+      let liveModels: Array<{ id: string; label: string; efforts: string[]; available: boolean; reason?: string }> = [{ id: "gpt-x", label: "GPT X", efforts: ["low"], available: true }];
+      vi.spyOn(transport, "models").mockImplementation(async () => liveModels);
+      h.ledger.recordQuotaReport("codex_cli", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 100, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }, { id: "week", label: "неделя", usedPercent: 40 }] });
+      await h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", effort: "low", requestKey: "queue-model-1", mode: "queue" });
+      liveModels = [{ id: "gpt-x", label: "GPT X", efforts: ["low"], available: false, reason: "снята" }];
+      h.ledger.recordQuotaReport("codex_cli", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 0 }, { id: "week", label: "неделя", usedPercent: 40 }] });
+      h.service.kick();
+      await vi.waitFor(() => expect(task.reason).toMatch(/модель gpt-x сейчас недоступна/i), { timeout: 5000 });
+      expect(task.handoff!.dispatches[0]!.state).toBe("scheduled");
+      expect(task.handoff!.dispatches[0]!.attemptN).toBeUndefined();
+      expect(h.calls).toHaveLength(0);
+      liveModels = [{ id: "gpt-x", label: "GPT X", efforts: ["low"], available: true }];
+      h.service.kick();
+      await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 5000 });
+    } finally { await h.close(); }
+  });
+
   it("sends exactly the chosen executor, model, effort and prompt version once; the request key deduplicates", async () => {
     const h = await harness();
     try {
@@ -207,6 +249,9 @@ describe("D-28 owner dispatch to advanced executors", () => {
       expect(h.service.handoffView(original).verification?.decision).toBe("accept");
       expect(() => h.service.requireReadable(task.id, {...h.agent, id: "mcp:unrelated-test"})).toThrow();
       expect(handoffStatus({...task, state: "paused", reviews: []}).label).toBe("Требуется доработка");
+      const conflict = {...task, state: "paused" as const, handoff: {...task.handoff!, dispatches: [{...dispatch, state: "running" as const}]}};
+      expect(handoffStatus(conflict).code).toBe("unknown");
+      expect(h.service.dispatchBlocker(conflict)).toContain("Повтор запрещён");
       await expect(h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "click-0002" })).rejects.toMatchObject({ code: "DISPATCH_BLOCKED" });
     } finally { await h.close(); }
   });
@@ -343,4 +388,43 @@ describe("continuation prompt", () => {
     expect(twice.match(/## Продолжение работы/g)).toHaveLength(1);
     expect(twice).toContain("a.ts"); expect(twice).toContain("дописать тесты"); expect(twice.startsWith("БАЗА")).toBe(true);
   });
+});
+
+it("blocks empty manual plans and rechecks saved files without rerunning the worker",async()=>{
+  const h=await harness();
+  try{
+    const {task}=await h.service.submit(h.agent,{...spec(h.work),checks:[],criteria:undefined});
+    expect(h.service.dispatchBlocker(task)).toContain("Нет независимых");
+    await expect(h.service.startDispatch(task.id,h.owner,{executor:"codex_cli",model:"gpt-x",requestKey:"missing-proof"})).rejects.toMatchObject({code:"DISPATCH_BLOCKED"});
+    const files=[{type:"file_content" as const,path:"result.txt"}];
+    await expect(h.service.configureProofFiles(task.id,h.agent,1,0,files)).rejects.toMatchObject({code:"OWNER_ONLY"});
+    await h.service.configureProofFiles(task.id,h.owner,1,0,files);
+    expect(task.state).toBe("paused");
+    expect(task.contract?.criteria[0]?.checkIndexes).toEqual([0]);
+    expect(h.service.dispatchBlocker(task)).toBeUndefined();
+    const {task:old}=await h.service.submit(h.agent,{...spec(h.work),goal:"Saved result",checks:[],criteria:undefined});
+    old.attempts.push({n:1,executor:"codex_cli",startedAt:new Date().toISOString(),endedAt:new Date().toISOString(),outcome:"succeeded"} as typeof old.attempts[number]);
+    await writeFile(join(h.work,"result.txt"),"independent-read");
+    await h.service.configureProofFiles(old.id,h.owner,1,1,files);
+    await vi.waitFor(()=>expect(old.evidence?.[0]?.content).toContain("independent-read"),{timeout:4000});
+    expect(old.evidence?.[0]?.revision).toBe(2);
+    expect(old.state).not.toBe("verified");
+    expect(h.calls).toHaveLength(0);
+  }finally{await h.close()}
+});
+
+it("does not ask a reviewer to accept a truncated file and permits correction",async()=>{
+  const h=await harness();
+  try {
+    const {task}=await h.service.submit(h.agent,{...spec(h.work),checks:[],criteria:undefined});
+    task.attempts.push({n:1,executor:"codex_cli",startedAt:new Date().toISOString(),endedAt:new Date().toISOString(),outcome:"succeeded"} as typeof task.attempts[number]);
+    await writeFile(join(h.work,"large.txt"),"x".repeat(13000));
+    await h.service.configureProofFiles(task.id,h.owner,1,1,[{type:"file_content",path:"large.txt"}]);
+    await vi.waitFor(()=>expect(task.state).toBe("paused"),{timeout:4000});
+    expect(task.reason).toContain("Нет целиком");
+    expect(h.service.handoffView(task).proofPlan).toEqual({revision:2,attempt:1});
+    expect(task.reviewRuns?.length??0).toBe(0);
+    expect(h.calls).toHaveLength(0);
+    await expect(h.service.configureProofFiles(task.id,h.owner,1,1,[{type:"file_content",path:"old.txt"}])).rejects.toMatchObject({code:"BAD_STATE"});
+  } finally { await h.close(); }
 });

@@ -9,6 +9,7 @@ import { repoRoot } from "../server-paths";
 export const QWEN4_MODEL_ID = "qwen4-35b-a3b-iq2-xxs";
 export const QWEN4_QUANTIZATION = "UD-IQ2_XXS";
 export const QWEN4_RUNTIME_ID = "qwen4";
+export const QWEN4_IDLE_UNLOAD_MS = 600_000;
 export function qwen4Enabled(env: NodeJS.ProcessEnv = process.env) { return env.QWEN4_LOCAL_ENABLED === "1"; }
 export function qwen4Config() {
   const home = localServiceHome("qwen4_home");
@@ -55,7 +56,7 @@ export function qwen4Args(port: string,env: NodeJS.ProcessEnv = process.env) {
   return ["--host","127.0.0.1","--port",port,"--alias",QWEN4_MODEL_ID,
     "-m","Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf","--load-mode",profile.name==="stream-gpu"?"none":"mmap","--lazy-mode","on",
     ...(profile.name==="conservative"?["--fit","on","--fit-target","2048"]:["--fit","off","--gpu-layers","all","--override-tensor","per_layer_token_embd=CPU","--batch-size","512","--ubatch-size","128",...(profile.name==="stream-gpu"?["--cache-ram","0"]:[]),"-lv","4"]),
-    "-c","4096","--parallel","1","--no-mmproj","--jinja","--no-warmup"];
+    "-c",profile.name==="stream-gpu"?"8192":"4096","--parallel","1","--no-mmproj","--jinja","--no-warmup"];
 }
 /** Hash all memory-affecting launch arguments and budget, plus the verified runtime build. */
 export function qwen4ResourceProfileRevision(env: NodeJS.ProcessEnv = process.env) {
@@ -96,7 +97,7 @@ function owned() { return Boolean(child && child.exitCode === null && !child.kil
 function armIdle() {
   if (idle) clearTimeout(idle);
   if (!owned() || active) return;
-  idle=setTimeout(()=>{ if (!active && owned()) child?.kill(); },120_000);idle.unref();
+  idle=setTimeout(()=>{ if (!active && owned()) child?.kill(); },QWEN4_IDLE_UNLOAD_MS);idle.unref();
 }
 export function markQwen4Job(delta: 1|-1) { active=Math.max(0,active+delta); if(idle)clearTimeout(idle); if(!active)armIdle(); }
 export async function qwen4Health() {

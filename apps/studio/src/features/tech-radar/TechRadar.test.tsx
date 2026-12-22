@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AnalysisModelPanel, FeedsPanel, Fold, TechRadar } from "./TechRadar";
+import { AnalysisModelPanel, FeedsPanel, Fold, ProjectPreview, TechRadar } from "./TechRadar";
 
 describe("Tech Radar collapsible blocks", () => {
   it("renders every big block of the start screen as a foldable block, open by default", () => {
@@ -35,5 +35,22 @@ describe("Tech Radar initial screen", () => {
     } }));
     expect(markup).toContain("Комментарии «Нейронично»"); expect(markup).toContain("раз в 6 ч"); expect(markup).toContain("больше 100 комментариев под постом 782");
     expect(markup).toContain("ждут разбора 2"); expect(markup).toContain("опенколлов 1"); expect(markup).toContain("на исследовании"); expect(markup).toContain("локальная модель");
+  });
+});
+
+
+describe("Preliminary project card", () => {
+  it("shows durable Russian intake assessment, source and waiting reason before analysis", () => {
+    const markup = renderToStaticMarkup(createElement(ProjectPreview, {
+      project: { mentions: [{ source: "telegram:example", at: "2026-12-19T10:00:00Z", note: "Белый Кролик: Язык для проверки памяти. · https://t.me/example/42" }] },
+      job: { id: "j", projectId: "p", status: "queued", createdAt: "2026-12-19T10:00:00Z", updatedAt: "2026-12-19T10:00:00Z", waiting: { reason: "Лимит подписки", until: "2026-12-20T10:00:00Z" } }
+    }));
+    expect(markup).toContain("Язык для проверки памяти.");
+    expect(markup).toContain("https://t.me/example/42");
+    expect(markup).toContain("Лимит подписки");
+    expect(markup).toContain("не итог исследования");
+  });
+  it("does not invent a summary for an empty record", () => {
+    expect(renderToStaticMarkup(createElement(ProjectPreview, { project: {} }))).toContain("Пока нет содержательного описания");
   });
 });
