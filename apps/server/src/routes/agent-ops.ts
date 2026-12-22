@@ -6,6 +6,7 @@ import { agentOpsInstance, setAgentOpsTextRunner, startAgentOps, type AgentOps }
 import { agentBrief, workspaceAllowed } from "../agent-ops/agents";
 import { opsContext } from "../agent-ops/context";
 import { isModelWorkRequest } from "../agent-ops/caller-process";
+import { taskView } from "../agent-ops/task-view";
 import { AgentOpsError, normalizeSpec } from "../agent-ops/tasks";
 import { executorEconomyLines, executorEconomyReport, executorPerformanceReport, modelPerformanceReport, shadowRoutingAccuracyReport, summarizeExecutorPerformance, taskProgress, WORKSHOP_PERFORMANCE_PERIODS, workshopPerformanceReport, workshopPerformanceTasks, type WorkshopPerformancePeriod } from "../agent-ops/executor-performance";
 import { readProviderBalances } from "../services/provider-balances";
@@ -132,7 +133,7 @@ function boardTask(task: AgentTask, relations: TaskRelations) {
   return {
     id, title, agentId, state, reason, createdAt, updatedAt, finishedAt, archivedAt, executor,
     ownerReason, resourceOrigin, nextStep, workdir, priority: task.priority, nextAttemptAt: task.nextAttemptAt, pauseRequestedAt: task.pauseRequestedAt, lastProgress: taskProgress(task),
-    proofObstacle: task.proof?.obstacle ?? null,
+    view: taskView(task), integration: task.integration ? { state: task.integration.state, running: task.integration.running } : undefined,
     handoff: spec.dispatch==="manual" ? {dispatches:(task.handoff?.dispatches??[]).slice(-1).map(({state,acceptedAt})=>({state,acceptedAt}))} : undefined,
     handoffStatus: spec.dispatch === "manual" ? handoffStatus(task) : undefined,
     clientBound: Boolean(task.callerExecution || isLegacyChatgptBrowserTask(task)),

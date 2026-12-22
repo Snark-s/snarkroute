@@ -49,6 +49,8 @@ import { GRANT_SCOPE_LABELS, OwnerGrantService, parseOwnerReply, type OwnerGrant
 
 const moscowTime = (iso: string) => new Date(iso).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 import { AgentTaskService } from "./tasks";
+import { IntegrationService } from "./integration";
+import { launchSource } from "../services/workshop-version";
 import { AdvancedDispatch, codexTransport } from "./advanced-transports";
 import { FreehandExecutor } from "./freehand-executor";
 import { CouncilService, estimateTextCostUsd, type AdvisorModel } from "./ladder";
@@ -253,6 +255,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       return { ok: result.ok, text: result.text, error: result.error, costUsd: result.costUsd };
     } });
   // D-24: the owner's power of attorney from the chat; approved only on the Secretary's Telegram or in the Workshop.
+  let noticeSink: ((subject: string, body: string, requestKey: string, taskId?: string) => void) | undefined;
   let ownerWaitSink: ((task: import("./types").AgentTask) => void) | undefined;
   let grantRequestSink: ((grant: OwnerGrantView) => void) | undefined;
   const ownerGrants = new OwnerGrantService({ store, onRequest: grant => grantRequestSink?.(grant) });
@@ -266,6 +269,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     prepareLocal: options.adapters ? undefined : async () => workspaceProofs.prepare(await pickLocalTextModel("Scoped local agent: read files, patch code, run package tests"), tasks!, registry, directory),
     onOwnerQuestion: task => ownerQuestionSink?.(task),
     onOwnerWait: task => ownerWaitSink?.(task),
+    onNotice: (task, notice) => noticeSink?.(`${notice.title}: ${task.title}`, notice.text, `notice:${task.id}:${notice.key}`, task.id),
+    onQueueFinished: ({ done, waiting }) => noticeSink?.("Очередь завершена", [done.length ? `Готово: ${done.join("; ")}.` : "", waiting.length ? `Ждут внимания: ${waiting.join("; ")}.` : ""].filter(Boolean).join("\n"), `queue:${new Date().toISOString().slice(0, 16)}`),
     // F: a task the Acceptor turned back and then accepted leaves a lesson in the shared knowledge, authored by the Acceptor.
     knowledgeHints: async task => knowledgeHintText((await knowledge.search(`${task.title} ${task.spec.goal.slice(0, 400)}`, { limit: 3 })).hits),
     onAccepted: async task => {
@@ -293,6 +298,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       local: new LocalRouteExecutor({ pickModel: prompt => options.adapters ? Promise.resolve(undefined) : pickLocalTextModel(prompt, process.env.AGENT_OPS_REVIEW_MODEL ?? "qwen"), runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }) }) });
   await tasks.init();
   const taskService = tasks;
+  const integration = new IntegrationService({ folder: join(directory, "integration"), get: id => { const task = taskService.get(id); if (!task) throw new Error("Задача не найдена."); return task; }, record: (task, state, message) => taskService.recordIntegration(task, state, message), launchedRevision: () => launchSource()?.revision });
+  if (options.automaticTaskProcessing !== false) void integration.reconcile(taskService.list({ limit: Infinity })).catch(() => undefined);
   // D-28: the owner sends a task to an advanced executor himself (registry over the catalog, live models, shared quota ledger).
   const advanced = new AdvancedDispatch({ store, ledger, adapters, tasks: taskService });
   let goalQuestionSink: ((goal: import("./goals").Goal) => void) | undefined, goalAnswerSink: ((goal: import("./goals").Goal, answer: string) => void) | undefined;
@@ -372,6 +379,11 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   secretaryRef = secretary;
   // Every question the queue puts to the owner comes to him through the Secretary: a letter in the Workshop
   // (answered in the Secretary tab, «Вопросы агентов») and a Telegram note when the bot is paired.
+  // The letter is the history in «Секретарь»; the same key never produces a second one.
+  noticeSink = (subject, body, requestKey, taskId) => {
+    void mail.send(registry.app("secretary", "Секретарь"), { to: "owner", subject: subject.slice(0, 200), body, requestKey, ...(taskId ? { taskId } : {}) }).catch(() => undefined);
+    telegram.notify(`${subject}\n${body}`);
+  };
   ownerWaitSink = task => {
     const title = task.title.slice(0, 160);
     const message = "Прямое поручение ожидает: " + title + "\n" + task.reason + "\nЗадача " + task.id + ". Решение владельца не требуется; причина видна в диспетчере.";
@@ -674,7 +686,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   function close(): void { scheduler.close(); clearInterval(sampler); clearInterval(appPidTimer); activityMonitor.stop(); secretary.close(); telegram.stop(); taskService.close(); buzha.close(); void buzhaTools.close(); }
 
   toolCatalog = catalog;
-  return { apiUrl, callers, scheduler, ownerGrants, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, advanced, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setWatchedApps, setComputerProfile, applyComputerProfile, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
+  return { apiUrl, callers, scheduler, ownerGrants, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, integration, advanced, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setWatchedApps, setComputerProfile, applyComputerProfile, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
     modeState: () => modeState };
 }
 

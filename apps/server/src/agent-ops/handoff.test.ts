@@ -251,7 +251,8 @@ describe("D-28 owner dispatch to advanced executors", () => {
       expect(handoffStatus({...task, state: "paused", reviews: []}).label).toBe("Требуется доработка");
       const conflict = {...task, state: "paused" as const, handoff: {...task.handoff!, dispatches: [{...dispatch, state: "running" as const}]}};
       expect(handoffStatus(conflict).code).toBe("unknown");
-      expect(h.service.dispatchBlocker(conflict)).toContain("Повтор запрещён");
+      // The verdict is saved a moment before the finished attempt leaves the running list.
+      await vi.waitFor(() => expect(h.service.dispatchBlocker(conflict)).toContain("Повтор запрещён"), { timeout: 5000 });
       await expect(h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "click-0002" })).rejects.toMatchObject({ code: "DISPATCH_BLOCKED" });
     } finally { await h.close(); }
   });

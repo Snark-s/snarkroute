@@ -119,6 +119,12 @@ export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Han
     return { ok: true, ...ops.tasks.handoffView(await ops.tasks.recheck(id(request), identity, { allowNetwork: body(request).allowNetwork === true })) };
   }));
 
+  /** Merges an accepted worktree result after checking it together with the current main branch. */
+  app.post(`${ROOT}/tasks/:id/integrate`, handle(async (ops, identity, request, reply) => {
+    ownerOnly(identity, "Перенос результата в Мастерскую");
+    return reply.code(202).send({ ok: true, ...ops.tasks.handoffView(await ops.integration.start(id(request), identity)) });
+  }));
+
   /** ChatGPT (SnarkBridge), agents and Tech Radar put a ready prompt in the shared queue for the owner. */
   app.post(`${ROOT}/handoff/prepare`, { bodyLimit: 12 * 1024 * 1024 }, handle(async (ops, identity, request, reply) => {
     identified(identity);

@@ -205,6 +205,9 @@ export type Attempt = {
 
 export type WorkspaceSnapshot = { kind: "git" | "files" | "none"; head?: string; entries: Record<string, string>; capturedAt: string; truncated?: boolean };
 
+/** How an accepted result travels from the agent's worktree into the working Workshop (integration.ts). */
+export type IntegrationState = { state: "checking" | "conflict" | "blocked" | "failed" | "applied"; at: string; files: string[]; reason?: string; commit?: string; merged?: string; server?: boolean; ui?: boolean; running?: "restart_required" | "confirmed" };
+
 export type TaskChain = {
   rootTaskId: string;
   parentTaskId?: string;
@@ -269,6 +272,9 @@ export type AgentTask = {
   cancelRequestedAt?: string;
   result?: TaskResult;
   contract?: TaskContract;
+  integration?: IntegrationState;
+  /** Key of the last message to the owner: one episode, one message. */
+  noticeKey?: string;
   /** The Acceptor's own plan for criteria that came without checks. */
   proof?: { attempt: number; at: string; from: number; criteria: string[]; labels: string[]; omitted: string[]; packages: string[]; prepAttempts: number; prepared?: string; allowNetwork?: boolean;
     obstacle?: { code: import("./proof-plan").ProofObstacleCode; text: string; action?: "recheck" | "allow_network"; at: string } };

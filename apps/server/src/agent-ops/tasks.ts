@@ -1,4 +1,5 @@
-﻿import { expectedProof, planProof, prepareEnvironment, PROOF_OBSTACLE_LABELS, type Preparation, type ProofObstacleCode } from "./proof-plan";
+﻿import { taskNotice, taskView } from "./task-view";
+import { expectedProof, planProof, prepareEnvironment, PROOF_OBSTACLE_LABELS, type Preparation, type ProofObstacleCode } from "./proof-plan";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -137,6 +138,10 @@ export type TaskServiceDeps = {
   /** Called when a task stops on a question only the owner can answer. */
   onOwnerQuestion?: (task: AgentTask) => void;
   onOwnerWait?: (task: AgentTask) => void;
+  /** A finished result, a needed decision or an exhausted recovery; once per episode. */
+  onNotice?: (task: AgentTask, notice: { key: string; title: string; text: string }) => void;
+  /** All of the owner's queued work has come to rest. */
+  onQueueFinished?: (summary: { done: string[]; waiting: string[] }) => void;
   /** Best-effort, after independent acceptance (e.g. F: a lesson from the Acceptor's returns). */
   onAccepted?: (task: AgentTask) => void | Promise<void>;
   /** Short knowledge hints appended to a large-context executor's prompt; never instructions, never owner decisions. */
@@ -182,6 +187,7 @@ function dropProofPlan(task: AgentTask): void {
 }
 const MAX_PREPARE_ATTEMPTS = 2;
 export class AgentTaskService {
+  private readonly queueSeen = new Set<string>();
   private decisionWrites = new Map<string, Promise<AgentTask>>();
   private pendingSubmissions = new Map<string, Promise<SubmissionReceipt>>();
   // Reserve the fingerprint and budgets during the first write. Only durable tasks
@@ -314,9 +320,10 @@ export class AgentTaskService {
     const prompt = currentHandoffPrompt(task, () => buildHandoffPrompt(task, { describeCheck }));
     const queued = activeDispatch(task)?.state === "scheduled" ? activeDispatch(task) : undefined;
     const queuedTasks = queued ? [...this.tasks.values()].filter(item => activeDispatch(item)?.state === "scheduled")
-      .sort((a, b) => this.effectivePriority(b) - this.effectivePriority(a) || a.createdAt.localeCompare(b.createdAt)) : [];
+      .sort((a, b) => b.priority - a.priority || a.createdAt.localeCompare(b.createdAt)) : [];
     const queueReason = queued ? (task.pauseRequestedAt ? "Поставлена на паузу владельцем." : this.dispatchPrecheck(task, queued.executor) ?? "Ждёт ресурсного допуска и безопасной границы запуска.") : undefined;
     return {
+      view: taskView(task), integration: task.integration ?? null,
       status: handoffStatus(task), card: handoffCardView(task), manual: task.spec.dispatch === "manual",
       taskState: task.state, reason: task.reason, result: task.result ?? null,
       verification: task.reviews?.at(-1) ?? null,
@@ -529,15 +536,26 @@ export class AgentTaskService {
     return { task, dispatch, deduplicated: false };
   }
 
+  /** A result that still lies in another agent's worktree is invisible to a task starting from the main branch. */
+  private dependencyReady(task: AgentTask, id: string): boolean {
+    const child = this.tasks.get(id);
+    if (child?.state !== "verified") return false;
+    if (!child.worktree || !child.result?.changedFiles.length || child.integration?.state === "applied") return true;
+    return !task.workdir || resolve(task.worktree?.repo ?? task.workdir).toLowerCase() !== resolve(child.worktree.repo).toLowerCase();
+  }
+  private dependencyReason(id: string): string {
+    const child = this.tasks.get(id), title = child ? `«${child.title}»` : id;
+    return child?.state === "verified" ? `Ждёт, пока результат ${title} перенесут в Мастерскую.` : `Ждёт готового результата ${title}${child && ["failed", "cancelled"].includes(child.state) ? ": она закончилась без результата, нужна новая" : ""}.`;
+  }
+
   /** A queued authorization waits here instead of becoming a failed manual dispatch when a slot is busy. */
-  private async activateScheduledDispatch(task: AgentTask, dispatch: HandoffDispatch): Promise<void> {
+  private async activateScheduledDispatch(task: AgentTask, dispatch: HandoffDispatch, awaited = new Set<string>()): Promise<void> {
     if (task.pauseRequestedAt || task.cancelRequestedAt || task.state === "verified" || task.state === "cancelled") return;
     if (task.nextAttemptAt && Date.parse(task.nextAttemptAt) > this.now()) return;
-    const dependency = task.dependsOn?.find(id => this.tasks.get(id)?.state !== "verified");
+    const dependency = task.dependsOn?.find(id => !this.dependencyReady(task, id));
     if (dependency) {
-      const child = this.tasks.get(dependency);
-      const reason = `ждёт принятого результата зависимости ${dependency}${child ? ` (состояние ${child.state})` : ""}`;
-      if (task.reason !== `В очереди: ${reason}`) await this.setState(task, "paused", `В очереди: ${reason}.`, "handoff_wait_dependency");
+      const reason = `В очереди: ${this.dependencyReason(dependency)}`;
+      if (task.reason !== reason) await this.setState(task, "paused", reason, "handoff_wait_dependency");
       return;
     }
     const adapter = this.adapter(dispatch.executor);
@@ -548,7 +566,15 @@ export class AgentTaskService {
       if (task.reason !== "В очереди: " + selectionProblem) await this.setState(task, "paused", "В очереди: " + selectionProblem, "handoff_wait_model");
       return;
     }
-    const blocked = this.dispatchPrecheck(task, dispatch.executor, task.workdir);
+    // The slot counter sees only started attempts. Releasing two tasks at once made the second one lose the slot and
+    // step back for 30 seconds, and a less important task overtook it.
+    const starting = [...this.tasks.values()].find(other => other !== task && ["queued", "waiting_executor", "waiting_resources"].includes(other.state)
+      && activeDispatch(other)?.executor === dispatch.executor && activeDispatch(other)?.state === "sending" && activeDispatch(other)?.attemptN === undefined);
+    const availability = this.deps.ledger.ownerAvailability(dispatch.executor);
+    const blocked = starting ? `исполнитель сейчас принимает задачу «${starting.title}».`
+      : awaited.has(dispatch.executor) ? "этого исполнителя раньше ждёт более важная задача."
+        : this.dispatchPrecheck(task, dispatch.executor, task.workdir);
+    if (starting || !availability.usable && availability.kind === "busy") awaited.add(dispatch.executor);
     if (blocked || !adapter) {
       const reason = blocked ?? `Исполнитель ${dispatch.executor} больше недоступен в каталоге.`;
       if (task.reason !== `В очереди: ${reason}`) await this.setState(task, "paused", `В очереди: ${reason}`, "handoff_wait_safe_moment");
@@ -592,9 +618,9 @@ export class AgentTaskService {
     const dispatch = activeDispatch(task);
     if (!dispatch || dispatch.attemptN !== undefined) { await this.holdManual(task, dispatch ? "Попытка этой отправки уже состоялась." : "Выберите продвинутого исполнителя и отправьте."); return; }
     if (dispatch.state === "scheduled") return;
-    const dependency = task.dependsOn?.find(id => this.tasks.get(id)?.state !== "verified");
+    const dependency = task.dependsOn?.find(id => !this.dependencyReady(task, id));
     if (dependency) {
-      await this.setState(task, dispatch.deferred ? "paused" : "waiting_executor", `Ждёт принятого результата зависимости ${dependency}.`, "handoff_wait_dependency");
+      await this.setState(task, dispatch.deferred ? "paused" : "waiting_executor", this.dependencyReason(dependency), "handoff_wait_dependency");
       return;
     }
     const selectionProblem = this.deps.validateManualDispatch
@@ -1568,6 +1594,7 @@ export class AgentTaskService {
       }
     }
     this.lastMode = mode.mode;
+    this.watchQueue();
     for (const id of [...this.watching]) await this.checkWatched(id);
     if (!this.auditing) {
       const due = [...this.tasks.values()].find(t => t.spec.foreman && t.state === "verified" && !t.pauseRequestedAt && !t.cancelRequestedAt && !this.verifying.has(t.id) && (!t.foreman?.nextCheckAt || Date.parse(t.foreman.nextCheckAt) <= this.now()));
@@ -1580,8 +1607,11 @@ export class AgentTaskService {
     await this.reapOrphans();
     const scheduled = [...this.tasks.values()].filter(task => ["paused", "queued"].includes(task.state) && !task.pauseRequestedAt && !task.callerExecution && !isLegacyChatgptBrowserTask(task) && !this.running.has(task.id))
       .map(task => ({ task, dispatch: activeDispatch(task) })).filter((item): item is { task: AgentTask; dispatch: HandoffDispatch } => item.dispatch?.state === "scheduled")
-      .sort((a, b) => this.effectivePriority(b.task) - this.effectivePriority(a.task) || a.task.createdAt.localeCompare(b.task.createdAt));
-    for (const item of scheduled) await this.activateScheduledDispatch(item.task, item.dispatch);
+      // The owner's own order: waiting time never overtakes it.
+      .sort((a, b) => b.task.priority - a.task.priority || a.task.createdAt.localeCompare(b.task.createdAt));
+    // A slot freed in the middle of this pass belongs to the first task that waited for it, not to the next one in line.
+    const awaited = new Set<string>();
+    for (const item of scheduled) await this.activateScheduledDispatch(item.task, item.dispatch, awaited);
     const waiting = [...this.tasks.values()].filter(task => WAITING_STATES.has(task.state) && !task.callerExecution && !isLegacyChatgptBrowserTask(task) && !this.running.has(task.id) && !task.pauseRequestedAt && !this.verifying.has(task.id) && (!task.nextAttemptAt || Date.parse(task.nextAttemptAt) <= this.now()))
       .sort((a, b) => Number(b.resourceOrigin === "owner") - Number(a.resourceOrigin === "owner") || this.effectivePriority(b) - this.effectivePriority(a) || a.createdAt.localeCompare(b.createdAt));
     // A heavy task that has waited long blocks lower-priority heavy work from overtaking it again.
@@ -2570,6 +2600,7 @@ export class AgentTaskService {
     // Waiting is a technical journal event, never an owner question.
     task.ownerWaitNotifiedAt = undefined;
     await this.persist(task, eventType, reason, { state, ...(data ?? {}) });
+    await this.notice(task);
   }
 
   /**
@@ -2671,6 +2702,32 @@ export class AgentTaskService {
     task.lockKeys = [];
     if (task.leaseId) { this.deps.dispatcher.release(task.leaseId); task.leaseId = undefined; }
     await this.setState(task, state, reason, eventType);
+  }
+
+  /** The only writer of the integration state besides the store itself. */
+  async recordIntegration(task: AgentTask, state: import("./types").IntegrationState, message: string): Promise<void> {
+    task.integration = state;
+    await this.persist(task, "integration", message, { state: state.state, running: state.running });
+    await this.notice(task);
+  }
+
+  private async notice(task: AgentTask): Promise<void> {
+    const notice = taskNotice(task);
+    if (!notice || notice.key === task.noticeKey) return;
+    task.noticeKey = notice.key;
+    await this.deps.store.saveTask(task);
+    try { this.deps.onNotice?.(task, notice); } catch { /* the task itself already shows the same state */ }
+  }
+
+  /** The owner's own work only; services keep running forever. */
+  private watchQueue(): void {
+    const mine = [...this.tasks.values()].filter(task => (task.spec.dispatch === "manual" || task.agentId === "owner") && !task.chain.parentTaskId && !task.scheduleJobId);
+    const moving = mine.filter(task => taskView(task).automatic);
+    for (const task of moving) this.queueSeen.add(task.id);
+    if (moving.length || !this.queueSeen.size) return;
+    const seen = mine.filter(task => this.queueSeen.has(task.id) && task.state !== "cancelled"); this.queueSeen.clear();
+    // One task has its own message; a summary is useful for several.
+    if (seen.length > 1) try { this.deps.onQueueFinished?.({ done: seen.filter(task => task.state === "verified").map(task => task.title), waiting: seen.filter(task => task.state !== "verified").map(task => task.title) }); } catch { /* best effort */ }
   }
 
   private async event(task: AgentTask, type: string, message: string, data?: Record<string, unknown>): Promise<void> {
