@@ -1,4 +1,3 @@
-import { runCheck as readReviewFile } from "../agent-ops/workspace";
 /**
  * D-28: HTTP surface of the owner's dispatch to advanced executors. The same queue, Acceptor, ledger and locks;
  * routes only translate. Preparing a task is open to any identified agent (ChatGPT via SnarkBridge, Buzha, Tech Radar);
@@ -90,18 +89,7 @@ export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Han
   app.get(`${ROOT}/tasks/:id/handoff`, handle(async (ops, identity, request) => {
     const task = ops.tasks.requireReadable(id(request), identity);
     const view = ops.tasks.handoffView(task);
-    let localReport: {path:string; text:string} | undefined;
-    if (identity.kind==="owner" && view.proofPlan && task.worktree && task.workdir===task.worktree.path && /^t-[0-9]{8}-[a-f0-9]{8}$/.test(task.id)) {
-      const path = "reports/review-"+task.id+"-"+task.attempts.length+".json";
-      const file = await readReviewFile({type:"file_content",path},task.workdir);
-      if(file.ok && file.content && !file.truncated) {
-        try {
-          const data=JSON.parse(file.content);
-          if(data?.task===task.id && data.attempt===task.attempts.length) localReport={path,text:file.content};
-        } catch { /* Invalid reports cannot be suggested. */ }
-      }
-    }
-    return {ok:true,taskId:task.id,...view,localReport};
+    return { ok: true, taskId: task.id, ...view };
   }));
   app.get(`${ROOT}/tasks/:id/dispatch/recommendation`, handle(async (ops, identity, request) => ({ ok: true,
     recommendation: await ops.advanced.recommend(id(request), identity, (request.query as { refresh?: string }).refresh === "1") })));
@@ -125,14 +113,10 @@ export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Han
     return { ok: true, context: await projectContext(ops, identity, body(request), projectCatalog) };
   }));
 
-  app.post(`${ROOT}/tasks/:id/proof-files`, handle(async (ops, identity, request) => {
-    ownerOnly(identity, "Файлы независимой проверки");
-    const input = body(request);
-    const { id } = request.params as { id: string };
-    const files = preparedTaskSpec({title:"Проверка",prompt:"Проверка",evidenceFiles:input.files}).checks;
-    if (!files?.length) throw new AgentOpsError("BAD_SPEC","Выбери файлы проверки.",{},400);
-    await ops.tasks.configureProofFiles(id,identity,input.revision,input.attempt,files);
-    return { ok:true };
+  /** Checks the saved result again. Never starts the executor; downloading packages needs the owner's explicit yes. */
+  app.post(`${ROOT}/tasks/:id/recheck`, handle(async (ops, identity, request) => {
+    identified(identity);
+    return { ok: true, ...ops.tasks.handoffView(await ops.tasks.recheck(id(request), identity, { allowNetwork: body(request).allowNetwork === true })) };
   }));
 
   /** ChatGPT (SnarkBridge), agents and Tech Radar put a ready prompt in the shared queue for the owner. */

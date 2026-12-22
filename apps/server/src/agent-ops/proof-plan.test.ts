@@ -1,0 +1,147 @@
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { AgentRegistry } from "./agents";
+import type { AcceptanceReviewer, ReviewInput } from "./acceptor-reviewer";
+import { evidenceText } from "./acceptor";
+import { defaultComputerModeState, effectiveComputerMode } from "./computer-mode";
+import type { ExecutorAdapter } from "./executors";
+import { LockManager } from "./locks";
+import { planProof, prepareEnvironment, PART_CHARS } from "./proof-plan";
+import { QuotaLedger } from "./quota-ledger";
+import { ResourceDispatcher } from "./resources";
+import { AgentOpsStore } from "./store";
+import { AgentTaskService, normalizeSpec } from "./tasks";
+import { preparedTaskSpec } from "../routes/advanced-dispatch";
+
+const put = async (root: string, path: string, text: string) => { await mkdir(dirname(join(root, path)), { recursive: true }); await writeFile(join(root, path), text); };
+const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...args], { cwd, encoding: "utf8" });
+
+/** A real git repository, real worktree, real checks; the executor and the reviewing model are controlled. */
+async function harness(work: (dir: string) => Promise<void>, options: { review?: (input: ReviewInput) => "accept" | "continue"; prepare?: typeof prepareEnvironment } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "proof-")), repo = join(dir, "repo");
+  await put(repo, "app/package.json", JSON.stringify({ name: "app" }));
+  await put(repo, "app/value.js", "export const value = 1;\n");
+  await put(repo, ".gitignore", "node_modules\n");
+  git(repo, "init", "-q"); git(repo, "add", "."); git(repo, "commit", "-qm", "base");
+  const mode = async () => effectiveComputerMode({ ...defaultComputerModeState(), manual: { mode: "owner_busy", by: "test", setAt: new Date().toISOString() } });
+  const registry = new AgentRegistry([dir], { secret: Buffer.alloc(32, 7) });
+  const run = vi.fn(async (ctx: { workdir?: string; onSession?: (id: string, model?: string) => void; model?: string }) => { ctx.onSession?.("s", ctx.model); await work(ctx.workdir!); return { ok: true, message: "Всё готово, тесты прошли." }; });
+  const codex = { id: "codex_cli", label: "codex", profile: { kinds: ["code_edit", "analysis"], quality: "high", editsFiles: true, shell: true, pause: "none", costTier: "subscription", order: 1, maxContextTokens: 200_000 },
+    probe: async () => ({ installed: true, authenticated: true, source: "test", checkedAt: new Date().toISOString() }), resourceRequest: () => ({ class: "light", ramMiB: 1, cpuSlots: 1 }), run } as unknown as ExecutorAdapter;
+  const dispatcher = new ResourceDispatcher({ mode, ownerActivity: async () => ({ busy: false, confidence: "measured", reasons: [], signals: [] }),
+    telemetry: async () => ({ gpu: { name: "t", totalMiB: 16384, usedMiB: 0, freeMiB: 16384, utilizationPercent: 0 }, memory: { totalMiB: 65536, usedMiB: 1000, freeMiB: 64536 }, cpuCount: 16, capturedAt: new Date().toISOString() }) });
+  const reviews: ReviewInput[] = [];
+  const reviewer: AcceptanceReviewer = { review: async input => {
+    reviews.push(input);
+    const decision = options.review?.(input) ?? "accept";
+    return { status: "reviewed", reviewer: { executor: "test", level: input.level }, review: { decision, reason: "Оценка", nextStep: "—",
+      criteria: input.task.contract!.criteria.map(c => ({ criterionId: c.id, status: decision === "accept" ? "confirmed" as const : "missing" as const, reason: "Прочитано", evidenceIds: input.evidence.filter(e => e.criterionId === c.id && e.ok && evidenceText(e, input.evidence)?.trim()).map(e => e.id) })) } };
+  } };
+  const store = new AgentOpsStore(join(dir, "data"));
+  const service = new AgentTaskService({ store, registry, ledger: new QuotaLedger(), locks: new LockManager(), dispatcher, adapters: [codex], mode, apiUrl: "http://127.0.0.1:1", worktreeRoot: join(dir, "trees"), tickMs: 25, reviewer, prepareProof: options.prepare });
+  await service.init(); await service.refreshExecutorProbes(true);
+  const owner = registry.owner("workshop"), agent = registry.mcpClient("chatgpt-test");
+  const submit = async (extra: Record<string, unknown> = {}) => (await service.submit(agent, { ...preparedTaskSpec({ title: "Поменять значение", prompt: "ПРОМПТ", doneCriteria: ["значение равно 2", "остальное не тронуто"] }), workspace: repo, isolation: "worktree", ...extra })).task;
+  const send = (id: string) => service.startDispatch(id, owner, { executor: "codex_cli", model: "m", requestKey: "click-" + id });
+  const close = async () => { service.close(); await service.drain(); await store.flush(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); };
+  return { dir, repo, service, owner, agent, run, reviews, submit, send, close };
+}
+const settled = (task: { state: string; reason: string }, state: string) => vi.waitFor(() => expect(task.state, task.reason).toBe(state), { timeout: 15_000 });
+
+describe("the Acceptor plans and runs the proof itself", () => {
+  it("accepts a task that arrived with text criteria only, from the actual change and not from the report", async () => {
+    const h = await harness(dir => put(dir, "app/value.js", "export const value = 2;\n"));
+    try {
+      const task = await h.submit();
+      expect(h.service.dispatchBlocker(task)).toBeUndefined();
+      expect(h.service.handoffView(task).proof.planned).toContain("фактические изменения файлов");
+      await h.send(task.id); await settled(task, "verified");
+      expect(h.run).toHaveBeenCalledTimes(1);
+      const evidence = h.reviews[0]!.evidence;
+      expect(evidence.some(e => e.content?.includes("+export const value = 2;"))).toBe(true);
+      expect(evidence.every(e => !e.content?.includes("тесты прошли"))).toBe(true);
+      expect(task.contract!.criteria.map(c => c.description)).toEqual(["значение равно 2", "остальное не тронуто"]);
+    } finally { await h.close(); }
+  }, 30_000);
+
+  it("reports a real defect from a failing check, does not ask the model and never reruns the executor", async () => {
+    const h = await harness(dir => put(dir, "app/extra.mjs", "export const value = ;\n"));
+    try {
+      const task = await h.submit(); await h.send(task.id); await settled(task, "paused");
+      expect(task.proof?.obstacle?.code).toBe("defect");
+      expect(h.reviews).toHaveLength(0); expect(h.run).toHaveBeenCalledTimes(1);
+      await put(task.worktree!.path, "app/extra.mjs", "export const value = 2;\n");
+      await h.service.recheck(task.id, h.owner); await settled(task, "verified");
+      expect(h.run).toHaveBeenCalledTimes(1);
+    } finally { await h.close(); }
+  }, 30_000);
+
+  it("prepares missing dependencies at most twice, then names the obstacle; the patch survives and a recheck finishes the job", async () => {
+    let broken = true;
+    const prepare = vi.fn(async (): Promise<Awaited<ReturnType<typeof prepareEnvironment>>> => broken ? { ok: false, needsNetwork: false, detail: "сломано" } : { ok: true, detail: "готово" });
+    const h = await harness(async dir => { await put(dir, "app/value.js", "export const value = 2;\n"); await put(dir, "app/tsconfig.json", "{}"); await put(dir, "app/a.ts", "export const a = 1;\n"); await put(dir, "node_modules/typescript/bin/tsc", ""); }, { prepare });
+    try {
+      const task = await h.submit(); await h.send(task.id); await settled(task, "paused");
+      expect(prepare).toHaveBeenCalledTimes(2);
+      expect(task.proof?.obstacle).toMatchObject({ code: "missing_dependencies", action: "recheck" });
+      expect(h.reviews).toHaveLength(0);
+      broken = false;
+      await h.service.resume(task.id, h.owner); await settled(task, "verified");
+      expect(h.run).toHaveBeenCalledTimes(1);
+    } finally { await h.close(); }
+  }, 30_000);
+
+  it("asks the owner one concrete question when packages must be downloaded; an agent cannot allow it", async () => {
+    const prepare = vi.fn(async (_dir: string, _packages: string[], o: { allowNetwork?: boolean } = {}): Promise<Awaited<ReturnType<typeof prepareEnvironment>>> => o.allowNetwork ? { ok: true, detail: "скачано" } : { ok: false, needsNetwork: true, detail: "NO_OFFLINE_META" });
+    const h = await harness(async dir => { await put(dir, "app/tsconfig.json", "{}"); await put(dir, "app/a.ts", "export const a = 1;\n"); await put(dir, "node_modules/typescript/bin/tsc", ""); }, { prepare });
+    try {
+      const task = await h.submit(); await h.send(task.id); await settled(task, "paused");
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(task.proof?.obstacle).toMatchObject({ code: "missing_dependencies", action: "allow_network" });
+      await expect(h.service.recheck(task.id, h.agent, { allowNetwork: true })).rejects.toMatchObject({ code: "OWNER_ONLY" });
+      await h.service.recheck(task.id, h.owner, { allowNetwork: true }); await settled(task, "verified");
+      expect(h.run).toHaveBeenCalledTimes(1);
+    } finally { await h.close(); }
+  }, 30_000);
+
+  it("says that nothing was produced instead of calling it a defect", async () => {
+    const h = await harness(async () => undefined);
+    try {
+      const task = await h.submit(); await h.send(task.id); await settled(task, "paused");
+      expect(task.proof?.obstacle?.code).toBe("no_result"); expect(h.reviews).toHaveLength(0);
+    } finally { await h.close(); }
+  }, 30_000);
+
+  it("keeps the submitter from forging the Acceptor's own observations", () => {
+    for (const type of ["change", "change_list", "report", "service_state"]) expect(() => normalizeSpec({ goal: "x", checks: [{ type } as never] })).toThrow("Неизвестный тип");
+  });
+});
+
+describe("plan details", () => {
+  it("splits a long change completely, hides private files by name and says what is not shown", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "plan-"));
+    try {
+      await put(dir, "long.md", "я".repeat(PART_CHARS + 50)); await put(dir, ".env.local", "KEY=1");
+      const plan = await planProof({ workdir: dir, spec: { goal: "x" }, attempts: [{ n: 1, changedFiles: ["long.md", ".env.local"] }] } as never);
+      expect(plan.checks.filter(c => c.type === "change")).toHaveLength(2);
+      expect(plan.omitted).toEqual([".env.local"]);
+      expect(JSON.stringify(plan.checks)).not.toContain("KEY=1");
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it("installs offline from the lockfile and recognises packages missing from the store", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "prep-"));
+    try {
+      await put(dir, "pnpm-lock.yaml", ""); await put(dir, "app/package.json", '{"name":"@x/app"}');
+      const commands: string[] = [];
+      const missing = await prepareEnvironment(dir, ["app"], { exec: async command => { commands.push(command); return { code: 1, output: "ERR_PNPM_NO_OFFLINE_TARBALL" }; } });
+      expect(missing).toMatchObject({ ok: false, needsNetwork: true });
+      expect(commands[0]).toContain("--frozen-lockfile --offline --ignore-scripts");
+      await prepareEnvironment(dir, ["app"], { allowNetwork: true, exec: async command => { commands.push(command); return { code: 0, output: "" }; } });
+      expect(commands[1]).not.toContain("--offline"); expect(commands[2]).toContain('--filter "@x/app^..."');
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+});

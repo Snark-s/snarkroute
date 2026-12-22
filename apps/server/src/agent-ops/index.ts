@@ -274,6 +274,11 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     },
     toolCheck: (task, check) => buzhaTools.check(task, check),
     toolObservations: task => buzhaTools.observations(task),
+    // Read from disk each time: the Acceptor must see the catalog as it is, not what an executor reported about it.
+    serviceState: async () => {
+      const catalog = JSON.parse(await (await import("node:fs/promises")).readFile(join(repoRoot, "data", "radars", "tech-radar", "catalog.json"), "utf8")) as { projects: Array<Record<string, unknown>>; jobs: Array<Record<string, unknown>> };
+      return JSON.stringify({ projects: catalog.projects.map(p => ({ name: p.name, url: p.canonicalUrl, decision: (p.decision as { status?: string } | undefined)?.status })), activeJobs: catalog.jobs.filter(j => !["done", "completed", "failed", "cancelled"].includes(String(j.status))).map(j => ({ project: j.projectId, status: j.status })) });
+    },
     goldfish: new GoldfishReviewService({ registry, ledger, dispatcher, store, isolationRoot: join(directory, "goldfish"),
       reviewers: adapters.filter(adapter => ["codex_cli", "claude_code"].includes(adapter.id)),
       localModels: options.adapters ? undefined : listLocalTextModels,

@@ -58,7 +58,12 @@ export type FailureClass =
 
 export type TaskCheck =
   | { type: "foreman"; probe: string }
-  | { type: "command"; command: string; args?: string[]; timeoutMs?: number }
+  | { type: "command"; command: string; args?: string[]; timeoutMs?: number; /** Folder inside the workspace. */ cwd?: string; /** Run without the owner's keys. */ isolated?: boolean }
+  /** Planned by the Acceptor itself (proof-plan.ts); never accepted from a submitter. */
+  | { type: "change"; path: string; part: number; parts: number; base?: string }
+  | { type: "change_list"; files: string[]; omitted: string[] }
+  | { type: "report"; omitted: string[] }
+  | { type: "service_state"; service: "queue" | "tech_radar" }
   | { type: "file_exists"; path: string }
   | { type: "file_contains"; path: string; text: string }
   | { type: "file_content"; path: string }
@@ -86,7 +91,7 @@ export type TaskCriterion = { id: string; description: string; required?: boolea
 export type TaskContract = { version: 1; revision: number; originalGoal: string; expectedResult: string; criteria: TaskCriterion[]; amendments: Array<{ at: string; by: string; note: string; previous: TaskSpec }> };
 export type CriterionVerdict = { criterionId: string; status: "confirmed" | "missing" | "unverifiable"; evidenceIds: string[]; reason: string };
 export type ImageInput={path:string;sha256:string;mime:"image/png"|"image/jpeg"};
-export type TaskEvidence = { id: string; attempt: number; revision: number; criterionId: string; checkIndex: number; source: string; observedAt: string; independent: true; ok: boolean; detail: string; content?: string; truncated?: boolean; digest: string;imageInput?:ImageInput };
+export type TaskEvidence = { id: string; attempt: number; revision: number; criterionId: string; checkIndex: number; source: string; observedAt: string; independent: true; ok: boolean; detail: string; content?: string; /** Same observation as this earlier item: the text is stored once. */ contentOf?: string; truncated?: boolean; digest: string;imageInput?:ImageInput };
 export type AcceptorDecision = "accept" | "continue" | "change_approach" | "wait_resource" | "blocked" | "owner_action";
 /**
  * D-03: the only reasons a task may wait for the owner. Technical trouble (no executor, exhausted
@@ -264,6 +269,9 @@ export type AgentTask = {
   cancelRequestedAt?: string;
   result?: TaskResult;
   contract?: TaskContract;
+  /** The Acceptor's own plan for criteria that came without checks. */
+  proof?: { attempt: number; at: string; from: number; criteria: string[]; labels: string[]; omitted: string[]; packages: string[]; prepAttempts: number; prepared?: string; allowNetwork?: boolean;
+    obstacle?: { code: import("./proof-plan").ProofObstacleCode; text: string; action?: "recheck" | "allow_network"; at: string } };
   evidence?: TaskEvidence[];
   reviews?: AcceptanceReview[];
   reviewRuns?: ReviewRun[];

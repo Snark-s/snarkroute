@@ -1,4 +1,5 @@
-﻿import { createHash, randomUUID } from "node:crypto";
+﻿import { expectedProof, planProof, prepareEnvironment, PROOF_OBSTACLE_LABELS, type Preparation, type ProofObstacleCode } from "./proof-plan";
+import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { agentBrief, workspaceAllowed, type AgentRegistry } from "./agents";
@@ -122,6 +123,9 @@ export type TaskServiceDeps = {
   /** Load saved records for the isolated preview without running recovery or queue checks. */
   automaticProcessing?: boolean;
   reviewer?: AcceptanceReviewer;
+  /** Fresh read of a service the task was meant to change (the queue itself is read here). */
+  serviceState?: (service: "tech_radar") => Promise<string>;
+  prepareProof?: typeof prepareEnvironment;
   toolCheck?: (task: AgentTask, check: Extract<NonNullable<TaskSpec["checks"]>[number], { type: "tool" }>) => Promise<import("./types").CheckResult>;
   toolObservations?: (task: AgentTask) => Promise<import("./types").CheckResult>;
   /** Goldfish review: isolated reviewers from the same catalog, ledger and dispatcher (goldfish.ts). */
@@ -161,11 +165,22 @@ export type DispatchRequest = { executor: string; model: string; effort?: string
 const AGING_POINTS_PER_MINUTE = 2;
 const STARVATION_MINUTES = 10;
 
-export function missingProofPlan(task: AgentTask) {
-  if (task.spec.dispatch !== "manual") return false;
-  return (task.contract ?? contractFor(task.spec)).criteria.some(c => c.required !== false && c.review === "model" && !c.checkIndexes?.length);
+/** Criteria that arrived without checks. The Acceptor plans their proof itself after the result exists (proof-plan.ts). */
+export function unplannedCriteria(task: AgentTask) {
+  if (task.callerExecution || task.spec.foreman) return [];
+  return (task.contract ?? contractFor(task.spec)).criteria.filter(c => c.required !== false && c.review === "model" && !c.checkIndexes?.length);
 }
-const proofMessage = "Нет независимых проверок для обязательных требований. Повторный запуск исполнителя не поможет.";
+/** Removes the Acceptor's previous plan; the submitter's own checks and criteria stay as they were. */
+function dropProofPlan(task: AgentTask): void {
+  const plan = task.proof;
+  if (!plan) return;
+  if (plan.criteria.length) {
+    task.spec.checks = (task.spec.checks ?? []).slice(0, plan.from);
+    for (const criterion of [...task.contract!.criteria, ...(task.spec.criteria ?? [])]) if (plan.criteria.includes(criterion.id)) criterion.checkIndexes = [];
+  }
+  task.proof = undefined;
+}
+const MAX_PREPARE_ATTEMPTS = 2;
 export class AgentTaskService {
   private decisionWrites = new Map<string, Promise<AgentTask>>();
   private pendingSubmissions = new Map<string, Promise<SubmissionReceipt>>();
@@ -305,10 +320,8 @@ export class AgentTaskService {
       status: handoffStatus(task), card: handoffCardView(task), manual: task.spec.dispatch === "manual",
       taskState: task.state, reason: task.reason, result: task.result ?? null,
       verification: task.reviews?.at(-1) ?? null,
-      proofPlan: task.spec.dispatch === "manual" && ((!task.spec.criteria?.length && !task.spec.checks?.length && missingProofPlan(task))
-        || (task.spec.checks?.length && task.spec.checks.every(c=>c.type==="file_content") && task.contract?.criteria.every(c=>c.review==="model" && c.checkIndexes?.length===task.spec.checks?.length)))
-        && !task.callerExecution && !task.archivedAt && !task.reviewPending && task.state === "paused" && !activeDispatch(task) && !task.pauseRequestedAt && !task.cancelRequestedAt && !task.effects?.some(e=>e.state==="unknown" || e.state==="started") && !this.running.has(task.id) && !this.watching.has(task.id) && !this.verifying.has(task.id)
-        ? { revision: task.contract?.revision ?? 1, attempt: task.attempts.length } : null,
+      // The system plans the proof itself; its state is shown, and only a real decision is asked for.
+      proof: { planned: task.proof?.labels.length ? task.proof.labels : expectedProof(task.spec), omitted: task.proof?.omitted ?? [], obstacle: task.proof?.obstacle ? { ...task.proof.obstacle, label: PROOF_OBSTACLE_LABELS[task.proof.obstacle.code] } : null, canRecheck: !this.recheckProblem(task) },
       prompt: { text: prompt.text, version: prompt.version?.n ?? null, generated: prompt.generated, versions: (task.handoff?.prompts ?? []).map(({ text, ...meta }) => ({ ...meta, chars: text.length })) },
       dispatches: task.handoff?.dispatches ?? [], active: activeDispatch(task) ?? null, promptCopiedAt: task.handoff?.promptCopiedAt ?? null,
       workspace: task.workdir ?? null, worktree: task.worktree ?? null, isolation: task.spec.isolation ?? "shared", permissions: task.spec.permissions ?? {},
@@ -382,8 +395,6 @@ export class AgentTaskService {
       return "Задача уже отправлена исполнителю; дождитесь подтверждения или отзовите отправку.";
     }
 
-    if (missingProofPlan(task)) return proofMessage;
-    if (task.state==="paused" && task.reason.startsWith("Нет целиком прочитанных файлов")) return task.reason;
     return undefined;
   }
 
@@ -520,7 +531,6 @@ export class AgentTaskService {
 
   /** A queued authorization waits here instead of becoming a failed manual dispatch when a slot is busy. */
   private async activateScheduledDispatch(task: AgentTask, dispatch: HandoffDispatch): Promise<void> {
-    if (missingProofPlan(task)) { dispatch.state = "refused"; dispatch.reason = proofMessage; dispatch.endedAt = this.iso(); await this.setState(task, "paused", proofMessage, "verification_not_configured"); return; }
     if (task.pauseRequestedAt || task.cancelRequestedAt || task.state === "verified" || task.state === "cancelled") return;
     if (task.nextAttemptAt && Date.parse(task.nextAttemptAt) > this.now()) return;
     const dependency = task.dependsOn?.find(id => this.tasks.get(id)?.state !== "verified");
@@ -1151,19 +1161,66 @@ export class AgentTaskService {
       this.kick();
       return task;
     }
+    if (task.proof?.obstacle) { task.proof.obstacle = undefined; task.proof.prepAttempts = 0; }
     // Unknown external effects must still be reconciled; resume is no authorization to repeat them.
     await this.setState(task, task.reviewPending ? "awaiting_verification" : "queued", "Возобновлена поручителем."); this.kick(); return task;
   }
 
-  async configureProofFiles(id: string, identity: AgentIdentity, revision: unknown, attempt: unknown, checks: NonNullable<TaskSpec["checks"]>) {
-    if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Проверки выбирает владелец.", {}, 403);
-    const task = this.require(id);
-    const plan = this.handoffView(task).proofPlan;
-    if (!plan || plan.revision !== revision || plan.attempt !== attempt || task.callerExecution || task.reviewPending && task.attempts.length || task.archivedAt
-      || !checks.length || checks.some(c=>c.type!=="file_content"))
-      throw new AgentOpsError("BAD_STATE", "Карточка изменилась или исход не подтверждён. Обнови список.");
-    const criteria = (task.contract ?? contractFor(task.spec)).criteria.map(c=>({...c,checkIndexes:checks.map((_,i)=>i)}));
-    return this.amend(id,identity,{checks, criteria},"Независимое чтение файлов без повторной генерации");
+  /** Why the saved result cannot be checked again now; undefined when it can. */
+  private recheckProblem(task: AgentTask): string | undefined {
+    const last = task.attempts.at(-1);
+    if (!last) return "Исполнитель ещё не работал: проверять нечего.";
+    if (task.callerExecution || task.archivedAt || task.cancelRequestedAt || ["cancelled", "verified", "unknown_outcome"].includes(task.state)) return "В этом состоянии повторная проверка недоступна.";
+    if (this.running.has(task.id) || this.watching.has(task.id) || this.verifying.has(task.id) || activeDispatch(task)) return "Дождись конца текущего этапа.";
+    if (task.effects?.some(effect => effect.state === "unknown" || effect.state === "started")) return "Сначала сверь исход внешнего действия.";
+    if (task.state === "awaiting_verification" && !task.proof?.obstacle) return "Проверка уже идёт или ждёт своей очереди.";
+    return undefined;
+  }
+
+  /** Check the saved result again. The executor is never started, and the workspace is not changed except for dependencies. */
+  async recheck(id: string, identity: AgentIdentity, options: { allowNetwork?: boolean } = {}): Promise<AgentTask> {
+    const task = this.require(id); this.assertControl(task, identity, "tasks.control_any", "recheck");
+    if (options.allowNetwork && identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Загрузку пакетов из сети разрешает владелец.", {}, 403);
+    const problem = this.recheckProblem(task);
+    if (problem) throw new AgentOpsError("BAD_STATE", problem);
+    this.assertGoalOpen(task);
+    dropProofPlan(task);
+    task.proof = options.allowNetwork ? { attempt: 0, at: this.iso(), from: task.spec.checks?.length ?? 0, criteria: [], labels: [], omitted: [], packages: [], prepAttempts: 0, allowNetwork: true } : undefined;
+    task.pauseRequestedAt = undefined; task.nextAttemptAt = undefined; task.finishedAt = undefined; task.ownerReason = undefined; task.reviewPending = true;
+    await this.setState(task, "awaiting_verification", "Проверяю сохранённый результат заново. Исполнитель не запускается.", "recheck", { by: identity.id, allowNetwork: options.allowNetwork === true });
+    this.kick(); return task;
+  }
+
+  /** The check stopped for a named technical reason: the result and the executor's quota stay untouched. */
+  private async holdProof(task: AgentTask, code: ProofObstacleCode, text: string, action?: "recheck" | "allow_network"): Promise<void> {
+    task.proof ??= { attempt: task.attempts.at(-1)?.n ?? 0, at: this.iso(), from: task.spec.checks?.length ?? 0, criteria: [], labels: [], omitted: [], packages: [], prepAttempts: 0 };
+    task.proof.obstacle = { code, text: text.slice(0, 1500), ...(action ? { action } : {}), at: this.iso() };
+    task.nextStep = text.slice(0, 1500);
+    task.nextAttemptAt = undefined;
+    // reviewPending stays: resuming continues the check and can never start the executor again.
+    await this.setState(task, "paused", `${PROOF_OBSTACLE_LABELS[code]}. ${text}`.slice(0, 3000), "verification_obstacle", { code });
+  }
+
+  /** Builds the plan for unmapped criteria from the actual result. Returns false when the check stopped. */
+  private async planOwnProof(task: AgentTask): Promise<boolean> {
+    const attempt = task.attempts.at(-1)?.n ?? 0, kept = task.proof;
+    if (kept && kept.attempt !== attempt) dropProofPlan(task);
+    const open = unplannedCriteria(task);
+    if (!open.length) return true;
+    const from = task.spec.checks?.length ?? 0, plan = await planProof(task, 28 - from);
+    task.proof = { attempt, at: this.iso(), from, criteria: open.map(c => c.id), labels: plan.labels, omitted: plan.omitted, packages: plan.packages, prepAttempts: 0, allowNetwork: kept?.allowNetwork };
+    if (!plan.checks.length) {
+      task.proof.criteria = [];
+      await this.holdProof(task, "no_result", "Последняя попытка завершилась, но изменённых файлов нет. Проверять нечего: причина в отчёте исполнителя.");
+      return false;
+    }
+    task.spec.checks = [...(task.spec.checks ?? []), ...plan.checks];
+    const indexes = plan.checks.map((_, index) => from + index);
+    for (const criterion of open) criterion.checkIndexes = indexes;
+    for (const criterion of task.spec.criteria ?? []) if (task.proof.criteria.includes(criterion.id)) criterion.checkIndexes = indexes;
+    task.contract!.revision += 1;
+    await this.persist(task, "proof_planned", `Приёмщик сам составил план проверки: ${plan.labels.join("; ")}.`, { checks: plan.checks.length, omitted: plan.omitted });
+    return true;
   }
 
   async amend(id: string, identity: AgentIdentity, patch: Partial<TaskSpec>, note: string): Promise<AgentTask> {
@@ -1176,6 +1233,7 @@ export class AgentTaskService {
     // Scope and authority cannot grow through an amendment; submit a new task instead.
     const allowed = new Set(["goal", "expectedResult", "acceptance", "criteria", "checks"]);
     if (Object.keys(patch).some(key => !allowed.has(key))) throw new AgentOpsError("BAD_SPEC", "Уточнение может менять только требования и проверки; полномочия неизменны.");
+    dropProofPlan(task);
     const previous = structuredClone(task.spec), next = normalizeSpec({ ...task.spec, ...patch });
     const contract = contractFor(next); contract.originalGoal = task.contract!.originalGoal; contract.revision = task.contract!.revision + 1;
     contract.amendments = [...task.contract!.amendments, { at: this.iso(), by: identity.id, note, previous }];
@@ -2019,14 +2077,8 @@ export class AgentTaskService {
       for (const run of task.reviewRuns ?? []) if (!run.endedAt && run.pid && await this.alive(run.pid, run.pidImage)) { if (run.leaseId) this.deps.dispatcher.heartbeat(run.leaseId); task.nextAttemptAt = this.retryAt(task); await this.setState(task, "awaiting_verification", `Проверяющий процесс ${run.pid} ещё работает после потери связи; второй не запускается.`); return; }
       for (const run of task.reviewRuns ?? []) if (!run.endedAt && (run.pid || !run.leaseId || !this.deps.dispatcher.get(run.leaseId))) { if (run.leaseId) this.deps.dispatcher.release(run.leaseId); run.endedAt = this.iso(); run.outcome = "unknown"; }
       if (task.reviewRuns?.some(run => !run.endedAt && !run.pid && run.leaseId && this.deps.dispatcher.get(run.leaseId))) { task.nextAttemptAt = this.retryAt(task, 30000); await this.setState(task, "awaiting_verification", "После потери связи проверяющей модели исход генерации ещё сверяется по ресурсу; второй запуск запрещён."); return; }
-      if (missingProofPlan(task)) {
-        const step = "Уточнить проверки сохранённого результата. Не запускать исполнителя повторно.";
-        await this.saveReview(task, makeReview(task, machineVerdicts(task, [], this.now()), "continue", proofMessage, step, this.iso()));
-        task.reviewPending = false;
-        task.nextAttemptAt = undefined;
-        await this.setState(task, "paused", proofMessage, "verification_not_configured");
-        return;
-      }
+      if (task.attempts.length && !(await this.planOwnProof(task))) return;
+      if (controller.signal.aborted) return;
       const checks = task.spec.checks ?? [];
       await this.setState(task, "awaiting_verification", `Приёмщик: независимо проверяю ${checks.length} условий и ${task.contract.criteria.length} критериев.`, "verification");
       const results = [];
@@ -2034,7 +2086,25 @@ export class AgentTaskService {
       const admission = await this.deps.dispatcher.acquire({ class: "light", cpuSlots: 1, ramMiB: 256, holder: task.id, agentId: `acceptor:${task.id}`, origin: "agent", purpose: `Приёмщик · ${task.id} · независимые проверки`, ttlMs: 300000 });
       if (!admission.granted) { task.nextAttemptAt = this.retryAt(task, 30000); await this.saveReview(task, makeReview(task, [], "wait_resource", admission.reason, "Дождаться ресурсов для независимой проверки.", this.iso())); return; }
       const verificationHeartbeat = setInterval(() => this.deps.dispatcher.heartbeat(admission.lease.id), 30000); verificationHeartbeat.unref?.();
-      try { for (const check of checks) { if (controller.signal.aborted) return; results.push(await this.check(task, check, controller.signal)); } }
+      try {
+        if (task.proof?.packages.length && !task.proof.prepared && task.workdir) {
+          // Bounded by MAX_PREPARE_ATTEMPTS; the saved patch is not touched.
+          let ready: Preparation = { ok: false, needsNetwork: false, detail: "" };
+          while (!ready.ok && !ready.needsNetwork && task.proof.prepAttempts < MAX_PREPARE_ATTEMPTS && !controller.signal.aborted) {
+            task.proof.prepAttempts += 1;
+            await this.setState(task, "awaiting_verification", "Готовлю окружение рабочей копии для проверки. Исполнитель не запускается.", "proof_preparing", { attempt: task.proof.prepAttempts });
+            ready = await (this.deps.prepareProof ?? prepareEnvironment)(task.workdir, task.proof.packages, { allowNetwork: task.proof.allowNetwork, signal: controller.signal });
+          }
+          if (controller.signal.aborted) return;
+          if (!ready.ok) {
+            await this.holdProof(task, "missing_dependencies", ready.needsNetwork ? "Нужных пакетов нет в локальном хранилище. Разрешить один раз скачать их по lock-файлу этой копии?" : `Подготовить рабочую копию не удалось за ${task.proof.prepAttempts} попытки: ${ready.detail.slice(-700)}`, ready.needsNetwork ? "allow_network" : "recheck");
+            return;
+          }
+          task.proof.prepared = this.iso();
+          await this.event(task, "proof_prepared", ready.detail);
+        }
+        for (const check of checks) { if (controller.signal.aborted) return; results.push(await this.check(task, check, controller.signal)); }
+      }
       finally { clearInterval(verificationHeartbeat); this.deps.dispatcher.release(admission.lease.id); }
       const waiting = results.find(result => result.wait);
       if (waiting) {
@@ -2042,6 +2112,9 @@ export class AgentTaskService {
         await this.saveReview(task, makeReview(task, [], "wait_resource", waiting.wait!, "Дождаться независимых рецензентов; исполнитель повторно не запускается.", this.iso()));
         await this.setState(task, "awaiting_verification", waiting.detail, "review_waiting", { waitingFor: "resource" }); return;
       }
+      // A command that never ran says nothing about the implementation.
+      const silent = task.proof?.criteria.length ? results.slice(task.proof.from).find(result => !result.ok && result.check.type === "command" && /^Команда не запустилась|\[timeout \d+ ms\]/.test(result.detail)) : undefined;
+      if (silent) { await this.holdProof(task, "not_run", `${describeCheck(silent.check)}: ${silent.detail.slice(-500)}`, "recheck"); return; }
       const proofAfterChecks = task.spec.foreman ? await proofSnapshot(task) : undefined;
       if (task.result) task.result.checks = results;
       else task.result = { summary: "Исход восстановлен по независимым проверкам.", executor: task.executor ?? "unknown", changedFiles: task.attempts.at(-1)?.changedFiles ?? [], checks: results, workdir: task.workdir, cost: { tier: this.adapter(task.executor)?.profile.costTier ?? "local", providerCost: 0, note: "" } };
@@ -2062,15 +2135,6 @@ export class AgentTaskService {
       let modelOwnerReason: OwnerReason | undefined;
       let reason = "", nextStep = "", reviewer: import("./types").AcceptanceReview["reviewer"];
       // Deterministic failure is decisive; an LLM cannot override it or waive a criterion.
-      if (task.spec.dispatch === "manual" && checks.length && checks.every(c=>c.type==="file_content")
-        && !evidence.some(e=>e.ok && !e.truncated && e.content?.trim())) {
-        const why = "Нет целиком прочитанных файлов. Проверь пути и выбери материалы до 12 000 символов. Проверяющая модель не запускалась.";
-        await this.saveReview(task, makeReview(task, verdicts, "continue", why, "Уточнить файлы проверки без повторной генерации.", this.iso()));
-        task.reviewPending = false;
-        task.nextAttemptAt = undefined;
-        await this.setState(task, "paused", why, "verification_no_content");
-        return;
-      }
       if (!missing().length && (task.contract.criteria.some(c => c.review === "model") || task.spec.review?.forceStrong)) {
         const level = task.spec.review?.forceStrong || task.reviews?.some(r => r.decision === "change_approach") ? "strong" : "local";
         // A finished result must always get its independent check: the work is already spent, and blocking it
@@ -2132,6 +2196,7 @@ export class AgentTaskService {
           await this.setState(task, "awaiting_verification", "Foreman: исходники изменились во время проверки; нужна новая проверка.", "foreman_stale"); return;
         }
         if (!(await this.reconcileEffects(task))) { await this.saveReview(task, makeReview(task, verdicts, "blocked", "Критерии прошли, но исход внешнего действия ещё неизвестен.", "Восстановить журнал внешних действий.", this.iso())); await this.setState(task, "unknown_outcome", "Исход внешнего действия неизвестен."); return; }
+        if (task.proof) task.proof.obstacle = undefined;
         const review = makeReview(task, verdicts, "accept", reason || `Все обязательные критерии независимо подтверждены (${verdicts.length}); все проверки прошли.`, "Задача принята.", this.iso()); review.reviewer = reviewer;
         await this.saveReview(task, review); task.reviewPending = false;
         if (task.spec.foreman) task.foreman = { ...task.foreman, status: "current", checkedAt: this.iso(), nextCheckAt: new Date(this.now() + (task.spec.foreman.regressionIntervalMs ?? 60000)).toISOString(), fingerprint: proofFingerprint(proofAfterChecks ?? {}, results), regressions: task.foreman?.regressions ?? 0, acceptedReviewId: review.id };
@@ -2151,6 +2216,11 @@ export class AgentTaskService {
       let decision: import("./types").AcceptorDecision = ownerReason ? (modelStops ? modelDecision as "blocked" | "owner_action" : "owner_action") : modelStops ? "change_approach" : "continue";
       if (modelStops && !ownerReason) await this.event(task, "owner_reason_missing", `Приёмщик предложил остановку без допустимой причины для владельца; меняю способ. ${reason}`.slice(0, 1000));
       const review = makeReview(task, verdicts, decision, reason, nextStep, this.iso()); review.reviewer = reviewer;
+      if (task.proof) {
+        const failed = results.filter(result => !result.ok);
+        const code: ProofObstacleCode = failed.length || modelDecision === "continue" && unconfirmed.some(v => v.status === "missing") ? "defect" : "insufficient_evidence";
+        task.proof.obstacle = { code, text: (failed.length ? failed.map(result => `${describeCheck(result.check)}: ${result.detail.slice(-400)}`).join("\n") : unconfirmed.map(v => `${task.contract!.criteria.find(c => c.id === v.criterionId)?.description.slice(0, 160)}: ${v.reason}`).join("\n")).slice(0, 1500), action: "recheck", at: this.iso() };
+      }
       const previous = (task.reviews ?? []).filter(r => r.decision === "continue" || r.decision === "change_approach");
       const unchanged = previous.filter(r => r.failureSignature === review.failureSignature && r.resultFingerprint === review.resultFingerprint).length;
       if (!ownerReason && (decision === "change_approach" || unchanged + 1 >= (task.spec.retry?.sameFailureLimit ?? 2) && decision === "continue")) {
@@ -2225,6 +2295,17 @@ export class AgentTaskService {
       return { check, ok: unexpected.length === 0, detail: unexpected.length ? "Есть вызов вне заявленной области." : "Серверный журнал подтверждает имена всех действий внутри инструментального контура; проверка не утверждает состояние других процессов.", content: JSON.stringify({ allowed: check.allowed, boundary: boundedBuzha ? "Buzha structured actions are mediated by trusted server code. Model transport is text-only without native tools. Browser actions use the paired Profile 13 and the existing central SnarkBridge work policy. Protected actions remain refused centrally. A delivered click/upload is not proof of publication or sending. workspace_write only writes this task's local directory. This receipt is generated from server state, not the model report." : "Only the named mediated tools are audited; native executor activity is not covered by this check.", calls: calls.map(c => ({ id: c.id, at: c.at, tool: c.tool, arguments: c.arguments, ok: c.ok })) }), source: "SnarkRoute:server-mediated-tool-receipts", observedAt: this.iso(), durationMs: 0 };
     }
     if (check.type === "goldfish_review") return this.deps.goldfish ? this.deps.goldfish.check(task, check, signal ?? new AbortController().signal, () => this.deps.store.saveTask(task)) : { check, ok: false, detail: "Сервис ревью Goldfish не подключён.", wait: "сервис ревью Goldfish не подключён", source: "SnarkRoute:goldfish-review", durationMs: 0, observedAt: this.iso() };
+    if (check.type === "report") {
+      const summary = task.result?.summary ?? "";
+      return { check, ok: Boolean(summary.trim()), detail: "Сохранённый ответ исполнителя: сам результат текстового поручения, но не доказательство внешних фактов.", content: summary.slice(0, 12000), truncated: summary.length > 12000, source: "SnarkRoute:saved-result", observedAt: this.iso(), durationMs: 0 };
+    }
+    if (check.type === "service_state") {
+      const content = check.service === "queue"
+        ? JSON.stringify([...this.tasks.values()].filter(item => !TERMINAL_STATES.has(item.state)).sort((a, b) => this.effectivePriority(b) - this.effectivePriority(a) || a.createdAt.localeCompare(b.createdAt)).map((item, index) => ({ order: index + 1, id: item.id, title: item.title, state: item.state, priority: item.priority, after: item.dependsOn ?? [] })))
+        : await this.deps.serviceState?.(check.service).catch(error => `Ошибка чтения: ${String(error)}`);
+      const ok = content !== undefined && !content.startsWith("Ошибка чтения");
+      return { check, ok, detail: ok ? "Прочитано фактическое состояние сервиса." : content ?? "Чтение этого сервиса не подключено.", content: content?.slice(0, 12000), truncated: (content?.length ?? 0) > 12000, source: `SnarkRoute:state:${check.service}`, observedAt: this.iso(), durationMs: 0 };
+    }
     if (check.type === "tool_observations") return this.deps.toolObservations ? this.deps.toolObservations(task) : { check, ok: false, detail: "Транспорт независимого наблюдения инструментов не подключён.", source: "actor-tool-observations", durationMs: 0, observedAt: this.iso() };
     if (check.type === "tool" || check.type === "tool_used") {
       const observedAt = this.iso(), source = `agent-tool:${check.tool}`;
@@ -2702,6 +2783,10 @@ export function describeCheck(check: NonNullable<TaskSpec["checks"]>[number]): s
   if (check.type === "image") return `read scoped image for independent visual review: ${check.path}`;
   if (check.type === "file_content") return `read file content for independent review: ${check.path}`;
   if (check.type === "http") return `read ${check.url}: HTTP ${check.status ?? 200}${check.json ? `; ${check.json.path} = ${JSON.stringify(check.json.equals)}` : ""}${check.text ? `; contains ${check.text}` : ""}${check.absentText ? `; does not contain ${check.absentText}` : ""}${check.pattern ? `; /${check.pattern}/ ${check.matches?.distinct ? "distinct " : ""}matches ${check.matches?.min ?? 1}..${check.matches?.max ?? "∞"}` : ""}`;
+  if (check.type === "change") return `read the change of ${check.path}${check.parts > 1 ? ` (${check.part}/${check.parts})` : ""}`;
+  if (check.type === "change_list") return "read the list of changed files";
+  if (check.type === "report") return "read the saved result";
+  if (check.type === "service_state") return `read the actual state: ${check.service}`;
   if (check.type === "tool") return `independent tool ${check.tool}: ${check.json ? `${check.json.path} = ${JSON.stringify(check.json.equals)}` : ""}${check.text ? ` contains ${check.text}` : ""}`;
   if (check.type === "tool_used") return `actual model tool call and response recorded: ${check.tool}`;
   if (check.type === "browser_read") return `SnarkBrowser independently reads ${check.url}`;

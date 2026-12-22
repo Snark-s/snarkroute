@@ -10,7 +10,7 @@ const execFileAsync = promisify(execFile);
 const SKIP_DIRECTORIES = new Set([".git", "node_modules", ".venv", "__pycache__", "dist", ".next"]);
 const MAX_FILES = 5000;
 
-async function git(cwd: string, args: string[], timeout = 15_000): Promise<string> {
+export async function git(cwd: string, args: string[], timeout = 15_000): Promise<string> {
   const { stdout } = await execFileAsync("git", ["-C", cwd, ...args], { windowsHide: true, timeout, maxBuffer: 16 * 1024 * 1024, encoding: "utf8" });
   return stdout;
 }
@@ -119,7 +119,17 @@ export async function runCheck(check: TaskCheck, workdir: string | undefined, si
   try {
     if (signal?.aborted) return done(false, "Проверка отменена.");
     if (check.type === "foreman") return runForemanProbe(check, workdir, signal);
-    if (check.type === "tool" || check.type === "tool_used" || check.type === "tool_observations" || check.type === "acceptor_cycle" || check.type === "tool_scope" || check.type === "task_verified" || check.type === "goldfish_review" || check.type === "browser_read") return done(false, "Проверка требует общего agent-ops контекста.");
+    if (check.type === "change") {
+      if (!workdir) return done(false, "Нет рабочей папки.");
+      insideWorkdir(workdir, check.path);
+      const { changeText, PART_CHARS } = await import("./proof-plan");
+      const text = await changeText(workdir, check.path, check.base);
+      // The last part also reports growth after planning, so nothing is silently cut off.
+      if (check.part === check.parts && text.length > PART_CHARS * check.parts) outputTruncated = true;
+      return done(true, `Изменение ${check.path}, часть ${check.part} из ${check.parts}.`, text.slice(PART_CHARS * (check.part - 1), PART_CHARS * check.part) || "(пустое изменение)");
+    }
+    if (check.type === "change_list") return done(true, `Изменённых файлов: ${check.files.length}.`, JSON.stringify({ changedFiles: check.files, notShown: check.omitted, note: check.omitted.length ? "Files in notShown changed too, but their content was not provided. A criterion that depends on them is unverifiable." : "Every changed file is provided." }));
+    if (check.type === "report" || check.type === "service_state" || check.type === "tool" || check.type === "tool_used" || check.type === "tool_observations" || check.type === "acceptor_cycle" || check.type === "tool_scope" || check.type === "task_verified" || check.type === "goldfish_review" || check.type === "browser_read") return done(false, "Проверка требует общего agent-ops контекста.");
     if (check.type === "http") {
       const url = new URL(check.url);
       if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) return done(false, "Разрешены только HTTP(S) URL без учётных данных.");
@@ -160,9 +170,12 @@ export async function runCheck(check: TaskCheck, workdir: string | undefined, si
     }
     const timeoutMs = Math.min(Math.max(check.timeoutMs ?? 120_000, 1000), 15 * 60_000);
     const needsShell = process.platform === "win32" && /^(npm|pnpm|npx|yarn)$|\.(cmd|bat)$/i.test(check.command);
+    const isolated = check.isolated ? (await import("./proof-plan")).isolatedEnv() : {} as NodeJS.ProcessEnv;
+    const cwd = check.cwd && workdir ? insideWorkdir(workdir, check.cwd) : workdir;
     return await new Promise<CheckResult>(resolvePromise => {
-      const { SNARKROUTE_LAUNCHER_TOKEN: _launcher, SNARKROUTE_MCP_TOKEN: _mcp, ...env } = process.env;
-      const child = spawn(check.command, check.args ?? [], { cwd: workdir, shell: needsShell, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...env, CI: "1", NO_COLOR: "1" } });
+      const { SNARKROUTE_LAUNCHER_TOKEN: _launcher, SNARKROUTE_MCP_TOKEN: _mcp, ...full } = check.isolated ? isolated : process.env;
+      const env: NodeJS.ProcessEnv = full;
+      const child = spawn(check.command, check.args ?? [], { cwd, shell: needsShell, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...env, CI: "1", NO_COLOR: "1" } });
       let output = "";
       let interrupted = false;
       const append = (chunk: unknown) => { const next = output + String(chunk); outputTruncated ||= next.length > 12000; output = next.slice(-16_000); };
