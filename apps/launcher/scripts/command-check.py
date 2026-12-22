@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 project = runpy.run_path(str(Path(__file__).with_name("project-context-check.py")))
+TABS = runpy.run_path(str(Path(__file__).with_name("dashboard-check.py")))["TABS"]
 LAUNCHER, ORIGIN = project["LAUNCHER"], project["ORIGIN"]
 ROOT = project["ROOT"]
 HEADER = project["base"]["HEADER"]
@@ -68,8 +69,8 @@ def check(page, stand, api, folder, media):
     def button(name):
         return page.get_by_role("button", name=name, exact=True)
 
-    expect(tabs).to_have_count(8)
-    for i in range(8):
+    expect(tabs).to_have_count(len(TABS))
+    for i in range(len(TABS)):
         tabs.nth(i).click()
         command("Поиск")
         page.keyboard.press("Escape")

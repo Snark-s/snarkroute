@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { SnarkRouteAtomicAgentRuntime } from "../src/jabberwock-memory/atomic-agent-runtime";
 import { SnarkRouteAtomicTextRuntime } from "../src/jabberwock-memory/supervisor-bridge";
-vi.mock("../src/services/local-runtime-supervisor", () => ({ assertLocalRuntimeAdmission: vi.fn(async () => undefined) }));
+vi.mock("../src/services/local-runtime-supervisor", () => ({ assertLocalRuntimeAdmission: vi.fn(async () => undefined), localRuntimeForOnDemandModel: vi.fn(() => undefined), ensureLocalModelReady: vi.fn(async () => { throw new Error("Unexpected on-demand local start in this test"); }) }));
 
 it("forwards native tools/messages through Model Gateway/local adapter and preserves assistant/tool IDs", async () => {
   const root = await mkdtemp(join(tmpdir(), "native-provider-test-"));

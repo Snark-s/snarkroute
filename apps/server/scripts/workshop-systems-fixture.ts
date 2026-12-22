@@ -1,9 +1,26 @@
 /** Real HTTP handlers against a disposable store. No socket, executor, model, inbox or owner credentials. */
 import assert from "node:assert/strict";
 import { createInterface } from "node:readline";
-import { appendFile, mkdir, mkdtemp, rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { appendFile, mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import Fastify from "fastify";
+
+/** A disposable tree where kie sources are newer than its dist, as in the worktree on 16 December 2026. */
+async function stalePackageTree(root: string) {
+  const old = Date.parse("2026-12-12T17:37:00Z") / 1000, edit = Date.parse("2026-12-16T14:44:00Z") / 1000;
+  const files: Array<[string, number, string]> = [
+    ["apps/server/package.json", old, JSON.stringify({ dependencies: { "@snarkroute/kie": "workspace:*" } })],
+    ["packages/adapters/kie/package.json", old, JSON.stringify({ name: "@snarkroute/kie", main: "dist/index.js" })],
+    ["packages/adapters/kie/src/index.ts", edit, "export {};"],
+    ["packages/adapters/kie/dist/index.js", old, "export {};"],
+  ];
+  for (const [path, at, text] of files) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), text);
+    await utimes(join(root, path), at, at);
+  }
+  return root;
+}
 
 async function main() {
   const initial = process.cwd();
@@ -24,6 +41,8 @@ async function main() {
         ({ projects: [{ id: "edition", title: "Макет книги", path: join(dir, "projects", "book") }] }) });
       const { attachSentinel } = await import("../src/services/sentinel-runtime");
       const { operationDiagnostics } = await import("../src/services/sentinel-operations");
+      const { packageBuilds } = await import("../src/services/workshop-version");
+      const packageTree = await stalePackageTree(join(dir, "package-tree"));
       const control = attachSentinel(api, {
         dataDir: join(dir, "checks"), tiles: () => [], clock: async () => true,
         passportCheck: async () => ({ errors: [], warnings: [] }),
@@ -32,6 +51,7 @@ async function main() {
           ...operationDiagnostics({ tasks: ops.tasks.list(), incomplete: false, locks: [{ state: "suspect" }],
             jobs: [{ lastOk: false }] }),
           server: { state: "warning", dirty: true, revision: "123456789abc" }, frontend: { state: "warning" },
+          packages: await packageBuilds(packageTree),
         }),
       });
       await control.runNow();

@@ -27,10 +27,14 @@ MODE = "/api/system/park"
 COZY = "/api/system/apps/cozyclay/status"
 BEAM = "/api/system/apps/beamish/status"
 CATALOG = "/api/models/for-node/local_video_upscale"
+DK_NEURO = "/api/system/apps/dk-neuro/status"
 SESSION = "/api/agent-ops/owner-session"
 PUBLISHER = "/project-publisher/status"
 VERSION = "/workshop-version.json"
 HEADER = "x-snarkroute-owner-session"
+# Classic horizontal tabs. «Студия» and «Библиотеки» came from the owner's main on 16 December 2026.
+TABS = ["Секретарь", "Задачи", "Агенты", "Инструменты", "Студия", "Библиотеки",
+        "Система", "Сегодня", "Проекты", "Исследования"]
 # No socket or external credentials. The same test login and status routes as the preview.
 SNAPSHOT = """
 import { openPreviewAgentOps } from "./scripts/workshop-preview-agent-ops.ts";
@@ -93,6 +97,8 @@ class Stand:
             PUBLISHER: dict(ok=True, service="project-publisher-control", available=True,
                             running=False, healthy=False, external=False, operation=None),
             CATALOG: dict(modelCount=0, models=[]),
+            # DK-Neuro card from the owner's main: not installed on the stand, so nothing can be started.
+            DK_NEURO: dict(installed=False, imageReady=False, running=False, url="http://127.0.0.1:5187/", backend=False),
         }
         context.route("**/*", self.serve)
 
@@ -138,7 +144,9 @@ def display_check(page, stand):
     draft.fill(text)
     tabs = page.get_by_role("tablist", name="Разделы мастерской")
     expect(tabs).to_have_attribute("aria-orientation", "horizontal")
-    expect(tabs.get_by_role("tab")).to_have_count(8)
+    expect(tabs.get_by_role("tab")).to_have_count(len(TABS))
+    labels = tabs.get_by_role("tab").evaluate_all("items => items.map(item => item.getAttribute('aria-label'))")
+    assert labels == TABS, labels
     expect(page.locator(".launcherBrand img")).to_have_attribute("src", "/launcher-icon.png")
     assert page.locator(".launcherBrand img").evaluate("el => el.complete && el.naturalWidth > 0")
     for width, height in [(1920, 1080), (1440, 900), (1366, 768), (1280, 800), (390, 844)]:

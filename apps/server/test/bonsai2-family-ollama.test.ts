@@ -11,8 +11,10 @@ const experimental = { BONSAI2_OLLAMA_EXPERIMENTAL: "1" };
 describe("Bonsai 2 family via experimental local Ollama", () => {
   it("never automatically enables an unverified runtime", () => {
     const configs = localOpenAiConfigs({});
-    expect(configs).toHaveLength(1);
     expect(configs[0].baseUrl).toBe(localServiceUrl("bonsai_inference", "/v1"));
+    // Installed Ollama models are discovered on their own, but the experimental Bonsai 2 IDs stay off.
+    expect(configs.flatMap(config => config.modelIds ?? [])).not.toEqual(expect.arrayContaining([BONSAI2_OLLAMA_MODEL_IDS[0]]));
+    for (const config of configs.slice(1)) expect(config).toMatchObject({ optionalDiscovery: true, modelIds: undefined });
   });
 
   it("offers four allowlisted routes only when experimental use is explicitly enabled", () => {
@@ -46,9 +48,11 @@ describe("Bonsai 2 family via experimental local Ollama", () => {
 
   it("exposes only installed physical model IDs and preserves size-specific names", async () => {
     const config = localOpenAiConfigs(experimental)[1];
-    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
-      object: "list", data: [{ id: "bonsai-2:9b" }, { id: "other-local:latest" }]
-    }), { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+    // Ollama must prove its identity via /api/version and the OpenAI list contract before models are trusted.
+    const fetchImpl = vi.fn(async (input: unknown) => new Response(JSON.stringify(String(input).endsWith("/api/version")
+      ? { version: "0.13.0" }
+      : { object: "list", data: [{ id: "bonsai-2:9b", object: "model" }, { id: "other-local:latest", object: "model" }] }
+    ), { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
     const models = await discoverLocalOpenAiModels({ config, fetchImpl });
     expect(models.map(model => model.providerModelId)).toEqual(["bonsai-2:9b"]);
     expect(models[0]).toMatchObject({
