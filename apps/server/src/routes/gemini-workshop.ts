@@ -102,8 +102,8 @@ function textPriceView(pricing: { prompt: number; completion: number } | undefin
  * Image price: only the owner's local manual override (the file the adapter already reads) can give a number,
  * and it is labelled as a local, not officially re-verified price. Nothing is invented.
  */
-async function imagePriceView(model: string): Promise<GeminiPriceView> {
-  const localPricingConfig = await readLocalGeminiPricingConfig();
+async function imagePriceView(model: string, config?: Awaited<ReturnType<typeof readLocalGeminiPricingConfig>>): Promise<GeminiPriceView> {
+  const localPricingConfig = config ?? await readLocalGeminiPricingConfig();
   const quote = estimateGeminiPricingQuote({
     provider: PROVIDER,
     providerModel: model,
@@ -230,8 +230,9 @@ export async function registerGeminiWorkshopRoutes(app: FastifyInstance) {
         geminiModelsForCatalogV1()
       ]);
       const prices: Record<string, GeminiPriceView> = {};
+      const pricingConfig = await readLocalGeminiPricingConfig();
       for (const id of Object.keys(support.text)) prices[id] = textPriceView(support.text[id], support, null);
-      for (const id of support.image) prices[id] = await imagePriceView(id);
+      for (const id of support.image) prices[id] = await imagePriceView(id, pricingConfig);
       const models = classifyGeminiModels(
         raw,
         catalog.map(row => ({ providerModelId: row.providerModelId, capabilities: row.capabilities, inputTypes: row.inputTypes, outputTypes: row.outputTypes })),
