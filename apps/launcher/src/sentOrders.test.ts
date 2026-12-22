@@ -3,7 +3,7 @@ import { readSentOrders, rememberOrder } from "./sentOrders";
 
 const store = new Map<string, string>();
 beforeEach(() => { store.clear(); vi.stubGlobal("localStorage", { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } }); });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); });
 const order = (n: number) => ({ taskId: `t-${n}`, at: new Date(n * 1000).toISOString(), text: `Поручение ${n}` });
 
 it("keeps the last twenty orders, newest first, one row per task", () => {
