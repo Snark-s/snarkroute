@@ -9,15 +9,23 @@ import { TERMINAL_STATES, type AgentIdentity, type AgentTask } from "./types";
  * restart SnarkRoute (through the launcher, with the token the launcher gave this server) and SnarkBridge. Every
  * restart is logged with its reason; none starts while a task has an external action in flight (a restart then would
  * leave a send or a publish with an unknown outcome); one per service per 5 minutes, at most 8 a day.
+ * The owner may raise the daily limit for named agents until a date (22.12.2026: 24 for the end of stage Ж); it falls back by itself.
  */
 export type RestartService = "snarkroute" | "snarkbridge";
-export type RestartGrant = { allowedAgents: string[]; decision?: string };
+export type RaisedLimit = { perDay: number; agents: string[]; until: string };
+export type RestartGrant = { allowedAgents: string[]; decision?: string; raisedLimit?: RaisedLimit };
 export type RestartEntry = { at: string; service: RestartService; agentId: string; reason: string; outcome: "started" | "refused" | "failed"; detail?: string };
 
 /** The 30-minute SnarkBridge check on the Workshop clock (owner, 02.12.2026). Its restarts are paced by that clock. */
 export const BRIDGE_WATCH_ID = "system:snarkbridge-watch";
 
-const MIN_INTERVAL_MS = 5 * 60_000, DAILY_LIMIT = 8;
+const MIN_INTERVAL_MS = 5 * 60_000, DAILY_LIMIT = 8, RAISED_LIMIT_MAX = 24;
+
+function raisedLimit(value: unknown): RaisedLimit | undefined {
+  const raised = value as Partial<RaisedLimit> | undefined;
+  if (!raised || !Number.isInteger(raised.perDay) || !Array.isArray(raised.agents) || !Number.isFinite(Date.parse(String(raised.until)))) return undefined;
+  return { perDay: Math.min(RAISED_LIMIT_MAX, Math.max(DAILY_LIMIT, raised.perDay!)), agents: raised.agents.filter(id => typeof id === "string"), until: String(raised.until) };
+}
 
 export class ServiceRestart {
   constructor(private readonly deps: {
@@ -31,7 +39,13 @@ export class ServiceRestart {
 
   async grant(): Promise<RestartGrant> {
     const parsed = await readFile(this.deps.grantFile, "utf8").then(text => JSON.parse(text) as Partial<RestartGrant>).catch(() => undefined);
-    return { allowedAgents: Array.isArray(parsed?.allowedAgents) ? parsed!.allowedAgents.filter(id => typeof id === "string") : [], ...(parsed?.decision ? { decision: parsed.decision } : {}) };
+    const raised = raisedLimit(parsed?.raisedLimit);
+    return { ...(raised ? { raisedLimit: raised } : {}), allowedAgents: Array.isArray(parsed?.allowedAgents) ? parsed!.allowedAgents.filter(id => typeof id === "string") : [], ...(parsed?.decision ? { decision: parsed.decision } : {}) };
+  }
+
+  private async dailyLimit(agentId: string) {
+    const raised = (await this.grant()).raisedLimit;
+    return raised && raised.agents.includes(agentId) && this.now() < Date.parse(raised.until) ? raised.perDay : DAILY_LIMIT;
   }
 
   async journal(limit = 50): Promise<RestartEntry[]> {
@@ -66,7 +80,8 @@ export class ServiceRestart {
     const now = this.now(), started = (await this.journal(500)).filter(entry => entry.outcome === "started");
     const last = started.filter(entry => entry.service === service).at(-1);
     if (last && now - Date.parse(last.at) < MIN_INTERVAL_MS) await refuse(`${service} уже перезапускали в ${last.at} (${last.agentId}); следующий перезапуск не раньше чем через 5 минут после предыдущего.`, "RESTART_TOO_SOON");
-    if (agentId !== BRIDGE_WATCH_ID && started.filter(entry => entry.agentId !== BRIDGE_WATCH_ID && now - Date.parse(entry.at) < 24 * 3600_000).length >= DAILY_LIMIT) await refuse(`За сутки уже ${DAILY_LIMIT} перезапусков: похоже на петлю. Нужна диагностика, а не новый перезапуск.`, "RESTART_DAILY_LIMIT");
+    const dailyLimit = await this.dailyLimit(agentId);
+    if (agentId !== BRIDGE_WATCH_ID && started.filter(entry => entry.agentId !== BRIDGE_WATCH_ID && now - Date.parse(entry.at) < 24 * 3600_000).length >= dailyLimit) await refuse(`За сутки уже ${dailyLimit} перезапусков: похоже на петлю. Нужна диагностика, а не новый перезапуск.`, "RESTART_DAILY_LIMIT");
     try {
       const result = await this.deps.restart[service]();
       await this.log({ service, agentId, reason: why, outcome: "started" });

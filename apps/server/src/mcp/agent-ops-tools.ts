@@ -121,7 +121,7 @@ export function registerAgentOpsTools(server: McpServer, identityOf: (ops: Agent
 
   // D-19 (owner, 13.11.2026): the agents the owner named restart SnarkRoute and SnarkBridge themselves. Loaded on call only.
   server.registerTool("workshop_restart", {
-    description: "Restart SnarkRoute (through the launcher; loads merged code, R-06) or SnarkBridge. Only agents the owner allowed (D-19, data/agent-ops/service-restart.json); a reason is required and logged. Refused while a task has an external action in flight, within 5 minutes of the previous restart of that service, and after 8 a day. After a SnarkRoute restart this MCP session goes stale and agent-ops needs about a minute to warm up: continue over HTTP POST /api/agent-ops/restart or reconnect.",
+    description: "Restart SnarkRoute (through the launcher; loads merged code, R-06) or SnarkBridge. Only agents the owner allowed (D-19, data/agent-ops/service-restart.json); a reason is required and logged. Refused while a task has an external action in flight, within 5 minutes of the previous restart of that service, and after 8 a day (the owner may raise it for named agents until a date). After a SnarkRoute restart this MCP session goes stale and agent-ops needs about a minute to warm up: continue over HTTP POST /api/agent-ops/restart or reconnect.",
     inputSchema: { service: z.enum(["snarkroute", "snarkbridge"]), reason: z.string().min(5).max(500) }, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false }
   }, async input => run(async (ops, identity) => (await import("../agent-ops/service-restart")).serviceRestart(() => ops.tasks.list({ limit: 10000 })).restart(identity, input.service, input.reason))());
 

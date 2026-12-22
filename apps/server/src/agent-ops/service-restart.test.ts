@@ -7,9 +7,9 @@ import type { AgentIdentity, AgentTask } from "./types";
 
 // D-19, 13.11.2026: merged code waited for the owner's restart (the launcher refused agents) while he asked for none.
 const who = (id: string, kind: AgentIdentity["kind"] = "mcp") => ({ id, kind, label: id, policy: {} } as unknown as AgentIdentity);
-async function setup(tasks: AgentTask[] = []) {
+async function setup(tasks: AgentTask[] = [], grant: Record<string, unknown> = {}) {
   const dir = await mkdtemp(join(tmpdir(), "restart-"));
-  await writeFile(join(dir, "grant.json"), JSON.stringify({ allowedAgents: ["mcp:claude-code"], decision: "D-19" }));
+  await writeFile(join(dir, "grant.json"), JSON.stringify({ allowedAgents: ["mcp:claude-code"], decision: "D-19", ...grant }));
   let now = Date.parse("2026-11-13T09:00:00Z");
   const restart = { snarkroute: vi.fn(async () => ({ operation: "restart" })), snarkbridge: vi.fn(async () => ({ running: true })) };
   const service = new ServiceRestart({ grantFile: join(dir, "grant.json"), journalFile: join(dir, "journal.jsonl"), tasks: () => tasks, restart, now: () => now });
@@ -52,6 +52,26 @@ describe("agents restart SnarkRoute and SnarkBridge (D-19)", () => {
     for (let n = 0; n < 6; n++) { advance(6 * 60_000); await service.restart(who("mcp:claude-code"), "snarkroute", `restart ${n}`); }
     advance(6 * 60_000);
     await expect(service.restart(who("mcp:claude-code"), "snarkroute", "ninth today")).rejects.toMatchObject({ code: "RESTART_DAILY_LIMIT" });
+  });
+
+  it("the owner raises the daily limit for a named agent until a date; others and later days keep 8", async () => {
+    const agents = ["mcp:claude-code", "mcp:other"], fill = async (kit: Awaited<ReturnType<typeof setup>>, count: number) => {
+      for (let n = 0; n < count; n++) { await kit.service.restart(who("mcp:claude-code"), "snarkroute", `restart ${n}`); kit.advance(6 * 60_000); }
+    };
+    const raised = (value: unknown) => setup([], { allowedAgents: agents, raisedLimit: value });
+    const kit = await raised({ perDay: 12, agents: ["mcp:claude-code"], until: "2026-11-14T00:00:00Z" });
+    await fill(kit, 8);
+    await expect(kit.service.restart(who("mcp:other"), "snarkroute", "not named")).rejects.toMatchObject({ code: "RESTART_DAILY_LIMIT" });
+    await fill(kit, 4);
+    await expect(kit.service.restart(who("mcp:claude-code"), "snarkroute", "thirteenth")).rejects.toMatchObject({ code: "RESTART_DAILY_LIMIT" });
+    const huge = await raised({ perDay: 1000, agents: ["mcp:claude-code"], until: "2026-11-14T00:00:00Z" });
+    await fill(huge, 24);
+    await expect(huge.service.restart(who("mcp:claude-code"), "snarkroute", "never above 24")).rejects.toMatchObject({ code: "RESTART_DAILY_LIMIT" });
+    for (const value of [{ perDay: 24, agents: ["mcp:claude-code"], until: "2026-11-13T09:30:00Z" }, { perDay: 24, agents: ["mcp:claude-code"], until: "soon" }, { perDay: "24", agents: ["mcp:claude-code"], until: "2026-11-14T00:00:00Z" }]) {
+      const plain = await raised(value);
+      await fill(plain, 8);
+      await expect(plain.service.restart(who("mcp:claude-code"), "snarkroute", "ninth")).rejects.toMatchObject({ code: "RESTART_DAILY_LIMIT" });
+    }
   });
 
   it("the SnarkBridge watch does not spend the agents' daily budget but keeps the in-flight guard", async () => {
