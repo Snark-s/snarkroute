@@ -15,11 +15,13 @@ export type ScheduleJob = {
   /** e.g. the owner stopped the agent: the job is shown as paused and does not run. */
   enabled?: () => boolean | Promise<boolean>;
   note?: string;
+  /** A pass that could not run now (busy computer, dropped connection) is repeated sooner than the next regular time. */
+  retry?: { everyMs: number; times: number; when?: (error: unknown) => boolean };
   /** Not before this long after registration (after every restart), even if a persisted run is overdue. */
   firstDelayMs?: number;
 };
 export type ScheduleSource = { id: string; title: string; owner: string; cadence: string; where: string; kind: "in_process" | "external"; managedBy: string; plannedMove?: string };
-export type ScheduleState = { lastStartedAt?: string; lastFinishedAt?: string; lastOk?: boolean; lastError?: string; lastSkipped?: string; runs: number; failures: number; nextDueAt?: string };
+export type ScheduleState = { lastStartedAt?: string; lastFinishedAt?: string; lastOk?: boolean; lastError?: string; lastSkipped?: string; runs: number; failures: number; nextDueAt?: string; /** Early repeats already made after the last failure. */ retries?: number };
 
 const MOSCOW_OFFSET_MS = 3 * 60 * 60_000; // Europe/Moscow has no DST
 
@@ -97,6 +99,7 @@ export class WorkshopScheduler {
   private async execute(job: ScheduleJob, state: ScheduleState, manual = false): Promise<void> {
     const started = this.now();
     const previousOk = state.lastOk;
+    let repeatAt: number | undefined;
     try {
       if (job.enabled && !(await job.enabled())) { state.lastSkipped = "приостановлено владельцем"; return; }
       if (job.class === "heavy") {
@@ -105,12 +108,16 @@ export class WorkshopScheduler {
       }
       state.lastSkipped = undefined; state.lastStartedAt = new Date(started).toISOString();
       await job.run();
-      state.lastOk = true; state.lastError = undefined; state.runs += 1;
+      state.lastOk = true; state.lastError = undefined; state.retries = undefined; state.runs += 1;
     } catch (error) {
       state.lastOk = false; state.failures += 1; state.lastError = String(error instanceof Error ? error.message : error).slice(0, 500);
+      const made = state.retries ?? 0;
+      if (job.retry && made < job.retry.times && (job.retry.when?.(error) ?? true)) { repeatAt = this.now() + job.retry.everyMs; state.retries = made + 1; }
+      else state.retries = undefined;
     } finally {
       if (state.lastStartedAt && Date.parse(state.lastStartedAt) >= started) state.lastFinishedAt = new Date(this.now()).toISOString();
-      if (!manual || !state.nextDueAt) state.nextDueAt = new Date(nextDue(job.cadence, started)).toISOString();
+      const regular = nextDue(job.cadence, started);
+      if (!manual || !state.nextDueAt || repeatAt !== undefined) state.nextDueAt = new Date(Math.min(regular, repeatAt ?? regular)).toISOString();
       // Fast loops (seconds) are written when their result changes and at least once a minute, not every pass.
       const fast = "everyMs" in job.cadence && job.cadence.everyMs < 60_000;
       const unchanged = state.lastOk === true && previousOk === true;

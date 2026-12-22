@@ -288,6 +288,9 @@ export class OwnerMailDigest {
     return (["08:30", "18:00"] as const).map((dailyAt, index) => ({
       id: index ? "owner.mail.evening" : "owner.mail.morning", title: `Яндекс-почта владельца, папка ${OWNER_MAIL_FOLDER}: полезное — в утреннюю сводку`, owner: "app:secretary", cadence: { dailyAt }, class: "light" as const,
       note: "Только чтение через SnarkBridge. Сначала подписки, при недоступности — проверенная локальная модель. Без инструментов. Отключение через OWNER_MAIL_DIGEST_ENABLED=0.",
+      // A busy computer or a dropped connection at 18:00 used to cost the whole evening (6 of 13 passes by 22.12.2026).
+      // A letter that does not fit or a model that answers badly will not improve in half an hour: those wait.
+      retry: { everyMs: 30 * 60_000, times: 6, when: (error: unknown) => !(error instanceof MailDeferred && ["answer", "capacity"].includes(error.reason)) },
       enabled: () => this.enabled(), run: () => this.run()
     }));
   }

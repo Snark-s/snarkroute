@@ -91,4 +91,22 @@ describe("E1: one Workshop clock", () => {
     expect(await saved()).toMatchObject({ lastOk: true, runs: 5 });
     expect(scheduler.list().jobs[0].runs).toBe(5);
   });
+
+  it("repeats a daily pass that met a busy computer instead of losing the day, a bounded number of times", async () => {
+    const f = await fixture(); let runs = 0, error: Error | undefined = new Error("компьютер занят");
+    const job = { id: "mail", title: "mail", owner: "x", cadence: { dailyAt: "11:00" }, class: "light" as const, run: async () => { runs++; if (error) throw error; },
+      retry: { everyMs: 30 * 60_000, times: 2, when: (reason: unknown) => String(reason).includes("занят") } };
+    let scheduler = f.make(); scheduler.register(job);
+    const pass = async (minutes = 0) => { f.advance(minutes * 60_000); await scheduler.tick(); await scheduler.drain(); return scheduler.list().jobs[0]; };
+    expect(await pass()).toMatchObject({ lastOk: false, nextDueAt: "2026-11-10T08:30:00.000Z" });
+    expect((await pass(29)).runs + runs).toBe(1);
+    scheduler = f.make(); scheduler.register(job); // a restart keeps the early repeat
+    error = undefined;
+    expect(await pass(1)).toMatchObject({ lastOk: true, nextDueAt: "2026-11-11T08:00:00.000Z" }); expect(runs).toBe(2);
+    error = new Error("компьютер занят"); f.advance(23.5 * 60 * 60_000 - 30 * 60_000);
+    await pass(30); await pass(30);
+    expect(await pass(30)).toMatchObject({ lastOk: false, nextDueAt: "2026-11-12T08:00:00.000Z" }); expect(runs).toBe(5);
+    error = new Error("ответ не разобран"); f.advance(23 * 60 * 60_000);
+    expect(await pass()).toMatchObject({ nextDueAt: "2026-11-13T08:00:00.000Z" }); expect(runs).toBe(6);
+  });
 });
