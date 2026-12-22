@@ -1,4 +1,5 @@
-﻿import { awaitsIntegration, taskNotice, taskView } from "./task-view";
+﻿import { loadOf, type ActivitySample } from "./activity";
+import { awaitsIntegration, taskNotice, taskView } from "./task-view";
 import { expectedProof, planProof, prepareEnvironment, PROOF_OBSTACLE_LABELS, type Preparation, type ProofObstacleCode } from "./proof-plan";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
@@ -1288,6 +1289,38 @@ export class AgentTaskService {
     task.contract!.revision += 1;
     await this.persist(task, "proof_planned", `Приёмщик сам составил план проверки: ${plan.labels.join("; ")}.`, { checks: plan.checks.length, omitted: plan.omitted });
     return true;
+  }
+
+  /** Peaks only, saved with the next change of the task: a sample is not worth a write of its own. */
+  recordLoad(sample: ActivitySample): void {
+    for (const id of this.running.keys()) {
+      const attempt = this.get(id)?.attempts.at(-1), load = attempt?.pid && !attempt.endedAt ? loadOf(sample, attempt.pid) : undefined;
+      if (!attempt || !load) continue;
+      const old = attempt.load, peak = (key: keyof typeof load) => Math.max(old?.[key] ?? 0, load[key]);
+      attempt.load = { ramMiB: peak("ramMiB"), vramMiB: peak("vramMiB"), gpuPercent: peak("gpuPercent"), cpuPercent: peak("cpuPercent"), samples: (old?.samples ?? 0) + 1 };
+    }
+  }
+
+  /**
+   * The owner's own words added to the task: the next executor reads them, the contract keeps the previous version.
+   * Criteria, rights and budget stay as they are; a paused task stays paused and nothing starts because of the words.
+   */
+  async clarify(id: string, identity: AgentIdentity, words: unknown): Promise<AgentTask> {
+    const task = this.require(id), text = typeof words === "string" ? words.trim() : "";
+    if (!text || text.length > 6000) throw new AgentOpsError("BAD_REQUEST", "Уточнение: непустой текст до 6000 символов.", {}, 400);
+    if (TERMINAL_STATES.has(task.state)) throw new AgentOpsError("BAD_STATE", "Поручение завершено. Принятый результат можно вернуть на доработку.", {}, 409);
+    if (this.running.has(id) || this.verifying.has(id) || this.watching.has(id)) throw new AgentOpsError("STILL_RUNNING", "Исполнитель сейчас работает и уточнения не увидит. Поставь поручение на паузу и повтори.", {}, 409);
+    if (activeDispatch(task)) throw new AgentOpsError("STILL_RUNNING", "Поручение уже передано исполнителю. Отзови передачу и повтори.", {}, 409);
+    const addition = `Уточнение владельца от ${new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow", dateStyle: "short", timeStyle: "short" }).format(this.now())} МСК:\n${text}`;
+    const prompt = task.handoff?.prompts.at(-1)?.text;
+    if (prompt && prompt.length + addition.length + 2 > HANDOFF_PROMPT_MAX) throw new AgentOpsError("BAD_REQUEST", "Вместе с уточнением текст поручения слишком длинный.", {}, 400);
+    const paused = task.state === "paused", requested = task.pauseRequestedAt;
+    if (paused) task.pauseRequestedAt ??= this.iso();
+    try { await this.amend(id, identity, { goal: `${task.spec.goal}\n\n${addition}` }, `уточнение владельца: ${text.slice(0, 200)}`); }
+    finally { task.pauseRequestedAt = requested; }
+    if (prompt) this.pushPromptVersion(task, `${prompt}\n\n${addition}`, identity.id, "owner_edit");
+    await this.persist(task, "owner_clarified", "Владелец уточнил поручение. Уточнение увидит следующий исполнитель.");
+    return task;
   }
 
   async amend(id: string, identity: AgentIdentity, patch: Partial<TaskSpec>, note: string): Promise<AgentTask> {

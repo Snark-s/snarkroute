@@ -111,6 +111,7 @@ export function setBridgeClientLevel(id: string, change: { accessLevel?: number;
 }
 
 function stateDir(path: string): string { return readConfig(path).state_dir; }
+export const bridgeStateDir = (path = bridgeConfigPath()): string => stateDir(path);
 
 const resourceProfiles = ["light", "standard", "ai", "unlimited", "custom"] as const;
 type ResourceProfile = { profile: typeof resourceProfiles[number]; limit_mib?: number };

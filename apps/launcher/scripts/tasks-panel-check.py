@@ -60,7 +60,7 @@ def exercise(page, dist):
 
     def serve(route):
         path = urlsplit(route.request.url).path
-        if route.request.method == "POST" and path.endswith(("/budget", "/owner-review")) and route.request.url.startswith(ORIGIN + "/"):
+        if route.request.method == "POST" and path.endswith(("/budget", "/owner-review", "/clarify", "/open-file")) and route.request.url.startswith(ORIGIN + "/"):
             writes.append((path.rsplit("/", 1)[1], route.request.post_data_json))
             return route.fulfill(json={"ok": True})
         if not route.request.url.startswith(ORIGIN + "/") or route.request.method != "GET":
@@ -168,18 +168,36 @@ def exercise(page, dist):
     responses["automation-policy"] = dict(policy=responses["status"]["automationPolicy"])
     registry["items"].clear()
     registry["coverage"] = [dict(id="p", label="Project Publisher", coverage="separate", note="Публикации не показаны."), dict(id="f", label="Forma", coverage="tasks", note="Инструмент.")]
+    registry["sources"] = dict(tove=dict(label="Шорёк", ok=True, note="программа закрыта, показано сохранённое в её базе"), mixar=dict(label="Mixar", ok=False, error="файл повреждён"),
+                               snarkbridge=dict(label="SnarkBridge", ok=True), publisher=dict(label="Project Publisher", ok=True))
+    registry["items"] += [
+        dict(system="snarkbridge", externalId="agent_1", title="chatgpt → Мастерская", state="waiting", progress="в очереди", updatedAt=AT, taskId=parent_id, task=dict(id=parent_id, title="Контроль родительского поручения", state="paused")),
+        dict(system="publisher", externalId="город:site", title="Город → site", state="done", progress="опубликовано", updatedAt=AT, url="https://site.example/work")]
+    responses["tasks/" + result_id]["task"]["result"]["changedFiles"] = ["Смета, итог.md", "run.cmd"]
+    responses["tasks/" + result_id + "/tree"]["tree"]["attempts"][0]["load"] = dict(ramMiB=1536, vramMiB=512, gpuPercent=31.4, cpuPercent=0, samples=4)
     forbidden.clear()
     page.reload()
     parent_title = "Контроль родительского поручения"
     child_title = "Контроль дочернего поручения"
-    expect(page.locator(".goalStageTitle", has_text=parent_title)).to_have_count(1)
+    expect(page.locator(".taskLine .goalStageTitle", has_text=parent_title)).to_have_count(1)
     expect(page.locator(".goalStageTitle", has_text=child_title)).to_have_count(1)
     expect(page.locator(".taskProgress")).to_have_count(1)
     expect(page.locator(".taskProgress")).to_contain_text("результат принят")
     parent_row = page.locator(".taskLine", has=page.locator(".goalStageTitle", has_text=parent_title))
-    coverage = page.locator("details", has=page.get_by_text("Чего нет в этом списке (1 программ ведут работу отдельно)", exact=True)).last
+    coverage = page.locator("details", has=page.get_by_text("Что из программ сюда попадает (отдельно ведут работу: 1)", exact=True)).last
     expect(coverage).to_contain_text("Project Publisher: Публикации не показаны.")
     expect(coverage).not_to_contain_text("Forma")
+    # The same work in another program is one task with a note, not a second task.
+    same = page.locator("details", has=page.get_by_text("Те же поручения в других программах (1)", exact=True)).last
+    expect(same).to_contain_text("Контроль родительского поручения · на паузе · там: в очереди")
+    foreign = page.locator("details", has=page.get_by_text("Работа других программ (1)", exact=True)).last
+    expect(foreign).to_contain_text("Project Publisher: Город → site · опубликовано")
+    expect(foreign.locator("a", has_text="Открыть в программе")).to_have_attribute("href", "https://site.example/work")
+    expect(page.locator(".secondaryBlock")).to_contain_text(["Шорёк: программа закрыта, показано сохранённое в её базе"])
+    expect(page.locator(".secondaryBlock")).to_contain_text(["Mixar: не прочитан · файл повреждён"])
+    # A silent list of finished pictures is not a reason to doubt the owner's own decisions.
+    expect(page.locator("#tasks-mine small")).to_have_text("0")
+    print("Other programs: joined task, foreign work, saved copy and damaged source passed", flush=True)
     # Technical details are folded on purpose; open the row the way a person would reach it.
     parent_row.evaluate("""row => { for (let e = row; e; e = e.parentElement) if (e.tagName === 'DETAILS') e.open = true; }""")
     parent_row.get_by_text("Технические подробности", exact=True).click()
@@ -211,6 +229,12 @@ def exercise(page, dist):
     tree.get_by_text("Попытка 1", exact=False).first.click()
     tree.get_by_text("подтверждено 1 из 1", exact=False).first.click()
     expect(tree.get_by_text("Сохранён проверяемый результат", exact=False).first).to_be_visible()
+    expect(tree).to_contain_text("Память до 1,5 ГБ, видеопамять до 512 МБ, GPU до 31% · замеров 4")
+    expect(detail.locator("summary", has_text="Уточнить")).to_have_count(0)
+    detail.get_by_text("Открыть документ в своей программе (1)", exact=True).click()
+    detail.get_by_role("button", name="Открыть Смета, итог.md").click()
+    expect(detail.get_by_text("Открыто: Смета, итог.md")).to_be_visible()
+    assert writes.pop() == ("open-file", dict(index=0)) and not writes
     expect(tree).to_contain_text("Принят")
     detail.locator("summary", has_text="Вернуть на доработку").click()
     detail.get_by_label("Что нужно доделать").fill("Добавить дату")
@@ -225,6 +249,12 @@ def exercise(page, dist):
     print("Task tree: parents, attempt, check, result and five widths passed", flush=True)
     detail.get_by_role("link", name="Исходное поручение · " + child_title).click()
     expect(parent_link).to_be_visible()
+    clarify = detail.locator("details", has_text="Уточнить").last
+    clarify.locator("summary").click()
+    clarify.get_by_label("Уточнение к поручению").fill("Маяк синий")
+    clarify.get_by_role("button", name="Сохранить уточнение", exact=True).click()
+    expect(clarify).to_contain_text("Уточнение сохранено.")
+    assert writes[-1] == ("clarify", dict(text="Маяк синий")), writes
     budget = detail.locator("details", has_text="Бюджет времени").last
     expect(budget).to_have_count(1)
     budget.locator("summary").click()
@@ -233,7 +263,7 @@ def exercise(page, dist):
     budget.get_by_role("button", name="Изменить бюджет", exact=True).click()
     expect(budget).to_contain_text("Новый предел 45 мин")
     assert writes[-1] == ("budget", dict(budget=dict(activeMinutes=45), reason="Большой файл")), writes
-    print("Rework of an accepted result and budget change sent once each", flush=True)
+    print("Rework of an accepted result, a clarification and a budget change sent once each", flush=True)
     # A linked task can already have fallen outside the status window.
     responses["status"]["tasks"] = []
     parent_link.click()

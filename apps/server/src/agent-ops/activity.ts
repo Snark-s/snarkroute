@@ -10,7 +10,11 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 
 export type ProcessActivity = { pid: number; name: string; gpuPercent: number; vramMiB: number; cpuPercent: number };
+/** Every process with its parent and private memory: enough to add up what one started program takes with its children. */
+export type ProcessMemory = { pid: number; parent: number; ramMiB: number };
+export type Load = { ramMiB: number; vramMiB: number; gpuPercent: number; cpuPercent: number };
 export type ActivitySample = {
+  tree?: ProcessMemory[];
   at: string;
   ok: boolean;
   error?: string;
@@ -50,13 +54,13 @@ $gpu=@{}; $mem=@{}
 Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine | Where-Object { $_.UtilizationPercentage -gt 0 } | ForEach-Object { if ($_.Name -match 'pid_(\\d+)') { $gpu[$matches[1]] = [double]$gpu[$matches[1]] + $_.UtilizationPercentage } }
 Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory | ForEach-Object { if ($_.Name -match 'pid_(\\d+)') { $mem[$matches[1]] = [double]$mem[$matches[1]] + $_.DedicatedUsage } }
 $cores=[Environment]::ProcessorCount
-$cpu=@{}; $names=@{}
-Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $_.Name -ne '_Total' -and $_.Name -ne 'Idle' } | ForEach-Object { $cpu["$($_.IDProcess)"]=[double]$_.PercentProcessorTime/$cores; $names["$($_.IDProcess)"]=($_.Name -replace '#\\d+$','') }
+$cpu=@{}; $names=@{}; $tree=New-Object System.Collections.ArrayList
+Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $_.Name -ne '_Total' -and $_.Name -ne 'Idle' } | ForEach-Object { $cpu["$($_.IDProcess)"]=[double]$_.PercentProcessorTime/$cores; $names["$($_.IDProcess)"]=($_.Name -replace '#\\d+$',''); [void]$tree.Add("$($_.IDProcess),$($_.CreatingProcessID),$([math]::Round($_.WorkingSetPrivate/1MB))") }
 $total=(Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime
 $ids=@($gpu.Keys)+@($mem.Keys | Where-Object { $mem[$_] -gt 256MB })+@($cpu.Keys | Where-Object { $cpu[$_] -gt 5 }) | Select-Object -Unique
 $procs=foreach($id in $ids){ [pscustomobject]@{ pid=[int]$id; name=[string]$names[$id]; gpuPercent=[math]::Round([double]$gpu[$id],1); vramMiB=[math]::Round([double]$mem[$id]/1MB); cpuPercent=[math]::Round([double]$cpu[$id],1) } }
 $render=Get-CimInstance Win32_Process -Filter "Name='aerender.exe' OR Name='blender.exe' OR Name='UnrealEditor-Cmd.exe' OR Name='Commandline.exe' OR Name='hython.exe' OR Name='husk.exe'" | ForEach-Object { [pscustomobject]@{ pid=[int]$_.ProcessId; name=($_.Name -replace '\\.exe$',''); command=[string]$_.CommandLine } }
-[pscustomobject]@{ totalCpuPercent=[double]$total; processes=@($procs); renders=@($render) } | ConvertTo-Json -Depth 4 -Compress
+[pscustomobject]@{ totalCpuPercent=[double]$total; processes=@($procs); renders=@($render); tree=($tree -join ';') } | ConvertTo-Json -Depth 4 -Compress
 `;
 
 export async function sampleActivity(): Promise<ActivitySample> {
@@ -64,13 +68,14 @@ export async function sampleActivity(): Promise<ActivitySample> {
   if (process.platform !== "win32") return { at, ok: false, error: "счётчики нагрузки есть только на Windows", processes: [], renders: [] };
   try {
     const { stdout } = await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", PROBE_SCRIPT], { windowsHide: true, timeout: 20_000, maxBuffer: 4 * 1024 * 1024, encoding: "utf8" });
-    const parsed = JSON.parse(stdout.trim() || "{}") as { totalCpuPercent?: number; processes?: ProcessActivity[] | ProcessActivity; renders?: Array<{ pid: number; name: string; command: string }> | { pid: number; name: string; command: string } };
+    const parsed = JSON.parse(stdout.trim() || "{}") as { totalCpuPercent?: number; tree?: string; processes?: ProcessActivity[] | ProcessActivity; renders?: Array<{ pid: number; name: string; command: string }> | { pid: number; name: string; command: string } };
     const list = <T>(value: T[] | T | undefined): T[] => Array.isArray(value) ? value : value ? [value] : [];
     const renders = list(parsed.renders).flatMap(item => {
       const pattern = RENDER_PATTERNS.find(entry => entry.name.test(item.name) && (!entry.command || entry.command.test(item.command ?? "")));
       return pattern ? [{ pid: item.pid, name: item.name, detail: pattern.label }] : [];
     });
-    return { at, ok: true, totalCpuPercent: parsed.totalCpuPercent, processes: list(parsed.processes).map(item => ({ ...item, name: String(item.name ?? "").toLowerCase() })), renders };
+    return { at, ok: true, totalCpuPercent: parsed.totalCpuPercent, processes: list(parsed.processes).map(item => ({ ...item, name: String(item.name ?? "").toLowerCase() })), renders,
+      tree: (parsed.tree ?? "").split(";").flatMap(row => { const [pid, parent, ramMiB] = row.split(",").map(Number); return pid && Number.isFinite(ramMiB) ? [{ pid, parent: parent ?? 0, ramMiB: ramMiB! }] : []; }) };
   } catch (error) {
     return { at, ok: false, error: error instanceof Error ? error.message.slice(0, 200) : String(error), processes: [], renders: [] };
   }
@@ -125,7 +130,18 @@ export function assessOwnerActivity(samples: ActivitySample[], options: { ownerA
 }
 
 /** Keeps the last few samples; refreshed in the background so admission never waits for PowerShell. */
+/** Undefined when the program is not among the processes any more: an ended run took nothing in this sample. */
+export function loadOf(sample: ActivitySample, pid: number): Load | undefined {
+  if (!sample.ok || !sample.tree?.some(row => row.pid === pid)) return undefined;
+  const own = new Set([pid]);
+  // Windows reuses numbers of ended processes, so a «child» is followed only through living parents, and never upwards.
+  for (let grew = true; grew;) { grew = false; for (const row of sample.tree) if (own.has(row.parent) && !own.has(row.pid) && row.pid !== row.parent) { own.add(row.pid); grew = true; } }
+  const sum = (rows: number[]) => Math.round(rows.reduce((total, value) => total + value, 0) * 10) / 10, busy = sample.processes.filter(item => own.has(item.pid));
+  return { ramMiB: sum(sample.tree.filter(row => own.has(row.pid)).map(row => row.ramMiB)), vramMiB: sum(busy.map(item => item.vramMiB)), gpuPercent: sum(busy.map(item => item.gpuPercent)), cpuPercent: sum(busy.map(item => item.cpuPercent)) };
+}
+
 export class ActivityMonitor {
+  onSample?: (sample: ActivitySample) => void;
   private samples: ActivitySample[] = [];
   private timer?: NodeJS.Timeout;
   private running?: Promise<void>;
@@ -142,7 +158,7 @@ export class ActivityMonitor {
   stop(): void { if (this.timer) clearInterval(this.timer); this.timer = undefined; }
 
   refresh(): Promise<void> {
-    this.running ??= this.probe().then(sample => { this.samples = [...this.samples, sample].slice(-6); }).catch(() => undefined).finally(() => { this.running = undefined; });
+    this.running ??= this.probe().then(sample => { this.samples = [...this.samples, sample].slice(-6); this.onSample?.(sample); }).catch(() => undefined).finally(() => { this.running = undefined; });
     return this.running;
   }
 

@@ -1,3 +1,4 @@
+import { linkWork } from "../agent-ops/local-sources";
 import { spawn } from "node:child_process";
 import { commandTasks, mediaResult, resultChanges, resultDocument, resultFolder } from "../agent-ops/command-view";
 import { COMPUTER_PROFILES, computeProfiles, type ComputerProfileId } from "../agent-ops/computer-mode";
@@ -505,7 +506,8 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
   // D4: work kept in other systems (Tove, Factory, …), projected read-only; a system may push its own items.
   app.get(`${ROOT}/registry`, handle(async (ops, identity, request) => {
     if (identity.kind !== "owner" && identity.policy.level < 3) throw new AgentOpsError("OWNER_ONLY", "Общий реестр видят владелец и доверенные агенты.", {}, 403);
-    return { ok: true, ...await ops.work.list({ refresh: (request.query as { refresh?: string }).refresh === "1" }), coverage: coverageList(await componentLabels()) };
+    const work = await ops.work.list({ refresh: (request.query as { refresh?: string }).refresh === "1" });
+    return { ok: true, ...work, items: linkWork(work.items, ops.tasks.list({ limit: Infinity }).filter(task => ops.tasks.canRead(task, identity))), coverage: coverageList(await componentLabels()) };
   }));
   app.put(`${ROOT}/registry/:system/:id`, handle(async (ops, identity, request) => {
     const params = request.params as { system: string; id: string };
@@ -767,6 +769,10 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
   app.post(`${ROOT}/tasks/:id/amend`, handle(async (ops, identity, request) => {
     const { note, ...patch } = request.body as Partial<TaskSpec> & { note: string };
     return { ok: true, task: await ops.tasks.amend((request.params as { id: string }).id, identity, patch, note) };
+  }));
+  app.post(`${ROOT}/tasks/:id/clarify`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Уточнение поручения");
+    return { ok: true, task: await ops.tasks.clarify((request.params as { id: string }).id, identity, (request.body as { text?: unknown } | undefined)?.text) };
   }));
   app.post(`${ROOT}/tasks/:id/effects/:key`, handle(async (ops, identity, request) => {
     const { id, key } = request.params as { id: string; key: string }, body = request.body as { action: "begin" | "reconcile" | "not_performed"; note?: string };

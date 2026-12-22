@@ -9,7 +9,7 @@ import { WorkshopDataNotice } from "./WorkshopDataNotice";
 type TaskNode = { id: string; title: string; state: string; label: string; attempts: number; current?: true; children: TaskNode[]; more?: number };
 type Action = { key: string; description: string; state: string; at?: string; detail?: string };
 type Check = { at: string; repeats?: number; until?: string; decision: string; reason: string; reviewer?: string; confirmed: number; total: number; criteria: Array<{ id: string; description: string; status: string; reason: string }> };
-type Attempt = { n: number; executor: string; model?: string; requestedModel?: string; effort?: string; startedAt: string; endedAt?: string; minutes: number; outcome: string; error?: string; files: string[]; tools: Array<{ name: string; count: number; failed: number }>; modelCalls: number; tokens?: number; costUsd?: number; actions: Action[]; checks: Check[] };
+type Attempt = { n: number; executor: string; model?: string; requestedModel?: string; effort?: string; startedAt: string; endedAt?: string; minutes: number; outcome: string; error?: string; files: string[]; tools: Array<{ name: string; count: number; failed: number }>; modelCalls: number; tokens?: number; costUsd?: number; load?: { ramMiB: number; vramMiB: number; gpuPercent: number; cpuPercent: number; samples: number }; actions: Action[]; checks: Check[] };
 export type Tree = { project?: { id: string; title: string }; goal?: { id: string; title: string; state: string }; parents: Array<{ id: string; title?: string; hidden?: true }>; task: TaskNode; hiddenChildren: number; stage: { label: string; status: string; next: string };
   time: { totalMinutes: number; workMinutes: number; reviewMinutes: number; waitingMinutes: number; resourceMinutes: number; pausedMinutes: number; finished: boolean }; attempts: Attempt[]; loose: { actions: Action[]; checks: Check[] };
   result?: { summary: string; accepted: boolean; files: number; branch?: string; artifact: boolean; attempt?: number }; discussions: Array<{ key: string; question: string; decided: boolean; messages: number; updatedAt: string }> };
@@ -59,6 +59,7 @@ export function TaskTreeBody({ tree, apiBase }: { tree: Tree; apiBase: string })
       <li>Начата {at(item.startedAt)}{item.endedAt ? `, закончена ${at(item.endedAt)}` : ""}</li>
       {item.error ? <li>Ошибка: {item.error}</li> : null}
       {item.modelCalls ? <li>Обращений к модели {item.modelCalls}{item.tokens ? ` · токенов ${item.tokens.toLocaleString("ru-RU")}` : ""}{item.costUsd ? ` · $${item.costUsd}` : ""}</li> : null}
+      {item.load ? <li>{loadLine(item.load)}</li> : null}
       {item.tools.length ? <li>Инструменты: {item.tools.slice(0, 12).map(tool => `${tool.name} ×${tool.count}${tool.failed ? ` (отказов ${tool.failed})` : ""}`).join(", ")}</li> : null}
       {item.files.length ? <li>Изменённых файлов {item.files.length}: {item.files.slice(0, 20).join(", ")}</li> : null}
       {item.actions.length ? <Actions items={item.actions} /> : null}
@@ -84,6 +85,29 @@ export function TaskTree({ apiBase, taskId, running }: { apiBase: string; taskId
     <summary>Дерево поручения: проект, цель, подзадачи, попытки и проверки</summary>
     {open ? <><WorkshopDataNotice data={view} />{view.value ? <TaskTreeBody tree={view.value.tree} apiBase={apiBase} /> : null}</> : null}
   </details>;
+}
+
+/** Peaks of the started program with everything it launched. */
+export function loadLine(load: NonNullable<Attempt["load"]>): string {
+  const gib = (mib: number) => mib < 1024 ? `${Math.round(mib)} МБ` : `${(mib / 1024).toFixed(1).replace(".", ",")} ГБ`;
+  return [`Память до ${gib(load.ramMiB)}`, load.vramMiB ? `видеопамять до ${gib(load.vramMiB)}` : "", load.gpuPercent ? `GPU до ${Math.round(load.gpuPercent)}%` : "", load.cpuPercent ? `процессор до ${Math.round(load.cpuPercent)}%` : ""].filter(Boolean).join(", ") + ` · замеров ${load.samples}`;
+}
+
+/** Words added to an unfinished task: the next executor reads them, nothing starts because of them. */
+export function TaskClarifyControl({ apiBase, task, onDone }: { apiBase: string; task: { id: string; state: string }; onDone: () => void }) {
+  const [text, setText] = useState(""), [status, setStatus] = useState(""), [busy, setBusy] = useState(false);
+  if (["verified", "failed", "cancelled"].includes(task.state)) return null;
+  const send = async () => {
+    setBusy(true); setStatus("");
+    try { await workshopRequest(apiBase, `/api/agent-ops/tasks/${encodeURIComponent(task.id)}/clarify`, { method: "POST", body: JSON.stringify({ text: text.trim() }) }, true, 20_000); setText(""); setStatus("Уточнение сохранено. Его увидит следующий исполнитель."); onDone(); }
+    catch (error) { setStatus(humanError(error, "Не удалось сохранить уточнение.")); }
+    finally { setBusy(false); }
+  };
+  return <details><summary>Уточнить</summary>
+    <form className="secretaryForm" onSubmit={event => { event.preventDefault(); void send(); }}>
+      <textarea required rows={3} maxLength={6000} aria-label="Уточнение к поручению" placeholder="Что добавить или понять иначе" value={text} disabled={busy} onChange={event => setText(event.target.value)} />
+      <button type="submit" className="secretaryButton" disabled={busy || !text.trim()}>Сохранить уточнение</button></form>
+    {status ? <p role="status">{status}</p> : null}</details>;
 }
 
 /** An accepted result can still be sent back: the remarks are saved in the task and nothing starts by itself. */

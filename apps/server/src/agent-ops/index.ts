@@ -40,6 +40,7 @@ import { openRouterPricingCachePath, polzaPricingCachePath } from "../server-pat
 const providerPrices = new ProviderPrices({ openrouter: openRouterPricingCachePath, polza: polzaPricingCachePath });
 import { AgentMail } from "./mail";
 import { factorySource, personaSource, toveSource, WorkRegistry } from "./registry";
+import { factorySaved, localSources, toveSaved } from "./local-sources";
 import { localServicePort } from "../services/local-service-endpoints";
 import { readFactoryMetric } from "../services/factory-metric";
 import { SecretaryService } from "../secretary/service";
@@ -151,6 +152,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   } });
 
   const activityMonitor = options.activity ?? new ActivityMonitor();
+  // What a running attempt really takes: the same sample, summed over the process it started and all its children.
+  activityMonitor.onSample = sample => tasks?.recordLoad(sample);
   activityMonitor.start();
   const ownerActivity = async (context: { heavyLeaseActive: boolean }): Promise<OwnerActivity> =>
     assessOwnerActivity(activityMonitor.recent(), { ownerApps: modeState.ownerApps, ownProcessNames: OWN_PROCESS_NAMES, heavyLeaseActive: context.heavyLeaseActive });
@@ -308,7 +311,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   const mail = new AgentMail({ store });
   await mail.init();
   const port = (name: "tove" | "factory", fallback: number) => { try { return localServicePort(name); } catch { return fallback; } };
-  const work = new WorkRegistry({ store, includeRegistered: !options.adapters, sources: options.adapters ? [] : [toveSource(`http://127.0.0.1:${port("tove", 4890)}`), factorySource(`http://127.0.0.1:${port("factory", 4891)}`), personaSource(options.apiUrl ?? "http://127.0.0.1:4317")] });
+  const work = new WorkRegistry({ store, includeRegistered: !options.adapters, sources: options.adapters ? [] : [toveSource(`http://127.0.0.1:${port("tove", 4890)}`, toveSaved()), factorySource(`http://127.0.0.1:${port("factory", 4891)}`, factorySaved()), personaSource(options.apiUrl ?? "http://127.0.0.1:4317"), ...localSources(options.apiUrl ?? "http://127.0.0.1:4317")] });
   await work.init();
   // D2: what matters to the owner reaches him as a letter, and on the phone when Telegram is configured.
   let secretaryRef: SecretaryService | undefined;

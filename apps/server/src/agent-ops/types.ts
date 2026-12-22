@@ -181,6 +181,8 @@ export type Attempt = {
   endedAt?: string;
   pid?: number;
   pidImage?: string;
+  /** Peaks of the started program with its children, from samples every 15 s; absent when it runs inside another service. */
+  load?: { ramMiB: number; vramMiB: number; gpuPercent: number; cpuPercent: number; samples: number };
   outcome?: "succeeded" | "failed" | "cancelled" | "unknown";
   failureClass?: FailureClass;
   error?: string;

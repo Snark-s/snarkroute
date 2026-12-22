@@ -2,7 +2,8 @@ import { humanError } from "./workshopResource";
 import { taskUrl } from "./tasksModel";
 import { gaugeWindows, memoryPercent, validPercent, type QuotaReading } from "./dashboardReadings";
 import { ProgressNote, TaskLinks } from "./TaskLinks";
-import { TaskBudgetEditor, TaskReworkControl, TaskTree } from "./TaskTree";
+import { TaskBudgetEditor, TaskClarifyControl, TaskReworkControl, TaskTree } from "./TaskTree";
+import { ResultFiles, ResultMedia, OpenFolder } from "./TaskResults";
 import type { TaskRelations } from "./tasksModel";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import { useWorkshopResource, usePanelPolling } from "./workshopActivity";
@@ -390,7 +391,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
     {open === task.id && detail?.task.id === task.id ? <div className="opsDetail">
       <TaskLinks relations={detail.relations} labels={STATE_LABELS} />
       <TaskTree apiBase={apiBase} taskId={task.id} running={task.state === "running"} />
-      {status.identity?.kind === "owner" ? <><TaskBudgetEditor apiBase={apiBase} task={task} onDone={changed} /><TaskReworkControl apiBase={apiBase} task={task} reviewId={(detail.task.reviews?.at(-1) as { id?: string } | undefined)?.id} onDone={changed} /></> : null}
+      {status.identity?.kind === "owner" ? <><TaskClarifyControl apiBase={apiBase} task={task} onDone={changed} /><TaskBudgetEditor apiBase={apiBase} task={task} onDone={changed} /><TaskReworkControl apiBase={apiBase} task={task} reviewId={(detail.task.reviews?.at(-1) as { id?: string } | undefined)?.id} onDone={changed} /></> : null}
       {detail.task.contract ? <>
         <p className="secretaryContext"><strong>Ожидаемый результат:</strong> {detail.task.contract.expectedResult} · версия {detail.task.contract.revision}</p>
         <ul className="opsChecks">{detail.task.contract.criteria.map(criterion => { const verdict = detail.task.reviews?.at(-1)?.criteria.find(v => v.criterionId === criterion.id); return <li key={criterion.id} className={verdict?.status === "confirmed" ? "ok" : "bad"}>
@@ -409,6 +410,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
         <p className="secretaryContext"><strong>Итог исполнителя:</strong> {detail.task.result.summary || "—"}</p>
         {detail.task.result.checks.length ? <ul className="opsChecks">{detail.task.result.checks.map((check, index) => <li key={index} className={check.ok ? "ok" : "bad"}>{check.ok ? "✓" : "✗"} {check.check.command ?? check.check.path ?? check.check.type}: {check.detail.split("\n").slice(0, 3).join(" ")}</li>)}</ul> : null}
         {detail.task.result.changedFiles.length ? <p className="secretaryContext">Изменены: {detail.task.result.changedFiles.slice(0, 30).join(", ")}</p> : null}
+        {task.state === "verified" && status.identity?.kind === "owner" ? <>{detail.task.result.changedFiles.length ? <><ResultMedia apiBase={apiBase} taskId={task.id} names={detail.task.result.changedFiles} /><ResultFiles apiBase={apiBase} taskId={task.id} names={detail.task.result.changedFiles} /></> : null}{task.workdir ? <OpenFolder apiBase={apiBase} taskId={task.id} /> : null}</> : null}
         {detail.task.result.branch ? <p className="secretaryContext">Ветка: {detail.task.result.branch}</p> : null}
       </> : null}
       {detail.eventIssues ? <p className="errorBanner" role="status">

@@ -30,10 +30,12 @@ export function goalStateText(goal: Pick<Goal, "progress" | "measures" | "paused
   return !counted ? "не начата" : `${STATUS[progress.status] ?? progress.status}: принято ${progress.verified} из ${counted}${progress.failed ? `, не вышло ${progress.failed}` : ""}${progress.needsOwner ? `, ждут тебя ${progress.needsOwner}` : ""}`;
 }
 const OWNER_REASON: Record<string, string> = { needs_money: "нужны деньги", owner_decision: "нужно твоё решение", external_barrier: "внешний барьер", unobtainable_info: "нужны сведения" };
-type ProjectionFeed = { label: string; ok: boolean; lastSuccessAt?: string; error?: string };
+/** Only these programs can hold a question to the owner; a silent list of finished songs is not a reason to doubt his decisions. */
+const ASKING = new Set(["tove", "factory", "persona", "jabberwock"]);
+type ProjectionFeed = { label: string; ok: boolean; lastSuccessAt?: string; error?: string; note?: string };
 type SourceCoverage = { id: string; label: string; coverage: "tasks" | "partial" | "separate" | "none"; store?: string; note: string };
 type WorkView = { items: Projected[]; sources: Record<string, ProjectionFeed>; coverage?: SourceCoverage[] };
-type Projected = { system: string; taskId?: string; goalId?: string; externalId: string; title: string; state: string; detail?: string; progress?: string; updatedAt: string };
+type Projected = { system: string; url?: string; /** The task doing this very work, when the server found it. */ task?: { id: string; title: string; state: string }; taskId?: string; goalId?: string; externalId: string; title: string; state: string; detail?: string; progress?: string; updatedAt: string };
 const PROJECTED: Record<string, string> = { needs_owner: "нужен ты", stalled: "застряло", active: "в работе", waiting: "ждёт", failed: "не вышло", done: "готово" };
 type Letter = { id: string; from: string; subject: string; body: string; at: string; taskId?: string; goalId?: string };
 type Report = { id: string; at: string; goalId?: string; kind: string; text: string };
@@ -224,7 +226,9 @@ export function GoalsPanel({ apiBase, secretaryPending, attentionRows = [], onOp
   const extraQuestions = pendingOther.filter(item => !attentionRows.some(r =>
     ((item.taskId && r.id === "task:" + item.taskId) || (item.goalId && r.id === "goal:" + item.goalId))
     && (item.detail?.trim() === r.reason.trim() || item.title.trim() === r.reason.trim())));
-  const offlineSources = Object.values(work.sources).filter(source => !source.ok);
+  const offlineSources = Object.entries(work.sources).filter(([system, source]) => !source.ok && ASKING.has(system)).map(([, source]) => source);
+  const quietSources = Object.entries(work.sources).filter(([system, source]) => (!source.ok && !ASKING.has(system)) || source.note).map(([, source]) => source);
+  const joined = work.items.filter(item => item.task && item.state !== "needs_owner"), foreign = work.items.filter(item => !item.task && item.state !== "needs_owner");
   const boardComplete = board.state === "ready" && !loadIssues && tasks.length >= total;
   const launchRows = launchQueue(tasks);
   const queueComplete = board.state === "ready" && !loadIssues && (boardComplete || tasks.some(task => TERMINAL.has(task.state)));
@@ -369,19 +373,23 @@ export function GoalsPanel({ apiBase, secretaryPending, attentionRows = [], onOp
       {serviceOpen.map(task => card(task))}
       {history(serviceDone, "Завершённые поручения агентов", "service")}
       <details className="secretaryArchive"><summary>Служебные такты ({schedules.state === "ready" ? serviceJobs.length : "—"})</summary><div className="jobTable">{serviceJobs.map(job => <JobLine key={job.id} job={job} last={lastOf(job.id)} />)}</div></details>
-      {work.items.length > pendingOther.length ? <details className="secretaryArchive"><summary>Работа других агентов ({work.items.length - pendingOther.length})</summary>
-        <div className="secretaryArchiveList">{work.items.filter(item => item.state !== "needs_owner").map(item => <div key={`${item.system}/${item.externalId}`} className={`goalStage state-${item.state === "needs_owner" ? "blocked" : item.state}`}>
+      {quietSources.map(source => <p key={source.label} className="secretaryContext">{source.label}: {source.note ?? `не прочитан · ${source.error ?? "нет данных"}`}</p>)}
+      {joined.length ? <details className="secretaryArchive"><summary>Те же поручения в других программах ({joined.length})</summary>
+        <div className="secretaryArchiveList">{joined.map(item => <div key={`${item.system}/${item.externalId}`} className="goalStage"><span className="goalStageState">{work.sources[item.system]?.label ?? item.system}</span>
+          <span className="goalStageTitle"><a href={taskUrl(item.task!.id)}>{item.task!.title}</a> · {STATE[item.task!.state] ?? item.task!.state}{item.progress ? ` · там: ${item.progress}` : ""}</span></div>)}</div></details> : null}
+      {foreign.length ? <details className="secretaryArchive"><summary>Работа других программ ({foreign.length})</summary>
+        <div className="secretaryArchiveList">{foreign.map(item => <div key={`${item.system}/${item.externalId}`} className={`goalStage state-${item.state === "needs_owner" ? "blocked" : item.state}`}>
           <span className="goalStageState">{PROJECTED[item.state] ?? item.state}</span>
           <span className="goalStageTitle">{work.sources[item.system]?.label ?? item.system}: {item.title}{item.progress ? ` · ${item.progress}` : ""}</span>
           {item.detail ? <small>{item.detail}</small> : null}
-          {item.taskId && taskMap.has(item.taskId) ? <a className="linkButton" href={taskUrl(item.taskId)}>К поручению</a> : null}
+          {item.url && !item.taskId ? <a className="linkButton" href={item.url} {...(/^https?:/.test(item.url) ? { target: "_blank", rel: "noreferrer" } : {})}>Открыть в программе</a> : null}
           {item.system === "tove" && item.externalId.startsWith("obstacle:") ? <form className="secretaryForm obstacleAnswer" onSubmit={event => { event.preventDefault(); void answer(item, false); }}>
             <input placeholder="Ответ Шорьку" value={answers[item.externalId] ?? ""} maxLength={2000} disabled={workBusy(item)} onChange={event => setAnswers(current => ({ ...current, [item.externalId]: event.target.value }))} />
             <button type="submit" className="secretaryButton primary" disabled={workBusy(item) || !(answers[item.externalId] ?? "").trim()}>Ответить</button>
             <button type="button" className="secretaryButton" disabled={workBusy(item)} onClick={() => void answer(item, true)}>Снять</button>
           </form> : null}
         </div>)}</div></details> : null}
-      {work.coverage?.length ? <details className="secretaryArchive"><summary>Чего нет в этом списке ({work.coverage.filter(item => item.coverage === "separate").length} программ ведут работу отдельно)</summary>
+      {work.coverage?.length ? <details className="secretaryArchive"><summary>Что из программ сюда попадает{work.coverage.some(item => item.coverage === "separate") ? ` (отдельно ведут работу: ${work.coverage.filter(item => item.coverage === "separate").length})` : ""}</summary>
         <div className="secretaryArchiveList">{(["separate", "partial"] as const).map(kind => work.coverage!.filter(item => item.coverage === kind).map(item => <div key={item.id} className="goalStage"><span className="goalStageState">{kind === "separate" ? "отдельно" : "частично"}</span><span className="goalStageTitle">{item.label}: {item.note}</span></div>))}</div></details> : null}
       <FeedNotice label="Отчёты Секретаря" data={secretary} />
       {reports.length ? <details className="secretaryArchive"><summary>Отчёты Секретаря ({reports.length})</summary>

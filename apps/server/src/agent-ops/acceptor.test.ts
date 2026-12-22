@@ -439,6 +439,62 @@ describe("Приёмщик: durable execution → evidence → acceptance", () =
     expect(pending.reviews?.at(-1)?.decision).toBe("wait_resource"); f.service.close(); await f.service.drain();
     const next = await fixture({ dir: f.dir }); expect(next.service.get(task.id)?.state).not.toBe("verified"); expect(next.calls()).toBe(0);
   });
+  it("adds the owner's words for the next executor: criteria, rights and the pause stay, a finished task refuses", async () => {
+    const f = await fixture(); f.service.close();
+    const { task } = await f.service.submit(f.owner, { ...f.spec, dispatch: "manual", handoff: { prompt: "Исходный текст" } });
+    const before = structuredClone(task);
+    await expect(f.service.clarify(task.id, f.owner, "  ")).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await f.service.clarify(task.id, f.owner, "Маяк должен быть синим");
+    expect(task.state).toBe("paused"); expect(task.pauseRequestedAt).toBe(before.pauseRequestedAt);
+    expect(task.spec.goal).toMatch(/^Publish Buzha profile[\s\S]*Уточнение владельца от [\d., :]+ МСК:\nМаяк должен быть синим$/);
+    expect(task.handoff!.prompts.at(-1)!.text).toMatch(/^Исходный текст\n\nУточнение владельца[\s\S]*синим$/);
+    expect(task.contract!.criteria).toEqual(before.contract!.criteria); expect(task.contract!.originalGoal).toBe(before.contract!.originalGoal);
+    expect(task.contract!.amendments.at(-1)!.previous.goal).toBe(before.spec.goal);
+    expect({ permissions: task.spec.permissions, budget: task.spec.budget, attempts: task.attempts }).toEqual({ permissions: before.spec.permissions, budget: before.spec.budget, attempts: [] });
+    const restored = await fixture({ dir: f.dir }); expect(restored.service.get(task.id)!.spec.goal).toContain("синим"); expect(f.calls() + restored.calls()).toBe(0);
+    await f.service.cancel(task.id, f.owner);
+    await expect(f.service.clarify(task.id, f.owner, "поздно")).rejects.toMatchObject({ code: "BAD_STATE" });
+  });
+  it("refuses a clarification while an executor works and records what its program takes", async () => {
+    let release!: () => void;
+    const f = await fixture({ run: async context => { context.onPid?.(4242); await new Promise<void>(resolve => { release = resolve; }); return { ok: true, message: "done" }; } });
+    const { task } = await f.service.submit(f.owner, f.spec);
+    await until(f.service, task.id, t => t.state === "running" && Boolean(release));
+    await expect(f.service.clarify(task.id, f.owner, "сделай иначе")).rejects.toMatchObject({ code: "STILL_RUNNING" });
+    const sample = (ramMiB: number, vramMiB: number) => ({ at: "", ok: true, renders: [], tree: [{ pid: 4242, parent: 1, ramMiB }], processes: [{ pid: 4242, name: "x", gpuPercent: 5, vramMiB, cpuPercent: 1 }] });
+    f.service.recordLoad(sample(700, 0)); f.service.recordLoad(sample(300, 900)); f.service.recordLoad({ ...sample(9000, 0), ok: false });
+    release(); await until(f.service, task.id, t => t.state !== "running");
+    const saved = (await fixture({ dir: f.dir })).service.get(task.id)!;
+    expect(saved.attempts[0]!.load).toEqual({ ramMiB: 700, vramMiB: 900, gpuPercent: 5, cpuPercent: 1, samples: 2 });
+  });
+  // The channel itself is imitated by a receipt file; the reservation, the crash and the second run are the real queue.
+  it.each([["letter", "Письмо партнёру"], ["payment", "Оплата счёта"], ["publication", "Публикация поста"], ["message", "Сообщение в Telegram"], ["upload", "Загрузка на площадку"]])("a batch of %s that broke in the middle never repeats what was sent", async (channel, description) => {
+    const sent: string[] = [], key = (n: number) => `${channel}-${n}`;
+    const act = async (f: Awaited<ReturnType<typeof fixture>>, id: string, n: number, receipt: boolean) => {
+      const answer = await f.service.effect(id, f.registry.taskAgent(id, "executor"), key(n), "begin");
+      if (answer.execute) { sent.push(key(n)); if (receipt) await writeFile(join(f.workspace, `${n}.receipt`), "ok"); }
+      return answer.execute;
+    };
+    let breakOff!: () => void;
+    const f = await fixture({ run: async () => { await new Promise<void>(resolve => { breakOff = resolve; }); return { ok: false, failureClass: "process", message: "обрыв" }; } });
+    const effects = [1, 2, 3].map(n => ({ key: key(n), description: `${description} ${n}`, check: { type: "file_contains" as const, path: `${n}.receipt`, text: "ok" } }));
+    const { task } = await f.service.submit(f.agent, { ...f.spec, permissions: { network: true }, effects });
+    await until(f.service, task.id, t => t.state === "running" && Boolean(breakOff));
+    expect(await act(f, task.id, 1, true)).toBe(true);  // sent, receipt exists
+    expect(await act(f, task.id, 2, false)).toBe(true); // sent, the answer was lost
+    expect(await act(f, task.id, 1, true)).toBe(false);
+    breakOff(); await until(f.service, task.id, t => t.state === "unknown_outcome");
+    expect(task.effects!.map(item => item.state)).toEqual(["confirmed", "unknown", "pending"]);
+    f.service.close(); await f.service.drain();
+    // The process is started again on the same records: nothing runs by itself and no reservation is handed out twice.
+    const next = await fixture({ dir: f.dir }), again = next.service.get(task.id)!;
+    for (const n of [1, 2, 3]) expect(await act(next, task.id, n, true)).toBe(false);
+    next.service.kick(); await next.service.settle(); expect(next.calls()).toBe(0); expect(again.state).toBe("unknown_outcome");
+    await expect(next.service.effect(task.id, next.agent, key(2), "not_performed", "не ушло")).rejects.toMatchObject({ code: "OWNER_ONLY" });
+    // A found receipt settles the doubtful one; the third was never touched.
+    await writeFile(join(next.workspace, "2.receipt"), "ok"); await next.service.effect(task.id, next.owner, key(2), "reconcile");
+    expect(again.effects!.map(item => item.state)).toEqual(["confirmed", "confirmed", "pending"]); expect(sent).toEqual([key(1), key(2)]);
+  });
   it("prevents executor contract edits and duplicate/uncertain external actions", async () => {
     let release!: () => void;
     const f = await fixture({ run: async context => {

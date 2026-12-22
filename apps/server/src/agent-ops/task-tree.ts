@@ -10,7 +10,7 @@ export type TaskNode = { id: string; title: string; state: string; label: string
 export type TreeAction = { key: string; description: string; state: EffectRecord["state"]; at?: string; detail?: string };
 export type TreeCheck = { at: string; /** The same verdict repeated in a row (a check that kept waiting) is one line with a count. */ repeats?: number; until?: string; decision: string; reason: string; reviewer?: string; confirmed: number; total: number; criteria: Array<{ id: string; description: string; status: string; reason: string }> };
 export type TreeAttempt = { n: number; executor: string; model?: string; requestedModel?: string; effort?: string; startedAt: string; endedAt?: string; minutes: number; outcome: string; error?: string;
-  files: string[]; tools: Array<{ name: string; count: number; failed: number }>; modelCalls: number; tokens?: number; costUsd?: number; actions: TreeAction[]; checks: TreeCheck[] };
+  files: string[]; tools: Array<{ name: string; count: number; failed: number }>; modelCalls: number; tokens?: number; costUsd?: number; load?: { ramMiB: number; vramMiB: number; gpuPercent: number; cpuPercent: number; samples: number }; actions: TreeAction[]; checks: TreeCheck[] };
 export type TaskTree = { project?: { id: string; title: string }; goal?: { id: string; title: string; state: string }; parents: Array<{ id: string; title?: string; hidden?: true }>; task: TaskNode; hiddenChildren: number;
   stage: { label: string; status: string; next: string };
   time: { totalMinutes: number; workMinutes: number; reviewMinutes: number; waitingMinutes: number; resourceMinutes: number; pausedMinutes: number; finished: boolean };
@@ -74,7 +74,7 @@ export function taskTree(task: AgentTask, context: {
     const calls = item.modelCalls ?? [], tokens = calls.reduce((sum, call) => sum + (call.tokens ?? 0), 0), cost = calls.reduce((sum, call) => sum + (call.costUsd ?? 0), 0);
     return { n: item.n, executor: item.executor, model: item.model, requestedModel: item.requestedModel, effort: item.effort, startedAt: item.startedAt, endedAt: item.endedAt, minutes: minutes(item.startedAt, item.endedAt, now),
       outcome: item.outcome ?? (item.endedAt ? "unknown" : "running"), error: cut(item.error, 800), files: (item.changedFiles ?? []).slice(0, 100), tools: [...tools].map(([name, row]) => ({ name, ...row })).sort((a, b) => b.count - a.count),
-      modelCalls: calls.length, ...(tokens ? { tokens } : {}), ...(cost ? { costUsd: Math.round(cost * 10_000) / 10_000 } : {}),
+      modelCalls: calls.length, ...(tokens ? { tokens } : {}), ...(cost ? { costUsd: Math.round(cost * 10_000) / 10_000 } : {}), ...(item.load ? { load: item.load } : {}),
       actions: effects.filter(effect => effect.attempt === item.n).map(action), checks: folded(reviews.filter(review => review.attempt === item.n).map(review => review.view)) };
   });
   const view = taskView(task), finished = Boolean(task.finishedAt);

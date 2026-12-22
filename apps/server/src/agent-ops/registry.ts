@@ -11,12 +11,14 @@ import type { AgentIdentity } from "./types";
 export type ProjectionState = "active" | "waiting" | "needs_owner" | "stalled" | "done" | "failed";
 export type ProjectedItem = {
   system: string; externalId: string; title: string; state: ProjectionState; detail?: string;
-  progress?: string; goalId?: string; taskId?: string; url?: string; updatedAt: string; source: "pull" | "push";
+  progress?: string; goalId?: string; taskId?: string; url?: string; /** The folder this work lives in, when it has one of its own. */ folder?: string; updatedAt: string; source: "pull" | "push";
 };
 type ProjectionRows = Array<Omit<ProjectedItem, "system" | "source">>;
-type PullContext = { previous: readonly ProjectedItem[]; errors: string[] };
+type PullContext = { previous: readonly ProjectedItem[]; errors: string[]; /** Said about a complete answer: where it was taken from. */ notes?: string[] };
+/** Reads the same answer from the program's own store while the program is closed; undefined when that is impossible. */
+export type SavedAnswer = (field: "goals" | "lines" | "obstacles") => Promise<Record<string, unknown> | undefined>;
 export type ProjectionSource = { system: string; label: string; fetch: (context?: PullContext) => Promise<ProjectionRows> };
-type SourceStatus = { ok: boolean; at: string; lastSuccessAt?: string; error?: string; count: number };
+type SourceStatus = { ok: boolean; at: string; lastSuccessAt?: string; error?: string; note?: string; count: number };
 
 const STATES: ProjectionState[] = ["active", "waiting", "needs_owner", "stalled", "done", "failed"];
 const PULL_TTL_MS = 60_000;
@@ -56,12 +58,12 @@ export class WorkRegistry {
     const run = (async () => {
       const at = new Date(this.now()).toISOString();
       try {
-        const context: PullContext = { previous: cached?.items ?? [], errors: [] };
+        const context: PullContext = { previous: cached?.items ?? [], errors: [], notes: [] };
         const items = (await source.fetch(context)).map(item => ({ ...item, system: source.system, source: "pull" as const }));
         const ok = context.errors.length === 0;
         this.pulled.set(source.system, { at: this.now(), items, status: {
           ok, at, lastSuccessAt: ok ? at : cached?.status.lastSuccessAt, count: items.length,
-          ...(ok ? {} : { error: context.errors.join(" · ") }),
+          ...(ok ? {} : { error: context.errors.join(" · ") }), ...(context.notes?.length ? { note: [...new Set(context.notes)].join(" · ") } : {}),
         } });
       } catch (error) {
         // A source that is down keeps its last known items, marked as stale by its status.
@@ -116,9 +118,14 @@ async function json(url: string): Promise<any> {
 // Each system has two independent endpoints. A failed part keeps just its own previous rows.
 // Only a valid empty list may clear the previous owner questions.
 async function part(context: PullContext | undefined, url: string, field: "goals" | "lines" | "obstacles",
-  project: (rows: any[]) => ProjectionRows): Promise<ProjectionRows> {
+  project: (rows: any[]) => ProjectionRows, saved?: SavedAnswer): Promise<ProjectionRows> {
   try {
-    const data = await json(url);
+    const data = await json(url).catch(async error => {
+      const copy = await saved?.(field).catch(() => undefined);
+      if (!copy) throw error;
+      context?.notes?.push("программа закрыта, показано сохранённое в её базе");
+      return copy;
+    });
     const rows = data?.[field];
     if (data?.ok === false || !Array.isArray(rows) || rows.some(row => row?.id == null)) {
       throw new Error(`Нет корректного списка ${field}`);
@@ -132,13 +139,13 @@ async function part(context: PullContext | undefined, url: string, field: "goals
 }
 
 /** Tove goals: status and stall counter map onto the shared states. */
-export function toveSource(base = "http://127.0.0.1:4890"): ProjectionSource {
+export function toveSource(base = "http://127.0.0.1:4890", saved?: SavedAnswer): ProjectionSource {
   return { system: "tove", label: "Шорёк (Tove)", fetch: async context => {
     // Open obstacles are Tove's questions to the owner; the answer goes back as a letter to app:tove.
     const questions = part(context, `${base}/api/obstacles`, "obstacles", rows => rows.filter((obstacle: any) => obstacle.status === "open").map((obstacle: any) => ({
       externalId: `obstacle:${obstacle.id}`, title: String(obstacle.title ?? obstacle.kind ?? obstacle.id).slice(0, 200), state: "needs_owner" as ProjectionState,
       detail: String(obstacle.detail ?? "").slice(0, 1000) || undefined, goalId: undefined, progress: obstacle.kind ? String(obstacle.kind) : undefined,
-      updatedAt: String(obstacle.created_at ?? new Date().toISOString()), url: base.replace(/\/$/, "") + "/" })));
+      updatedAt: String(obstacle.created_at ?? new Date().toISOString()), url: base.replace(/\/$/, "") + "/" })), saved);
     const goals = part(context, `${base}/api/goals`, "goals", rows => rows.map((goal: any) => {
       const status = String(goal.status ?? "");
       const state: ProjectionState = status === "needs_review" ? "needs_owner" : status === "done" || status === "achieved" ? "done" : status === "failed" || status === "abandoned" ? "failed"
@@ -149,7 +156,7 @@ export function toveSource(base = "http://127.0.0.1:4890"): ProjectionSource {
         ? `Шорёк просит решить судьбу цели: ${goal.stalled ?? "?"} проверок подряд без прогресса. Варианты: продолжить, изменить или закрыть цель в Шорьке. Цель: ${String(goal.objective ?? "").slice(0, 300)}`
         : String(goal.objective ?? "").slice(0, 400);
       return { externalId: String(goal.id), title: String(goal.title ?? goal.id), state, detail, progress, updatedAt: String(goal.updated_at ?? new Date().toISOString()), url: base.replace(/\/$/, "") + "/" };
-    }));
+    }), saved);
     return (await Promise.all([questions, goals])).flat();
   } };
 }
@@ -172,13 +179,13 @@ export function personaSource(apiUrl = "http://127.0.0.1:4317", now = () => Date
 }
 
 /** Factory: each sales line is a standing piece of work; open obstacles are things that block it. */
-export function factorySource(base = "http://127.0.0.1:4891"): ProjectionSource {
+export function factorySource(base = "http://127.0.0.1:4891", saved?: SavedAnswer): ProjectionSource {
   return { system: "factory", label: "Фабрика", fetch: async context => {
     const now = new Date().toISOString();
     const lines = part(context, `${base}/api/status`, "lines", rows => rows.map((line: any) => ({ externalId: `line:${line.id}`, title: `Линия «${line.name ?? line.id}»`,
-      state: (["paused", "stopped"].includes(line.status) ? "waiting" : "active") as ProjectionState, progress: line.status_label, detail: line.sales?.note, updatedAt: now, url: base.replace(/\/$/, "") + "/" })));
+      state: (["paused", "stopped"].includes(line.status) ? "waiting" : "active") as ProjectionState, progress: line.status_label, detail: line.sales?.note, updatedAt: now, url: base.replace(/\/$/, "") + "/" })), saved);
     const open = part(context, `${base}/api/obstacles`, "obstacles", rows => rows.filter((item: any) => item.status === "open").map((item: any) => ({ externalId: `obstacle:${item.id}`, title: `Препятствие: ${item.title}`,
-      state: (item.needs === "owner" ? "needs_owner" : "stalled") as ProjectionState, detail: `${item.line_id ?? ""} · ${String(item.detail ?? "").slice(0, 300)}`, updatedAt: String(item.created_at ?? now), url: base.replace(/\/$/, "") + "/" })));
+      state: (item.needs === "owner" ? "needs_owner" : "stalled") as ProjectionState, detail: `${item.line_id ?? ""} · ${String(item.detail ?? "").slice(0, 300)}`, updatedAt: String(item.created_at ?? now), url: base.replace(/\/$/, "") + "/" })), saved);
     return (await Promise.all([lines, open])).flat();
   } };
 }
