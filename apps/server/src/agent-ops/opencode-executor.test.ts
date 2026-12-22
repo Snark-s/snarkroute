@@ -23,7 +23,9 @@ describe("OpenCode permissions from the task contract", () => {
     const none = openCodePermissions(task({ shell: "none", fileWrite: false, network: true }));
     expect(effect(none, "shell", "node x.js")).toBe("deny");
     expect(effect(none, "edit", "a.ts")).toBe("deny");
-    expect(effect(none, "websearch", "anything")).toBe("allow");
+    expect(effect(none, "webfetch", "https://example.com")).toBe("allow");
+    // Each search asks a person to approve it and `opencode run` cancels itself: 24 of 24 on this computer.
+    expect(effect(none, "websearch", "anything")).toBe("deny");
     expect(effect(openCodePermissions(task({ shell: "workspace" })), "shell", "anything goes")).toBe("allow");
   });
 });
@@ -67,6 +69,15 @@ describe("OpenCode CLI transport", () => {
 describe("OpenCodeExecutor", () => {
   const context = (permissions: Record<string, unknown>) => ({ task: task(permissions), workdir: "C:/w", prompt: "Сделай", brief: "Бриф", env: {}, signal: new AbortController().signal,
     timeoutMs: 60_000, maxTurns: 10, log: () => undefined, onPid: () => undefined }) as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+  it("tells a web task that only known addresses can be opened, and says nothing to the others", async () => {
+    const prompts: string[] = [], run = async (request: OpenCodeRunRequest) => { prompts.push(request.prompt); return { text: "ok", sessionId: "s", usage: { inputTokens: 1, outputTokens: 1, steps: 1 } } as never; };
+    const executor = new OpenCodeExecutor({ run });
+    await executor.run(context({ network: true }));
+    await executor.run(context({}));
+    expect(prompts[0]).toMatch(/^Бриф\n\n---\n\nСделай[\s\S]*websearch is unavailable/);
+    expect(prompts[1]).toBe("Бриф\n\n---\n\nСделай");
+  });
 
   it("tells the owner the exact install command when the CLI is missing", async () => {
     const probe = await new OpenCodeExecutor({ command: () => undefined }).probe(true);

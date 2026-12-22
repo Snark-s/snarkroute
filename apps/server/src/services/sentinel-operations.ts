@@ -18,7 +18,9 @@ export function operationDiagnostics(snapshot: Operations | undefined, now = Dat
   const stalled = running.filter(task => {
     const start = Date.parse(task.attempts.at(-1)?.startedAt ?? task.createdAt);
     const progress = Date.parse(taskProgress(task)?.at ?? "");
-    const last = Math.max(start, Number.isFinite(progress) ? progress : start);
+    // File edits reported by a live session count: an hour of real editing is not a hang.
+    const edited = Date.parse(task.attempts.at(-1)?.lastSignal?.editedAt ?? "");
+    const last = Math.max(start, Number.isFinite(progress) ? progress : start, Number.isFinite(edited) ? edited : start);
     return !Number.isFinite(last) || now - last >= 30 * 60_000;
   }).length;
   const uncertain = tasks.filter(task => task.state === "unknown_outcome").length;

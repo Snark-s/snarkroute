@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import { useWorkshopResource } from "./workshopActivity";
+import { humanError } from "./workshopResource";
 
 type Period = "day" | "week" | "month";
 type Stats = {
@@ -24,6 +25,8 @@ const failureCauseLabels = [
   ["verification", "Проверка результата"],
   ["infrastructure", "Инфраструктура"],
   ["budget", "Исчерпание бюджета"],
+  ["dependency", "Не принят предыдущий этап"],
+  ["turn_limit", "Исполнитель упёрся в лимит шагов"],
   ["no_attempt", "Нет попытки"],
   ["unknown", "Причина не установлена"],
 ] as const;
@@ -38,6 +41,7 @@ type Report = {
   coverage?: { damagedJournals: number; projectsUnavailable: boolean; incompleteQueue: boolean };
   period: Period; from: string; to: string; overall: Stats; undatedTasks: number; testTasks: number; cancelledTasks: number;
   byExecutor: Group[]; byModel: Group[]; byKind: Group[]; byProject: Group[]; failureHistory?: FailureHistory;
+  oldTests?: number; recurring?: Array<{ cause: string; sample: string; attempts: number; tasks: number; firstAt: string; lastAt: string }>;
 };
 
 const counters: Array<[keyof Stats, string]> = [
@@ -88,6 +92,26 @@ function FailureHistorySummary({ history }: { history: FailureHistory }) {
   </details>;
 }
 
+/** One error seen in several tasks is a defect of the system, not of a task. The date tells a live one from a cured one. */
+function RecurringFailures({ rows }: { rows: NonNullable<Report["recurring"]> }) {
+  if (!rows.length) return null;
+  const label = new Map<string, string>(failureCauseLabels);
+  return <details><summary>Повторяющиеся сбои · {rows.length}</summary>
+    <ul>{rows.map(row => <li key={row.sample}><strong>{label.get(row.cause) ?? "Причина не установлена"}</strong> · {row.attempts} раз в {row.tasks} поручениях · последний {new Date(row.lastAt).toLocaleDateString("ru-RU")}
+      <details><summary>Текст ошибки</summary><p>{row.sample}</p></details></li>)}</ul>
+  </details>;
+}
+
+function OldTests({ apiBase, count, onDone }: { apiBase: string; count: number; onDone: () => void }) {
+  const [note, setNote] = useState("");
+  if (!count && !note) return null;
+  return <p>{count ? <>Старых тестовых поручений: {count}. <button type="button" className="secretaryButton" onClick={() => {
+    setNote("Убираю…");
+    void workshopRequest<{ archived: string[] }>(apiBase, "/api/agent-ops/tasks/archive-old-tests", { method: "POST", body: "{}" }, true)
+      .then(result => { setNote(`В архиве: ${result.archived.length}. Вернуть можно из раздела «Последние архивные».`); onDone(); }, error => setNote(humanError(error)));
+  }}>Убрать в архив</button></> : null} {note ? <span role="status">{note}</span> : null}</p>;
+}
+
 export function WorkshopPerformance({ apiBase, owner }: { apiBase: string; owner: boolean }) {
   const [open, setOpen] = useState(false);
   const [period, setPeriod] = useState<Period>("week");
@@ -117,6 +141,8 @@ export function WorkshopPerformance({ apiBase, owner }: { apiBase: string; owner
         <Groups label="Типы задач" rows={report.byKind} />
         <Groups label="Проекты" rows={report.byProject} />
         {report.failureHistory ? <FailureHistorySummary history={report.failureHistory} /> : null}
+        <RecurringFailures rows={report.recurring ?? []} />
+        <OldTests apiBase={apiBase} count={report.oldTests ?? 0} onDone={query.refresh} />
       </> : null}
     </> : null}
   </details>;

@@ -305,10 +305,13 @@ export function openCodePermissions(task: AgentTask): OpenCodeRule[] {
     for (const check of task.spec.checks ?? []) if (check.type === "command" && /^[\w.-]+$/.test(check.command)) patterns.add(`${check.command} *`);
     for (const resource of patterns) rules.push({ action: "shell", resource, effect: "allow" });
   }
-  if (permissions.network === true) rules.push({ action: "webfetch", resource: "*", effect: "allow" }, { action: "websearch", resource: "*", effect: "allow" });
+  // websearch stays denied: OpenCode asks a person to approve each search, `opencode run` cannot answer, and the whole run
+  // is cancelled (28.11–15.12.2026: 24 searches of 24, five tasks of Tove lost). A denied tool only returns an error.
+  if (permissions.network === true) rules.push({ action: "webfetch", resource: "*", effect: "allow" });
   return rules;
 }
 
+export const OPENCODE_WEB_NOTE = "\n\nWeb: only webfetch works here, websearch is unavailable. Open known addresses directly; if the task cannot be done without a search engine, say so plainly instead of guessing.";
 const OPENCODE_FREE_LIMIT_RECHECK_MS = 60 * 60_000;
 
 function failureFromOpenCode(code: OpenCodeFailureCode): FailureClass {
@@ -360,7 +363,7 @@ export class OpenCodeExecutor implements ExecutorAdapter {
     try {
       const result = await (this.deps.run ?? runOpenCode)({
         workdir: context.workdir, model, title: `SnarkRoute ${context.task.id}`, rules: openCodePermissions(context.task), extraEnv: context.env,
-        prompt: context.brief.trim() ? `${context.brief.trim()}\n\n---\n\n${context.prompt}` : context.prompt,
+        prompt: `${context.brief.trim() ? `${context.brief.trim()}\n\n---\n\n` : ""}${context.prompt}${context.task.spec.permissions?.network === true ? OPENCODE_WEB_NOTE : ""}`,
         timeoutMs: context.timeoutMs, signal: context.signal,
         onEvent: event => {
           if (event.type === "tool") {

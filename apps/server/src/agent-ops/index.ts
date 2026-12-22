@@ -616,7 +616,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       ownerApps: activity.reasons.length ? activity.reasons : [],
       resources: resources ?? null,
       leases: dispatcher.list(),
-      locks: locks.list(),
+      locks: taskService.lockReport(),
       queue: { counts, active: all.filter(task => !["verified", "failed", "cancelled"].includes(task.state)).length },
       executors: adapters.map(adapter => ({ id: adapter.id, label: adapter.label, tier: adapter.profile.costTier, probe: taskService.probeSnapshot().get(adapter.id) ?? null,
         ledger: ledger.view(adapter.id), coverage: ledger.coverage(adapter.id, adapter.profile.costTier), availability: ledger.availability(adapter.id, adapter.profile.costTier) })),

@@ -135,7 +135,7 @@ function boardTask(task: AgentTask, relations: TaskRelations) {
     executor, ownerReason, resourceOrigin, nextStep, workdir, result, spec } = task;
   return {
     id, title, agentId, state, reason, createdAt, updatedAt, finishedAt, archivedAt, executor,
-    ownerReason, resourceOrigin, nextStep, workdir, priority: task.priority, nextAttemptAt: task.nextAttemptAt, pauseRequestedAt: task.pauseRequestedAt, lastProgress: taskProgress(task),
+    ownerReason, resourceOrigin, nextStep, workdir, priority: task.priority, nextAttemptAt: task.nextAttemptAt, pauseRequestedAt: task.pauseRequestedAt, lastProgress: taskProgress(task), lastSignal: task.attempts.at(-1)?.lastSignal,
     view: taskView(task), integration: task.integration ? { state: task.integration.state, running: task.integration.running } : undefined,
     handoff: spec.dispatch==="manual" ? {dispatches:(task.handoff?.dispatches??[]).slice(-1).map(({state,acceptedAt,executor,model})=>({state,acceptedAt,executor,model}))} : undefined,
     handoffStatus: spec.dispatch === "manual" ? handoffStatus(task) : undefined,
@@ -161,7 +161,7 @@ function taskSummary(ops: AgentOps, task: ReturnType<AgentOps["tasks"]["requireR
   return { id: task.id, view: taskView(task), projectId: task.spec.projectId, title: task.title, state: task.state, reason: task.reason, executor: task.executor, agentId: task.agentId, archivedAt: task.archivedAt,
         clientBound: Boolean(task.callerExecution || isLegacyChatgptBrowserTask(task)),
         priority: task.priority, resourceOrigin: ops.tasks.resourceOriginForTask(task.id), depth: task.chain.depth, createdAt: task.createdAt, updatedAt: task.updatedAt, workdir: task.workdir, attempts: task.attempts.length,
-        nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, lastProgress: taskProgress(task), lastDecision: task.reviews?.at(-1), criteria: task.contract?.criteria,
+        nextStep: task.nextStep, nextAttemptAt: task.nextAttemptAt, lastProgress: taskProgress(task), executorState: ops.tasks.executorState(task), lastSignal: task.attempts.at(-1)?.lastSignal, lastDecision: task.reviews?.at(-1), criteria: task.contract?.criteria,
         routing: task.routing, actualModel: task.attempts.at(-1)?.model, actualProvider: task.attempts.at(-1)?.provider,
         launchMethod: task.executor === "jabberwock" ? "Jabberwock · scoped workspace tools · Model Gateway" : task.executor,
         // D-28: the owner-facing dispatch status and the last dispatch (executor, model, effort, receipt).
@@ -343,7 +343,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
       // Other agents' leases and locks are visible as occupancy, not as their task details.
       leases: identity.kind === "owner" ? status.leases : status.leases.map(lease => ({ ...lease, taskId: lease.agentId === identity.id ? lease.taskId : undefined, purpose: lease.agentId === identity.id ? lease.purpose : "занято другим агентом" })),
       resourceEvents: identity.kind === "owner" ? ops.dispatcher.recentEvents() : [],
-      locks: identity.kind === "owner" ? status.locks : status.locks.map(lock => ({ ...lock, ownerTaskId: tasks.some(task => task.id === lock.ownerTaskId) ? lock.ownerTaskId : "другая задача" })),
+      locks: identity.kind === "owner" ? status.locks : status.locks.map(lock => ({ ...lock, owner: undefined, waiting: [], ownerTaskId: tasks.some(task => task.id === lock.ownerTaskId) ? lock.ownerTaskId : "другая задача" })),
       tasks: tasks.map(task => taskSummary(ops, task)) };
   }));
 
@@ -726,6 +726,10 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
   app.post<{ Params: { id: string } }>(`${ROOT}/tasks/:id/owner-priority`, handle(async (ops, identity, request) => ({ ok: true, task: await ops.tasks.prioritizeOwnerOrder((request.params as { id: string }).id, identity) })));
   app.post<{ Params: { id: string } }>(`${ROOT}/tasks/:id/cancel`, handle(async (ops, identity, request) => ({ ok: true, task: await ops.tasks.cancel((request.params as { id: string }).id, identity) })));
   app.post<{ Params: { id: string } }>(`${ROOT}/tasks/:id/budget`, handle(async (ops, identity, request) => { const body=request.body as { budget: { wallMinutes?: number; activeMinutes?: number; subscriptionRuns?: number; maxAttempts?:number }; reason: string }; return {ok:true,task:await ops.tasks.reviseBudget((request.params as {id:string}).id,identity,body.budget,body.reason)}; }));
+
+  app.post(`${ROOT}/tasks/:id/close-obsolete`, handle(async (ops, identity, request) => ({ ok: true, task: await ops.tasks.closeObsolete((request.params as { id: string }).id, identity) })));
+  app.post(`${ROOT}/tasks/archive-old-tests`, handle(async (ops, identity) => ({ ok: true, archived: await ops.tasks.archiveOldTests(identity) })));
+  app.post(`${ROOT}/locks/recheck`, handle(async (ops, identity) => ({ ok: true, locks: await ops.tasks.recheckLocks(identity) })));
 
   app.put(`${ROOT}/tasks/:id/archive`, handle(async (ops, identity, request) => {
     const archived = (request.body as { archived?: boolean } | undefined)?.archived;

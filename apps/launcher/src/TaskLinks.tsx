@@ -1,10 +1,10 @@
-import { progressText, taskUrl, type QueueTask, type TaskRelations } from "./tasksModel";
+import { progressText, signalText, taskUrl, type QueueTask, type TaskRelations } from "./tasksModel";
 
 export function ProgressNote({ task, when }: {
-  task: Pick<QueueTask, "state" | "lastProgress">; when?: (at: string) => string;
+  task: Pick<QueueTask, "state" | "lastProgress" | "lastSignal" | "executorState">; when?: (at: string) => string;
 }) {
-  const text = progressText(task, when);
-  return text ? <small className="taskProgress">{text}</small> : null;
+  const text = progressText(task, when), signal = signalText(task, when);
+  return text || signal ? <small className="taskProgress">{signal ? <>{signal}<br /></> : null}{text}</small> : null;
 }
 
 export function TaskLinks({ relations, labels, parentId }: {

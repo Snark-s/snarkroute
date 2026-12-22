@@ -200,6 +200,8 @@ export type Attempt = {
   promptVersion?: number;
   dispatchId?: string;
   resourceWait?: boolean;
+  /** The executor's last sign of life in this attempt and the file edits it reported. Not a confirmed result. */
+  lastSignal?: { at: string; text: string; steps: number; edits?: number; editedAt?: string };
   /** Ended on the task's own step allowance, which the quota ledger then extended: a continuation of the same
    * work, not a failed approach (D-14: only the quota ledger stops subscription work). */
   budgetContinued?: boolean;

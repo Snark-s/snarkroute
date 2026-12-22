@@ -11,7 +11,7 @@ export type QueueTask = { view?: import("./taskGuide").TaskView; integration?: {
   priority?: number; nextAttemptAt?: string; resourceOrigin?: "owner" | "agent"; ownerReason?: string; finishedAt?: string; workdir?: string; executor?: string;
   reviewRetryAt?: string; clientBound?: boolean; goalState?: string; scheduleJobId?: string | null; source?: string; archivedAt?: string; nextStep?: string; pauseRequestedAt?: string;
   relations?: TaskRelations;
-  lastProgress?: { at: string; kind: string }; handoffStatus?: { code: string; label: string };
+  lastProgress?: { at: string; kind: string }; lastSignal?: ExecutorSignal; executorState?: string; handoffStatus?: { code: string; label: string };
   handoff?: { dispatches?: Array<{ state: string; acceptedAt?: string; executor?: string; model?: string }> };
   ownerReviewHistory?: Array<{ reviewId: string; at: string; by: string; decision: "accept" | "rework"; note: string }>;
   foreman?: { ownerAcceptance?: { reviewId: string; at: string; quote: string } };
@@ -30,6 +30,15 @@ const progressLabels = new Map([
   ["effect_confirmed", "подтверждено действие"],
   ["accepted", "результат принят"],
 ]);
+
+export type ExecutorSignal = { at: string; text: string; steps: number; edits?: number; editedAt?: string };
+/** Three separate facts: the executor exists, it answered, the task moved. This line is about the first two. */
+export function signalText({ state, lastSignal, executorState }: Pick<QueueTask, "state" | "lastSignal" | "executorState">, when = (at: string) => new Date(at).toLocaleString("ru-RU")) {
+  if (state !== "running" && state !== "unknown_outcome") return undefined;
+  const lead = executorState === "detached" ? "Процесс жив, но связь с ним потеряна" : executorState === "unknown" ? "Процесс исполнителя не подтверждён" : "Исполнитель запущен";
+  if (!lastSignal || !Number.isFinite(Date.parse(lastSignal.at))) return `${lead} · отклика пока не было`;
+  return `${lead} · последний отклик ${when(lastSignal.at)} (${lastSignal.text}) · шагов ${lastSignal.steps}${lastSignal.edits && lastSignal.editedAt ? ` · правок файлов ${lastSignal.edits}, последняя ${when(lastSignal.editedAt)}` : ""}`;
+}
 
 export function progressText(
   { state, lastProgress }: Pick<QueueTask, "state" | "lastProgress">,

@@ -27,6 +27,8 @@ import {
   OWNER_REASONS,
   type AgentIdentity, type AgentTask, type Attempt, type ComputerMode, type HandoffDispatch, type EffectRecord, type FailureClass, type OwnerReason, type TaskEvent, type TaskSpec, type TaskState
 } from "./types";
+import { failureText } from "./failure-text";
+import { isOldTest, OLD_TEST_MS } from "./executor-performance";
 import { changedPaths, createWorktree, gitTopLevel, killProcessTree, processAlive, processImage, runCheck, snapshotWorkspace } from "./workspace";
 import { beginModelSelectionShadow, observeModelSelectionReview } from "./model-selection-shadow";
 import { activeDispatch, buildContinuationPrompt, buildHandoffPrompt, currentHandoffPrompt, handoffCardView, handoffStatus, HANDOFF_PROMPT_MAX, HANDOFF_VERSIONS_MAX, HandoffSpecError, validateHandoffSpec } from "./handoff";
@@ -36,6 +38,20 @@ import { activeDispatch, buildContinuationPrompt, buildHandoffPrompt, currentHan
  * only "tool:" was accepted, so sms_reply and mail_reply were refused before sending — every time.
  */
 export const BUZHA_EFFECT_KEY = /^(tool|smsreply|gmail:reply|gmail:outreach):[\w-]{1,64}$/;
+export type LockReport = LockRecord & { owner?: { title: string; state: TaskState }; executor: ReturnType<AgentTaskService["executorState"]>; waiting: Array<{ id: string; title: string }>; recovery: string };
+
+function lockKeysNeeded(task: AgentTask): string[] {
+  return [...(task.workdir ? [workspaceLockKey(task.workdir)] : []), ...(task.agentId === "app:buzha" && task.spec.actor === "buzha" ? [BUZHA_BROWSER_LOCK] : [])].map(normalizeLockKey);
+}
+
+const FILE_EDIT = /^\[(?:codex file_change|(?:claude|qoder) (?:Edit|MultiEdit|Write)|opencode (?:edit|write))\](?!.*\berror\b)/;
+/** Any line, tool or model call is a sign of life, not progress. File edits are counted apart: they are visible work inside a live session. */
+export function noteSignal(attempt: Attempt, line: string, at: string): void {
+  const last = attempt.lastSignal, edited = FILE_EDIT.test(line);
+  attempt.lastSignal = { at, text: line.replace(/^\[([^\]]+)\][\s\S]*$/, "$1").replace(/\s+/g, " ").slice(0, 80), steps: (last?.steps ?? 0) + 1,
+    ...(edited || last?.edits ? { edits: (last?.edits ?? 0) + (edited ? 1 : 0), editedAt: edited ? at : last?.editedAt } : {}) };
+}
+
 /**
  * A wall: the same tool refused with the same text in each of the last `limit` attempts and did not succeed during
  * that refusal streak. On 11.11.2026 sms_reply returned one refusal nine times while the task went through three
@@ -46,7 +62,7 @@ export function toolWall(attempts: Attempt[], limit = 2): { tool: string; error:
   const refusals = (attempt: Attempt) => new Map((attempt.toolCalls ?? []).filter(call => !call.ok).map(call => {
     const raw = call.result && typeof call.result === "object" ? (call.result as { error?: unknown }).error : call.result;
     const error = String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
-    return [`${call.tool}|${error.replace(/\d+/g, "#")}`, { tool: call.tool, error }] as const;
+    return [`${call.tool}|${failureText(error)}`, { tool: call.tool, error }] as const;
   }));
   const withCalls = attempts.filter(attempt => attempt.toolCalls?.length);
   const recent = withCalls.slice(-Math.max(2, limit));
@@ -1128,6 +1144,25 @@ export class AgentTaskService {
     return task;
   }
 
+  /** «Больше не нужно»: a paused or waiting task is cancelled with that reason and leaves the board; its file and journal stay. */
+  async closeObsolete(id: string, identity: AgentIdentity): Promise<AgentTask> {
+    if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Закрыть поручение как ненужное может владелец.", {}, 403);
+    const task = this.require(id);
+    if (TERMINAL_STATES.has(task.state)) return this.archive(id, identity, true);
+    if (task.state !== "paused" && !WAITING_STATES.has(task.state) || this.running.has(id) || this.watching.has(id) || this.verifying.has(id) || task.effects?.some(effect => effect.state === "started" || effect.state === "unknown"))
+      throw new AgentOpsError("TASK_BUSY", "Поручение ещё работает или ждёт сверки внешнего действия. Сначала останови его и проверь исход.", {}, 409);
+    await this.cancel(id, identity, "Закрыто как ненужное");
+    return this.archive(id, identity, true);
+  }
+
+  /** Old test runs leave the board in one press. Reversible per task, and nothing but tests is touched. */
+  async archiveOldTests(identity: AgentIdentity, olderThanMs = OLD_TEST_MS): Promise<string[]> {
+    if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Архив поручений доступен владельцу.", {}, 403);
+    const old = [...this.tasks.values()].filter(task => isOldTest(task, this.now(), olderThanMs));
+    for (const task of old) await this.archive(task.id, identity, true);
+    return old.map(task => task.id);
+  }
+
   async cancel(id: string, identity: AgentIdentity, reason = "Отмена"): Promise<AgentTask> {
     const task = this.require(id);
     this.assertControl(task, identity, "tasks.control_any", "cancel");
@@ -1646,7 +1681,7 @@ export class AgentTaskService {
     const adapter = this.adapter(candidate.executorId)!;
     const request = adapter.resourceRequest(task, this.probes.get(adapter.id));
     if (request.class !== "heavy") return false;
-    const keys = [...(task.workdir ? [workspaceLockKey(task.workdir)] : []), ...(task.agentId === "app:buzha" && task.spec.actor === "buzha" ? [BUZHA_BROWSER_LOCK] : [])].map(normalizeLockKey);
+    const keys = lockKeysNeeded(task);
     if (this.deps.locks.list().some(lock => lock.ownerTaskId !== task.id && keys.some(key => lockKeysOverlap(key, lock.key)))) return false;
     const admission = await this.deps.dispatcher.preview({ ...request, holder: task.id, agentId: task.agentId, purpose: "Проверка готовности старшей задачи", origin: this.resourceOriginForTask(task.id), requiresExplicitRuntimeConfirmation: true }).catch(() => ({ granted: false }));
     return admission.granted;
@@ -1932,7 +1967,8 @@ export class AgentTaskService {
     const token = this.deps.registry.issueTaskToken(task.id, (wallMinutes + 30) * 60_000);
     const brief = agentBrief(childIdentity, { taskId: task.id, chainDepth: task.chain.depth, apiUrl: this.deps.apiUrl,
       budget: `${budget.tasksLeft} sub-tasks, ${Number.isFinite(budget.subscriptionRunsLeft) ? `${budget.subscriptionRunsLeft} subscription runs (owner cap)` : "subscription runs by the quota ledger only"}, ${Math.round(budget.activeMinutesLeft)} active min` });
-    const log = (line: string) => { void this.deps.store.appendLog(task.id, `${new Date(this.now()).toISOString()} ${line}\n`); };
+    const signal = (text: string) => noteSignal(attempt, text, this.iso());
+    const log = (line: string) => { signal(line); void this.deps.store.appendLog(task.id, `${new Date(this.now()).toISOString()} ${line}\n`); };
     const context = { origin: "agent" as const, resourceOrigin: this.resourceOriginForTask(task.id), agentId: childIdentity.id, taskId: task.id, heldRuntimes: lease.runtimeId ? [lease.runtimeId] : [] };
     let timeout: NodeJS.Timeout | undefined;
     const interrupted = new Promise<ExecutorOutcome>(resolve => {
@@ -1957,9 +1993,9 @@ export class AgentTaskService {
         void this.persist(task, "handoff_accepted", `${adapter.label} принял задачу: сессия ${sessionId}${model ? `, модель ${model}` : ""}.`, { dispatchId: dispatch.id, sessionId, model });
       } } : {}),
       remainingSubscriptionRuns: budget.subscriptionRunsLeft,
-      onToolCall: async call => { (attempt.toolCalls ??= []).push(call); await this.persist(task, "tool_result", `${call.tool}: ${call.ok ? "получен результат" : "ошибка"}`, { callId: call.id, tool: call.tool, ok: call.ok }); },
-      onModelCall: async call => { const existing = call.id && attempt.modelCalls?.find(c => c.id === call.id); if (existing) Object.assign(existing, call); else (attempt.modelCalls ??= []).push(call); attempt.requestedModel = call.model; if (call.ok) { attempt.model = call.model; attempt.provider = call.provider; } await this.persist(task, "model_call", `${call.provider} · ${call.model}: ${call.ok ? "ответ" : "запрос или ошибка"}`); },
-      checkpoint: async state => { (task.executorState ??= {})[adapter.id] = structuredClone(state); await this.persist(task, "executor_checkpoint", `Сохранён шаг ${adapter.id}.`); },
+      onToolCall: async call => { signal(`инструмент ${call.tool}`); (attempt.toolCalls ??= []).push(call); await this.persist(task, "tool_result", `${call.tool}: ${call.ok ? "получен результат" : "ошибка"}`, { callId: call.id, tool: call.tool, ok: call.ok }); },
+      onModelCall: async call => { signal(`модель ${call.model}`); const existing = call.id && attempt.modelCalls?.find(c => c.id === call.id); if (existing) Object.assign(existing, call); else (attempt.modelCalls ??= []).push(call); attempt.requestedModel = call.model; if (call.ok) { attempt.model = call.model; attempt.provider = call.provider; } await this.persist(task, "model_call", `${call.provider} · ${call.model}: ${call.ok ? "ответ" : "запрос или ошибка"}`); },
+      checkpoint: async state => { signal("сохранён шаг"); (task.executorState ??= {})[adapter.id] = structuredClone(state); await this.persist(task, "executor_checkpoint", `Сохранён шаг ${adapter.id}.`); },
       onPid: pid => {
         // Persisted at once: after a crash this pid is how SnarkRoute tells a live run from a lost one.
         attempt.pid = pid;
@@ -2052,12 +2088,14 @@ export class AgentTaskService {
     // An expired login sends the work to another executor first; only when none is left is it the owner's sign-in (external barrier).
     const failureDecision = makeReview(task, [errorVerdict], ["quota_exhausted", "rate_limited", "model_unavailable"].includes(failure) ? "wait_resource" : failure === "auth" ? "change_approach" : "continue",
       `${failureLabel(failure)}: ${attempt.error}`, failure === "auth" ? "Восстановить вход исполнителя по подписке либо выбрать другого разрешённого исполнителя." : "Сохранить текущее состояние, проверить внешние действия и продолжить в рамках бюджета.", this.iso());
-    failureDecision.failureSignature = createHash("sha256").update(`${failure}|${adapter.id}|${attempt.error?.replace(/\d+/g, "#")}`).digest("hex");
+    failureDecision.failureSignature = createHash("sha256").update(`${failure}|${adapter.id}|${failureText(attempt.error)}`).digest("hex");
     failureDecision.resultFingerprint = createHash("sha256").update(JSON.stringify((await this.snapshot(task.workdir)).entries)).digest("hex");
     const repeated = (task.reviews ?? []).filter(review => review.failureSignature === failureDecision.failureSignature && review.resultFingerprint === failureDecision.resultFingerprint).length;
-    if (repeated + 1 >= (task.spec.retry?.sameFailureLimit ?? 2) && failureDecision.decision === "continue") {
+    // The same error with ever-changing files (a log, a half-written draft) is a loop too: it gets twice the patience, not all of it.
+    const limit = task.spec.retry?.sameFailureLimit ?? 2, sameError = (task.reviews ?? []).filter(review => review.failureSignature === failureDecision.failureSignature).length;
+    if ((repeated + 1 >= limit || sameError + 1 >= limit * 2) && failureDecision.decision === "continue") {
       failureDecision.decision = "change_approach"; task.strategy = `recovery-${attempt.n}`;
-      failureDecision.nextStep = `Тот же сбой без изменения результата: требуется другая стратегия (${task.strategy}), новая диагностика или другой разрешённый исполнитель.`;
+      failureDecision.nextStep = `${repeated + 1 >= limit ? "Тот же сбой без изменения результата" : "Тот же сбой повторяется, хотя файлы меняются"}: требуется другая стратегия (${task.strategy}), новая диагностика или другой разрешённый исполнитель.`;
       if (this.hasUsableAlternativeExecutor(task, adapter.id)) task.excludedExecutors[adapter.id] = "Повтор технического сбоя без прогресса";
     }
     await this.saveReview(task, failureDecision);
@@ -2506,6 +2544,36 @@ export class AgentTaskService {
 
   private pausedWithSuspectLock(task: AgentTask): boolean {
     return task.state === "paused" && this.deps.locks.heldBy(task.id).some(lock => lock.state === "suspect");
+  }
+
+  /** What each lock protects, who waits for it and how it can be lifted. Read-only. */
+  lockReport(): LockReport[] {
+    const waiting = [...this.tasks.values()].filter(task => WAITING_STATES.has(task.state) || activeDispatch(task)?.state === "scheduled");
+    return this.deps.locks.list().map(lock => {
+      const owner = this.tasks.get(lock.ownerTaskId), holds = owner ? this.executorState(owner) : "unknown";
+      return { ...lock, owner: owner ? { title: owner.title, state: owner.state } : undefined, executor: holds,
+        waiting: waiting.filter(task => task.id !== lock.ownerTaskId && lockKeysNeeded(task).some(key => lockKeysOverlap(key, lock.key))).map(task => ({ id: task.id, title: task.title })),
+        recovery: lock.state !== "suspect" ? "Снимется сама, когда поручение закончит работу."
+          : !owner ? "Запись поручения не найдена, поэтому сама не снимется. Проверь, что его процесса нет."
+          : owner.state === "paused" ? "Проверяется раз в минуту. Если поручение больше не нужно, закрой его: блокировка снимется вместе с ним."
+          : "Снимется после сверки поручения: открой его и выбери исход." };
+    });
+  }
+
+  /** The owner's «Проверить сейчас»: the same check as the clock's, never a forced release. */
+  async recheckLocks(identity: AgentIdentity): Promise<LockReport[]> {
+    if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Проверить блокировки может владелец.", {}, 403);
+    this.nextSuspectWorkspaceCheck = 0;
+    await this.reconcilePausedWorkspaceLocks();
+    return this.lockReport();
+  }
+
+  /** Existence of the executor, apart from its last sign of life (attempt.lastSignal) and the task's confirmed progress. */
+  executorState(task: AgentTask): "working" | "detached" | "ended" | "none" | "unknown" {
+    if (this.running.has(task.id)) return "working";
+    if (this.watching.has(task.id)) return "detached";
+    const attempt = task.attempts.at(-1);
+    return !attempt ? "none" : attempt.endedAt ? "ended" : "unknown";
   }
 
   private async reconcilePausedWorkspaceLocks(): Promise<void> {

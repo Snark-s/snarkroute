@@ -1,3 +1,4 @@
+import { failureText } from "./failure-text";
 import type { AgentTask, Attempt, TaskEvent, TaskEvidence, TaskKind } from "./types";
 import { sameObservation } from "./acceptor";
 import type { RouteCandidate } from "./router";
@@ -405,8 +406,13 @@ function taskCompletionTime(task: AgentTask): number {
   return Date.parse(task.finishedAt ?? task.attempts.at(-1)?.endedAt ?? "");
 }
 
-function isSmokeTask(task: AgentTask): boolean {
-  return /^(?:local-)?smoke-/i.test(task.spec.idempotencyKey ?? "");
+/** Runs that check the system itself: smoke tests, the local shell proof, test clients. Never the owner's work. */
+export function isTestTask(task: Pick<AgentTask, "spec" | "agentId">): boolean {
+  return /^(?:(?:local-)?smoke-|local-workspace-proof:)/i.test(task.spec.idempotencyKey ?? "") || /^mcp:.+-test$/i.test(task.agentId);
+}
+export const OLD_TEST_MS = 7 * 86_400_000;
+export function isOldTest(task: AgentTask, now: number, olderThanMs = OLD_TEST_MS): boolean {
+  return ["verified", "failed", "cancelled"].includes(task.state) && !task.archivedAt && isTestTask(task) && now - Date.parse(task.finishedAt ?? task.updatedAt) >= olderThanMs;
 }
 
 export function workshopPerformanceTasks(tasks: AgentTask[], period: WorkshopPerformancePeriod, now: number) {
@@ -417,14 +423,14 @@ export function workshopPerformanceTasks(tasks: AgentTask[], period: WorkshopPer
     from: new Date(from).toISOString(),
     to: new Date(now).toISOString(),
     undatedTasks: terminal.filter(task => !Number.isFinite(taskCompletionTime(task))).length,
-    testTasks: inPeriod.filter(isSmokeTask).length,
-    cancelledTasks: inPeriod.filter(task => task.state === "cancelled" && !isSmokeTask(task)).length,
-    decided: inPeriod.filter(task => task.state !== "cancelled" && !isSmokeTask(task)),
+    testTasks: inPeriod.filter(isTestTask).length,
+    cancelledTasks: inPeriod.filter(task => task.state === "cancelled" && !isTestTask(task)).length,
+    decided: inPeriod.filter(task => task.state !== "cancelled" && !isTestTask(task)),
   };
 }
 
 type FailureCause = "executor" | "routing" | "quota" | "resources" | "authorization" | "timeout" |
-  "service_unavailable" | "input" | "verification" | "infrastructure" | "budget" | "no_attempt" | "unknown";
+  "service_unavailable" | "input" | "verification" | "infrastructure" | "budget" | "dependency" | "turn_limit" | "no_attempt" | "unknown";
 
 const FAILURE_CAUSE: Partial<Record<NonNullable<Attempt["failureClass"]>, FailureCause>> = {
   process: "executor", network: "infrastructure", quota_exhausted: "quota", rate_limited: "quota",
@@ -432,13 +438,37 @@ const FAILURE_CAUSE: Partial<Record<NonNullable<Attempt["failureClass"]>, Failur
   budget: "budget",
 };
 
-function failureCause(task: AgentTask): FailureCause {
+/** The task's own closing words, when no executor could have changed them. */
+const DIAGNOSIS: Array<[RegExp, FailureCause]> = [
+  [/^Предыдущий этап \S+ не принят/, "dependency"],
+  [/^(?:Ни один исполнитель не может взять задачу|Это работа агента, а не владельца)/, "routing"],
+  [/^Инструмент \S+ \d+ попытки подряд вернул один и тот же отказ/, "infrastructure"],
+];
+/** «Сбой процесса» only says that a run ended badly. The recorded error says why; anything unlisted keeps its class. */
+const ERROR_TEXT: Array<[RegExp, FailureCause]> = [
+  [/\b(?:ENOSPC|EACCES|EPERM|EIO|EBUSY)\b|Fastify has already been closed|Cannot find module|Браузерный транспорт не подтвердил/i, "infrastructure"],
+  [/\b(?:INVALID_INPUT|WORKSPACE_NOT_FOUND|BAD_SPEC)\b/i, "input"],
+  [/нет подходящих исполнителей|не найден подходящий исполнитель/i, "routing"],
+  [/не хватает (?:RAM|VRAM|памяти)|out of memory/i, "resources"],
+  [/model is at capacity|model is not available|did not return text|временно недоступен|ECONNREFUSED/i, "service_unavailable"],
+  [/aborted due to timeout/i, "timeout"],
+  [/acceptance was not established|could not produce a verifiable assessment/i, "verification"],
+  // Before 19.11.2026 a Claude session stopped at --max-turns was recorded as this empty crash (fc822ce8).
+  [/^Claude Code завершился с ошибкой \(код 1\)\.$|не завершила инструментальный цикл в пределах шагов|^Маршрут Jabberwock \S+ остановился: Step exhausted/, "turn_limit"],
+];
+const causeOfText = (text: string | undefined) => text ? ERROR_TEXT.find(([pattern]) => pattern.test(text))?.[1] : undefined;
+
+export function failureCause(task: AgentTask): FailureCause {
   const attempt = task.attempts.at(-1);
   if (attempt?.resourceWait) return "resources";
-  if (attempt?.failureClass && FAILURE_CAUSE[attempt.failureClass]) return FAILURE_CAUSE[attempt.failureClass]!;
+  const closing = (task.reason ?? "").replace(/^Исчерпаны все способы \(\d+\) без принятого результата:\s*/, "");
+  const stated = DIAGNOSIS.find(([pattern]) => pattern.test(closing))?.[1];
+  if (stated) return stated;
+  if (attempt?.failureClass && FAILURE_CAUSE[attempt.failureClass]) return attempt.failureClass === "process" || attempt.failureClass === "verification"
+    ? causeOfText(attempt.error) ?? FAILURE_CAUSE[attempt.failureClass]! : FAILURE_CAUSE[attempt.failureClass]!;
   // giveUp() wraps the terminal diagnosis. A previous reviewer wait is not evidence of a
   // provider quota failure, and the task's own ceiling is independent of the provider.
-  const diagnosis = (task.reason ?? "").replace(/^Исчерпаны все способы \(\d+\) без принятого результата:\s*/, "");
+  const diagnosis = closing;
   if (/^(?:Технический бюджет (?:задачи|подписочных шагов) исчерпан|Исчерпан автоматический потолок подписочных запусков цепочки)(?:[.:;,\s]|$)/.test(diagnosis)) return "budget";
   const review = task.reviews?.at(-1);
   if (review?.criteria.some(criterion => criterion.status === "missing" && criterion.criterionId !== "executor")) return "verification";
@@ -447,12 +477,29 @@ function failureCause(task: AgentTask): FailureCause {
     && review.reason && diagnosis.startsWith(review.reason.slice(0, 1500) + ".")
     && review.criteria.some(c => c.status === "unverifiable" && c.criterionId !== "executor")) return "verification";
   // Old tasks may have no failureClass. Use explicit evidence only and keep the rest unknown.
-  const explanation = attempt?.error || task.reason;
-  if (/\b(?:ENOSPC|EACCES|EIO)\b/i.test(explanation)) return "infrastructure";
-  if (/\b(?:INVALID_INPUT|WORKSPACE_NOT_FOUND|BAD_SPEC)\b/i.test(explanation)) return "input";
-  if (/нет подходящих исполнителей|не найден подходящий исполнитель/i.test(explanation)) return "routing";
-  if (/не хватает (?:RAM|VRAM|памяти)|out of memory/i.test(explanation)) return "resources";
-  return attempt ? "unknown" : "no_attempt";
+  return causeOfText(attempt?.error || task.reason) ?? (attempt ? "unknown" : "no_attempt");
+}
+
+export type RecurringFailure = { cause: FailureCause; sample: string; attempts: number; tasks: number; firstAt: string; lastAt: string };
+/** The same error across different tasks: a defect of the system or its environment, not of one task. */
+export function recurringFailures(tasks: AgentTask[], minimum = 3): RecurringFailure[] {
+  const groups = new Map<string, RecurringFailure & { ids: Set<string> }>();
+  for (const task of tasks) {
+    if (isTestTask(task)) continue;
+    for (const attempt of task.attempts) {
+      const at = attempt.endedAt ?? attempt.startedAt;
+      if (attempt.outcome !== "failed" || !attempt.error || attempt.failureClass === "cancelled" || attempt.budgetContinued) continue;
+      const key = failureText(attempt.error).slice(0, 160);
+      const group = groups.get(key) ?? { cause: attempt.failureClass && attempt.failureClass !== "process" && attempt.failureClass !== "verification" && FAILURE_CAUSE[attempt.failureClass] || causeOfText(attempt.error) || "executor", sample: "", attempts: 0, tasks: 0, firstAt: at, lastAt: at, ids: new Set<string>() };
+      group.attempts += 1; group.ids.add(task.id); group.tasks = group.ids.size;
+      if (at < group.firstAt) group.firstAt = at;
+      if (at >= group.lastAt) { group.lastAt = at; group.sample = attempt.error.replace(/\s+/g, " ").slice(0, 240); }
+      group.sample ||= attempt.error.replace(/\s+/g, " ").slice(0, 240);
+      groups.set(key, group);
+    }
+  }
+  return [...groups.values()].filter(group => group.attempts >= minimum && group.tasks > 1).sort((a, b) => b.lastAt.slice(0, 10).localeCompare(a.lastAt.slice(0, 10)) || b.attempts - a.attempts)
+    .slice(0, 12).map(({ ids: _ids, ...group }) => group);
 }
 
 function isPerformedAttempt(attempt: Attempt) {
@@ -472,7 +519,7 @@ function summarizeFailureHistory(tasks: AgentTask[]) {
   let retries = 0;
   for (const task of failures) {
     if (!Number.isFinite(taskCompletionTime(task))) undatedFailures += 1;
-    if (isSmokeTask(task)) {
+    if (isTestTask(task)) {
       testFailures += 1;
       continue;
     }
@@ -607,7 +654,7 @@ export function workshopPerformanceReport(tasks: AgentTask[], options: {
   };
   return {
     period: options.period, ...coverage, overall: workshopOutcomeSummary(rows.map(row => row.metrics)), failureCauses,
-    failureHistory: summarizeFailureHistory(tasks),
+    failureHistory: summarizeFailureHistory(tasks), recurring: recurringFailures(tasks), oldTests: tasks.filter(task => isOldTest(task, options.now)).length,
     byExecutor: by("executor"), byModel: by("model"), byKind: by("kind"), byProject: by("project"),
   };
 }

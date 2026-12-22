@@ -1,4 +1,5 @@
 import { humanError } from "./workshopResource";
+import { taskUrl } from "./tasksModel";
 import { gaugeWindows, memoryPercent, validPercent, type QuotaReading } from "./dashboardReadings";
 import { ProgressNote, TaskLinks } from "./TaskLinks";
 import { TaskBudgetEditor, TaskReworkControl, TaskTree } from "./TaskTree";
@@ -21,11 +22,11 @@ type Criterion = { id: string; description: string; required?: boolean; review: 
 type Review = { at: string; attempt: number; decision: string; reason: string; nextStep: string; criteria: Array<{ criterionId: string; status: string; reason: string; evidenceIds: string[] }>; reviewer?: { executor: string; model?: string; level: string } };
 type ChainBudget = { subscriptionRunsUsed: number; subscriptionRunsLeft: number; wallMinutesUsed: number; wallMinutesLeft: number };
 type TaskBudget = { activeMinutesUsed?: number; activeMinutesLimit?: number; wallMinutesUsed: number; wallMinutesLeft: number; wallMinutesLimit: number; subscriptionRunsUsed: number; subscriptionRunsLimit: number; attemptsUsed: number; attemptsLimit: number; providerCost: number };
-type TaskSummary = { view?: import("./taskGuide").TaskView; clientBound?: boolean; id: string; title: string; state: string; reason: string; executor?: string; agentId: string; priority: number; resourceOrigin?: "owner" | "agent"; depth: number; createdAt: string; updatedAt: string; lastProgress?: { at: string; kind: string }; archivedAt?: string; workdir?: string; attempts: number; nextStep?: string; nextAttemptAt?: string; lastDecision?: Review; criteria?: Criterion[]; chainBudget?: ChainBudget; taskBudget?: TaskBudget; actualModel?: string; actualProvider?: string; launchMethod?: string; handoff?: { status: { code: string; label: string }; manual: boolean; last: { executor: string; model: string; state: string } | null }; routing?: { checkedAt: string; preference: string; resourceReason?: string; candidates: Array<{ executorId: string; label: string; suitable: boolean; available?: boolean; reasons: string[]; availabilityReason?: string; model?: string; runtimeId?: string }> } };
+type TaskSummary = { view?: import("./taskGuide").TaskView; clientBound?: boolean; id: string; title: string; state: string; reason: string; executor?: string; agentId: string; priority: number; resourceOrigin?: "owner" | "agent"; depth: number; createdAt: string; updatedAt: string; lastProgress?: { at: string; kind: string }; lastSignal?: import("./tasksModel").ExecutorSignal; executorState?: string; archivedAt?: string; workdir?: string; attempts: number; nextStep?: string; nextAttemptAt?: string; lastDecision?: Review; criteria?: Criterion[]; chainBudget?: ChainBudget; taskBudget?: TaskBudget; actualModel?: string; actualProvider?: string; launchMethod?: string; handoff?: { status: { code: string; label: string }; manual: boolean; last: { executor: string; model: string; state: string } | null }; routing?: { checkedAt: string; preference: string; resourceReason?: string; candidates: Array<{ executorId: string; label: string; suitable: boolean; available?: boolean; reasons: string[]; availabilityReason?: string; model?: string; runtimeId?: string }> } };
 type Lease = { id: string; holder?: string; taskId?: string; runtimeId?: string; modelId?: string; purpose: string; class: "heavy" | "light"; vramMiB: number; residentVramMiB?: number; ramMiB?: number; cpuSlots?: number; diskHeavy?: boolean; agentId: string; state: string; estimateSource: string; grantedAt?: string };
 type ResourceEvent = { at: string; kind: "acquired" | "released"; lease: Lease };
 type RuntimeOccupancy = { id: string; label: string; state: string; resourceClaim: "none" | "resident" | "active" | "unknown"; residentModelIds?: string[]; residentVramMiB?: Record<string,number>; residentRamMiB?: Record<string,number>; detail?: string };
-type LockRecord = { key: string; ownerTaskId: string; ownerAgentId: string; state: "held" | "suspect"; acquiredAt?: string; heartbeatAt?: string; reconciliation?: { checkedAt: string; reason: string } };
+type LockRecord = { key: string; ownerTaskId: string; ownerAgentId: string; state: "held" | "suspect"; acquiredAt?: string; heartbeatAt?: string; reconciliation?: { checkedAt: string; reason: string }; owner?: { title: string; state: string }; waiting?: Array<{ id: string; title: string }>; recovery?: string };
 type Coverage = {
   measuredBySnarkRoute: { delegatedRuns: number; chatTurns: number; inputTokens: number; outputTokens: number; lastAt?: string; scope: string };
   providerReport: { state: string; usedPercent?: number; resetsAt?: string; source?: string; observedAt?: string; stale: boolean; scope: string } | null;
@@ -250,6 +251,18 @@ export function AgentOpsPage({ apiBase }: { apiBase: string }) {
   return <main className="launcherPage"><header className="hero"><a className="secretaryButton" href="/"><ArrowLeft /> Мастерская</a><AgentOpsStatusBar apiBase={apiBase} /></header><AgentOpsPanel apiBase={apiBase} /></main>;
 }
 
+const LOCK_KINDS: Record<string, string> = { workspace: "Папка", file: "Файл", browser: "Профиль браузера", service: "Служба", runtime: "Локальная модель" };
+export function LockCard({ lock }: { lock: LockRecord }) {
+  const [kind, ...rest] = lock.key.split(":"), when = (at: string) => new Date(at).toLocaleString("ru-RU");
+  return <div className="opsLock">
+    <p className="secretaryContext"><Lock /> <strong>{LOCK_KINDS[kind!] ?? kind}</strong> {rest.join(":")}{lock.state === "suspect" ? " · ждёт сверки после сбоя" : " · занята"}</p>
+    <p className="secretaryContext">Держит: {lock.owner ? <a href={taskUrl(lock.ownerTaskId)}>{lock.owner.title}</a> : lock.ownerTaskId}{lock.owner ? ` · ${STATE_LABELS[lock.owner.state] ?? lock.owner.state}` : ""}</p>
+    {lock.reconciliation ? <p className="secretaryContext">Почему не снята: {lock.reconciliation.reason} Проверено {when(lock.reconciliation.checkedAt)}.</p> : null}
+    {lock.recovery ? <p className="secretaryContext">Что дальше: {lock.recovery}</p> : null}
+    <p className="secretaryContext">{lock.waiting?.length ? <>Ждут её: {lock.waiting.map((task, index) => <span key={task.id}>{index ? ", " : ""}<a href={taskUrl(task.id)}>{task.title}</a></span>)}</> : "Никто её не ждёт."}{lock.acquiredAt ? ` Установлена ${when(lock.acquiredAt)}.` : ""}{lock.heartbeatAt ? ` Последний сигнал ${when(lock.heartbeatAt)}.` : ""}</p>
+  </div>;
+}
+
 /** Visible in every section: mode, load, queue, locks, subscriptions. */
 export function AgentOpsStatusBar({ apiBase, showResources = true, ownerQuestions }: { apiBase: string; showResources?: boolean; ownerQuestions?: number | null }) {
   const { status, error } = useAgentOpsStatus(apiBase);
@@ -363,6 +376,8 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
         {task.archivedAt ? "Вернуть из архива" : "Архивировать"}</button> : null}
       {!TERMINAL.has(task.state) ? <button type="button" className="secretaryButton" disabled={action === `cancel:${task.id}`} onClick={() => void act(`cancel:${task.id}`, () => call(apiBase, `/tasks/${task.id}/cancel`, { method: "POST", body: "{}" }))}><Ban /> Отменить</button> : null}
       {!TERMINAL.has(task.state) ? <button type="button" className="secretaryButton" disabled={Boolean(action)} onClick={() => void act(`pause:${task.id}`, () => call(apiBase, `/tasks/${task.id}/${task.state === "paused" ? "resume" : "pause"}`, { method: "POST", body: "{}" }))}>{task.state === "paused" ? "Возобновить" : "Приостановить"}</button> : null}
+      {status.identity?.kind === "owner" && task.state === "paused" ? <button type="button" className="secretaryButton" disabled={Boolean(action)} title="Поручение отменится и уйдёт в архив. История сохранится, продолжить его будет нельзя."
+        onClick={() => void act("obsolete:" + task.id, () => call(apiBase, "/tasks/" + encodeURIComponent(task.id) + "/close-obsolete", { method: "POST", body: "{}" }))}>Больше не нужно</button> : null}
       {["blocked", "unknown_outcome"].includes(task.state) ? <>
         {task.state!=="blocked"||!task.taskBudget||task.taskBudget.attemptsUsed<task.taskBudget.attemptsLimit?<button type="button" className="secretaryButton" onClick={() => void act(`resolve:${task.id}`, () => call(apiBase, `/tasks/${task.id}/resolve`, { method: "POST", body: JSON.stringify({ action: "continue" }) }))}>Продолжить с текущего состояния</button>:null}
         <button type="button" className="secretaryButton" onClick={() => void act(`resolve:${task.id}`, () => call(apiBase, `/tasks/${task.id}/resolve`, { method: "POST", body: JSON.stringify({ action: "mark_failed" }) }))}>Отметить ошибкой</button>
@@ -456,7 +471,8 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
         <h3>Резервы и блокировки</h3>
         {!status.leases.length && !status.locks.length ? <p className="secretaryContext">Нет активных резервов ресурсов и блокировок.</p> : null}
         {status.leases.map(lease => <LeaseDetails key={lease.id} lease={lease} tasks={status.tasks}/>)}
-        {status.locks.map(lock => <p key={lock.key} className="secretaryContext" title={lock.acquiredAt ? "Установлена " + new Date(lock.acquiredAt).toLocaleString("ru-RU") : undefined}><Lock /> {lock.key} → {lock.ownerTaskId}{lock.state === "suspect" ? " · ждёт сверки после сбоя" : ""}{lock.reconciliation ? <><br />{lock.reconciliation.reason} · {new Date(lock.reconciliation.checkedAt).toLocaleString("ru-RU")}</> : null}{lock.heartbeatAt ? <><br />Последний сигнал {new Date(lock.heartbeatAt).toLocaleString("ru-RU")}</> : null}</p>)}
+        {status.locks.map(lock => <LockCard key={lock.key} lock={lock} />)}
+        {status.identity?.kind === "owner" && status.locks.some(lock => lock.state === "suspect") ? <button type="button" className="secretaryButton" disabled={Boolean(action)} onClick={() => void act("locks:recheck", () => call(apiBase, "/locks/recheck", { method: "POST", body: "{}" }))}>Проверить блокировки сейчас</button> : null}
 
         <h3>Расписание (Europe/Moscow)</h3>
         <p className="secretaryContext">Ручной режим важнее расписания. Без подходящего окна действует «Можно работать в фоне».</p>

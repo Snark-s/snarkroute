@@ -70,8 +70,9 @@ async function withRestartedLock(
   }
 }
 
+const identities = new AgentRegistry([], { secret: Buffer.alloc(32, 8) });
+
 describe("completed task archive", () => {
-  const identities = new AgentRegistry([], { secret: Buffer.alloc(32, 8) });
   it("restores paused Foreman monitoring without reopening the accepted task", async () => {
     await withRestartedLock(task => ({
       ...task, state: "verified", finishedAt: endedAt, reason: "Accepted", reviewPending: false,
@@ -185,6 +186,57 @@ describe("paused workspace lock recovery", () => {
   it("keeps a lock when the owner record is missing", async () => {
     await withRestartedLock(() => undefined, async ({ locks }) => {
       expect(locks.list()[0]).toMatchObject({ state: "suspect", reconciliation: { reason: expect.stringContaining("не найдено") } });
+    });
+  });
+
+  it("says what the lock protects, who waits for it and how it is lifted, and rechecks on the owner's word only", async () => {
+    await withRestartedLock(task => { task.attempts[0]!.pid = 47; return task; }, async ({ service, task, locks, advance }) => {
+      const peer = { ...structuredClone(task), id: "t-20261212-00000001", title: "Waits for the folder", state: "queued" as const, workdir: join(task.workdir!, "src"), pauseRequestedAt: undefined, attempts: [] };
+      const stranger = { ...structuredClone(peer), id: "t-20261212-00000002", workdir: join(task.workdir!, "..", "other") };
+      const tasks = (service as unknown as { tasks: Map<string, AgentTask> }).tasks;
+      tasks.set(peer.id, peer); tasks.set(stranger.id, stranger);
+      const [lock] = service.lockReport();
+      expect(lock).toMatchObject({ ownerTaskId: task.id, owner: { title: "Paused browser request", state: "paused" }, executor: "ended", waiting: [{ id: peer.id, title: peer.title }], recovery: expect.stringContaining("закрой его") });
+      await expect(service.recheckLocks(identities.anonymous())).rejects.toMatchObject({ code: "OWNER_ONLY" });
+      const first = locks.list()[0]!.reconciliation!.checkedAt;
+      advance(1000);
+      expect(await service.recheckLocks(identities.owner("test"))).toHaveLength(1);
+      expect(locks.list()[0]!.reconciliation!.checkedAt).toBe(first);
+      tasks.get(task.id)!.attempts[0]!.pid = undefined;
+      expect(await service.recheckLocks(identities.owner("test"))).toEqual([]);
+      tasks.delete(peer.id); tasks.delete(stranger.id);
+    });
+  });
+
+  it("closes a paused task the owner no longer needs: lock lifted, history kept, nothing restarted", async () => {
+    await withRestartedLock(task => { task.attempts[0]!.pid = 47; return task; }, async ({ service, task, locks, store }) => {
+      await expect(service.closeObsolete(task.id, identities.anonymous())).rejects.toMatchObject({ code: "OWNER_ONLY" });
+      await service.closeObsolete(task.id, identities.owner("test"));
+      expect(service.get(task.id)).toMatchObject({ state: "cancelled", archivedAt: expect.any(String), reason: expect.stringContaining("Закрыто как ненужное") });
+      expect(service.get(task.id)!.attempts).toHaveLength(1);
+      expect(locks.list()).toEqual([]);
+      expect((await store.readEvents(task.id)).map(event => event.type)).toContain("task_archived");
+    });
+  });
+
+  it("refuses to close a task whose external action was never reconciled", async () => {
+    await withRestartedLock(task => {
+      task.effects = [{ key: "send", description: "Send once", check: { type: "file_exists", path: "proof.txt" }, state: "unknown" }];
+      return task;
+    }, async ({ service, task }) => {
+      await expect(service.closeObsolete(task.id, identities.owner("test"))).rejects.toMatchObject({ code: "TASK_BUSY" });
+      expect(service.get(task.id)!.state).toBe("paused");
+    });
+  });
+
+  it("archives old test runs only", async () => {
+    await withRestartedLock(task => ({ ...task, state: "failed", pauseRequestedAt: undefined, reviewPending: false, finishedAt: "2026-12-01T00:00:00.000Z", spec: { ...task.spec, idempotencyKey: "smoke-auto-1" } }), async ({ service, task }) => {
+      const real = { ...structuredClone(task), id: "t-20261201-00000009", spec: { goal: "Real work" } };
+      (service as unknown as { tasks: Map<string, AgentTask> }).tasks.set(real.id, real);
+      await expect(service.archiveOldTests(identities.anonymous())).rejects.toMatchObject({ code: "OWNER_ONLY" });
+      expect(await service.archiveOldTests(identities.owner("test"))).toEqual([task.id]);
+      expect(service.get(real.id)!.archivedAt).toBeUndefined();
+      expect(await service.archiveOldTests(identities.owner("test"))).toEqual([]);
     });
   });
 
