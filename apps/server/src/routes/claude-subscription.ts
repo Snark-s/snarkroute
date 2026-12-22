@@ -63,6 +63,7 @@ export function registerClaudeSubscriptionRoutes(app: FastifyInstance, service: 
     const body = record(request.body);
     const prompt = typeof body.prompt === "string" ? body.prompt : "";
     const model = typeof body.model === "string" && body.model.trim() ? body.model.trim() : modelRefForAlias("sonnet");
+    const effort = typeof body.effort === "string" && /^[a-z]{2,16}$/.test(body.effort) ? body.effort : undefined;
     const system = typeof body.system === "string" ? body.system : undefined;
     const conversationId = body.conversationId === "new" ? randomUUID() : typeof body.conversationId === "string" ? body.conversationId : undefined;
     if (!prompt.trim() || prompt.length > 200_000) return reply.code(400).send({ error: { message: "prompt is required (up to 200000 characters)." } });
@@ -71,7 +72,7 @@ export function registerClaudeSubscriptionRoutes(app: FastifyInstance, service: 
     request.raw.once("aborted", () => controller.abort());
     reply.raw.once("close", () => { if (!reply.raw.writableEnded) controller.abort(); });
     const chat = (onEvent?: Parameters<ClaudeSubscriptionService["chat"]>[0]["onEvent"]) =>
-      service.chat({ modelRef: model, prompt, systemPrompt: system, conversationId, signal: controller.signal, caller: "api:claude-subscription", onEvent });
+      service.chat({ modelRef: model, ...(effort ? { effort } : {}), prompt, systemPrompt: system, conversationId, signal: controller.signal, caller: "api:claude-subscription", onEvent });
 
     if (body.stream !== true) {
       try { return { ok: true, ...(await chat()) }; }

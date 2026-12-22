@@ -7,6 +7,8 @@ import type { AgentIdentity } from "../agent-ops/types";
 import { z } from "zod";
 import { summarizeOpportunities } from "./white-rabbit-summary";
 import { readRabbitForm } from "./white-rabbit-form";
+import { RabbitModels, rabbitModelBody } from "./white-rabbit-models";
+import { errorMessage } from "../services/errors";
 
 type Handler = (fn: (ops: AgentOps, identity: AgentIdentity, request: FastifyRequest, reply: FastifyReply) => Promise<unknown>) =>
   (request: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
@@ -20,12 +22,12 @@ const idSchema = z.string().regex(/^[a-f0-9]{16}$/);
 const idsSchema = z.object({ ids: z.array(idSchema).min(1).max(100) }).strict();
 async function run(args: string[]): Promise<unknown> {
   const { stdout } = await exec("python", [join(home, "rabbit.py"), ...args], {
-    cwd: home, windowsHide: true, timeout: args[0] === "--prepare" ? 360_000 : 90_000, maxBuffer: 16 * 1024 * 1024, encoding: "utf8"
+    cwd: home, windowsHide: true, timeout: args[0] === "--generate" ? 700_000 : 90_000, maxBuffer: 16 * 1024 * 1024, encoding: "utf8"
   });
   return JSON.parse(stdout);
 }
 export function registerWhiteRabbitRoutes(app: FastifyInstance, handle: Handler, ownerOnly: OwnerOnly, runner: Runner = run,
-  inspector: Inspector = (call, force) => readRabbitForm(home, call, undefined, force)) {
+  inspector: Inspector = (call, force) => readRabbitForm(home, call, undefined, force), models = new RabbitModels(home)) {
   // Serialize local registry operations; no separate scheduler or shared task queue.
   let tail: Promise<unknown> = Promise.resolve();
   function serial<T>(fn: () => Promise<T>): Promise<T> {
@@ -33,13 +35,37 @@ export function registerWhiteRabbitRoutes(app: FastifyInstance, handle: Handler,
     tail = next.catch(() => undefined);
     return next;
   }
+  // Writing takes minutes: it goes one by one beside the page, which stays usable and shows what is written now.
+  const waiting = new Set<string>(), writing = new Set<string>(), failed = new Map<string, string>();
+  let writer: Promise<unknown> = Promise.resolve();
+  function write(id: string, rewrite: boolean) {
+    waiting.add(id); failed.delete(id);
+    writer = writer.then(async () => {
+      waiting.delete(id); writing.add(id);
+      try { await runner(["--generate", id, ...(rewrite ? ["--rewrite"] : [])]); }
+      catch (error) { failed.set(id, errorMessage(error).slice(0, 400)); }
+      finally { writing.delete(id); }
+    });
+  }
   async function calls(): Promise<Call[]> {
     const snapshot = await runner(["--list"]) as { items?: Call[] };
     return Array.isArray(snapshot.items) ? snapshot.items : [];
   }
   app.get("/api/agent-ops/white-rabbit", handle(async (_ops, identity) => {
     ownerOnly(identity, "Белый Кролик");
-    return serial(() => runner(["--list"]));
+    const snapshot = await serial(() => runner(["--list"])) as Record<string, unknown>;
+    return { ...snapshot, writing: [...writing], waiting: [...waiting], ...(failed.size ? { failures: Object.fromEntries(failed) } : {}) };
+  }));
+  app.get("/api/agent-ops/white-rabbit/models", handle(async (_ops, identity) => {
+    ownerOnly(identity, "Белый Кролик");
+    return models.view();
+  }));
+  app.put("/api/agent-ops/white-rabbit/models", handle(async (_ops, identity, request, reply) => {
+    ownerOnly(identity, "Белый Кролик");
+    const parsed = rabbitModelBody.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ ok: false, error: "Нужны role и choice {provider, model, effort?} или null." });
+    try { return { ok: true, choice: await models.set(parsed.data.role, parsed.data.choice) }; }
+    catch (error) { return reply.code(400).send({ ok: false, error: errorMessage(error) }); }
   }));
   app.post("/api/agent-ops/white-rabbit/summaries", handle(async (_ops, identity) => {
     ownerOnly(identity, "Белый Кролик");
@@ -69,21 +95,22 @@ export function registerWhiteRabbitRoutes(app: FastifyInstance, handle: Handler,
   }));
   app.post("/api/agent-ops/white-rabbit/prepare", handle(async (_ops, identity, request, reply) => {
     ownerOnly(identity, "Белый Кролик");
-    const parsed = idsSchema.safeParse(request.body);
+    const parsed = idsSchema.extend({ rewrite: z.boolean().optional() }).strict().safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ ok: false, error: "Выбери от 1 до 100 корректных опенколлов." });
-    const ids = [...new Set(parsed.data.ids)];
-    // Browser inspection and model generation are sequential per opportunity. No form submissions.
+    const ids = [...new Set(parsed.data.ids)].filter(id => !waiting.has(id) && !writing.has(id));
+    // The form is read and the folder is made at once; the model writes afterwards. No form submissions.
     return serial(async () => {
       const selected = await calls();
-      const folders: string[] = [];
+      const folders: string[] = [], started: string[] = [];
       for (const id of ids) {
         const call = selected.find(i => i.id === id);
         if (!call || ["submitted","accepted","rejected","skipped","ready"].includes(call.status || "")) continue;
         if (call.form_url) await inspector(call);
-        const result = await runner(["--prepare", id]);
-        if (Array.isArray(result)) folders.push(...result.filter((x): x is string => typeof x === "string"));
+        const result = await runner(["--folders", id]), made = Array.isArray(result) ? result.filter((x): x is string => typeof x === "string") : [];
+        if (!made.length) continue;
+        folders.push(...made); started.push(id); write(id, parsed.data.rewrite === true);
       }
-      return { ok: true, folders };
+      return { ok: true, folders, started };
     });
   }));
 }

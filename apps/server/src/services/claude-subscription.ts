@@ -66,6 +66,8 @@ export type ClaudeConversation = { id: string; sessionId: string; model: string;
 
 export type ClaudeSubscriptionChatRequest = {
   modelRef: string;
+  /** Reasoning level from the model's live list; without it the CLI default works. */
+  effort?: string;
   prompt: string;
   systemPrompt?: string;
   /** Opaque id of a SnarkRoute conversation; each maps to its own Claude Code session. */
@@ -249,6 +251,7 @@ export class ClaudeSubscriptionService {
     try {
       const result = await (this.deps.run ?? runClaudeCode)({
         model: alias,
+        ...(request.effort ? { effort: request.effort } : {}),
         prompt: request.prompt,
         systemPrompt: request.systemPrompt,
         sessionId: newSessionId,

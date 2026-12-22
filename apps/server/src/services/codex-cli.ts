@@ -172,7 +172,7 @@ export function codexCliEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Proce
 }
 
 /** Plain text generation: user config, rules, MCP, skills, web search, shell and other tools off; read-only sandbox. */
-export function codexExecArgs(request: Pick<CodexExecRequest, "model" | "resumeSessionId" | "images">, instructionsFile: string, workspace: string): string[] {
+export function codexExecArgs(request: Pick<CodexExecRequest, "model" | "effort" | "resumeSessionId" | "images">, instructionsFile: string, workspace: string): string[] {
   const config = [
     `model_instructions_file=${JSON.stringify(instructionsFile.replace(/\\/g, "/"))}`,
     'forced_login_method="chatgpt"',
@@ -184,6 +184,7 @@ export function codexExecArgs(request: Pick<CodexExecRequest, "model" | "resumeS
     "project_doc_max_bytes=0",
     "skills.include_instructions=false",
     'history.persistence="none"',
+    ...(request.effort && /^[a-z]+$/.test(request.effort) ? [`model_reasoning_effort="${request.effort}"`] : []),
     ...DISABLED_FEATURES.map(feature => `features.${feature}=false`)
   ];
   const common = ["--json", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", ...(request.model ? ["-m", request.model] : []), ...(request.images??[]).flatMap(path=>["--image",path]), ...config.flatMap(value => ["-c", value])];

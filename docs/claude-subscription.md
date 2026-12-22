@@ -74,7 +74,7 @@ API, а та же подписка, что и в интерактивном Clau
 
 - `GET /api/claude-subscription/status[?refresh=1]` — CLI, вход, тип подписки, квота, модели, история за 24 ч.
 - `POST /api/claude-subscription/login` — открыть официальный вход.
-- `POST /api/claude-subscription/chat` `{model, prompt, system?, conversationId?: "new"|id, stream?: true}`.
+- `POST /api/claude-subscription/chat` `{model, effort?, prompt, system?, conversationId?: "new"|id, stream?: true}`.
   При `stream: true` приходят SSE-события `session`, `delta`, `rate_limit`, `done`, `error`.
 - `GET|DELETE /api/claude-subscription/conversations[/:id]`.
 - `POST|DELETE /api/claude-subscription/quota/simulate-exhausted` — имитация лимита для смоука.

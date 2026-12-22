@@ -38,6 +38,8 @@ async function workspace() { return mkdtemp(join(tmpdir(), "claude-sub-")); }
 describe("Claude Code CLI transport", () => {
   it("runs plain text generation without tools, MCP, settings or skills", () => {
     const args = claudeCodeArgs({ model: "opus" }, "sys.txt");
+    expect(args).not.toContain("--effort");
+    expect(claudeCodeArgs({ model: "opus", effort: "high" }, "sys.txt")).toEqual(expect.arrayContaining(["--effort", "high"]));
     expect(args).toEqual(expect.arrayContaining(["-p", "--output-format", "stream-json", "--include-partial-messages", "--model", "opus", "--tools", "", "--strict-mcp-config", "--setting-sources", "--disable-slash-commands", "--no-session-persistence"]));
     expect(claudeCodeArgs({ model: "opus", resumeSessionId: "abc" }, "sys.txt")).toEqual(expect.arrayContaining(["--resume", "abc"]));
     expect(claudeCodeArgs({ model: "opus", sessionId: "new" }, "sys.txt")).toEqual(expect.arrayContaining(["--session-id", "new"]));

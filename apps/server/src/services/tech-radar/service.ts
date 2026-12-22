@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { copyFile, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { errorMessage } from "../errors";
+import { assertSubscriptionPick, subscriptionModelOptions } from "../subscription-models";
 import { radarDataRoot, startRadarScheduler } from "../radar";
 import { analyseProject, compareCapabilities, meaningfulChanges, preferredRadarProvider, recommend, validateAnalysis, type RadarProvider } from "./analysis";
 import { GithubSources, isNetworkError, normalizeGithubUrl } from "./github";
@@ -322,21 +323,14 @@ export class TechRadarService {
 
   /** The owner's analysis model: stored choice and the live lists of Codex and Claude it must come from. */
   async analysisModel() {
-    const { codexTransport, claudeTransport } = await import("../../agent-ops/advanced-transports");
-    const options = async (transport: ReturnType<typeof codexTransport>) => { try { return { models: await transport.models() }; } catch (error) { return { models: [], error: errorMessage(error).slice(0, 300) }; } };
-    const [codex, claude] = await Promise.all([options(codexTransport()), options(claudeTransport())]);
-    return { choice: (await this.catalog()).analysisChoice ?? null, options: { "codex-subscription": codex, "claude-subscription": claude } };
+    const options = await subscriptionModelOptions();
+    return { choice: (await this.catalog()).analysisChoice ?? null, options };
   }
 
   /** Sets (or clears with null) the analysis model; the model and effort must be in the CLI's live list. */
   async setAnalysisModel(choice: { provider: RadarChoice["provider"]; model: string; effort?: string } | null) {
     await this.init();
-    if (choice) {
-      const live = (await this.analysisModel()).options[choice.provider];
-      const model = live.models.find(item => item.id === choice.model);
-      if (!model) throw new Error(`Модели ${choice.model} нет в текущем списке ${choice.provider === "codex-subscription" ? "Codex" : "Claude"}${live.error ? ` (${live.error})` : ""}.`);
-      if (choice.effort && !model.efforts.includes(choice.effort)) throw new Error(`Уровень ${choice.effort} не поддерживается моделью ${choice.model}: ${model.efforts.join(", ") || "уровней нет"}.`);
-    }
+    if (choice) assertSubscriptionPick(choice, (await this.analysisModel()).options);
     return this.change(state => {
       if (choice) state.analysisChoice = { provider: choice.provider, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), updatedAt: this.timestamp() };
       else delete state.analysisChoice;

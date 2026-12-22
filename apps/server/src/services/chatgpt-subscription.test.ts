@@ -74,6 +74,8 @@ async function codexHomeWithSession(model: string, limits: Record<string, unknow
 describe("Codex CLI transport", () => {
   it("runs plain text with user config, rules, MCP, skills, web search and shell tools off", () => {
     const args = codexExecArgs({ model: "gpt-5.6-luna" }, "C:\\data\\prompts\\p.txt", "C:\\data\\workspace");
+    expect(args.join(" ")).not.toContain("model_reasoning_effort");
+    expect(codexExecArgs({ effort: "high" }, "p.txt", "w")).toContain('model_reasoning_effort="high"');
     expect(args.slice(0, 2)).toEqual(["exec", "--json"]);
     expect(args).toEqual(expect.arrayContaining(["--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "-s", "read-only", "-C", "C:\\data\\workspace", "-m", "gpt-5.6-luna",
       'model_instructions_file="C:/data/prompts/p.txt"', 'forced_login_method="chatgpt"', "mcp_servers={}", 'web_search="disabled"', "skills.include_instructions=false",

@@ -68,6 +68,8 @@ export type ChatGptModelInfo = { alias: string; displayName: string; description
 
 export type ChatGptSubscriptionChatRequest = {
   modelRef: string;
+  /** Reasoning level from the model's live list; without it the CLI default works. */
+  effort?: string;
   prompt: string;
   systemPrompt?: string;
   /** Opaque id of a SnarkRoute conversation; each maps to its own Codex session. */
@@ -256,6 +258,7 @@ export class ChatGptSubscriptionService {
     try {
       const result = await (this.deps.run ?? runCodexExec)({
         model: alias === CHATGPT_DEFAULT_ALIAS ? undefined : alias,
+        ...(request.effort ? { effort: request.effort } : {}),
         prompt: request.prompt,
         systemPrompt: request.systemPrompt,
         resumeSessionId: existing?.sessionId,

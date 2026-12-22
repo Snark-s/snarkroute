@@ -1,15 +1,24 @@
 import { humanError } from "./workshopResource";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft, ArrowUpRight, Rabbit, LoaderCircle } from "lucide-react";
 import { ownerHeaders } from "./AgentOpsPanel";
+import { usePanelPolling } from "./workshopActivity";
+import { PROVIDER_NAMES, RabbitModelsPanel, type RabbitRequest } from "./WhiteRabbitModels";
+import "./white-rabbit.css";
 
-type Call = { description?: string; form_questions?: { description?: string }; id: string; title: string; status: string; deadline?: string; fee?: string; work?: string; official_url: string; form_url?: string; ai_policy?: string; eligibility?: string; requirements?: string; folder?: string; form_read?: {state:string; checked_at?:string; note?:string; error?:{message:string}}; generation?: { state: string; mode?: string; model?: string; title?: string; files?: string[]; error?: string } };
-type Snapshot = { items: Call[]; errors: string[]; count: number; skipped?: number };
+type Call = { description?: string; form_questions?: { description?: string }; id: string; title: string; status: string; deadline?: string; fee?: string; work?: string; official_url: string; form_url?: string; ai_policy?: string; eligibility?: string; requirements?: string; folder?: string; form_read?: {state:string; checked_at?:string; note?:string; error?:{message:string}}; generation?: { state: string; mode?: string; provider?: string; model?: string; effort?: string; title?: string; files?: string[]; gaps?: string[]; error?: string } };
+type Snapshot = { items: Call[]; errors: string[]; count: number; skipped?: number; writing?: string[]; waiting?: string[]; failures?: Record<string, string> };
 const labels: Record<string, string> = { new: "Новый", selected: "Выбран", draft: "Черновик", ready: "Готов", submitted: "Подан", rejected: "Отказ", accepted: "Принят", skipped: "Пропущен" };
 const locked = new Set(["submitted", "accepted", "rejected", "skipped", "ready"]);
 function safeLink(value?: string) { try { const u = new URL(value || ""); return ["http:", "https:"].includes(u.protocol) && !u.username && !u.password ? u.href : undefined; } catch { return undefined; } }
-async function request<T>(apiBase: string, suffix = "", body?: unknown): Promise<T> {
-  const response = await fetch(apiBase + "/api/agent-ops/white-rabbit" + suffix, { headers: { ...await ownerHeaders(), ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}) });
+const STATES: Record<string, string> = { generated: "материалы созданы", ineligible: "условия не подходят", failed: "ошибка", unknown: "исход не подтверждён", running: "пишется", interrupted: "прервано", deferred: "подготовка отложена" };
+/** What happened with the drafts and which model really wrote them. */
+export function draftText(generation: NonNullable<Call["generation"]>) {
+  const by = [PROVIDER_NAMES[generation.provider ?? ""], generation.model, generation.effort].filter(Boolean).join(" · ");
+  return [STATES[generation.state] || generation.state, generation.title ? `«${generation.title}»` : "", by ? `модель: ${by}` : "", generation.error].filter(Boolean).join(" · ");
+}
+async function request<T>(apiBase: string, suffix = "", body?: unknown, method = "POST"): Promise<T> {
+  const response = await fetch(apiBase + "/api/agent-ops/white-rabbit" + suffix, { headers: { ...await ownerHeaders(), ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { method, body: JSON.stringify(body) } : {}) });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || "Ошибка " + response.status);
   return result;
@@ -48,10 +57,16 @@ export function WhiteRabbitPage({ apiBase }: { apiBase: string }) {
     finally { setBusy(false); }
   }
   useEffect(() => { void refresh(); }, [apiBase]);
-  async function prepare() {
+  const modelRequest: RabbitRequest = useCallback((suffix, body, method) => request(apiBase, suffix, body, method), [apiBase]);
+  const inWork = (data.writing?.length ?? 0) + (data.waiting?.length ?? 0);
+  // Writing goes on the server; the page only watches it and may be closed.
+  usePanelPolling(async () => { setData(await request<Snapshot>(apiBase)); }, 5000, inWork > 0 && !busy, undefined, "white-rabbit");
+  async function prepare(ids: string[], rewrite = false) {
+    if (rewrite && !confirm("Написать материалы заново? Прежние останутся в папке заявки, в «Прежних материалах».")) return;
     setBusy(true); setError(""); setNotice("");
-    try { const result = await request<{ folders: string[] }>(apiBase, "/prepare", { ids: checked });
-      setChecked([]); setNotice("Папок с черновиками: " + result.folders.length + ". Ничего не отправлено.");
+    try { const result = await request<{ started: string[] }>(apiBase, "/prepare", { ids, ...(rewrite ? { rewrite } : {}) });
+      setChecked(old => old.filter(id => !ids.includes(id)));
+      setNotice(result.started.length ? "Пишу черновики: " + result.started.length + ". Это займёт несколько минут, страницу можно закрыть. Ничего не отправляется." : "Новых черновиков нет: выбранные уже пишутся или закрыты.");
       setData(await request<Snapshot>(apiBase));
     } catch (e) { setError(humanError(e)); } finally { setBusy(false); }
   }
@@ -77,7 +92,8 @@ export function WhiteRabbitPage({ apiBase }: { apiBase: string }) {
       <p>Новые возможности из Telegram, FilmFreeway и международных источников. Выбери интересные, чтобы собрать черновики.</p>
       <p>Найдено: {data.count} · Выбрано: {checked.length}{data.skipped ? " · Не участвуем: " + data.skipped : ""}</p>
       <div style={{ display:"flex",gap:12,flexWrap:"wrap" }}><button disabled={busy} onClick={() => void refresh()}>Обновить</button>
-      <button disabled={busy || !checked.length} onClick={() => void prepare()}>Подготовить выбранные ({checked.length})</button>{busy && <LoaderCircle className="spin" />}</div>
+      <button disabled={busy || !checked.length} onClick={() => void prepare(checked)}>Подготовить выбранные ({checked.length})</button>{busy && <LoaderCircle className="spin" />}</div>
+      <RabbitModelsPanel request={modelRequest} />
     </header>
     {error && <div className="errorBanner" role="alert">{error}</div>}
     {notice && <p role="status">{notice}</p>}
@@ -93,11 +109,16 @@ export function WhiteRabbitPage({ apiBase }: { apiBase: string }) {
         {safeLink(item.official_url) && <a href={safeLink(item.official_url)} target="_blank" rel="noopener noreferrer">Официальные условия</a>}
         {safeLink(item.form_url) && <> · <a href={safeLink(item.form_url)} target="_blank" rel="noopener noreferrer">Форма</a></>}
         {item.form_url && <p><button disabled={busy} onClick={() => void inspectForm(item.id)}>Прочитать форму</button> {item.form_read ? (({read:"поля прочитаны",partial:"прочитана частично",unavailable:"форма недоступна"} as Record<string,string>)[item.form_read.state] || item.form_read.state) : "не прочитана"}</p>}
-        {item.generation && <p>ChatGPT: {({generated:"материалы созданы",ineligible:"условия не подходят",failed:"ошибка",unknown:"исход не подтверждён",running:"проверить выполнение",deferred:"подготовка отложена"} as Record<string,string>)[item.generation.state] || item.generation.state}{item.generation.title ? " · " + item.generation.title : ""}{item.generation.error ? " · " + item.generation.error : ""}</p>}
+        {data.writing?.includes(item.id) ? <p role="status"><LoaderCircle className="spin" /> Пишу черновик. Обычно это несколько минут.</p>
+          : data.waiting?.includes(item.id) ? <p role="status">Черновик ждёт своей очереди.</p>
+          : item.generation ? <p>Черновик: {draftText(item.generation)}</p> : null}
+        {data.failures?.[item.id] && <p className="errorBanner" role="alert">{data.failures[item.id]}</p>}
+        {item.generation?.gaps?.length ? <p className="rabbitGaps">Не хватает: {item.generation.gaps.join("; ")}</p> : null}
+        {item.generation && !locked.has(item.status) && !data.writing?.includes(item.id) && !data.waiting?.includes(item.id) && <p><button disabled={busy} onClick={() => void prepare([item.id], ["generated", "ineligible"].includes(item.generation!.state))}>{["generated", "ineligible"].includes(item.generation.state) ? "Написать заново" : "Попробовать ещё раз"}</button></p>}
         {item.folder && <p style={{overflowWrap:"anywhere"}}>Папка: {item.folder}</p>}
         {!["submitted","accepted","rejected"].includes(item.status) && <p><button disabled={busy} onClick={() => void skip(item)}>Не участвуем</button></p>}
       </article>)}
     </section>
-    <p>Черновик не означает готовность к отправке. ChatGPT готовит новые индивидуальные материалы в DOCX. SnarkBrowser читает вопросы; заполнение и отправка формы пока не подключены.</p>
+    <p>Черновик не означает готовность к отправке. Выбранная модель готовит новые индивидуальные материалы в DOCX. SnarkBrowser читает вопросы; заполнение и отправка формы пока не подключены.</p>
   </main>;
 }

@@ -1,0 +1,10 @@
+.rabbitModels { margin-top: 14px; padding: 12px 16px; border: 1px solid #2a2e48; border-radius: 14px; background: #12152a; }
+.rabbitModels > summary { cursor: pointer; color: #dfe4fb; overflow-wrap: anywhere; }
+.rabbitModels > small { color: #a9b2d0; }
+.rabbitModelGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 14px; margin: 14px 0; }
+.rabbitModel { min-width: 0; display: flex; flex-direction: column; gap: 9px; padding: 14px; border: 1px solid #262b47; border-radius: 12px; background: #161a2e; }
+.rabbitModel small, .rabbitModel label > span { color: #a9b2d0; font-size: 13px; }
+.rabbitModel label { display: flex; flex-direction: column; gap: 4px; }
+.rabbitModel select { width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid #393f61; border-radius: 9px; background: #0f1222; color: inherit; font: inherit; }
+.rabbitModelSave { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rabbitGaps { color: #f1c27a; }

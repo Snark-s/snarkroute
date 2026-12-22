@@ -89,7 +89,7 @@ Codex кладёт фактическую модель и снимок лими�
 
 - `GET /api/chatgpt-subscription/status[?refresh=1]` — CLI, вход, план (`planType`), квота, модели, история за 24 ч, `capabilities`.
 - `POST /api/chatgpt-subscription/login` — открыть официальный `codex login`.
-- `POST /api/chatgpt-subscription/chat` `{model, prompt, system?, conversationId?: "new"|id, stream?: true}`.
+- `POST /api/chatgpt-subscription/chat` `{model, effort?, prompt, system?, conversationId?: "new"|id, stream?: true}`.
   При `stream: true` приходят SSE-события `session`, `warning`, `rate_limit`, `done`, `error`. Событий
   `delta` нет, потому что CLI их не выдаёт.
 - `GET|DELETE /api/chatgpt-subscription/conversations[/:id]`.

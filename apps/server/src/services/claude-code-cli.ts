@@ -140,13 +140,14 @@ export function claudeCliEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.Proc
 }
 
 /** Plain text generation: no tools, no MCP, no skills, no user/project settings or CLAUDE.md. */
-export function claudeCodeArgs(request: Pick<ClaudeCodeRequest, "model" | "sessionId" | "resumeSessionId">, systemPromptFile: string): string[] {
+export function claudeCodeArgs(request: Pick<ClaudeCodeRequest, "model" | "effort" | "sessionId" | "resumeSessionId">, systemPromptFile: string): string[] {
   const args = [
     "-p",
     "--output-format", "stream-json",
     "--verbose",
     "--include-partial-messages",
     "--model", request.model,
+    ...(request.effort && /^[a-z]+$/.test(request.effort) ? ["--effort", request.effort] : []),
     "--system-prompt-file", systemPromptFile,
     "--tools", "",
     "--strict-mcp-config",
