@@ -43,6 +43,8 @@ export type SentinelTileResult = {
   portConflict: boolean;
   portOwner?: SentinelOwner;
   failuresInWindow: number;
+  /** The port is open but the program does not answer: alive as a process, stuck as a service. */
+  hung?: boolean;
   ticket?: SentinelTicket;
 };
 
@@ -63,8 +65,11 @@ export type SentinelDiagnostics = {
   queue?: { state: DiagnosticState; running?: number; stalled?: number; uncertain?: number; incomplete?: boolean };
   locks?: { state: DiagnosticState; suspect?: number; total?: number };
   schedules?: { state: DiagnosticState; failed?: number; total?: number };
-  server?: { state: DiagnosticState; dirty?: boolean; revision?: string };
-  frontend?: { state: DiagnosticState; build?: string };
+  server?: { state: DiagnosticState; dirty?: boolean; revision?: string; branch?: string };
+  /** The longest time this server could not answer anyone since the previous check. */
+  responsiveness?: { state: DiagnosticState; longestMs?: number };
+  registries?: { state: DiagnosticState; problems?: string[] };
+  frontend?: { state: DiagnosticState; build?: string; publishedAt?: string };
   /** Workspace packages whose dist/ is older than their sources (names only). */
   packages?: { state: DiagnosticState; stale?: string[]; checked?: number };
 };
@@ -169,7 +174,9 @@ export class Sentinel {
     const ticket = failuresInWindow >= 2 ? await this.maybeTicket({
       tile, reason, detail, checkedAt, failuresInWindow, port, portOwner
     }) : undefined;
+    const hung = listening && portOwner !== "foreign" && finalProbe.timedOut === true;
     return {
+      ...(hung ? { hung } : {}),
       tileId: tile.id, label: tile.label, ok: false,
       status: ticket ? "stuck" : "degraded", url,
       ...(finalProbe.httpStatus !== undefined ? { httpStatus: finalProbe.httpStatus } : {}),
@@ -213,7 +220,7 @@ export class Sentinel {
     this.timer = undefined;
   }
 
-  private async probe(url: string): Promise<{ ok: boolean; httpStatus?: number; error?: string }> {
+  private async probe(url: string): Promise<{ ok: boolean; httpStatus?: number; error?: string; timedOut?: boolean }> {
     try {
       const response = await this.fetchImpl(url, {
         method: "GET", headers: { Accept: "application/json" },
@@ -222,7 +229,7 @@ export class Sentinel {
       if (response.status >= 200 && response.status < 300) return { ok: true, httpStatus: response.status };
       return { ok: false, httpStatus: response.status, error: `Health endpoint returned HTTP ${response.status}.` };
     } catch (error) {
-      return { ok: false, error: errorMessage(error) };
+      return { ok: false, error: errorMessage(error), timedOut: (error as Error | undefined)?.name === "TimeoutError" };
     }
   }
 

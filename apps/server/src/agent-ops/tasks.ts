@@ -1637,6 +1637,7 @@ export class AgentTaskService {
     this.lastMode = mode.mode;
     await this.watchQueue();
     for (const id of [...this.watching]) await this.checkWatched(id);
+    if (this.held) return;
     if (!this.auditing) {
       const due = [...this.tasks.values()].find(t => t.spec.foreman && t.state === "verified" && !t.pauseRequestedAt && !t.cancelRequestedAt && !this.verifying.has(t.id) && (!t.foreman?.nextCheckAt || Date.parse(t.foreman.nextCheckAt) <= this.now()));
       if (due) this.auditing = this.auditForeman(due).catch(error => this.recoverVerificationError(due, error)).finally(() => { this.auditing = undefined; });
@@ -2544,6 +2545,15 @@ export class AgentTaskService {
 
   private pausedWithSuspectLock(task: AgentTask): boolean {
     return task.state === "paused" && this.deps.locks.heldBy(task.id).some(lock => lock.state === "suspect");
+  }
+
+  private held = false;
+  /** «Применить изменения» is about to replace this process: running steps finish, nothing new starts. Not saved — a new process starts free. */
+  holdStarts(on: boolean): void { if (this.held === on) return; this.held = on; if (!on) this.kick(); }
+  /** Work that a restart would cut: a running executor, a review, a watched process or an external action in flight. */
+  workingTasks(): Array<{ id: string; title: string }> {
+    return [...this.tasks.values()].filter(task => this.running.has(task.id) || this.watching.has(task.id) || this.verifying.has(task.id) || !TERMINAL_STATES.has(task.state) && task.effects?.some(effect => effect.state === "started"))
+      .map(task => ({ id: task.id, title: task.title }));
   }
 
   /** What each lock protects, who waits for it and how it can be lifted. Read-only. */

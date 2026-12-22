@@ -74,6 +74,14 @@ describe("agents restart SnarkRoute and SnarkBridge (D-19)", () => {
     }
   });
 
+  it("the owner's button is neither limited by the daily ceiling nor counted in it", async () => {
+    const { service, advance } = await setup();
+    for (let n = 0; n < 10; n++) { await service.restart(who("owner", "owner"), "snarkroute", `button ${n}`); advance(6 * 60_000); }
+    for (let n = 0; n < 8; n++) { await service.restart(who("mcp:claude-code"), "snarkroute", `agent ${n}`); advance(6 * 60_000); }
+    await expect(service.restart(who("mcp:claude-code"), "snarkroute", "ninth")).rejects.toMatchObject({ code: "RESTART_DAILY_LIMIT" });
+    await expect(service.restart(who("owner", "owner"), "snarkroute", "still mine")).resolves.toMatchObject({ ok: true });
+  });
+
   it("the SnarkBridge watch does not spend the agents' daily budget but keeps the in-flight guard", async () => {
     const { service, restart, advance } = await setup();
     for (let n = 0; n < 10; n++) { await service.watchRestart(`no answer ${n}`); advance(30 * 60_000); }

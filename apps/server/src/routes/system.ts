@@ -24,7 +24,8 @@ import { launchBackgroundService } from "../services/background-process";
 import { cozyClayUrl, cozyClayManagedLog, cozyClayManualLog, readCozyClayStatus, startCozyClay, stopCozyClay } from "../services/cozyclay-workshop";
 import { listServiceLogs, managedLogPath, readServiceLogChunk, registerServiceLogProvider, startServiceLogMaintenance, type ServiceLogSourceDef } from "../services/service-logs";
 import { createStatusProbe } from "../services/status-probe-cache";
-import { componentVersions } from "../services/workshop-components";
+import { readComponentVersions, readWorkshopJournal, workshopApply } from "../services/workshop-apply-runtime";
+import { ApplyError } from "../services/workshop-apply";
 import { readSecretaryInboxQuick } from "../services/secretary-inbox";
 import { registerSecretaryRoutes } from "./secretary";
 import { registerBuzhaModelGateway } from "./buzha-model-gateway";
@@ -103,7 +104,7 @@ export async function registerSystemRoutes(app: FastifyInstance) {
   const bonsai = createStatusProbe(readBonsaiStatus, 2_000);
   const updateStatus = createStatusProbe(readSystemUpdateStatus, 5_000);
   // The process table and 34 Git checkouts are read only while the owner has the list open.
-  const versions = createStatusProbe(() => componentVersions(repoRoot, { startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString() }), 60_000);
+  const versions = createStatusProbe(readComponentVersions, 60_000);
   const parking = createStatusProbe(() => parkStatus({ load: loadParkState }), 2_000);
   const statusAfterAppAction = {
     onSend: async (_request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
@@ -127,8 +128,9 @@ export async function registerSystemRoutes(app: FastifyInstance) {
     const path = request.url.split("?")[0];
     // B3: SnarkBridge policy and pending approvals are owner-only for reads too (they show commands).
     const bridgePolicy = ["/api/system/snarkbridge/policy", "/api/system/snarkbridge/pending", "/api/system/snarkbridge/secrets"].some(prefix => path.startsWith(prefix));
-    const ownerWrite = bridgePolicy || ["/api/system/apps/", "/api/system/model-exposure", "/api/system/secretary/", "/api/system/restart"].some(prefix => path.startsWith(prefix));
-    const ownerRead = bridgePolicy || path.startsWith("/api/system/secretary/");
+    const changes = path.startsWith("/api/system/changes");
+    const ownerWrite = bridgePolicy || changes || ["/api/system/apps/", "/api/system/model-exposure", "/api/system/secretary/", "/api/system/restart"].some(prefix => path.startsWith(prefix));
+    const ownerRead = bridgePolicy || changes || path.startsWith("/api/system/secretary/");
     if (["GET", "HEAD"].includes(request.method) ? !ownerRead : !ownerWrite) return;
     if (!local(request)) return reply.code(403).send({ ok: false, error: "Local SnarkRoute client required." });
     try {
@@ -177,6 +179,19 @@ export async function registerSystemRoutes(app: FastifyInstance) {
     try { return { ok: true, ...await versions.read() }; }
     catch (error) { return reply.code(503).send({ ok: false, error: errorMessage(error) }); }
   });
+  // «Применить изменения»: owner-only for reads too, the plan names his tasks.
+  const changes = async (reply: FastifyReply, act: (apply: ReturnType<typeof workshopApply>) => Promise<object>) => {
+    try {
+      const ops = await agentOpsInstance();
+      if (!ops) return reply.code(503).send({ ok: false, error: "Диспетчер задач выключен." });
+      return { ok: true, ...await act(workshopApply(ops)) };
+    } catch (error) { return reply.code(error instanceof ApplyError ? error.status : 503).send({ ok: false, ...(error instanceof ApplyError ? { code: error.code } : {}), error: errorMessage(error) }); }
+  };
+  app.get("/api/system/changes", { logLevel: "warn" }, (_request, reply) => changes(reply, async apply => ({ plan: await apply.plan(), run: await apply.latest() ?? null })));
+  app.get("/api/system/changes/run", { logLevel: "warn" }, (_request, reply) => changes(reply, async apply => ({ run: await apply.latest() ?? null })));
+  app.get("/api/system/changes/journal", { logLevel: "warn" }, (_request, reply) => changes(reply, async () => ({ entries: await readWorkshopJournal() })));
+  app.post("/api/system/changes/apply", (_request, reply) => changes(reply, async apply => { const run = await apply.start(); versions.invalidate(); return { run }; }));
+  app.post("/api/system/changes/cancel", (_request, reply) => changes(reply, async apply => ({ run: await apply.cancel() })));
   // SnarkDeploy: Workshop backup button (deploy/snarkdeploy/run_backup.py), polled by the tile.
   // POST is owner-only through the F-07 guard above (/api/system/apps/ prefix).
   app.get("/api/system/apps/snarkdeploy/status", { logLevel: "warn" }, async (request, reply) => {

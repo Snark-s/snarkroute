@@ -229,6 +229,22 @@ describe("paused workspace lock recovery", () => {
     });
   });
 
+  it("holds new starts for a restart, names only real work as working and goes on when released", async () => {
+    await withRestartedLock(task => ({ ...task, state: "queued", pauseRequestedAt: undefined, reviewPending: false, attempts: [], agentId: "owner", executor: undefined, spec: { goal: "Queued work", executor: "auto" }, lockKeys: [] }), async ({ service, task }) => {
+      const tasks = service as unknown as { tryStart: (task: AgentTask) => Promise<void> }, started: string[] = [];
+      tasks.tryStart = async item => { started.push(item.id); };
+      expect(service.workingTasks()).toEqual([]);
+      service.holdStarts(true); service.kick(); await service.settle();
+      expect(started).toEqual([]);
+      service.get(task.id)!.effects = [{ key: "send", description: "Send", check: { type: "file_exists", path: "x" }, state: "started" }];
+      expect(service.workingTasks()).toEqual([{ id: task.id, title: task.title }]);
+      service.get(task.id)!.effects = [];
+      service.get(task.id)!.nextAttemptAt = undefined;
+      service.holdStarts(false); await service.settle();
+      expect(started).toContain(task.id);
+    });
+  });
+
   it("archives old test runs only", async () => {
     await withRestartedLock(task => ({ ...task, state: "failed", pauseRequestedAt: undefined, reviewPending: false, finishedAt: "2026-12-01T00:00:00.000Z", spec: { ...task.spec, idempotencyKey: "smoke-auto-1" } }), async ({ service, task }) => {
       const real = { ...structuredClone(task), id: "t-20261201-00000009", spec: { goal: "Real work" } };

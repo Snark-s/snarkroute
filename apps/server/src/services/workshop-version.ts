@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { frontendSources, serverLaunchSource } from "../../../../scripts/workshop-source.mjs";
@@ -82,16 +83,24 @@ export async function packageBuilds(root: string) {
   }
 }
 
-export async function versionDiagnostics(root: string) {
-  const [source, ui, packages] = await Promise.all([
+const branchOf = (root: string) => new Promise<string | undefined>(done => execFile("git", ["--no-optional-locks", "branch", "--show-current"], { cwd: root, windowsHide: true, timeout: 5000 },
+  (error, stdout) => done(error ? undefined : String(stdout).trim() || "без ветки")));
+
+type Compared = ReturnType<typeof compareSources>;
+export async function versionDiagnostics(root: string): Promise<{
+  server: { state: Compared; dirty?: boolean; revision?: string; branch?: string }; frontend: { state: Compared; build?: string; publishedAt?: string };
+  packages: { state: Compared; stale?: string[]; checked?: number };
+}> {
+  const [source, ui, packages, branch, published] = await Promise.all([
     serverLaunchSource(root),
     frontendSources(root, process.env.API_PORT, process.env.SNARKROUTE_LAUNCHER_CONTROL_PORT),
-    packageBuilds(root),
+    packageBuilds(root), branchOf(root),
+    stat(join(root, "apps/launcher/dist/workshop-version.json")).then(info => info.mtime.toISOString(), () => undefined),
   ]);
   return {
     server: { state: compareSources(launchSource()?.sourceHash, source?.sourceHash), dirty: source?.dirty,
-      revision: source?.revision.slice(0, 12) },
-    frontend: { state: compareSources(ui.published, ui.current), build: ui.published },
+      revision: source?.revision.slice(0, 12), branch },
+    frontend: { state: compareSources(ui.published, ui.current), build: ui.published, publishedAt: published },
     packages,
   };
 }

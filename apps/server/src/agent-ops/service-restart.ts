@@ -57,16 +57,16 @@ export class ServiceRestart {
     const grant = await this.grant();
     if (identity.kind !== "owner" && !grant.allowedAgents.includes(identity.id))
       throw new AgentOpsError("RESTART_NOT_GRANTED", `Перезапуск служб владелец разрешил только: ${grant.allowedAgents.join(", ") || "никому"} (D-19). Попросите перезапуск у агента из этого списка.`, { agentId: identity.id }, 403);
-    return this.perform(identity.id, service, reason);
+    return this.perform(identity.id, service, reason, identity.kind !== "owner");
   }
 
   /**
    * The owner's standing order: the Workshop clock restarts a SnarkBridge that does not answer. It does not spend the
    * agents' daily budget; the journal, the 5-minute interval and the in-flight guard are the same.
    */
-  async watchRestart(reason: string) { return this.perform(BRIDGE_WATCH_ID, "snarkbridge", reason); }
+  async watchRestart(reason: string) { return this.perform(BRIDGE_WATCH_ID, "snarkbridge", reason, false); }
 
-  private async perform(agentId: string, service: RestartService, reason: string) {
+  private async perform(agentId: string, service: RestartService, reason: string, limited: boolean) {
     const why = String(reason ?? "").trim();
     if (why.length < 5) throw new AgentOpsError("RESTART_REASON_REQUIRED", "Нужна причина перезапуска (она пишется в журнал).", {}, 400);
     const refuse = async (detail: string, code: string) => {
@@ -81,7 +81,8 @@ export class ServiceRestart {
     const last = started.filter(entry => entry.service === service).at(-1);
     if (last && now - Date.parse(last.at) < MIN_INTERVAL_MS) await refuse(`${service} уже перезапускали в ${last.at} (${last.agentId}); следующий перезапуск не раньше чем через 5 минут после предыдущего.`, "RESTART_TOO_SOON");
     const dailyLimit = await this.dailyLimit(agentId);
-    if (agentId !== BRIDGE_WATCH_ID && started.filter(entry => entry.agentId !== BRIDGE_WATCH_ID && now - Date.parse(entry.at) < 24 * 3600_000).length >= dailyLimit) await refuse(`За сутки уже ${dailyLimit} перезапусков: похоже на петлю. Нужна диагностика, а не новый перезапуск.`, "RESTART_DAILY_LIMIT");
+    // The ceiling guards against an agent in a loop. The owner pressing his own button is neither limited nor counted.
+    if (limited && started.filter(entry => entry.agentId !== BRIDGE_WATCH_ID && entry.agentId !== "owner" && now - Date.parse(entry.at) < 24 * 3600_000).length >= dailyLimit) await refuse(`За сутки уже ${dailyLimit} перезапусков: похоже на петлю. Нужна диагностика, а не новый перезапуск.`, "RESTART_DAILY_LIMIT");
     try {
       const result = await this.deps.restart[service]();
       await this.log({ service, agentId, reason: why, outcome: "started" });

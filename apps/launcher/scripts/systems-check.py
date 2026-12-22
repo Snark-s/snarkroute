@@ -34,7 +34,11 @@ class Stand(base["Stand"]):
         self.replies["/api/system/versions"] = {"ok": True, "checkedAt": "2026-12-22T10:00:00Z", "components": [
             dict(id="forma", label="Forma", installed=True, process="not_found", restart="no"),
             dict(id="tove", label="Tove", installed=True, version="1.4", revision="0123456789ab", process="running",
-                 startedAt="2026-12-22T08:00:00Z", restart="needed", reason="После запуска изменились файлы программы: 2")]}
+                 startedAt="2026-12-22T08:00:00Z", restart="needed", reason="После запуска изменились файлы программы: 2",
+                 builtAt="2026-12-22T07:00:00Z", rebuild="needed", runningRevision="fedcba987654", api=dict(state="mismatch", expected=1, actual=2))]}
+        self.run = None
+        self.posts = []
+        self.server_down = False
 
     def serve(self, route):
         request = route.request
@@ -42,6 +46,29 @@ class Stand(base["Stand"]):
         path = uri.path
         if not request.url.startswith(origin + "/"):
             return super().serve(route)
+        if path.startswith("/api/system/changes"):
+            self.calls[path] += 1
+            assert request.headers.get(base["HEADER"]) == "fixture-owner", "the plan is owner-only"
+            if self.server_down:
+                return route.abort("connectionrefused")
+            if request.method == "POST":
+                self.posts.append(path)
+                if path.endswith("/apply"):
+                    self.run = dict(id="r1", state="waiting_work", startedAt="2026-12-22T10:00:00Z", steps=[
+                        dict(id="typecheck", label="Проверить код сервера", state="done", detail="ошибок нет"),
+                        dict(id="drain", label="Дождаться текущих поручений", state="running"),
+                        dict(id="server", label="Перезапустить SnarkRoute", state="pending")])
+                else:
+                    self.run.update(state="cancelled", finishedAt="2026-12-22T10:05:00Z", reason="Остановлено тобой. Очередь снова работает.")
+                return route.fulfill(json=dict(ok=True, run=self.run))
+            if path.endswith("/journal"):
+                return route.fulfill(json=dict(ok=True, entries=[dict(at="2026-12-22T09:00:00Z", source="restart", ok=False, text="SnarkRoute: в перезапуске отказано · рано")]))
+            if path.endswith("/run"):
+                return route.fulfill(json=dict(ok=True, run=self.run))
+            return route.fulfill(json=dict(ok=True, run=self.run, plan=dict(
+                steps=[dict(id="typecheck", label="Проверить код сервера", why="Ошибка нашлась бы только при запуске"), dict(id="drain", label="Дождаться текущих поручений", why="Новые не начнутся"),
+                       dict(id="server", label="Перезапустить SnarkRoute", why="Исходники сервера изменились после запуска")],
+                manual=[dict(id="personacore", label="PersonaCore", reason="Код новее запуска. Закрой и открой её.")], working=[dict(id="t-1", title="Собрать отчёт")], notes=["Проверенной резервной копии нет."])))
         if path in self.outage:
             return route.fulfill(status=self.outage[path], json={"error": "Нет доступа к источнику"})
         if path in [base["STATUS"], profiles, performance, watched, "/api/sentinel"] or path.startswith(profiles + "/"):
@@ -76,6 +103,36 @@ def run(browser, dist, queue):
     expect(versions).to_contain_text("Tove · версия 1.4 · Git 01234567")
     expect(versions).to_contain_text("требуется перезапуск (После запуска изменились файлы программы: 2)")
     expect(versions).to_contain_text("Forma · процесс не найден")
+    expect(versions).to_contain_text("работает Git fedcba98")
+    expect(versions).to_contain_text("API несовместим: нужен 1, отвечает 2")
+    expect(versions).to_contain_text("требуется пересборка")
+    assert stand.calls["/api/system/changes"] == 0, "the plan must not be read while closed"
+    versions.get_by_text("Применить изменения", exact=True).first.click()
+    panel = versions.locator(".workshopApply")
+    for piece in ["Проверить код сервера · Ошибка", "Перезапустить SnarkRoute · Исходники", "Сейчас работают: Собрать отчёт. Перезапуск дождётся их.", "PersonaCore · Код новее запуска", "Проверенной резервной копии нет."]:
+        expect(panel).to_contain_text(piece)
+    assert stand.posts == [], "opening the plan must not start anything"
+    panel.get_by_role("button", name="Применить изменения").click()
+    expect(panel).to_contain_text("Жду, пока закончатся текущие поручения. Новые не начинаются.")
+    expect(panel).to_contain_text("✓ Проверить код сервера · ошибок нет")
+    expect(panel.get_by_role("button", name="Применить изменения")).to_have_count(0)
+    panel.get_by_role("button", name="Остановить после этого шага").click()
+    expect(panel).to_contain_text("Остановлено тобой. Очередь снова работает.")
+    panel.get_by_role("button", name="Применить изменения").click()
+    expect(panel).to_contain_text("Жду, пока")
+    stand.run["state"] = "restarting"
+    expect(panel).to_contain_text("SnarkRoute перезапускается, страница вернётся сама")
+    expect(panel.get_by_role("button", name="Остановить после этого шага")).to_have_count(0)
+    stand.server_down = True
+    page.wait_for_timeout(2600)
+    expect(panel).to_contain_text("SnarkRoute перезапускается, страница вернётся сама")
+    stand.run.update(state="done", finishedAt="2026-12-22T10:09:00Z")
+    stand.server_down = False
+    expect(panel).to_contain_text("Применено", timeout=20000)
+    assert stand.posts == ["/api/system/changes/apply", "/api/system/changes/cancel", "/api/system/changes/apply"], stand.posts
+    panel.get_by_text("Журнал перезапусков, обновлений и откатов", exact=True).click()
+    expect(panel).to_contain_text("SnarkRoute: в перезапуске отказано · рано")
+    print("Plan, apply, wait, cancel, restart of the server, return and journal", flush=True)
     profile = page.locator("details").filter(has=page.get_by_text("Профили ресурсов", exact=True)).last
     profile.locator("summary").first.click()
     selector = profile.locator("select")

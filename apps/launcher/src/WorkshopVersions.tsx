@@ -1,8 +1,9 @@
-import { usePanelPolling, useWorkshopResource } from "./workshopActivity";
+import { Folded, usePanelPolling, useWorkshopResource } from "./workshopActivity";
 import { readWorkshopJson } from "./workshopResource";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import { useState } from "react";
 import { WorkshopComponents } from "./WorkshopComponents";
+import { WorkshopApplyPanel } from "./WorkshopApply";
 
 const frontend = import.meta.env.VITE_WORKSHOP_FRONTEND_BUILD ?? (import.meta.env.DEV ? "dev" : "manual");
 const expectedApi = 1;
@@ -13,10 +14,12 @@ type Health = "unknown" | "ok" | "warning";
 type SentinelRun = {
   checkedAt: string;
   status: string;
-  tiles: Array<{ tileId: string; label: string; status: string; restarted: boolean }>;
+  tiles: Array<{ tileId: string; label: string; status: string; restarted: boolean; hung?: boolean }>;
   tickets: Array<{ tileId: string; label: string; detail: string; createdAt: string }>;
   diagnostics?: {
-    server?: { state: Health; dirty?: boolean; revision?: string };
+    server?: { state: Health; dirty?: boolean; revision?: string; branch?: string };
+    responsiveness?: { state: Health; longestMs?: number };
+    registries?: { state: Health; problems?: string[] };
     frontend?: { state: Health };
     packages?: { state: Health; stale?: string[]; checked?: number };
     queue?: { state: Health; running?: number; stalled?: number; uncertain?: number; incomplete?: boolean };
@@ -54,7 +57,9 @@ function WorkshopSentinel({ apiBase }: { apiBase: string }) {
         {fresh && info ? <ul>
           {info.server ? <li>{info.server.state === "warning" ? "Исходники сервера изменились после запуска. Требуется перезапуск."
             : info.server.state === "ok" ? "Исходники совпадают с запуском сервера." : "Сверить исходники сервера не удалось."}
-            {info.server.revision ? " Git " + info.server.revision : ""}{info.server.dirty ? " · есть локальные правки" : ""}</li> : null}
+            {info.server.revision ? " Git " + info.server.revision : ""}{info.server.branch && info.server.branch !== "main" ? ` · открыта ветка ${info.server.branch}, а не main` : ""}{info.server.dirty ? " · есть локальные правки" : ""}</li> : null}
+          {info.responsiveness?.state === "warning" ? <li>Сервер не отвечал {Math.round((info.responsiveness.longestMs ?? 0) / 1000)} с подряд с прошлой проверки.</li> : null}
+          {info.registries ? <li>{info.registries.state === "ok" ? "Списки приложений согласованы." : info.registries.state === "unknown" ? "Сверить списки приложений не удалось." : `Списки приложений расходятся: ${(info.registries.problems ?? []).join("; ")}`}</li> : null}
           {info.frontend ? <li>{info.frontend.state === "warning" ? "Интерфейс требует пересборки."
             : info.frontend.state === "ok" ? "Сборка интерфейса соответствует исходникам." : "Сведения о сборке интерфейса неполны."}</li> : null}
           {info.packages ? <li>{info.packages.state === "warning"
@@ -77,7 +82,7 @@ function WorkshopSentinel({ apiBase }: { apiBase: string }) {
             ? "В журнале SnarkDeploy нет подтверждённой проверки архива"
             : `Архив проверен ${new Date(result.diagnostics.backup.verifiedAt).toLocaleString("ru-RU")}${result.diagnostics.backup.state === "warning" ? " · прошло 7 дней или больше" : ""}`}</li>
         </ul> : null}
-        {fresh ? <ul>{result.tiles.map(tile => <li key={tile.tileId}>{tile.label} · {tileState[tile.status] ?? "Состояние неизвестно"}{tile.restarted ? " · перезапущено Смотрителем" : ""}</li>)}</ul> : null}
+        {fresh ? <ul>{result.tiles.map(tile => <li key={tile.tileId}>{tile.label} · {tile.hung ? "Завис: программа запущена, но не отвечает" : tileState[tile.status] ?? "Состояние неизвестно"}{tile.restarted ? " · перезапущено Смотрителем" : ""}</li>)}</ul> : null}
         {result.tickets.map(ticket => <details key={ticket.tileId + ticket.createdAt}><summary>{ticket.label}</summary><p>{ticket.detail}</p></details>)}
       </> : null}
     </> : null}
@@ -108,6 +113,7 @@ export function WorkshopVersions({ apiBase, browser = false }: { apiBase: string
     </details> : null}
     {!browser ? <WorkshopSentinel apiBase={apiBase} /> : null}
     {!browser ? <WorkshopComponents apiBase={apiBase} /> : null}
+    {!browser ? <Folded summary="Применить изменения" className=""><WorkshopApplyPanel apiBase={apiBase} /></Folded> : null}
     {incompatible && !offline && <span role="alert">Версии интерфейса и сервера несовместимы. Для новых функций SnarkBrowser требуется обновить сервер.</span>}
     {published && published !== frontend && <button type="button" onClick={() => location.reload()}>Загрузить новый интерфейс</button>}
   </div>;

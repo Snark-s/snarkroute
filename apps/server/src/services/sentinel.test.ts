@@ -2,6 +2,15 @@ import { describe, expect, it, vi } from "vitest";
 import { bonsaiSentinelTile, defaultSentinelTiles, Sentinel } from "./sentinel";
 
 describe("SnarkRoute sentinel", () => {
+  it("calls a program hung only when its port is open and it stays silent", async () => {
+    const silent = async () => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); };
+    const look = (fetchImpl: () => Promise<Response>, listening: boolean) => new Sentinel({ fetchImpl: fetchImpl as unknown as typeof fetch, portListening: async () => listening })
+      .checkTile({ id: "tove", label: "Tove", url: "http://127.0.0.1:18092", watch: "always" });
+    expect(await look(silent, true)).toMatchObject({ ok: false, hung: true });
+    expect((await look(silent, false)).hung).toBeUndefined();
+    expect((await look(async () => new Response("", { status: 503 }), true)).hung).toBeUndefined();
+  });
+
   it("restarts a managed tile once and accepts a recovered health check", async () => {
     const fetchImpl = vi.fn()
       .mockResolvedValueOnce(new Response("down", { status: 503 }))

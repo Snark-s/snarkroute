@@ -6,6 +6,10 @@ import { agentOpsInstance } from "./agent-ops";
 import { operationDiagnostics } from "./services/sentinel-operations";
 import { versionDiagnostics } from "./services/workshop-version";
 import { repoRoot } from "./services/system-update";
+import { serverResponsiveness } from "./services/server-responsiveness";
+import { registryDrift } from "./services/workshop-components";
+import { autonomousApps } from "./services/autonomous-apps";
+import { workshopApply } from "./services/workshop-apply-runtime";
 import { partnerOutreachJob } from "./buzha/partner-outreach-schedule";
 import { outreachMode, sharedPartnerOutreach } from "./buzha/partner-outreach";
 import { outreachBridgeOf } from "./routes/buzha-agent";
@@ -24,14 +28,15 @@ export function startServer() {
   const app = buildServer();
   if (!attachLauncherLifetime(app)) return app;
   attachSentinel(app, { diagnostics: async () => {
-    const [health, versions, ops] = await Promise.all([
+    const [health, versions, ops, registries] = await Promise.all([
       workshopDiagnostics(), versionDiagnostics(repoRoot()), agentOpsInstance()?.catch(() => undefined),
+      registryDrift(repoRoot(), Object.fromEntries(Object.values(autonomousApps).map(app => [app.id, app.port]))),
     ]);
     const operations = operationDiagnostics(ops && {
       tasks: ops.tasks.list({ limit: Infinity }), incomplete: !!ops.tasks.startupIssues(),
       locks: ops.locks.list(), jobs: ops.scheduler.list().jobs,
     });
-    return { ...health, ...versions, ...operations };
+    return { ...health, ...versions, ...operations, registries, responsiveness: serverResponsiveness() };
   }, clock: async job => {
     // E2: the Sentinel pulse runs on the Workshop clock (agent_schedules: sentinel).
     const ops = await agentOpsInstance()?.catch(() => undefined);
@@ -67,6 +72,8 @@ export function startServer() {
   });
   // After start, never during it (D-19: wiring the restart inside agent-ops start hung every request).
   void Promise.allSettled([listening, agentOpsInstance()]).then(preloadRestartPath).catch(error => app.log.error(error));
+  // The run that replaced this server is finished by its successor, once the queue is readable again.
+  void Promise.all([listening, agentOpsInstance()]).then(([, ops]) => ops && workshopApply(ops).resume()).catch(error => app.log.error(error));
   return app;
 }
 
