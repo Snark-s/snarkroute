@@ -124,6 +124,36 @@ def journey(page, stand, api):
     refused = [item for item in stand.saved if item[2] >= 400]
     assert not refused, refused
     print("After a restart of the queue: remark kept, second sending continues the same file, accepted, history complete", flush=True)
+    queued_closes(page, stand, api)
+
+
+def queued_closes(page, stand, api):
+    """Owner, 22.12.2026: a task added to the queue closes its window. A refusal must leave the window with the reason."""
+    page.goto(ORIGIN + "/#today")
+    ready(page)
+    page.locator("#workshop-task-draft").fill("Подобрать музыку к маяку")
+    page.get_by_role("button", name="Подготовить к передаче", exact=True).click()
+    link = page.get_by_role("link", name="Поручение готово к передаче")
+    expect(link).to_be_visible(timeout=20000)
+    task_id = re.search(r"task=(t-[0-9a-f-]+)", link.get_attribute("href"))[1]
+    page.get_by_role("tab", name="Задачи", exact=True).click()
+    window = page.locator("dialog.taskHandoffDialog")
+    line = page.locator(".tasksPage").get_by_text("Подобрать музыку к маяку").first.locator("xpath=ancestor::*[.//button][1]")
+    line.get_by_role("button").first.click()
+    expect(window).to_be_visible()
+    expect(window.locator(".dispatchPickerButton")).to_contain_text("Стенд: тестовый исполнитель", timeout=15000)
+    address = re.compile(re.escape(task_id) + "/dispatch$")
+    page.route(address, lambda route: route.fulfill(status=503, json={"ok": False, "code": "STAND", "error": "Стенд: очередь недоступна"}))
+    window.get_by_role("button", name="В очередь", exact=True).click()
+    expect(window.get_by_role("alert")).to_be_visible(timeout=10000)
+    expect(window).to_be_visible()
+    page.unroute(address)
+    window.get_by_role("button", name="В очередь", exact=True).click()
+    expect(window).to_have_count(0, timeout=10000)
+    expect(page.locator(".tasksPage .successBanner")).to_contain_text("Подобрать музыку к маяку. Сохранено в очередь", timeout=5000)
+    dispatches = api.send(method="GET", path=ROOT + "tasks/" + task_id + "/handoff", owner=True)["body"]["dispatches"]
+    assert len(dispatches) == 1 and dispatches[0]["executor"], dispatches
+    print("Queued: the task window closes with a notice; a refusal keeps it open", flush=True)
 
 
 if __name__ == "__main__":

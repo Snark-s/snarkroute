@@ -18,6 +18,7 @@ type Dispatch = { id: string; executor: string; model: string; effort?: string; 
   sessionId?: string; actualModel?: string; reason?: string; changedFiles?: string[]; attemptN?: number; by: string };
 type RecommendationCandidate = { executor: string; label: string; model?: string; effort?: string; available: boolean; reason: string; quota?: AdvancedExecutorView["quota"] };
 type Recommendation = { taskKind: string; reason: string; recommended?: RecommendationCandidate; nextCandidate?: RecommendationCandidate; candidates: RecommendationCandidate[] };
+const CLOSED = Symbol("the window is closed");
 export type HandoffView = {
   view: TaskView; integration?: { state: string; reason?: string; files: string[] } | null;
   proof: { planned: string[]; omitted: string[]; obstacle: { code: string; label: string; text: string; action?: "recheck" | "allow_network" } | null; canRecheck: boolean };
@@ -81,7 +82,8 @@ function ExecutorRow({ view }: { view: AdvancedExecutorView }) {
   </span>;
 }
 
-export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { taskId: string; request: Request; owner: boolean; onChanged: () => void }) {
+/** onQueued closes the window once the task is saved in the queue; a refusal leaves it open with the reason. */
+export function AdvancedDispatchPanel({ taskId, request, owner, onChanged, onQueued }: { taskId: string; request: Request; owner: boolean; onChanged: () => void; onQueued?: (notice: string) => void }) {
   const [view, setView] = useState<HandoffView>();
   const [executors, setExecutors] = useState<AdvancedExecutorView[]>([]);
   const [choice, setChoice] = useState<Choice>();
@@ -122,7 +124,7 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
   const pickExecutor = (id: string) => { const next = resolveChoice({ ...loadChoice(), executor: id, model: id === choice?.executor ? choice.model : undefined }, executors); if (next) update(next); };
   const run = async (key: string, action: () => Promise<unknown>, done?: string) => {
     setBusy(key); setError(""); setNotice("");
-    try { await action(); if (done) setNotice(done); await load(); onChanged(); }
+    try { if (await action() === CLOSED) return; if (done) setNotice(done); await load(); onChanged(); }
     catch (reason) { setError(humanError(reason)); await load().catch(() => undefined); }
     finally { setBusy(""); }
   };
@@ -141,9 +143,11 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged }: { t
       ...(freehand && freehandGrant ? { permissions: { shell: "workspace", network: true } } : {}) };
     const answer = await request<{ deduplicated: boolean; dispatch: Dispatch; reason: string }>(`/tasks/${encodeURIComponent(taskId)}/dispatch`, { method: "POST", body: JSON.stringify(body) });
     setDraft(undefined);
-    setNotice(answer.deduplicated ? "Это поручение уже сохранено по этому ключу: второй запуск не создан." : mode === "queue"
+    const text = answer.deduplicated ? "Это поручение уже сохранено по этому ключу: второй запуск не создан." : mode === "queue"
       ? `Сохранено в очередь: ${executor.label} · ${model.label}${choice.effort ? ` · ${choice.effort}` : ""}. Запуск не начат; диспетчер проверит безопасный момент.`
-      : `Запуск отправлен: ${executor.label} · ${model.label}${choice.effort ? ` · ${choice.effort}` : ""}. Ждём подтверждения приёма исполнителем.`);
+      : `Запуск отправлен: ${executor.label} · ${model.label}${choice.effort ? ` · ${choice.effort}` : ""}. Ждём подтверждения приёма исполнителем.`;
+    if (mode === "queue" && onQueued) { onChanged(); onQueued(text); return CLOSED; }
+    setNotice(text);
   });
 
   const copy = () => run("copy", async () => {

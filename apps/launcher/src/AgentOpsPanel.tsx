@@ -399,7 +399,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
       </> : null}
       {["awaiting_verification", "unknown_outcome"].includes(task.state) ? <button type="button" className="secretaryButton" onClick={() => void act(`resolve:${task.id}`, () => call(apiBase, `/tasks/${task.id}/resolve`, { method: "POST", body: JSON.stringify({ action: "mark_verified", note: "проверено владельцем в Мастерской" }) }))}>Я проверил: принять</button> : null}
     </div>
-    {handoffOpen === task.id ? <AdvancedDispatchPanel taskId={task.id} request={request} owner={status.identity?.kind === "owner"} onChanged={changed} /> : null}
+    {handoffOpen === task.id ? <AdvancedDispatchPanel taskId={task.id} request={request} owner={status.identity?.kind === "owner"} onChanged={changed} onQueued={text => { setHandoffOpen(undefined); setNotice(text); }} /> : null}
     <AdditionalAttemptControl apiBase={apiBase} task={task} onDone={changed} />
     {open === task.id && hasToken ? <WorkshopDataNotice data={detailSource} /> : null}
     {open === task.id && detail?.task.id === task.id ? <div className="opsDetail">

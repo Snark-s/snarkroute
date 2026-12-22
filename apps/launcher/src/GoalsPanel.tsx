@@ -294,7 +294,8 @@ export function GoalsPanel({ apiBase, secretaryPending, attentionRows = [], onOp
     </div> : null}
     {notice ? <div className="successBanner" role="status">{notice}</div> : null}
 
-    {handoffTask && board.state === "ready" && taskMap.has(handoffTask.id) ? <TaskHandoffDialog key={handoffTask.id} task={handoffTask} request={handoffRequest} owner={opsStatus?.identity?.kind === "owner"} onChanged={handoffChanged} onClose={() => setHandoffTask(undefined)} /> : null}
+    {handoffTask && board.state === "ready" && taskMap.has(handoffTask.id) ? <TaskHandoffDialog key={handoffTask.id} task={handoffTask} request={handoffRequest} owner={opsStatus?.identity?.kind === "owner"} onChanged={handoffChanged} onClose={() => setHandoffTask(undefined)}
+      onQueued={text => { setHandoffTask(undefined); setError(""); setNotice(`${handoffTask.title}. ${text}`); }} /> : null}
 
     {/* 22.12.2026, owner: one main list, the queue and his own decisions; the rest is secondary and folded. */}
     <div className="taskColumns">
@@ -512,14 +513,14 @@ function taskStateText(state: string, task?: QueueTask) {
 function HandoffButton({ onClick }: { onClick: () => void }) {
   return <button type="button" className="secretaryButton primary taskHandoffButton" onClick={onClick}>Исполнитель и модель</button>;
 }
-function TaskHandoffDialog({ task, request, owner, onChanged, onClose }: { task: { id: string; title: string }; request: <T>(path: string, init?: RequestInit) => Promise<T>; owner: boolean; onChanged: () => void; onClose: () => void }) {
+function TaskHandoffDialog({ task, request, owner, onChanged, onClose, onQueued }: { task: { id: string; title: string }; request: <T>(path: string, init?: RequestInit) => Promise<T>; owner: boolean; onChanged: () => void; onClose: () => void; onQueued: (notice: string) => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [loginError, setLoginError] = useState("");
   useEffect(() => { const dialog = ref.current; if (dialog && !dialog.open) dialog.showModal(); }, []);
   return <dialog ref={ref} className="taskHandoffDialog" aria-labelledby="task-handoff-title" onClose={onClose}>
     <header className="taskHandoffHeader"><div><small>Исполнитель, модель и проверка</small><h2 id="task-handoff-title">{task.title}</h2></div><button type="button" className="secretaryButton" onClick={() => ref.current?.close()} aria-label="Закрыть"><X /></button></header>
     {!owner ? <div className="opsActions"><button type="button" className="secretaryButton" onClick={() => { setLoginError(""); void requestOwnerLogin().catch(e => setLoginError(humanError(e))); }}>Войти как владелец</button>{loginError ? <p role="alert">{loginError}</p> : null}</div> : null}
-    <AdvancedDispatchPanel taskId={task.id} request={request} owner={owner} onChanged={onChanged} />
+    <AdvancedDispatchPanel taskId={task.id} request={request} owner={owner} onChanged={onChanged} onQueued={onQueued} />
   </dialog>;
 }
 
