@@ -110,6 +110,44 @@ def load_check(browser, dist, sample):
     context.close()
 
 
+def change_check(browser, dist, sample):
+    """The server's number of state changes: the task list is read at the next status answer, once per change."""
+    context, stand, page = open_page(browser, dist, sample, clock=True)
+    owner = stand.sample["owner"]
+    owner["queue"]["changes"] = 5
+    page.get_by_role("tab", name="Задачи", exact=True).click()
+    for _ in range(2):
+        minute(page, stand)
+
+    def until_status():
+        stand.calls.clear()
+        for _ in range(40):
+            page.clock.run_for(500)
+            page.wait_for_timeout(15)
+            if stand.calls[base["STATUS"]]:
+                break
+        assert stand.calls[base["STATUS"]], "no status reading"
+        for _ in range(4):
+            page.wait_for_timeout(120)
+            page.clock.run_for(100)
+        return stand.calls[OPS + "tasks"]
+
+    # Right after a list reading: without a change the next status answer brings nothing.
+    quiet = [until_status() for _ in range(4)]
+    assert 0 in quiet, quiet
+    seen = []
+    for number in (6, 7):
+        owner["queue"]["changes"] = number
+        seen.append(until_status())
+        assert stand.calls[base["STATUS"]] <= 2, dict(stand.calls)
+    # Its own slow turn may fall into the same moment, more than that would be a loop.
+    assert all(1 <= count <= 2 for count in seen), seen
+    assert not stand.errors, stand.errors
+    print("A changed task state reaches the open list with the next status answer, without a loop", flush=True)
+    del owner["queue"]["changes"]
+    context.close()
+
+
 def leak_check(browser, dist, sample):
     context, stand, page = open_page(browser, dist, sample, clock=False)
 
@@ -140,6 +178,7 @@ if __name__ == "__main__":
             browser = playwright.chromium.launch(executable_path=chrome, args=["--disable-gpu"])
             try:
                 load_check(browser, folder / "dist", sample)
+                change_check(browser, folder / "dist", sample)
                 leak_check(browser, folder / "dist", sample)
             finally:
                 browser.close()

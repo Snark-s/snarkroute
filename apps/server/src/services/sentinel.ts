@@ -3,6 +3,8 @@ import { localServiceUrl, serviceEndpointRegistry, type ServiceWatch } from "./l
 
 export const SENTINEL_INTERVAL_MS = 5 * 60_000;
 export const SENTINEL_FAILURE_WINDOW_MS = 60 * 60_000;
+/** A program that does not come up is not started forever: after this many failed starts in the window a person is told. */
+export const SENTINEL_RESTART_LIMIT = 3;
 
 export type SentinelOwner = "snarkroute" | "tove" | "foreign" | "unknown" | "none";
 export type SentinelStatus = "ok" | "off" | "degraded" | "stuck";
@@ -45,6 +47,8 @@ export type SentinelTileResult = {
   failuresInWindow: number;
   /** The port is open but the program does not answer: alive as a process, stuck as a service. */
   hung?: boolean;
+  /** Starts of this program that did not help are used up for now. */
+  restartsExhausted?: boolean;
   ticket?: SentinelTicket;
 };
 
@@ -83,7 +87,11 @@ export type SentinelRunResult = {
   diagnostics?: SentinelDiagnostics;
 };
 
+/** What the sentinel did by itself, and why. */
+export type SentinelAction = { at: string; tileId: string; label: string; action: "restarted" | "restart_failed" | "restart_stopped"; ok: boolean; reason: string };
+
 export type SentinelDependencies = {
+  actionSink?: (action: SentinelAction) => Promise<void> | void;
   fetchImpl?: typeof fetch;
   now?: () => Date;
   portListening?: (port: number) => Promise<boolean>;
@@ -92,7 +100,7 @@ export type SentinelDependencies = {
   ticketSink?: (ticket: SentinelTicket) => Promise<void> | void;
 };
 
-type FailureState = { timestamps: number[]; lastTicketAt?: number };
+type FailureState = { timestamps: number[]; lastTicketAt?: number; restarts?: number[]; stoppedAt?: number };
 
 /**
  * Read-only by default. A restart is possible only when the tile supplies both
@@ -132,7 +140,7 @@ export class Sentinel {
     }
     const first = await this.probe(url);
     if (first.ok) {
-      this.failures.delete(tile.id);
+      this.recovered(tile.id);
       return {
         tileId: tile.id, label: tile.label, ok: true, status: "ok", url,
         httpStatus: first.httpStatus, checkedAt: checkedAt.toISOString(), restarted: false,
@@ -147,18 +155,32 @@ export class Sentinel {
     let finalProbe = first;
     let restartError: string | undefined;
 
+    let restartsExhausted = false;
     if (canRestart(tile, listening, portOwner)) {
-      try {
-        await tile.restart!();
-        restarted = true;
-        finalProbe = await this.probe(url);
-      } catch (error) {
-        restartError = errorMessage(error);
+      const state = this.failures.get(tile.id) ?? { timestamps: [] }, at = checkedAt.getTime();
+      this.failures.set(tile.id, state);
+      state.restarts = (state.restarts ?? []).filter(time => at - time <= SENTINEL_FAILURE_WINDOW_MS);
+      const why = `${listening ? "порт открыт, но ответа нет" : "порт закрыт"}: ${first.error ?? "проверка не прошла"}`;
+      const note = (action: SentinelAction["action"], ok: boolean, reason: string) => this.dependencies.actionSink?.({ at: checkedAt.toISOString(), tileId: tile.id, label: tile.label, action, ok, reason });
+      restartsExhausted = state.restarts.length >= SENTINEL_RESTART_LIMIT;
+      if (restartsExhausted) {
+        if (state.stoppedAt === undefined || at - state.stoppedAt > SENTINEL_FAILURE_WINDOW_MS) { state.stoppedAt = at; await note("restart_stopped", false, `${SENTINEL_RESTART_LIMIT} запуска за час не помогли (${why}). Больше не запускаю, нужен человек`); }
+      } else {
+        state.restarts.push(at);
+        try {
+          await tile.restart!();
+          restarted = true;
+          finalProbe = await this.probe(url);
+          await note("restarted", finalProbe.ok, finalProbe.ok ? `${why}. После запуска отвечает` : `${why}. После запуска ответа ещё нет`);
+        } catch (error) {
+          restartError = errorMessage(error);
+          await note("restart_failed", false, `${why}. Запуск не удался: ${restartError}`);
+        }
       }
     }
 
     if (finalProbe.ok) {
-      this.failures.delete(tile.id);
+      this.recovered(tile.id);
       return {
         tileId: tile.id, label: tile.label, ok: true, status: "ok", url,
         httpStatus: finalProbe.httpStatus, checkedAt: checkedAt.toISOString(), restarted,
@@ -176,7 +198,7 @@ export class Sentinel {
     }) : undefined;
     const hung = listening && portOwner !== "foreign" && finalProbe.timedOut === true;
     return {
-      ...(hung ? { hung } : {}),
+      ...(hung ? { hung } : {}), ...(restartsExhausted ? { restartsExhausted } : {}),
       tileId: tile.id, label: tile.label, ok: false,
       status: ticket ? "stuck" : "degraded", url,
       ...(finalProbe.httpStatus !== undefined ? { httpStatus: finalProbe.httpStatus } : {}),
@@ -231,6 +253,12 @@ export class Sentinel {
     } catch (error) {
       return { ok: false, error: errorMessage(error), timedOut: (error as Error | undefined)?.name === "TimeoutError" };
     }
+  }
+
+  /** Failures are forgotten, starts are not: a program that comes up and dies again must not be started all day. */
+  private recovered(tileId: string): void {
+    const restarts = this.failures.get(tileId)?.restarts;
+    if (restarts?.length) this.failures.set(tileId, { timestamps: [], restarts }); else this.failures.delete(tileId);
   }
 
   private recordFailure(tileId: string, now: number): number {

@@ -1,3 +1,4 @@
+import { forgetProgramAnswer, rememberedProgramAnswer } from "./cli-version-memory";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -339,7 +340,10 @@ export async function findCodexCliExecutable(): Promise<string> {
     return configured;
   }
   const finder = process.platform === "win32" ? "where.exe" : "which";
-  const output = await execText(finder, ["codex"]).catch(() => "");
+  // The place on PATH is remembered as well; a remembered file that is gone is looked for again.
+  const lookup = () => rememberedProgramAnswer("where codex", "codex", async () => (await execText(finder, ["codex"]).catch(() => "")) || undefined);
+  let output = await lookup() ?? "";
+  if (output && !output.split(/\r?\n/).some(line => line.trim() && existsSync(line.trim()))) { forgetProgramAnswer("where codex"); output = await lookup() ?? ""; }
   const candidates = output.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
   const executable = candidates.find((candidate) => process.platform !== "win32" || candidate.toLowerCase().endsWith(".exe")) ?? candidates[0];
   if (!executable) throw new Error("Codex CLI was not found on PATH. Install or update Codex Desktop, or set CODEX_CLI_EXECUTABLE.");

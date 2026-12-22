@@ -51,7 +51,8 @@ export type AgentOpsStatus = {
   leases: Lease[];
   resourceEvents?: ResourceEvent[];
   locks: LockRecord[];
-  queue: { counts: Record<string, number>; active: number };
+  runtimeVersion?: { startedAt?: string };
+  queue: { counts: Record<string, number>; active: number; changes?: number };
   executors: ExecutorStatus[];
   tasks: TaskSummary[];
 };
@@ -103,7 +104,19 @@ export function useAgentOpsStatus(apiBase: string) {
     signal => call<AgentOpsStatus>(apiBase, "/status", { signal }),
     { interval: status => status?.queue.counts.running || status?.queue.counts.awaiting_verification ? 3000 : 15_000, changeEvent: "snarkroute:agent-ops-changed" },
   );
+  // The server says how many times a task changed state. A new number makes every open task view read at once,
+  // instead of waiting for its own slower turn; the first number of a server only sets the starting point.
+  const changes = data.value ? `${data.value.runtimeVersion?.startedAt ?? ""}#${data.value.queue.changes ?? ""}` : undefined;
+  useEffect(() => { if (changes && queueChanged(changes)) changed(); }, [changes]);
   return { status: data.value, error: data.detail ?? "", data };
+}
+let seenChanges: string | undefined;
+/** True once per change, however many panels share the status. */
+export function queueChanged(next: string): boolean {
+  if (next === seenChanges) return false;
+  const known = seenChanges !== undefined;
+  seenChanges = next;
+  return known;
 }
 const changed = () => window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
 

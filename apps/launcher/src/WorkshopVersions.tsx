@@ -14,7 +14,7 @@ type Health = "unknown" | "ok" | "warning";
 type SentinelRun = {
   checkedAt: string;
   status: string;
-  tiles: Array<{ tileId: string; label: string; status: string; restarted: boolean; hung?: boolean }>;
+  tiles: Array<{ tileId: string; label: string; status: string; restarted: boolean; hung?: boolean; restartsExhausted?: boolean }>;
   tickets: Array<{ tileId: string; label: string; detail: string; createdAt: string }>;
   diagnostics?: {
     server?: { state: Health; dirty?: boolean; revision?: string; branch?: string };
@@ -29,13 +29,14 @@ type SentinelRun = {
     backup: { state: "ok" | "warning" | "unknown"; verifiedAt?: string };
   };
 };
+type SentinelAction = { at: string; label: string; ok: boolean; reason: string };
 type KnownGood = { revision: string; verifiedAt: string };
 const tileState: Record<string, string> = { ok: "На связи", off: "Остановлено", degraded: "С перебоями", stuck: "Требует проверки" };
 
 function WorkshopSentinel({ apiBase }: { apiBase: string }) {
   const [open, setOpen] = useState(false);
   const url = apiBase + "/api/sentinel";
-  const view = useWorkshopResource(url, signal => readWorkshopJson<{ enabled: boolean; latest: SentinelRun | null; knownGood?: { current: KnownGood | null; reason?: string; versions: KnownGood[] } }>(url, { signal }),
+  const view = useWorkshopResource(url, signal => readWorkshopJson<{ enabled: boolean; latest: SentinelRun | null; actions?: SentinelAction[]; knownGood?: { current: KnownGood | null; reason?: string; versions: KnownGood[] } }>(url, { signal }),
     { enabled: open, interval: 60_000 });
   const result = view.state === "ready" ? view.value?.latest : undefined;
   const info = result?.diagnostics;
@@ -82,7 +83,9 @@ function WorkshopSentinel({ apiBase }: { apiBase: string }) {
             ? "В журнале SnarkDeploy нет подтверждённой проверки архива"
             : `Архив проверен ${new Date(result.diagnostics.backup.verifiedAt).toLocaleString("ru-RU")}${result.diagnostics.backup.state === "warning" ? " · прошло 7 дней или больше" : ""}`}</li>
         </ul> : null}
-        {fresh ? <ul>{result.tiles.map(tile => <li key={tile.tileId}>{tile.label} · {tile.hung ? "Завис: программа запущена, но не отвечает" : tileState[tile.status] ?? "Состояние неизвестно"}{tile.restarted ? " · перезапущено Смотрителем" : ""}</li>)}</ul> : null}
+        {fresh ? <ul>{result.tiles.map(tile => <li key={tile.tileId}>{tile.label} · {tile.hung ? "Завис: программа запущена, но не отвечает" : tileState[tile.status] ?? "Состояние неизвестно"}{tile.restarted ? " · перезапущено Смотрителем" : ""}{tile.restartsExhausted ? " · запуск не помогает, больше не пробую" : ""}</li>)}</ul> : null}
+        {view.value?.actions?.length ? <details><summary>Что Смотритель сделал сам · {view.value.actions.length}</summary>
+          <ul>{view.value.actions.map(action => <li key={action.at + action.label}>{new Date(action.at).toLocaleString("ru-RU")} · {action.label} · {action.ok ? "восстановлено" : "не помогло"}: {action.reason}</li>)}</ul></details> : null}
         {result.tickets.map(ticket => <details key={ticket.tileId + ticket.createdAt}><summary>{ticket.label}</summary><p>{ticket.detail}</p></details>)}
       </> : null}
     </> : null}

@@ -1,3 +1,4 @@
+import { rememberedProgramAnswer } from "./cli-version-memory";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -151,7 +152,7 @@ export async function runOpenCode(request: OpenCodeRunRequest, options: { comman
 
 /** `opencode --version` within a few seconds; undefined when the CLI does not start. */
 export async function openCodeVersion(command: OpenCodeCommand, spawnImpl: typeof spawn = spawn): Promise<string | undefined> {
-  return new Promise(resolve => {
+  const read = () => new Promise<string | undefined>(resolve => {
     let out = "", child: ChildProcess;
     try { child = spawnImpl(command.command, [...command.prefix, "--version"], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true }); } catch { resolve(undefined); return; }
     const timer = setTimeout(() => { child.kill(); resolve(undefined); }, 30_000);
@@ -159,4 +160,5 @@ export async function openCodeVersion(command: OpenCodeCommand, spawnImpl: typeo
     child.once("error", () => { clearTimeout(timer); resolve(undefined); });
     child.once("close", code => { clearTimeout(timer); resolve(code === 0 ? out.trim().split(/\r?\n/)[0] || "unknown" : undefined); });
   });
+  return spawnImpl === spawn ? rememberedProgramAnswer(`opencode ${command.command} ${command.prefix.join(" ")}`, command.command, read) : read();
 }

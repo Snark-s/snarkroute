@@ -25,7 +25,7 @@ export function useOwnerQuestionsInbox(apiBase: string, enabled: boolean) {
   const { revision } = useOwnerSession();
   return useWorkshopResource(apiBase + inboxPath + "@" + revision,
     signal => workshopRequest<OwnerInbox>(apiBase, inboxPath, { signal }, true),
-    { enabled, interval: 60_000, empty: data => !data.questions.length && !data.goalQuestions?.length && !data.grantRequests?.length && !data.activeGrants?.length });
+    { enabled, interval: 60_000, changeEvent: "snarkroute:agent-ops-changed", empty: data => !data.questions.length && !data.goalQuestions?.length && !data.grantRequests?.length && !data.activeGrants?.length });
 }
 
 export function OwnerQuestionsPanel({ apiBase, target }: { apiBase: string; target?: string }) {

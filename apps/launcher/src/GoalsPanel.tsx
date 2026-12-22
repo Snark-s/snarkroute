@@ -104,7 +104,7 @@ export function GoalsPanel({ apiBase, secretaryPending, attentionRows = [], onOp
   const [range, setRange] = useState<{ pages: number; scope?: string; previous?: Board }>({ pages: 1 });
   const pages = range.scope === scope ? range.pages : 1;
   const board = useWorkshopResource(scope + "?pages=" + pages, signal => readTaskBoard(apiBase, pages, signal),
-    { enabled: hasToken, interval: 30_000 });
+    { enabled: hasToken, interval: 30_000, changeEvent: "snarkroute:agent-ops-changed" });
   // Keep the previous page visible during pagination, never through a change of access.
   const allowPrevious = hasToken && range.scope === scope && board.state !== "unauthorized" && board.state !== "forbidden";
   const view = board.value ?? (allowPrevious ? range.previous : undefined);

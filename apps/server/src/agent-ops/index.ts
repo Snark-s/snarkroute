@@ -637,7 +637,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       resources: resources ?? null,
       leases: dispatcher.list(),
       locks: taskService.lockReport(),
-      queue: { counts, active: all.filter(task => !["verified", "failed", "cancelled"].includes(task.state)).length },
+      queue: { counts, changes: taskService.stateChanges, active: all.filter(task => !["verified", "failed", "cancelled"].includes(task.state)).length },
       executors: adapters.map(adapter => ({ id: adapter.id, label: adapter.label, tier: adapter.profile.costTier, probe: taskService.probeSnapshot().get(adapter.id) ?? null,
         ledger: ledger.view(adapter.id), coverage: ledger.coverage(adapter.id, adapter.profile.costTier), availability: ledger.availability(adapter.id, adapter.profile.costTier) })),
       ledgerLimits: ledger.limits,
@@ -997,8 +997,9 @@ async function loadModelGroups() {
   const policy = await exposure.readModelExposurePolicy();
   const entries = exposure.modelExposureEntries(catalog, policy).filter(entry => entry.exposed);
   const checkedAt = new Date(modelCatalogProbe.updatedAt() ?? Date.now()).toISOString();
+  const { catalogIssueText, catalogSourceIssues } = await import("../services/provider-catalog-memory"), issues = catalogSourceIssues();
   return exposure.groupModelExposure(entries, policy).map(group => ({
-    type: group.type, label: group.label, checkedAt,
+    type: group.type, label: group.label, checkedAt, issue: issues.filter(item => item.types.includes(group.type)).map(catalogIssueText).join(" ") || undefined,
     models: group.providers.flatMap(provider => provider.models.map(model => ({ id: model.id, provider: provider.provider, providerModelId: model.providerModelId, name: model.displayName, local: provider.local, available: model.available })))
   }));
 }

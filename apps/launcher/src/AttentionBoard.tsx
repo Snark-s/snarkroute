@@ -18,7 +18,7 @@ function Reports({ apiBase }: { apiBase: string }) {
   const path = "/api/agent-ops/secretary";
   const feed = useWorkshopResource(apiBase + path + "@" + revision,
     signal => workshopRequest<{ reports: Report[]; digests?: Report[] }>(apiBase, path, { signal }, true, 20_000),
-    { enabled: hasToken, interval: 60_000 });
+    { enabled: hasToken, interval: 60_000, changeEvent: "snarkroute:agent-ops-changed" });
   const reports = feed.value?.reports ?? [];
   const digest = (r: Report) => ["daily_digest", "evening_digest"].includes(r.kind);
   const digests = feed.value?.digests ?? reports.filter(digest);

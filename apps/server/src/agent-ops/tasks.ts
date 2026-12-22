@@ -1406,7 +1406,7 @@ export class AgentTaskService {
   private async reconcileEffects(task: AgentTask): Promise<boolean> {
     for (const effect of task.effects ?? []) {
       if (effect.state === "pending" || effect.state === "refused") continue;
-      const result = await this.check(task, effect.check);
+      const result = await this.check(task, effect.check), before = effect.state;
       // A new check of the same receipt is not new work. Older files have only checkedAt.
       const checkedAt = this.iso();
       const confirmedAt = effect.state === "confirmed" ? effect.confirmedAt ?? effect.checkedAt : undefined;
@@ -1414,6 +1414,8 @@ export class AgentTaskService {
       effect.checkedAt = checkedAt; effect.detail = result.detail;
       effect.state = result.ok ? "confirmed" : notExecuted(task, effect) ? "refused" : "unknown";
       if (effect.state === "refused") effect.detail = `Действие не выполнено: попытка ${effect.attempt} завершилась штатно, сервер не записал успешного вызова. ${result.detail}`;
+      // Whether an outside action may be repeated is decided here, so the journal says what was found and what follows.
+      if (effect.state !== before) await this.event(task, "effect_checked", `Внешнее действие «${effect.description || effect.key}»: ${effect.state === "confirmed" ? "подтверждено проверкой, повторять не буду" : effect.state === "refused" ? "не состоялось" : "исход неизвестен, повтор запрещён до выяснения"}. ${result.detail}`.slice(0, 800), { key: effect.key, from: before, to: effect.state });
     }
     await this.deps.store.saveTask(task);
     return !(task.effects ?? []).some(effect => effect.state === "unknown" || effect.state === "started");
@@ -2716,6 +2718,9 @@ export class AgentTaskService {
     await this.recordWaiting(task);
   }
 
+  /** Grows with every change of a task state: a screen that polls one small answer learns that the larger ones are old. */
+  stateChanges = 0;
+
   private async setState(task: AgentTask, state: TaskState, reason: string, eventType = "state", data?: Record<string, unknown>): Promise<void> {
     if (!task.waiting) task.waiting={since:this.iso(),minutes:0,resourceMinutes:0,pausedMinutes:0};
     const elapsed=Math.max(0,(this.now()-Date.parse(task.waiting.since))/60000);
@@ -2725,6 +2730,7 @@ export class AgentTaskService {
     task.waiting.since=this.iso();
     task.waiting.reason=data?.waitingFor as "resource"|"executor"|undefined;
     if (state !== "blocked") task.ownerReason = undefined;
+    if (task.state !== state) this.stateChanges += 1; // a new wording of the same wait is not news
     task.state = state;
     task.reason = reason;
     if (state !== "waiting_resources") this.deps.dispatcher.clearOwnerTurn(task.id);

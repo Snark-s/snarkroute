@@ -1,3 +1,4 @@
+import { forgetProgramAnswer, rememberedProgramAnswer } from "./cli-version-memory";
 import { serverDataPath } from "../server-paths";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -185,12 +186,15 @@ export async function claudeAuthStatus(options: ClaudeCliOptions = {}): Promise<
   const env = claudeCliEnv(options.env);
   const spawnImpl = options.spawnImpl ?? spawn;
   const checkedAt = new Date().toISOString();
-  const version = await runShort(spawnImpl, command, ["--version"], env).catch(() => undefined);
+  const readVersion = async () => { const answer = await runShort(spawnImpl, command, ["--version"], env).catch(() => undefined); return answer?.exitCode === 0 ? answer : undefined; };
+  // A test's own spawn is asked every time; the real program once per file.
+  const versionKey = `claude ${command}`, version = options.spawnImpl ? await readVersion() : await rememberedProgramAnswer(versionKey, command, readVersion);
   if (!version || version.exitCode !== 0) {
     return { installed: false, command, loggedIn: false, subscription: false, checkedAt,
       reason: "Claude Code CLI не найден. Установите его официальным установщиком: irm https://claude.ai/install.ps1 | iex" };
   }
   const status = await runShort(spawnImpl, command, ["auth", "status", "--json"], env).catch(() => undefined);
+  if (!status) forgetProgramAnswer(versionKey); // it no longer starts: look at it anew next time
   let parsed: Record<string, unknown> = {};
   try { parsed = JSON.parse(status?.stdout ?? "") as Record<string, unknown>; } catch { /* reported below */ }
   return interpretAuthStatus(parsed, { command, version: version.stdout.trim().split(/\s+/)[0], checkedAt });

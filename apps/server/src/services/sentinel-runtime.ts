@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { appendFile, mkdir, readFile, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { Sentinel, SENTINEL_INTERVAL_MS, defaultSentinelTiles, type SentinelDiagnostics, type SentinelRunResult, type SentinelTicket, type SentinelTile } from "./sentinel";
+import { Sentinel, SENTINEL_INTERVAL_MS, defaultSentinelTiles, type SentinelAction, type SentinelDiagnostics, type SentinelRunResult, type SentinelTicket, type SentinelTile } from "./sentinel";
 import { repoRoot } from "./system-update";
 import { autonomousAppIntent, isAutonomousAppId, startAutonomousApp, type AutonomousAppId, type AutonomousAppIntent } from "./autonomous-apps";
 import { recordKnownGood, type KnownGood } from "./known-good";
@@ -127,7 +127,16 @@ export function attachSentinel(app: FastifyInstance, options: {
     await appendFile(join(dir, "tickets.jsonl"), JSON.stringify(ticket) + "\n", "utf8")
       .catch(error => app.log.warn({ error }, "sentinel ticket write failed"));
   };
-  const sentinel = options.sentinel ?? new Sentinel({ ticketSink: appendTicket });
+  // Every start the Sentinel makes on its own stays in a journal with the reason; the page shows the latest.
+  const actionsFile = join(dir, "actions.jsonl");
+  let actions: SentinelAction[] = [];
+  void readFile(actionsFile, "utf8").then(text => { actions = [...text.trim().split("\n").slice(-20).flatMap(line => { try { return [JSON.parse(line) as SentinelAction]; } catch { return []; } }), ...actions].slice(-20); }, () => undefined);
+  const appendAction = async (action: SentinelAction) => {
+    actions = [...actions, action].slice(-20);
+    await mkdir(dir, { recursive: true });
+    await appendFile(actionsFile, JSON.stringify(action) + "\n", "utf8").catch(error => app.log.warn({ error }, "sentinel action write failed"));
+  };
+  const sentinel = options.sentinel ?? new Sentinel({ ticketSink: appendTicket, actionSink: appendAction });
   let passportWarning = false;
   const passport = async (): Promise<SentinelTicket | undefined> => {
     const at = now();
@@ -173,7 +182,7 @@ export function attachSentinel(app: FastifyInstance, options: {
   let pending: Promise<SentinelRunResult> | undefined;
   const runNow = () => pending ??= collect().finally(() => { pending = undefined; });
 
-  app.get("/api/sentinel", async () => ({ ok: true, enabled: process.env.SNARKROUTE_SENTINEL !== "0", latest,
+  app.get("/api/sentinel", async () => ({ ok: true, enabled: process.env.SNARKROUTE_SENTINEL !== "0", latest, actions: [...actions].reverse(),
     knownGood: proven && { current: proven.reason ? null : proven.versions[0] ?? null, reason: proven.reason, versions: proven.versions.slice(0, 3) } }));
 
   let first: ReturnType<typeof setTimeout> | undefined;

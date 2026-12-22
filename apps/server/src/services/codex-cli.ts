@@ -1,3 +1,4 @@
+import { forgetProgramAnswer, rememberedProgramAnswer } from "./cli-version-memory";
 import { serverDataPath } from "../server-paths";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -239,12 +240,15 @@ export async function codexAuthStatus(options: CodexCliOptions = {}): Promise<Co
   const env = codexCliEnv(options.env);
   const spawnImpl = options.spawnImpl ?? spawn;
   const checkedAt = new Date().toISOString();
-  const version = await runShort(spawnImpl, command, ["--version"], env).catch(() => undefined);
+  const readVersion = async () => { const answer = await runShort(spawnImpl, command, ["--version"], env).catch(() => undefined); return answer?.exitCode === 0 ? answer : undefined; };
+  // A test's own spawn is asked every time; the real program once per file.
+  const versionKey = `codex ${command}`, version = options.spawnImpl ? await readVersion() : await rememberedProgramAnswer(versionKey, command, readVersion);
   if (!version || version.exitCode !== 0) {
     return { installed: false, command, loggedIn: false, subscription: false, checkedAt,
       reason: "Codex CLI не найден. Установите или обновите Codex (приложение Codex или npm i -g @openai/codex)." };
   }
   const status = await runShort(spawnImpl, command, ["login", "status"], env).catch(() => undefined);
+  if (!status) forgetProgramAnswer(versionKey); // it no longer starts: look at it anew next time
   return interpretLoginStatus(`${status?.stdout ?? ""}\n${status?.stderr ?? ""}`, status?.exitCode ?? null, { command, version: version.stdout.trim().replace(/^codex-cli\s+/i, ""), checkedAt });
 }
 

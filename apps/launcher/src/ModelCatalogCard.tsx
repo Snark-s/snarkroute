@@ -10,7 +10,7 @@ type Model = { id: string; provider: string; providerModelId: string; displayNam
 type ProviderGroup = { provider: string; local: boolean; models: Model[] };
 type TypeGroup = { type: string; label: string; modelCount: number; providers: ProviderGroup[] };
 type Summary = { models: number; providers: number; localModels: number; exposedModels: number; exposedAvailableModels: number; exposedProviders: number };
-type View = { policy: Policy; summary: Summary; groups: TypeGroup[] };
+type View = { policy: Policy; summary: Summary; groups: TypeGroup[]; issues?: string[] };
 
 const PAGE = 150;
 
@@ -104,7 +104,8 @@ function ModelCatalogDialog({ apiBase, view, loading, error, onReload, onSaved, 
     <section className="modelsDialog" role="dialog" aria-modal="true" aria-labelledby="models-dialog-title">
       <header className="modelsHead">
         <div><h2 id="models-dialog-title">Модели и провайдеры</h2>
-          <p>{view ? `${view.summary.models} моделей у ${view.summary.providers} провайдеров. Внешним сетям (Codex, Claude, ChatGPT через MCP) отдаётся ${sharedCount} доступных.` : error || "Загрузка…"}</p></div>
+          <p>{view ? `${view.summary.models} моделей у ${view.summary.providers} провайдеров. Внешним сетям (Codex, Claude, ChatGPT через MCP) отдаётся ${sharedCount} доступных.` : error || "Загрузка…"}</p>
+          {view?.issues?.map(issue => <p key={issue} role="status">{issue}</p>)}</div>
         <div className="modelsHeadActions">
           <button type="button" onClick={onReload} disabled={loading} title="Перечитать живой каталог">{loading ? <LoaderCircle className="spin" /> : <RefreshCw />}</button>
           <button type="button" onClick={onClose} title="Закрыть (Esc)"><X /></button>

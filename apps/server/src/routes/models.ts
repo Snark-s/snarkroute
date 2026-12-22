@@ -22,6 +22,7 @@ import { assembleModelCatalogV1, canonicalModelCatalogV1, configuredUnavailableM
 import { selectSemanticModelOptionV1, type SemanticModelSelectionInputV1 } from "../services/semantic-model-selection";
 import type { DecisionExecutor } from "@snarkroute/core";
 import { registerLocalRuntimesFromModels } from "../services/local-runtime-registry";
+import { rememberedProviderModels } from "../services/provider-catalog-memory";
 import { listStableDiffusionModels, readStableDiffusionStatus, stableDiffusionConfig } from "../services/stable-diffusion-local";
 
 interface ModelCatalogQuery {
@@ -212,7 +213,7 @@ export async function loadLiveModelCatalogV1(nodeType?: string) {
   const geminiModels = await geminiModelsForCatalogV1();
   const [localOpenAiModels, experientialModels, openRouterModels, polzaModels, localUpscaleModels, localVideoUpscaleModels, h3Models, claudeSubscriptionModels, chatGptSubscriptionModels, stableDiffusionModels, segmindModels, telaModels] = await Promise.all([
     nodeType === undefined || nodeType === "ai.text" ? discoverLocalOpenAiModels() : Promise.resolve([]),
-    experientialConfigured() && (nodeType === undefined || nodeType === "ai.text") ? createExperientialClient().getModels().catch(() => []) : Promise.resolve([]),
+    experientialConfigured() && (nodeType === undefined || nodeType === "ai.text") ? rememberedProviderModels({ id: "experiential", label: "Experiential", types: ["text"] }, () => createExperientialClient().getModels(), modelCatalogRequestTimeoutMs()) : Promise.resolve([]),
     nodeType?.startsWith("polza.") ? Promise.resolve([]) : loadOpenRouterModelsForCatalogV1(),
     isPolzaEnabled() && polzaTypes.length > 0 ? loadPolzaModelsForCatalogV1(polzaTypes).catch(() => []) : Promise.resolve([]),
     nodeType === undefined || nodeType === "local_upscale" ? loadLocalUpscaleModelsForCatalogV1().catch(() => []) : Promise.resolve([]),
@@ -222,7 +223,7 @@ export async function loadLiveModelCatalogV1(nodeType?: string) {
     nodeType === undefined || nodeType === "ai.text" ? chatGptSubscriptionModelsForCatalogV1().catch(() => []) : Promise.resolve([]),
     nodeType === undefined || nodeType === "ai.image.generate" ? loadStableDiffusionModelsForCatalogV1().catch(() => []) : Promise.resolve([]),
     isSegmindEnabled() && (nodeType === undefined || ["ai.text", "ai.image.generate", "ai.video.generate", "ai.audio.generate"].includes(nodeType))
-      ? withTimeout(listSegmindModels(), modelCatalogRequestTimeoutMs()).then(models => models.map(m => ({ id: m.id, title: m.title, inputTypes: m.inputTypes, outputTypes: m.outputTypes, capabilities: m.capabilities, availability: { status: "available" as const, source: "live" as const, configured: true }, metadata: { source: "segmind_live_catalog", averageCostCredits: m.averageCostCredits } }))).catch(() => [])
+      ? rememberedProviderModels({ id: "segmind", label: "Segmind", types: ["text", "image", "video", "audio"] }, () => listSegmindModels(), modelCatalogRequestTimeoutMs()).then(models => models.map(m => ({ id: m.id, title: m.title, inputTypes: m.inputTypes, outputTypes: m.outputTypes, capabilities: m.capabilities, availability: { status: "available" as const, source: "live" as const, configured: true }, metadata: { source: "segmind_live_catalog", averageCostCredits: m.averageCostCredits } }))).catch(() => [])
       : Promise.resolve([]),
     nodeType === undefined || nodeType === "ai.video.generate" ? telaModelsForCatalogV1().catch(() => []) : Promise.resolve([])
   ]);
@@ -439,10 +440,11 @@ async function loadOpenRouterModelsForCatalogV1(): Promise<RawProviderModelV1[]>
   return (refreshed?.models ?? []) as RawProviderModelV1[];
 }
 
+const POLZA_TYPE_WORDS: Record<PolzaCatalogModelType, string> = { chat: "текст", image: "изображения", video: "видео", audio: "аудио", embedding: "эмбеддинги" };
 async function loadPolzaModelsForCatalogV1(types: PolzaCatalogModelType[]): Promise<RawProviderModelV1[]> {
   const client = createPolzaClient();
   const timeoutMs = modelCatalogRequestTimeoutMs();
-  const groups = await Promise.all(types.map((type) => withTimeout(client.getModels(type), timeoutMs).catch(() => [])));
+  const groups = await Promise.all(types.map((type) => rememberedProviderModels({ id: `polza-${type}`, label: `Polza, ${POLZA_TYPE_WORDS[type]}`, types: [type === "chat" ? "text" : type] }, () => client.getModels(type), timeoutMs)));
   return dedupeById(groups.flat()) as RawProviderModelV1[];
 }
 

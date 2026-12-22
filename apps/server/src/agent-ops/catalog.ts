@@ -64,7 +64,7 @@ export type CatalogEntry = {
 
 export type CatalogDetail = CatalogEntry & { details: Record<string, unknown> };
 
-export type ModelGroupSource = () => Promise<Array<{ type: string; label: string; /** When the catalog behind it was read. */ checkedAt?: string; models: Array<{ id: string; provider: string; providerModelId: string; name: string; local: boolean; available: boolean }> }>>;
+export type ModelGroupSource = () => Promise<Array<{ type: string; label: string; /** When the catalog behind it was read. */ checkedAt?: string; /** A provider that did not answer, in words. */ issue?: string; models: Array<{ id: string; provider: string; providerModelId: string; name: string; local: boolean; available: boolean }> }>>;
 export type RuntimeSource = () => Promise<Array<{ id: string; label: string; online: boolean; discovered?: boolean; demand: string; state: string; detail?: string; recommendedFreeVramMiB?: number; recommendedRamMiB?: number; installed?: boolean | null; endpoint?: string }>>;
 export type AgentAppSource = () => Promise<Array<{ id: string; title: string; summary: string; running: boolean | null; state?: string; installed?: boolean | null; invoke: string }>>;
 export type ToolGroup = { id: string; title: string; summary: string; tools: string[]; available: () => Promise<boolean | null>; probe?: () => Promise<CatalogStatus>; cost: CatalogEntry["cost"]; resources: string;
@@ -188,7 +188,7 @@ export class CapabilityCatalog {
         place: local === available.length && local > 0 ? "local" as const : local ? "both" as const : "cloud" as const,
         ...(local ? { installed: true } : {}), ...(purposes.length ? { purposes } : {}),
         resources: local ? "локальным нужна видеокарта: память указана у их служб; облачным — только сеть" : "только сеть, модели в облаке",
-        status: { registered: true, discovered: group.models.length > 0, available: available.length > 0, verified: null, checkedAt: group.checkedAt ?? new Date().toISOString(), source: "каталог моделей SnarkRoute и открытый для сетей список" },
+        status: { registered: true, discovered: group.models.length > 0, available: available.length > 0, verified: null, checkedAt: group.checkedAt ?? new Date().toISOString(), source: "каталог моделей SnarkRoute и открытый для сетей список", ...(group.issue ? { detail: group.issue } : {}) },
         permitted: true,
         cost: local === available.length && local > 0 ? "local" : "mixed",
         invoke: group.type === "image" ? "image_generate / Model Gateway" : "models_list, затем Model Gateway"
