@@ -447,6 +447,48 @@ describe("D-28 owner dispatch to advanced executors", () => {
       expect(task.handoff!.dispatches.at(-1)!.state).toBe("failed");
     } finally { await h.close(); }
   });
+
+  it("a queued task starts only after the dependency is accepted, and shows its position and reason meanwhile", async () => {
+    const h = await harness();
+    try {
+      const upstream = (await h.service.submit(h.agent, { ...spec(join(h.dir, "upstream")), workspace: undefined, title: "Сначала", handoff: { card: { title: "Сначала" }, prompt: "p" } })).task;
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      task.dependsOn = [upstream.id];
+      const queued = await h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", effort: "low", requestKey: "queue-dep-1", mode: "queue" });
+      // Taking the task over by hand keeps the owner's exact choice and does not drop the dependency.
+      expect(queued.dispatch).toMatchObject({ state: "scheduled", deferred: true, executor: "codex_cli", model: "gpt-x", effort: "low" });
+      expect(task.dependsOn).toEqual([upstream.id]);
+      await vi.waitFor(() => expect(task.reason).toMatch(/В очереди: Ждёт готового результата «Сначала»/), { timeout: 5000 });
+      expect(h.calls).toHaveLength(0);
+      const view = h.service.handoffView(task);
+      expect(view.status.label).toBe("В очереди");
+      expect(view.dependencies).toEqual([upstream.id]);
+      expect(view.queue).toMatchObject({ position: 1, total: 1 });
+      // The executor's own answer is not acceptance: only a verified dependency releases the queue.
+      upstream.state = "awaiting_verification";
+      h.service.kick();
+      await new Promise(resolve => setTimeout(resolve, 150));
+      expect(h.calls).toHaveLength(0);
+      expect(task.handoff!.dispatches[0]!.state).toBe("scheduled");
+      upstream.state = "verified";
+      h.service.kick();
+      await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 5000 });
+      expect(h.calls[0]).toMatchObject({ model: "gpt-x", effort: "low" });
+      expect(task.handoff!.dispatches).toHaveLength(1);
+    } finally { await h.close(); }
+  });
+
+  it("does not queue a new authorization while the previous outcome is unknown", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      task.state = "unknown_outcome";
+      await expect(h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "queue-unknown-1", mode: "queue" }))
+        .rejects.toMatchObject({ code: "DISPATCH_BLOCKED" });
+      expect(task.handoff?.dispatches ?? []).toHaveLength(0);
+      expect(h.calls).toHaveLength(0);
+    } finally { await h.close(); }
+  });
 });
 
 describe("quota bars come from the ledger: remaining, not used; unknown and stale are said", () => {
