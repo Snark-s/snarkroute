@@ -61,11 +61,18 @@ export function startServer() {
     ops.scheduler.register({ id: "partner.outreach.watch", title: "Рассылка: сказать владельцу, если ChatGPT не взял день к 15:00 МСК", owner: "app:secretary", cadence: { everyMs: 15 * 60_000 }, class: "light",
       firstDelayMs: 60_000, enabled: () => outreachMode() === "scheduled" && process.env.PARTNER_OUTREACH_ENABLED !== "0", run: () => bridge.watch(), note: "Письмо Секретаря владельцу, не чаще раза в сутки; молчит, если день взял ChatGPT." });
   }).catch(error => app.log.error(error));
-  void listenWithPortRetry(app, { port, host }).catch((error) => {
+  const listening = listenWithPortRetry(app, { port, host }).catch((error) => {
     app.log.error(error);
     process.exit(1);
   });
+  // After start, never during it (D-19: wiring the restart inside agent-ops start hung every request).
+  void Promise.allSettled([listening, agentOpsInstance()]).then(preloadRestartPath).catch(error => app.log.error(error));
   return app;
+}
+
+/** Keeps the restart available after newer code is merged on disk under this running server. */
+export async function preloadRestartPath(): Promise<void> {
+  await (await import("./agent-ops/service-restart")).preloadRestart();
 }
 
 export const LISTEN_EADDRINUSE_RETRIES = 10;

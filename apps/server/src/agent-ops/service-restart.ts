@@ -84,6 +84,15 @@ export class ServiceRestart {
   }
 }
 
+/**
+ * Loads the restart path into memory once the server is up. Merged code lands on disk while the old server still runs;
+ * a first import() at that moment links new files against old modules and fails, and Node remembers the failure
+ * (22.12.2026: after merging dd66b8e3 the restart that had to load it could not start).
+ */
+export async function preloadRestart(): Promise<void> {
+  await Promise.all([import("../services/launcher-restart"), import("../services/snarkbridge-local")]);
+}
+
 let shared: ServiceRestart | undefined;
 /**
  * The live instance, built on first use. Nothing here runs while agent-ops starts: the first wiring (f9d7684a) built
