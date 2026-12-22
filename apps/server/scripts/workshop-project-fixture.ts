@@ -96,13 +96,15 @@ async function main() {
           reply(await app.request({ method: "POST", path: "/api/libraries/projects/add", body: { path: second } }));
         } else {
           const allowed = ["/api/agent-ops/status", "/api/agent-ops/owner-session", "/api/agent-ops/project-context",
-            "/api/agent-ops/project-route", "/api/agent-ops/handoff/prepare", "/api/libraries/projects",
+            "/api/agent-ops/project-route", "/api/agent-ops/project-file", "/api/agent-ops/handoff/prepare", "/api/libraries/projects",
             "/api/libraries/projects/add", "/api/libraries/projects/open"];
           const target = new URL(req.path, url);
           assert.ok(allowed.includes(req.path) || (req.method === "GET" && (
             (target.pathname === "/api/agent-ops/tasks" && target.searchParams.get("view") === "commands")
-            || /^\/api\/agent-ops\/tasks\/t-[a-f0-9-]+(?:\/(?:handoff|result|text-result|media-result))?$/.test(target.pathname)
+            || /^\/api\/agent-ops\/tasks\/t-[a-f0-9-]+(?:\/(?:handoff|result|text-result|media-result|changes))?$/.test(target.pathname)
           )));
+          // The stand never opens windows on the owner's desktop.
+          if (req.path === "/api/agent-ops/project-file") assert.equal(req.body.action, "versions");
           if (["/api/libraries/projects/add", "/api/libraries/projects/open"].includes(req.path)) assert.equal(req.body.path, first);
           reply(await app.request(req));
         }

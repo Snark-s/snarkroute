@@ -79,7 +79,7 @@ class ProjectStand(base["Stand"]):
             assert request.method == "POST"
             return route.fulfill(json={"url": STUDIO if "boojum" in path else CANVAS, "started": False})
         if path in [LIB, LIB + "/add", LIB + "/open"] or path in [
-                ROOT + name for name in ("status", "owner-session", "project-context", "project-route", "handoff/prepare")]:
+                ROOT + name for name in ("status", "owner-session", "project-context", "project-file", "project-route", "handoff/prepare")]:
             self.calls[path] += 1
             payload = request.post_data_json if request.post_data else None
             response = self.api.send(method=request.method, path=path,
@@ -122,6 +122,9 @@ def run(browser, dist, api):
     card.get_by_text(re.compile("^Материалы проекта")).click()
     card.get_by_label("Тип материала").select_option("reference")
     expect(card.get_by_text("references/маяк.png", exact=True)).to_be_visible()
+    card.get_by_role("button", name="Версии", exact=True).first.click()
+    expect(card.locator(".projectVersions")).to_contain_text("Сейчас")
+    expect(card.locator(".projectVersions")).to_contain_text("не ведётся в git")
     card.get_by_label("Тип материала").select_option("route")
     for width in (390, 1280, 1366, 1440, 1920):
         page.set_viewport_size({"width": width, "height": 844})
@@ -145,6 +148,10 @@ def run(browser, dist, api):
     assert stand.canvas
     canvas.close()
     print("Boojum imported the route. Real library switched Canvas project, app launch intercepted", flush=True)
+    page.get_by_role("tab", name="Сегодня", exact=True).click()
+    quick = page.locator(".workshopDeskCard").filter(has=page.get_by_role("heading", name="Быстрый доступ"))
+    quick.get_by_role("button", name="Маяк", exact=True).click()
+    expect(card).to_be_visible()
     card.get_by_role("button", name="Подготовить поручение").click()
     expect(draft).to_have_value(text)
     page.reload()

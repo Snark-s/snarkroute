@@ -74,8 +74,16 @@ const MAX_FILES = 60, MAX_CHARS = 24_000;
 /** What an attempt changed, file by file, for the owner's eyes. Private files are named, never shown. */
 export async function resultChanges(task: AgentTask) {
   if (!task.workdir || !await stat(task.workdir).then(info => info.isDirectory(), () => false)) return { files: [], total: 0, note: "Рабочей папки этого поручения больше нет." };
-  const { files, base, git: repo } = await resultFiles(task);
+  const found = await resultFiles(task), { base, git: repo } = found, root = await realpath(task.workdir);
+  // Older records name the files only in the result. Every name is checked: it was written by an executor.
+  const files = found.files.length ? found.files : [...new Set(task.result?.changedFiles ?? [])].map(path => path.replaceAll("\\", "/"));
+  const inside = async (path: string) => {
+    if (isAbsolute(path) || /[:\x00-\x1f]/.test(path) || path.split("/").some(part => !part || part === "..")) return false;
+    const real = await realpath(resolve(root, path)).catch(() => undefined);
+    return !real || workspaceAllowed(real, [root]);
+  };
   const shown = await Promise.all(files.slice(0, MAX_FILES).map(async path => {
+    if (!await inside(path)) return { path, hidden: "Файл вне рабочей папки не показываю." };
     if (PRIVATE_FILE.test(path)) return { path, hidden: "Файл с секретами не показываю." };
     if (/\.(png|jpe?g|gif|webp|bmp|ico|mp4|webm|mov|mp3|wav|ogg|zip|7z|gz|exe|dll|bin|pdf|glb|blend|psd|safetensors|onnx|docx|xlsx|pptx)$/i.test(path)) return { path, hidden: "Не текстовый файл." };
     const text = await changeText(task.workdir!, path, repo ? base : undefined).catch(() => undefined);

@@ -33,8 +33,9 @@ PUBLISHER = "/project-publisher/status"
 VERSION = "/workshop-version.json"
 HEADER = "x-snarkroute-owner-session"
 # Classic horizontal tabs. «Студия» and «Библиотеки» came from the owner's main on 16 December 2026.
-TABS = ["Секретарь", "Задачи", "Агенты", "Инструменты", "Студия", "Библиотеки",
-        "Система", "Сегодня", "Проекты", "Исследования"]
+# The owner reordered them on 20 December 2026.
+TABS = ["Сегодня", "Секретарь", "Задачи", "Исследования", "Инструменты", "Агенты",
+        "Библиотеки", "Студия", "Проекты", "Система"]
 # No socket or external credentials. The same test login and status routes as the preview.
 SNAPSHOT = """
 import { openPreviewAgentOps } from "./scripts/workshop-preview-agent-ops.ts";
@@ -80,6 +81,8 @@ class Stand:
             "/api/health": dict(service="workshop-preview", apiVersion=1, snarkBrowserLiveVersion=2,
                                 backendVersion="preview", startedAt=now(), preview=True),
             "/api/system/apps": dict(apps=[]),
+            # Provider keys card of the owner's main, 21 December 2026: no key is configured on the stand.
+            "/api/settings": dict(providers=[], settings={}),
             POLICY: dict(policy=sample["owner"]["automationPolicy"]),
             "/api/libraries/projects": dict(projects=[]),
             "/api/system/snarkbridge/pending": dict(pending=[]),

@@ -39,6 +39,10 @@ describe("results and materials for the owner", () => {
     const note = files.find(file => file.path === "note.txt")!;
     expect(note.text).toContain("-было"); expect(note.text).toContain("+стало");
     expect(files.find(file => file.path === ".env.local")).not.toHaveProperty("text"); expect(JSON.stringify(files)).not.toContain("KEY=1");
+    // A name written by an executor cannot lead outside the task's folder.
+    task.attempts = []; task.result = { summary: "", changedFiles: ["note.txt", "../outside.txt", "C:/Windows/win.ini"], checks: [] } as never;
+    const old = (await call("GET", `tasks/${task.id}/changes`)).json().files as Array<{ path: string; text?: string }>;
+    expect(old.filter(file => file.text !== undefined).map(file => file.path)).not.toEqual(expect.arrayContaining(["../outside.txt"])); expect(old.filter(file => /outside|win\.ini/.test(file.path) && file.text !== undefined)).toEqual([]);
     expect((await call("POST", `tasks/${task.id}/open-folder`, agent, {})).statusCode).toBe(403); expect(opened).toEqual([]);
     expect((await call("POST", `tasks/${task.id}/open-folder`, owner, { path: "C:\\Windows" })).statusCode).toBe(200);
     expect(opened).toHaveLength(1); expect(opened[0]!.toLowerCase()).toContain("today-actions-");
@@ -50,5 +54,12 @@ describe("results and materials for the owner", () => {
     expect(reply.versions.map((item: { title: string }) => item.title)).toEqual(["Вторая версия", "Первая версия"]);
     await writeFile(join(root, "docs/new.md"), "новый\n"); expect((await ask("docs/new.md")).json()).toMatchObject({ versions: [], note: expect.stringContaining("не ведётся") });
     expect((await ask("../secret.txt")).statusCode).toBe(404); expect((await ask(".env.local")).statusCode).toBe(404); expect((await ask("docs/brief.md", agent)).statusCode).toBe(403);
+  });
+  it("names the projects where an instrument really worked, for the owner only", async () => {
+    const entry = (await call("GET", "catalog")).json().entries[0] as { id: string }, name = entry.id.slice(entry.id.indexOf(":") + 1);
+    const { task } = await ops.tasks.submit(ops.registry.owner("test"), { goal: "Работа инструмента", workspace: root, dispatch: "manual" });
+    task.spec.projectId = "lib"; task.spec.tools = [name];
+    const read = async (headers = owner) => (await call("GET", "catalog/" + encodeURIComponent(entry.id), headers)).json().entry.details?.projects;
+    expect(await read()).toEqual([{ id: "lib", title: "Проект", tasks: 1 }]); expect(await read(agent)).toBeUndefined();
   });
 });

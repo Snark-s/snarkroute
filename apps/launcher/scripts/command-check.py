@@ -40,7 +40,7 @@ class CommandStand(project["ProjectStand"]):
             return super().serve(route)
         path = url.path
         if req.method == "GET" and ((path == ROOT + "tasks" and url.query.startswith("view=commands&"))
-                or re.fullmatch(ROOT + r"tasks/t-[0-9a-f-]+/(?:result|media-result|text-result)", path)):
+                or re.fullmatch(ROOT + r"tasks/t-[0-9a-f-]+/(?:result|media-result|text-result|changes)", path)):
             full = path + ("?" + url.query if url.query else "")
             reply = self.api.send(method="GET", path=full, owner=req.headers.get(HEADER) == "fixture-owner")
             return route.fulfill(status=reply["status"], json=reply["body"])
@@ -91,7 +91,7 @@ def check(page, stand, api, folder, media):
     query.fill("Покажи изменения Claude за сегодня")
     expect(dialog).to_contain_text("отчёт.md")
     query.fill("Поставь тяжёлую обработку на ночь")
-    expect(dialog).to_contain_text("расписание не изменятся")
+    expect(dialog).to_contain_text("Компьютер свободен")
     page.keyboard.press("Escape")
     assert not stand.saved
     print("Eight tabs, action search, readiness, missing capability, service and dated history passed", flush=True)
@@ -110,13 +110,18 @@ def check(page, stand, api, folder, media):
             expect(element).to_be_visible()
             page.wait_for_function("tag => document.querySelector('.taskResultMedia ' + tag)?.duration > 0", arg=tag)
             assert element.evaluate("el => !el.error && !el.autoplay")
-        print("Verified result WAV and WebM metadata decoded with autoplay off", flush=True)
+        expect(page.locator(".taskResultCompare[data-count='3'] figure")).to_have_count(3)
+        print("Verified result WAV and WebM metadata decoded with autoplay off, three variants side by side", flush=True)
+    page.get_by_text("Что изменено", exact=True).click()
+    expect(page.locator(".taskResultChanges")).to_contain_text("references/маяк.png")
+    expect(page.locator(".taskResultActions").get_by_role("button", name="Открыть папку", exact=True)).to_be_visible()
     draft.fill("Первая строка")
     page.get_by_text("Условия поручения", exact=True).click()
     page.get_by_label("Критерии приёмки", exact=False).fill("Пункт один\nПункт два")
     page.get_by_label("Ожидаемый результат", exact=True).fill("План работы")
     page.get_by_label("Формат результата", exact=True).fill("Markdown")
     page.locator(".workshopCompose").get_by_role("combobox", name="Приоритет").select_option("high")
+    page.get_by_label("Когда запускать из очереди").select_option("computer_free")
     future = (datetime.now() + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M")
     page.get_by_label("Срок по местному времени").fill(future)
     page.get_by_text("Настроить блоки", exact=True).click()
@@ -199,6 +204,7 @@ def check(page, stand, api, folder, media):
     spec = saved["spec"]
     assert saved["state"] == "paused" and saved["attempts"] == [] and spec["dispatch"] == "manual"
     assert spec["projectId"] == submitted["projectId"] and spec["workspace"] == api.fixture["first"]
+    assert spec["runWhen"] == "computer_free"
     assert spec["priority"] == 70 and spec["deadline"] == submitted["deadline"]
     assert spec["acceptance"] == ["Пункт один", "Пункт два"] and "Markdown" in spec["expectedResult"]
     prompt = saved["handoff"]["prompts"][0]["text"]
