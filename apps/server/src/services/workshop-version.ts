@@ -91,7 +91,7 @@ export async function versionDiagnostics(root: string) {
   return {
     server: { state: compareSources(launchSource()?.sourceHash, source?.sourceHash), dirty: source?.dirty,
       revision: source?.revision.slice(0, 12) },
-    frontend: { state: compareSources(ui.published, ui.current) },
+    frontend: { state: compareSources(ui.published, ui.current), build: ui.published },
     packages,
   };
 }

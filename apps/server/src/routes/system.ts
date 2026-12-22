@@ -24,6 +24,7 @@ import { launchBackgroundService } from "../services/background-process";
 import { cozyClayUrl, cozyClayManagedLog, cozyClayManualLog, readCozyClayStatus, startCozyClay, stopCozyClay } from "../services/cozyclay-workshop";
 import { listServiceLogs, managedLogPath, readServiceLogChunk, registerServiceLogProvider, startServiceLogMaintenance, type ServiceLogSourceDef } from "../services/service-logs";
 import { createStatusProbe } from "../services/status-probe-cache";
+import { componentVersions } from "../services/workshop-components";
 import { readSecretaryInbox } from "../services/secretary-inbox";
 import { registerSecretaryRoutes } from "./secretary";
 import { registerBuzhaModelGateway } from "./buzha-model-gateway";
@@ -101,6 +102,8 @@ export async function registerSystemRoutes(app: FastifyInstance) {
   const yue2 = createStatusProbe(readYue2Status, 4_000);
   const bonsai = createStatusProbe(readBonsaiStatus, 2_000);
   const updateStatus = createStatusProbe(readSystemUpdateStatus, 5_000);
+  // The process table and 34 Git checkouts are read only while the owner has the list open.
+  const versions = createStatusProbe(() => componentVersions(repoRoot, { startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString() }), 60_000);
   const parking = createStatusProbe(() => parkStatus({ load: loadParkState }), 2_000);
   const statusAfterAppAction = {
     onSend: async (_request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
@@ -168,6 +171,11 @@ export async function registerSystemRoutes(app: FastifyInstance) {
   app.get("/api/system/apps/wvy/status", async (request, reply) => {
     if (!local(request)) return reply.code(403).send({ ok: false });
     return wvyStatus();
+  });
+  app.get("/api/system/versions", { logLevel: "warn" }, async (request, reply) => {
+    if (!local(request)) return reply.code(403).send({ ok: false });
+    try { return { ok: true, ...await versions.read() }; }
+    catch (error) { return reply.code(503).send({ ok: false, error: errorMessage(error) }); }
   });
   // SnarkDeploy: Workshop backup button (deploy/snarkdeploy/run_backup.py), polled by the tile.
   // POST is owner-only through the F-07 guard above (/api/system/apps/ prefix).

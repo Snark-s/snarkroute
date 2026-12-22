@@ -64,7 +64,7 @@ export type SentinelDiagnostics = {
   locks?: { state: DiagnosticState; suspect?: number; total?: number };
   schedules?: { state: DiagnosticState; failed?: number; total?: number };
   server?: { state: DiagnosticState; dirty?: boolean; revision?: string };
-  frontend?: { state: DiagnosticState };
+  frontend?: { state: DiagnosticState; build?: string };
   /** Workspace packages whose dist/ is older than their sources (names only). */
   packages?: { state: DiagnosticState; stale?: string[]; checked?: number };
 };

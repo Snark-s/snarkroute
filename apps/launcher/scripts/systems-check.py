@@ -31,6 +31,10 @@ class Stand(base["Stand"]):
         super().__init__(context, dist, {"owner": {"automationPolicy": {}}})
         self.replies["/api/health"].pop("backendVersion")
         self.replies["/api/health"]["launchSource"] = dict(revision="a" * 40, sourceHash="b" * 64, dirty=False)
+        self.replies["/api/system/versions"] = {"ok": True, "checkedAt": "2026-12-22T10:00:00Z", "components": [
+            dict(id="forma", label="Forma", installed=True, process="not_found", restart="no"),
+            dict(id="tove", label="Tove", installed=True, version="1.4", revision="0123456789ab", process="running",
+                 startedAt="2026-12-22T08:00:00Z", restart="needed", reason="После запуска изменились файлы программы: 2")]}
 
     def serve(self, route):
         request = route.request
@@ -66,6 +70,12 @@ def run(browser, dist, queue):
     for piece in ["Требуется перезапуск", "требует пересборки", "требуют проверки 1", "с ошибкой у 1",
                   "Пакеты собраны раньше последней правки исходников: kie. Требуются сборка и перезапуск сервера."]:
         expect(versions).to_contain_text(piece)
+    assert stand.calls["/api/system/versions"] == 0, "the version list must not be read while closed"
+    versions.get_by_text("Версии приложений", exact=True).click()
+    expect(versions).to_contain_text("Требуют перезапуска: 1")
+    expect(versions).to_contain_text("Tove · версия 1.4 · Git 01234567")
+    expect(versions).to_contain_text("требуется перезапуск (После запуска изменились файлы программы: 2)")
+    expect(versions).to_contain_text("Forma · процесс не найден")
     profile = page.locator("details").filter(has=page.get_by_text("Профили ресурсов", exact=True)).last
     profile.locator("summary").first.click()
     selector = profile.locator("select")

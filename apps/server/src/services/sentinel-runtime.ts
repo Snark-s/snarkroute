@@ -5,6 +5,8 @@ import type { FastifyInstance } from "fastify";
 import { Sentinel, SENTINEL_INTERVAL_MS, defaultSentinelTiles, type SentinelDiagnostics, type SentinelRunResult, type SentinelTicket, type SentinelTile } from "./sentinel";
 import { repoRoot } from "./system-update";
 import { autonomousAppIntent, isAutonomousAppId, startAutonomousApp, type AutonomousAppId, type AutonomousAppIntent } from "./autonomous-apps";
+import { recordKnownGood, type KnownGood } from "./known-good";
+import { launchSource } from "./workshop-version";
 import { defaultSnarkDeployDeps, type BackupRunStatus } from "./snarkdeploy-backup";
 
 /** First check shortly after startup so the API is already listening. */
@@ -105,6 +107,8 @@ export function attachSentinel(app: FastifyInstance, options: {
   dataDir?: string; firstRunMs?: number; intervalMs?: number; sentinel?: Sentinel;
   tiles?: () => SentinelTile[]; passportCheck?: () => Promise<PassportCheckResult>; now?: () => Date;
   diagnostics?: () => Promise<SentinelDiagnostics>;
+  /** The version this server was launched from; a proven one is remembered for a rollback. */
+  source?: () => ReturnType<typeof launchSource>; startedAt?: Date;
   /** E2: hands the pulse to the Workshop clock. Resolves false when that clock is unavailable; then the own timer runs. */
   clock?: (job: { everyMs: number; firstDelayMs: number; run: () => Promise<unknown> }) => Promise<boolean>;
 } = {}): { runNow: () => Promise<SentinelRunResult>; latest: () => SentinelRunResult | null } {
@@ -112,6 +116,8 @@ export function attachSentinel(app: FastifyInstance, options: {
   const now = options.now ?? (() => new Date());
   let latest: SentinelRunResult | null = null;
   let lastPassportAt: number | undefined;
+  let proven: { versions: KnownGood[]; reason?: string } | undefined;
+  const startedAt = options.startedAt ?? new Date(Date.now() - process.uptime() * 1000);
   const write = async (name: string, value: unknown) => {
     await mkdir(dir, { recursive: true });
     await writeFile(join(dir, name), JSON.stringify(value, null, 2), "utf8");
@@ -156,6 +162,8 @@ export function attachSentinel(app: FastifyInstance, options: {
       result.status = "degraded";
       result.pulse = { ...result.pulse, status: "ждёт", result: "ждёт", reason: issues.join(", ") };
     }
+    proven = await recordKnownGood(dir, result, (options.source ?? launchSource)(), startedAt, now())
+      .catch(error => { app.log.warn({ error }, "sentinel known-good write failed"); return proven; });
     latest = result;
     await write("pulse.json", result.pulse).catch(error => app.log.warn({ error }, "sentinel pulse write failed"));
     await write("latest.json", result).catch(error => app.log.warn({ error }, "sentinel latest write failed"));
@@ -165,7 +173,8 @@ export function attachSentinel(app: FastifyInstance, options: {
   let pending: Promise<SentinelRunResult> | undefined;
   const runNow = () => pending ??= collect().finally(() => { pending = undefined; });
 
-  app.get("/api/sentinel", async () => ({ ok: true, enabled: process.env.SNARKROUTE_SENTINEL !== "0", latest }));
+  app.get("/api/sentinel", async () => ({ ok: true, enabled: process.env.SNARKROUTE_SENTINEL !== "0", latest,
+    knownGood: proven && { current: proven.reason ? null : proven.versions[0] ?? null, reason: proven.reason, versions: proven.versions.slice(0, 3) } }));
 
   let first: ReturnType<typeof setTimeout> | undefined;
   let interval: ReturnType<typeof setInterval> | undefined;

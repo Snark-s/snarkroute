@@ -2,6 +2,7 @@ import { usePanelPolling, useWorkshopResource } from "./workshopActivity";
 import { readWorkshopJson } from "./workshopResource";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import { useState } from "react";
+import { WorkshopComponents } from "./WorkshopComponents";
 
 const frontend = import.meta.env.VITE_WORKSHOP_FRONTEND_BUILD ?? (import.meta.env.DEV ? "dev" : "manual");
 const expectedApi = 1;
@@ -25,15 +26,17 @@ type SentinelRun = {
     backup: { state: "ok" | "warning" | "unknown"; verifiedAt?: string };
   };
 };
+type KnownGood = { revision: string; verifiedAt: string };
 const tileState: Record<string, string> = { ok: "На связи", off: "Остановлено", degraded: "С перебоями", stuck: "Требует проверки" };
 
 function WorkshopSentinel({ apiBase }: { apiBase: string }) {
   const [open, setOpen] = useState(false);
   const url = apiBase + "/api/sentinel";
-  const view = useWorkshopResource(url, signal => readWorkshopJson<{ enabled: boolean; latest: SentinelRun | null }>(url, { signal }),
+  const view = useWorkshopResource(url, signal => readWorkshopJson<{ enabled: boolean; latest: SentinelRun | null; knownGood?: { current: KnownGood | null; reason?: string; versions: KnownGood[] } }>(url, { signal }),
     { enabled: open, interval: 60_000 });
   const result = view.state === "ready" ? view.value?.latest : undefined;
   const info = result?.diagnostics;
+  const proven = view.state === "ready" ? view.value?.knownGood : undefined;
   const age = result && Date.now() - Date.parse(result.checkedAt);
   const fresh = view.value?.enabled && typeof age === "number" && age >= -60_000 && age < 11 * 60_000;
   return <details onToggle={event => setOpen(event.currentTarget.open)}>
@@ -45,6 +48,9 @@ function WorkshopSentinel({ apiBase }: { apiBase: string }) {
       {result ? <>
         <p>Последняя проверка {new Date(result.checkedAt).toLocaleString("ru-RU")}</p>
         <p>{fresh ? tileState[result.status] ?? "Состояние неизвестно" : "Нет свежей проверки"}</p>
+        {proven ? <p>{proven.versions[0]
+          ? `Последняя проверенная рабочая версия: ${proven.versions[0].revision.slice(0, 12)} от ${new Date(proven.versions[0].verifiedAt).toLocaleString("ru-RU")}.${proven.current ? " Она сейчас запущена." : ""}`
+          : "Проверенной рабочей версии пока нет."}{proven.reason ? ` Запущенная версия ещё не проверена: ${proven.reason[0]!.toLowerCase()}${proven.reason.slice(1)}.` : ""}</p> : null}
         {fresh && info ? <ul>
           {info.server ? <li>{info.server.state === "warning" ? "Исходники сервера изменились после запуска. Требуется перезапуск."
             : info.server.state === "ok" ? "Исходники совпадают с запуском сервера." : "Сверить исходники сервера не удалось."}
@@ -101,6 +107,7 @@ export function WorkshopVersions({ apiBase, browser = false }: { apiBase: string
       {backend.launchSource ? <p>Ревизия {backend.launchSource.revision.slice(0, 12)} · отпечаток исходников при запуске {backend.launchSource.sourceHash.slice(0, 12)}{backend.launchSource.dirty ? " · были локальные правки" : ""}</p> : <p>Сведения об исходниках запуска недоступны.</p>}
     </details> : null}
     {!browser ? <WorkshopSentinel apiBase={apiBase} /> : null}
+    {!browser ? <WorkshopComponents apiBase={apiBase} /> : null}
     {incompatible && !offline && <span role="alert">Версии интерфейса и сервера несовместимы. Для новых функций SnarkBrowser требуется обновить сервер.</span>}
     {published && published !== frontend && <button type="button" onClick={() => location.reload()}>Загрузить новый интерфейс</button>}
   </div>;
