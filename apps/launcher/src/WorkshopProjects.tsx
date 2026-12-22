@@ -193,7 +193,7 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
       {shown.map(project => {
         const cover = mediaUrl(apiBase, project.coverUrl);
         return <li className="workshopDiscoveryCard" key={project.id}>
-          {cover && <img className="workshopDiscoveryCover" src={cover} alt="" loading="lazy" />}
+          {cover && <img className="workshopDiscoveryCover" src={cover} alt="" loading="lazy" onError={event => { event.currentTarget.style.display = "none"; }} />}
           <button className="workshopDiscoveryCardTitle projectCardButton" type="button"
             aria-current={project.id === selectedId || undefined} onClick={() => onSelect(project.id)}>{projectTitle(project)}</button>
           <p>{project.path}</p>
@@ -257,7 +257,7 @@ function ProjectMaterials({ apiBase, project, request, active, onChooseCover, bu
         {images.slice(0, 48).map(item => {
           const href = mediaUrl(apiBase, item.url);
           return href ? <li key={item.id} className="workshopDiscoveryCard">
-            <img src={href} className="workshopDiscoveryCover" alt="" loading="lazy" />
+            <img src={href} className="workshopDiscoveryCover" alt="" loading="lazy" onError={event => { event.currentTarget.style.display = "none"; }} />
             <a className="workshopDiscoveryImageLink" href={href} target="_blank" rel="noreferrer"><Image size={14} aria-hidden="true" /> {item.title}</a>
             {onChooseCover && <button type="button" disabled={busy || data.state !== "ready"} onClick={() => onChooseCover(item)}
               aria-label={`Сделать обложкой: ${item.title}`}>Сделать обложкой</button>}

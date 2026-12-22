@@ -463,7 +463,7 @@ describe("Приёмщик: durable execution → evidence → acceptance", () =
     await expect(f.service.clarify(task.id, f.owner, "сделай иначе")).rejects.toMatchObject({ code: "STILL_RUNNING" });
     const sample = (ramMiB: number, vramMiB: number) => ({ at: "", ok: true, renders: [], tree: [{ pid: 4242, parent: 1, ramMiB }], processes: [{ pid: 4242, name: "x", gpuPercent: 5, vramMiB, cpuPercent: 1 }] });
     f.service.recordLoad(sample(700, 0)); f.service.recordLoad(sample(300, 900)); f.service.recordLoad({ ...sample(9000, 0), ok: false });
-    release(); await until(f.service, task.id, t => t.state !== "running");
+    release(); await until(f.service, task.id, t => t.state !== "running"); f.service.close(); await f.service.drain(); // the state changes before it is on disk
     const saved = (await fixture({ dir: f.dir })).service.get(task.id)!;
     expect(saved.attempts[0]!.load).toEqual({ ramMiB: 700, vramMiB: 900, gpuPercent: 5, cpuPercent: 1, samples: 2 });
   });

@@ -1,0 +1,96 @@
+{
+ "stage": "Ж",
+ "date": "2026-12-22",
+ "requirements": {
+  "Реализовано и проверено модульными тестами": 232,
+  "Реализовано и проверено сквозным тестом": 311,
+  "Реализовано частично": 1,
+  "total": 544
+ },
+ "contracts": {
+  "comparedWith": "8c9cf46b",
+  "apiRoutes": {
+   "before": 409,
+   "after": 428,
+   "gone": 0
+  },
+  "mcpTools": {
+   "before": 152,
+   "after": 154,
+   "gone": 0
+  },
+  "icons": {
+   "before": 65,
+   "after": 85,
+   "gone": 0
+  },
+  "newFonts": 0
+ },
+ "single": {
+  "createAgentOps": 1,
+  "WorkshopScheduler": 1,
+  "WorkRegistry": 1
+ },
+ "liveStore": {
+  "tasks": 375,
+  "unreadable": 0,
+  "createdBefore20261213": 348,
+  "states": {
+   "verified": 103,
+   "failed": 156,
+   "cancelled": 109,
+   "paused": 7
+  }
+ },
+ "preflight": {
+  "status": "PREFLIGHT_OK",
+  "catalog": 71,
+  "at": "2026-12-22T16:59:50.924Z"
+ },
+ "releaseOnCopy": {
+  "from": "67f8768b",
+  "to": "334d57ad",
+  "components": 34,
+  "files": 447,
+  "activeWorkBlocks": true,
+  "explicitRollback": true,
+  "automaticRollbackAfterFault": true,
+  "network": "offline"
+ },
+ "liveBrowser": {
+  "as": "guest",
+  "sections": 10,
+  "widths": [
+   1920,
+   1440,
+   1366,
+   1280,
+   390
+  ],
+  "scriptErrors": 0,
+  "found": "three search fields without a visible focus, fixed in this release"
+ },
+ "suites": {
+  "server": {
+   "passed": 1986,
+   "failed": 0
+  },
+  "launcher": 171,
+  "scripts": 65,
+  "browser": [
+   "background-check",
+   "command-check",
+   "dashboard-check",
+   "face-check",
+   "journey-check",
+   "layout-check",
+   "outage-check",
+   "project-context-check",
+   "recovery-check",
+   "secretary-check",
+   "systems-check",
+   "tasks-panel-check",
+   "tools-check"
+  ]
+ }
+}
