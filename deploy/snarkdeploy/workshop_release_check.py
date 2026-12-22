@@ -22,7 +22,8 @@ from snarkdeploy import endpoint_registry, resolved_services
 from workshop_apply import ROOT, apply, inventory, rehearsal, rollback
 from workshop_rehearsal import check_launcher, import_build
 
-BASELINE = "cbaa6a85"
+# By default the version the owner works with now (where this branch left main); any older one can be named.
+BASELINE = os.environ.get("WORKSHOP_RELEASE_BASELINE")
 PROBE = ROOT / "apps/server/scripts/workshop-release-probe.ts"
 SOURCES = ["apps/launcher/src", "apps/launcher/index.html", "apps/launcher/package.json",
            "apps/launcher/vite.config.ts", "apps/launcher/tsconfig.json", "apps/snarkroute/public",
@@ -258,9 +259,10 @@ def exercise(active, candidate, expected, new_files, fault, browser):
 
 
 def main():
-    require(git("branch", "--show-current").strip() == b"workshop-modernization", "Wrong branch")
-    baseline = git("rev-parse", BASELINE).decode().strip()
+    require(git("branch", "--show-current").strip() not in (b"", b"main"), "Run it from the branch being released, not from main")
     revision = git("rev-parse", "HEAD").decode().strip()
+    baseline = git("rev-parse", BASELINE + "^{commit}").decode().strip() if BASELINE else git("merge-base", "main", revision).decode().strip()
+    require(baseline != revision, "Nothing to release")
     # Dependencies may differ: each revision gets its own frozen offline install. Never copy a working-tree edit.
     dependency_delta = git("-c", "core.quotepath=false", "diff", "--name-only", baseline, revision, "--",
                            *DEPENDENCY_INPUTS, "apps/server/package.json", "apps/launcher/package.json").decode().split()

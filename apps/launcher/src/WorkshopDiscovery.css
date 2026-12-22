@@ -16,7 +16,7 @@
 .workshopDiscoverySearch { display: flex; flex: 1 1 220px; align-items: center; gap: 9px; min-width: 0; min-height: 40px; padding: 0 10px; background: #101522; border: 1px solid var(--discovery-border); border-radius: 9px; }
 .workshopDiscoverySearch svg { flex: none; color: var(--discovery-muted); }
 .workshopDiscoverySearch input { width: 100%; min-width: 0; min-height: 37px; padding: 5px 0; background: transparent; color: inherit; border: 0; }
-.workshopDiscoverySearch:focus-within { border-color: var(--discovery-accent); }
+.workshopDiscoverySearch:focus-within { border-color: var(--discovery-accent); box-shadow: 0 0 0 1px var(--discovery-accent); }
 .workshopDiscoverySearch input:focus-visible { outline: 0; }
 .workshopDiscoveryField { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; color: var(--discovery-muted); }
 .workshopDiscoveryField > input { flex: 1 1 240px; min-width: 0; }

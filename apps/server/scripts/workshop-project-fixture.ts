@@ -24,8 +24,11 @@ async function main() {
     const url = "http://127.0.0.1:4518";
     // What the stand would have shown on the desktop.
     const opened: string[] = [];
+    // The journey needs an order carried out: the stand's own worker instead of a model, the real queue around it.
+    const received: string[] = [], journey = process.env.WORKSHOP_JOURNEY === "1";
+    const workers = journey ? (await import("./workshop-journey-worker")).journeyWorkers(received) : undefined;
     const open = async () => {
-      const ops = await createPreviewQueue(url, dir);
+      const ops = await createPreviewQueue(url, dir, workers ? { ...workers, automaticTaskProcessing: undefined, tickMs: 50 } : {});
       const api = Fastify(), codes = new OwnerLoginCodes();
       registerAgentOpsRoutes(api, { ops: Promise.resolve(ops), codes, openFolder: path => { opened.push(path); } });
       await registerLibraryRoutes(api);
@@ -105,6 +108,8 @@ async function main() {
           await app.ops.tasks.verify(extra.task.id, owner);
           Object.assign(extra.task, { result: { ...extra.task.result, summary: "Смета готова", changedFiles: ["docs/Смета, итог.md", "docs/запуск.cmd"] } });
           reply({ ...names, result: extra.task.id, state: extra.task.state });
+        } else if (req.action === "received") {
+          reply({ received });
         } else if (req.action === "opened") {
           reply({ opened });
         } else if (req.action === "restart") {
@@ -121,7 +126,7 @@ async function main() {
             "/api/agent-ops/project-route", "/api/agent-ops/project-file", "/api/agent-ops/project-card", "/api/agent-ops/project-card/open-folder", "/api/agent-ops/project-cards", "/api/agent-ops/project-search", "/api/agent-ops/handoff/prepare", "/api/libraries/projects",
             "/api/libraries/projects/add", "/api/libraries/projects/open"];
           const target = new URL(req.path, url);
-          assert.ok(allowed.includes(req.path) || (req.method === "GET" && (
+          assert.ok(journey && target.pathname.startsWith("/api/agent-ops/") || allowed.includes(req.path) || (req.method === "GET" && (
             (target.pathname === "/api/agent-ops/tasks" && target.searchParams.get("view") === "commands")
             || /^\/api\/agent-ops\/tasks\/t-[a-f0-9-]+(?:\/(?:handoff|result|text-result|media-result|changes))?$/.test(target.pathname)
           )) || (req.method === "POST" && /^\/api\/agent-ops\/tasks\/t-[a-f0-9-]+\/(?:pause|cancel|owner-review|open-file|open-folder)$/.test(target.pathname)));

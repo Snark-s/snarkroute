@@ -27,7 +27,7 @@ export function OwnerLibraries({apiBase,active}:{apiBase:string;active:boolean})
     if(!active)return;
     let alive=true;const controller=new AbortController();setBusy(true);setError("");
     void(async()=>{try{
-      const response=await fetch(apiBase+"/api/workshop/owner-libraries",{headers:await ownerHeaders(),cache:"no-store",signal:controller.signal});
+      const response=await fetch(apiBase+"/api/workshop/owner-libraries",{headers:await ownerHeaders(),cache:"no-store",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(30000)])});
       const body=await response.json();if(!response.ok||!body.ok)throw new Error(body.error||"HTTP "+response.status);if(alive)setData(body);
     }catch(reason){if(alive){setData(undefined);setError(humanError(reason))}}finally{if(alive)setBusy(false)}})();
     return()=>{alive=false;controller.abort()};

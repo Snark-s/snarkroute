@@ -88,7 +88,9 @@ export function setAgentOpsTextRunner(runner: TextRunner): void { textRunner = r
 /** SnarkRoute's own runtime processes: their load is our leased work, not the owner's. */
 const OWN_PROCESS_NAMES = ["ollama", "ollama app", "ollama_llama_server", "llama-server", "sd-server", "codex", "claude"];
 
-export async function createAgentOps(options: { directory?: string; apiUrl?: string; adapters?: ExecutorAdapter[]; secretaryInbox?: DiscussionInbox; tickMs?: number; automaticTaskProcessing?: false; telemetry?: () => Promise<Telemetry>; workspaceRoots?: string[]; ledger?: QuotaLedger; activity?: ActivityMonitor; runtimeAdmission?: RuntimeAdmissionCheck; bridgePending?: () => BridgePending[] } = {}) {
+export async function createAgentOps(options: { directory?: string; apiUrl?: string; adapters?: ExecutorAdapter[]; secretaryInbox?: DiscussionInbox; tickMs?: number; automaticTaskProcessing?: false; telemetry?: () => Promise<Telemetry>; workspaceRoots?: string[]; ledger?: QuotaLedger; activity?: ActivityMonitor; runtimeAdmission?: RuntimeAdmissionCheck; bridgePending?: () => BridgePending[];
+  /** Controlled runs only: the model lists and the reviewer of injected adapters, so that no real CLI is asked. */
+  transports?: import("./advanced-executors").AdvancedTransport[]; reviewer?: import("./acceptor-reviewer").AcceptanceReviewer } = {}) {
   if (options.automaticTaskProcessing === false && !options.adapters) {
     throw new Error("Disabling task processing requires explicitly supplied adapters.");
   }
@@ -310,7 +312,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
         apiReviewer: (model: ApiReviewerModel) => new ApiReviewerExecutor(model, { spend: providerSpend,
           runText: async (target, prompt, signal, call) => textRunner ? textRunner(target, prompt, signal, call) : { ok: false, error: "Model Gateway ещё не подключён." } }) }),
       approvedTask: id => tasks!.get(id) }),
-    reviewer: new CatalogAcceptanceReviewer({ adapters, registry, ledger, dispatcher, store,
+    reviewer: options.reviewer ?? new CatalogAcceptanceReviewer({ adapters, registry, ledger, dispatcher, store,
       // Injected adapters (tests, controlled runs) never pick a live model of this machine.
       local: new LocalRouteExecutor({ pickModel: prompt => options.adapters ? Promise.resolve(undefined) : pickLocalTextModel(prompt, process.env.AGENT_OPS_REVIEW_MODEL ?? "qwen"), runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }) }) });
   await tasks.init();
@@ -318,7 +320,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   const integration = new IntegrationService({ folder: join(directory, "integration"), get: id => { const task = taskService.get(id); if (!task) throw new Error("Задача не найдена."); return task; }, record: (task, state, message) => taskService.recordIntegration(task, state, message), launchedRevision: () => launchSource()?.revision });
   if (options.automaticTaskProcessing !== false) void integration.reconcile(taskService.list({ limit: Infinity })).catch(() => undefined);
   // D-28: the owner sends a task to an advanced executor himself (registry over the catalog, live models, shared quota ledger).
-  const advanced = new AdvancedDispatch({ store, ledger, adapters, tasks: taskService });
+  const advanced = new AdvancedDispatch({ store, ledger, adapters, tasks: taskService, transports: options.transports });
   let goalQuestionSink: ((goal: import("./goals").Goal) => void) | undefined, goalAnswerSink: ((goal: import("./goals").Goal, answer: string) => void) | undefined;
   const goals = new GoalService({ store, tasks: taskService, onGrantUse: grantUse, onOwnerQuestion: goal => goalQuestionSink?.(goal), onOwnerAnswer: (goal, answer) => goalAnswerSink?.(goal, answer) });
   await goals.init();

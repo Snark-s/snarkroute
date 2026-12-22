@@ -102,7 +102,8 @@ export function useAgentOpsStatus(apiBase: string) {
   const data = useWorkshopResource(
     apiBase + "/api/agent-ops/status?" + revision,
     signal => call<AgentOpsStatus>(apiBase, "/status", { signal }),
-    { interval: status => status?.queue.counts.running || status?.queue.counts.awaiting_verification ? 3000 : 15_000, changeEvent: "snarkroute:agent-ops-changed" },
+    // A task just sent is still «queued» at the first reading: without it the start and the end were seen 15 seconds late.
+    { interval: status => status?.queue.counts.running || status?.queue.counts.awaiting_verification || status?.queue.counts.queued ? 3000 : 15_000, changeEvent: "snarkroute:agent-ops-changed" },
   );
   // The server says how many times a task changed state. A new number makes every open task view read at once,
   // instead of waiting for its own slower turn; the first number of a server only sets the starting point.

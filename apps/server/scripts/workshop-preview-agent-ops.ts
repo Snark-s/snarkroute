@@ -13,16 +13,17 @@ const prefix = "/api/agent-ops";
 const reads = new Set(["/status", "/goals", "/tasks", "/whoami", "/mode/profiles", "/workshop-performance"]);
 const taskRead = /^\/tasks\/t-\d{8}-[a-f0-9]{8}(?:\/(?:log|tree|result|text-result|media-result|handoff))?$/;
 
-export async function createPreviewQueue(apiUrl: string, directory: string, extra: Pick<NonNullable<Parameters<typeof createAgentOps>[0]>, "bridgePending"> = {}) {
+export async function createPreviewQueue(apiUrl: string, directory: string, extra: Pick<NonNullable<Parameters<typeof createAgentOps>[0]>, "bridgePending" | "adapters" | "transports" | "reviewer" | "automaticTaskProcessing" | "tickMs"> = {}) {
   const workspaces = join(directory, "projects");
   await mkdir(workspaces, { recursive: true });
-  return createAgentOps({ ...extra,
+  return createAgentOps({
     directory: join(directory, "agent-ops"), workspaceRoots: [workspaces], apiUrl, adapters: [],
     automaticTaskProcessing: false, ledger: new QuotaLedger(),
     activity: new ActivityMonitor(async () => ({
       at: new Date().toISOString(), ok: true, totalCpuPercent: 0, processes: [], renders: [],
     }), 60_000),
     telemetry: async () => ({ memory: { totalMiB: 32768, usedMiB: 10800, freeMiB: 21968 }, cpuCount: 8, capturedAt: new Date().toISOString() }),
+    ...extra,
   });
 }
 
