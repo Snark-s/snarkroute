@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { access, readFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
+import { inferTaskKind } from "./router";
 import { git, gitTopLevel, killProcessTree } from "./workspace";
 import type { AgentTask, TaskCheck, TaskSpec } from "./types";
 
@@ -117,7 +118,8 @@ export async function planProof(task: AgentTask, limit = 28): Promise<ProofPlan>
   }
   if (shown) labels.unshift(`изменения: ${shown} из ${files.length} файлов`);
   // The saved answer is the deliverable of a text task; for code it only tells the reviewer what is claimed.
-  if (!files.length && (task.spec.requirements?.kind ?? "code_edit") !== "code_edit" && task.result?.summary?.trim()) { checks.push({ type: "report", omitted: [] }); labels.push("сохранённый ответ"); }
+  // An order without a declared kind and without a folder («summarize this») has nothing but its answer.
+  if (!files.length && (!task.workdir || (task.spec.requirements?.kind ?? inferTaskKind(task.spec)) !== "code_edit") && task.result?.summary?.trim()) { checks.push({ type: "report", omitted: [] }); labels.push("сохранённый ответ"); }
   else if (files.length) checks.push({ type: "change_list", files, omitted });
   return { checks, labels, omitted, packages: [...packages] };
 }

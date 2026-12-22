@@ -1237,6 +1237,8 @@ export class AgentTaskService {
     task.proof = { attempt, at: this.iso(), from, criteria: open.map(c => c.id), labels: plan.labels, omitted: plan.omitted, packages: plan.packages, prepAttempts: 0, allowNetwork: kept?.allowNetwork };
     if (!plan.checks.length) {
       task.proof.criteria = [];
+      // An automatic task still has its own ladder for an empty attempt; only the owner's manual dispatch stops here.
+      if (task.spec.dispatch !== "manual") { task.proof = undefined; return true; }
       await this.holdProof(task, "no_result", "Последняя попытка завершилась, но изменённых файлов нет. Проверять нечего: причина в отчёте исполнителя.");
       return false;
     }
