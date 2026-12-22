@@ -100,6 +100,7 @@ class Stand:
             PUBLISHER: dict(ok=True, service="project-publisher-control", available=True,
                             running=False, healthy=False, external=False, operation=None),
             CATALOG: dict(modelCount=0, models=[]),
+            "/api/agent-ops/project-cards": dict(ok=True, cards={}),
             # DK-Neuro card from the owner's main: not installed on the stand, so nothing can be started.
             DK_NEURO: dict(installed=False, imageReady=False, running=False, url="http://127.0.0.1:5187/", backend=False),
         }

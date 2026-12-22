@@ -26,6 +26,15 @@ export type CatalogStatus = {
   detail?: string;
 };
 
+/** What each local service is for: a person looks for «картинка» or «музыка», not for a program's name. */
+export const SERVICE_PURPOSE: Record<string, string> = {
+  bonsai: "Локальная текстовая модель", ollama: "Локальные текстовые модели", qwen4: "Локальная текстовая модель Qwen4 35B, опытная", h3: "Генерация видео H3 на этом компьютере",
+  yue2: "Генерация музыки и песен", upscale: "Повышение разрешения изображений и видео", flux3: "Генерация изображений FLUX.3", qwen_edit: "Редактирование изображений по описанию",
+  stable_diffusion: "Генерация изображений Stable Diffusion", dance2music: "Движение и танец под музыку", tela: "Видео по первому и последнему кадру", tesseract: "Редактируемые 3D-сцены и рендер",
+  unlimited_svg: "Перевод изображения в вектор SVG", buzha: "Агент Бужа: заказы, письма, поручения", factory: "Фабрика: линии цифровых товаров", tove: "Шорёк: долгие цели и отчёты", snarkbridge: "Мост для агентов: файлы, браузер, команды",
+};
+const SERVICE_STATE: Record<string, string> = { stopped: "остановлен", starting: "запускается", loading: "загружается", ready: "работает", busy: "занят", error: "ошибка" };
+
 export type CatalogEntry = {
   id: string;
   kind: CatalogKind;
@@ -179,7 +188,7 @@ export class CapabilityCatalog {
       const measured = profiles.filter(profile => profile.key.startsWith(`${runtime.id}|`)).sort((a, b) => b.peakVramMiB - a.peakVramMiB)[0];
       return {
         id: `service:${runtime.id}`, kind: "service" as const, title: runtime.label,
-        summary: `${runtime.state}${runtime.detail ? ` · ${runtime.detail.slice(0, 120)}` : ""}`,
+        summary: [SERVICE_PURPOSE[runtime.id], SERVICE_STATE[runtime.state] ?? runtime.state, runtime.detail?.slice(0, 120)].filter(Boolean).join(" · "),
         status: { registered: !runtime.discovered, discovered: runtime.discovered ? true : runtime.online, available: runtime.online, verified: null, checkedAt: new Date().toISOString(), source: "local runtime supervisor" },
         permitted: true, cost: "local" as const,
         resources: `нагрузка ${runtime.demand}${runtime.recommendedFreeVramMiB ? `, заявлено ${Math.round(runtime.recommendedFreeVramMiB / 1024)} ГБ VRAM` : ""}${measured ? `, измерено до ${(measured.peakVramMiB / 1024).toFixed(1)} ГБ (${measured.samples} замеров)` : ""}`,

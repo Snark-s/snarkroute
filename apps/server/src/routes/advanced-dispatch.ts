@@ -7,7 +7,9 @@ import { relative } from "node:path";
 import { parseManualInputs } from "../agent-ops/handoff-files";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { spawn } from "node:child_process";
-import { fileVersions, projectContext, projectFile, projectRoute } from "../agent-ops/project-context";
+import { filePreview, fileVersions, PROJECT_OPENABLE, projectContext, projectFile, projectRoute, searchProject } from "../agent-ops/project-context";
+import { cardPatch, projectCards, saveProjectCard } from "../agent-ops/project-cards";
+import { showInExplorer } from "../agent-ops/open-file";
 import type { ProjectCatalog } from "../libraries/project-sources";
 import type { AgentOps } from "../agent-ops";
 import { AgentOpsError, type DispatchRequest } from "../agent-ops/tasks";
@@ -17,9 +19,16 @@ type Handler = (fn: (ops: AgentOps, identity: AgentIdentity, request: FastifyReq
 type OwnerOnly = (identity: AgentIdentity, what: string) => void;
 const ROOT = "/api/agent-ops";
 
-export type PrepareInput = { runWhen?: unknown; evidenceFiles?: unknown; deadline?: unknown; title?: unknown; summary?: unknown; why?: unknown; benefit?: unknown; expectedResult?: unknown; doneCriteria?: unknown; priority?: unknown; prompt?: unknown; workspace?: unknown; source?: unknown; idempotencyKey?: unknown; kind?: unknown; isolation?: unknown };
+export type PrepareInput = { runWhen?: unknown; evidenceFiles?: unknown; deadline?: unknown; title?: unknown; summary?: unknown; why?: unknown; benefit?: unknown; expectedResult?: unknown; doneCriteria?: unknown; priority?: unknown; prompt?: unknown; workspace?: unknown; source?: unknown; idempotencyKey?: unknown; kind?: unknown; isolation?: unknown; review?: unknown; resultFormat?: unknown };
 
 const text = (value: unknown, max: number) => typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined;
+
+const FORMATS = ["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm", "mp3", "wav", "ogg", "pdf", "md", "txt", "csv", "json", "yaml", "yml", "docx", "xlsx", "pptx", "svg", "psd", "blend", "glb", "stl", "html"];
+/** «PNG или таблица XLSX» → png, xlsx. Words that name no known format stay a wish for the reviewer. */
+export function resultFormats(value: unknown): string[] {
+  if (typeof value !== "string") return [];
+  return FORMATS.filter(format => new RegExp(`(^|[^a-z0-9])\\.?${format}([^a-z0-9]|$)`, "i").test(value));
+}
 
 /** A prepared task for the owner: card + prompt, «Готова к передаче», never run by a weaker model on its own. */
 export function preparedTaskSpec(input: PrepareInput): TaskSpec {
@@ -40,10 +49,16 @@ export function preparedTaskSpec(input: PrepareInput): TaskSpec {
   const priority = ["low", "normal", "high", "urgent"].includes(String(input.priority)) ? input.priority as HandoffCard["priority"] : undefined;
   const card: HandoffCard = { title, summary: text(input.summary, 4000), why: text(input.why, 4000), benefit: text(input.benefit, 4000), expectedResult: text(input.expectedResult, 4000),
     ...(doneCriteria?.length ? { doneCriteria } : {}), ...(priority ? { priority } : {}), source: text(input.source, 300) };
+  const formats = resultFormats(input.resultFormat);
+  const wishes = doneCriteria?.length ? doneCriteria : [card.expectedResult || title];
   const kind = ["code_edit", "code_review", "text", "analysis"].includes(String(input.kind)) ? input.kind as "code_edit" : "code_edit";
   return {
     title, goal: [title, card.summary].filter(Boolean).join("\n\n"), expectedResult: card.expectedResult, acceptance: doneCriteria,
     ...(Array.isArray(paths) && paths.length ? { checks: paths.map(path=>({type:"file_content" as const,path})), acceptance: doneCriteria?.length ? doneCriteria : [card.expectedResult || title] } : {}),
+    // A named format is checked by the file itself, apart from the wishes a reviewer reads.
+    ...(formats.length && !(Array.isArray(paths) && paths.length) ? { checks: [{ type: "result_format" as const, extensions: formats }],
+      criteria: [...wishes.slice(0, 29).map((description, index) => ({ id: `criterion-${index + 1}`, description, required: true, review: "model" as const })), { id: "format", description: `Файл результата в формате ${formats.join(" или ")}`, required: true, review: "machine" as const, checkIndexes: [0] }] } : {}),
+    ...(input.review === "strong" ? { review: { forceStrong: true } } : {}),
     dispatch: "manual", handoff: { card, prompt }, ...(input.runWhen === "computer_free" ? { runWhen: "computer_free" as const } : {}),
     ...(typeof input.deadline === "string" ? { deadline: input.deadline } : {}),
     requirements: { kind, quality: "high" }, permissions: { fileWrite: kind === "code_edit", shell: "tests", network: false },
@@ -69,7 +84,8 @@ export function parseDispatchRequest(body: Record<string, unknown>): DispatchReq
 
 export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Handler, ownerOnly: OwnerOnly,
   projectCatalog: ProjectCatalog = async () => (await import("../libraries/service")).projectLocations(),
-  showFile: (path: string) => void = path => { spawn("explorer.exe", ["/select,", path], { detached: true, stdio: "ignore" }).unref(); }) {
+  showFile: (path: string) => void = path => { spawn("explorer.exe", ["/select,", path], { detached: true, stdio: "ignore" }).unref(); },
+  openFile: (path: string) => void = showInExplorer) {
   const identified = (identity: AgentIdentity) => { if (identity.kind === "anonymous") throw new AgentOpsError("UNAUTHENTICATED", "Нужна идентичность агента или сессия владельца.", {}, 401); };
   const id = (request: FastifyRequest) => (request.params as { id: string }).id;
   const body = (request: FastifyRequest) => (request.body ?? {}) as Record<string, unknown>;
@@ -100,6 +116,7 @@ export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Han
   app.post(`${ROOT}/tasks/:id/handoff/copied`, handle(async (ops, identity, request) => ({ ok: true, ...ops.tasks.handoffView(await ops.tasks.markPromptCopied(id(request), identity)) })));
 
   app.post(`${ROOT}/tasks/:id/dispatch`, handle(async (ops, identity, request, reply) => {
+    ownerOnly(identity, "Отправка исполнителю");
     const { task, dispatch, deduplicated } = await ops.advanced.dispatch(id(request), identity, parseDispatchRequest(body(request)));
     return reply.code(deduplicated ? 200 : 202).send({ ok: true, deduplicated, dispatch, state: task.state, ...ops.tasks.handoffView(task) });
   }));
@@ -120,7 +137,32 @@ export function registerAdvancedDispatchRoutes(app: FastifyInstance, handle: Han
     ownerOnly(identity, "Материалы проекта");
     const file = await projectFile(ops, identity, body(request), projectCatalog);
     if (body(request).action === "show") { showFile(file.absolute); return { ok: true }; }
+    if (body(request).action === "preview") return { ok: true, ...await filePreview(file) };
+    if (body(request).action === "open") {
+      if (!PROJECT_OPENABLE.test(file.path)) throw new AgentOpsError("NOT_OPENABLE", "Такие файлы Мастерская сама не открывает. Покажи его в папке и реши сам.", {}, 415);
+      openFile(file.absolute); return { ok: true };
+    }
     return { ok: true, ...await fileVersions(file) };
+  }));
+
+  app.post(`${ROOT}/project-search`, handle(async (ops, identity, request) => ({ ok: true, ...await searchProject(ops, identity, body(request), projectCatalog) })));
+
+  /** The owner's remarks for the tiles of the library: status, priority and date only. */
+  app.get(`${ROOT}/project-cards`, handle(async (ops, identity) => {
+    ownerOnly(identity, "Карточки проектов");
+    return { ok: true, cards: Object.fromEntries(Object.entries(await projectCards(ops.store)).map(([key, { status, priority, deadline }]) => [key, { status, priority, deadline }])) };
+  }));
+  app.post(`${ROOT}/project-card`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Карточка проекта");
+    const { project } = await projectContext(ops, identity, body(request), projectCatalog);
+    return { ok: true, card: await saveProjectCard(ops.store, project.id, await cardPatch(body(request).card)) };
+  }));
+  /** A folder of the card in Explorer: only one the owner has named himself. */
+  app.post(`${ROOT}/project-card/open-folder`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Папки проекта");
+    const folder = (await projectCards(ops.store))[String(body(request).projectId)]?.folders?.find(path => path === body(request).folder);
+    if (!folder) throw new AgentOpsError("NOT_FOUND", "Этой папки нет в карточке проекта.", {}, 404);
+    openFile(folder); return { ok: true };
   }));
 
   /** Checks the saved result again. Never starts the executor; downloading packages needs the owner's explicit yes. */

@@ -1,5 +1,5 @@
 ﻿import { createReadStream } from "node:fs";
-import { copyFile, cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { opendir, copyFile, cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { ProviderRunError, type ExecuteOptions, type RunResult } from "@snarkroute/executor";
@@ -3031,10 +3031,32 @@ async function findProjectCover(libraryPath: string, preferredPath?: string): Pr
   return (await findProjectImages(libraryPath))[0] ?? null;
 }
 
+/** Pictures for a cover and the gallery. A project may hold a huge archive, so the walk goes level by level and stops. */
+export const PROJECT_IMAGE_LIMITS = { entries: 20_000, images: 1_000, depth: 6 };
+export async function nearestProjectImages(root: string, limits = PROJECT_IMAGE_LIMITS): Promise<string[]> {
+  const found: string[] = [];
+  let level = [root], seen = 0;
+  for (let depth = 0; depth <= limits.depth && level.length; depth += 1) {
+    const next: string[] = [];
+    for (const directory of level) {
+      try {
+        for await (const entry of await opendir(directory)) {
+          if (++seen > limits.entries || found.length >= limits.images) return found.sort();
+          if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+          if (entry.isDirectory()) next.push(join(directory, entry.name));
+          else if (entry.isFile() && isProjectImageExtension(extname(entry.name).toLowerCase())) found.push(join(directory, entry.name));
+        }
+      } catch { /* An unreadable folder gives no pictures. */ }
+    }
+    level = next.sort();
+  }
+  return found.sort();
+}
+
 async function findProjectImages(libraryPath: string): Promise<Array<{ path: string; mimeType: string }>> {
-  const files = await listLocalLibraryFiles(libraryPath).catch(() => []);
+  const files = await nearestProjectImages(libraryPath);
   return files
-    .filter((path) => isProjectImageExtension(extname(path).toLowerCase()) && isWithinDirectory(libraryPath, path))
+    .filter((path) => isWithinDirectory(libraryPath, path))
     .map((path) => ({ path, mimeType: localLibraryMimeType(extname(path).toLowerCase()) }));
 }
 

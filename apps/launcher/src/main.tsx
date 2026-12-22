@@ -143,27 +143,59 @@ function useWorkshopScroll(section: string, item?: string) {
 }
 function taskLink(id: string) { return "/agent-ops?task=" + encodeURIComponent(id); }
 
+const PENDING_DRAFT = "snarkroute.workshop.pending-draft";
+/** A text written in the palette of a separate page; read once by the main window of the same browser tab. */
+function takePendingDraft() {
+  try { const saved = JSON.parse(sessionStorage.getItem(PENDING_DRAFT) ?? "null"); sessionStorage.removeItem(PENDING_DRAFT); return saved && typeof saved.text === "string" ? saved as ProjectLink & { text?: string; runWhen?: "computer_free" } : undefined; } catch { return undefined; }
+}
+/** The same palette on the pages that have their own address. Nothing is read before it is opened. */
+function CommandOnPage() {
+  const [open, setOpen] = useState(false), [error, setError] = useState("");
+  const { hasToken, revision } = useOwnerSession();
+  const read = <T,>(path: string, owner = false) => (signal: AbortSignal) => workshopRequest<T>(apiBase, path, { signal }, owner);
+  const apps = useWorkshopResource(apiBase + "/api/system/apps", read<{ apps: AppCard[] }>("/api/system/apps"), { enabled: open, interval: Infinity }).value?.apps ?? [];
+  const tools = useWorkshopResource(apiBase + "/api/agent-ops/catalog@" + revision, read<{ entries: CatalogEntry[] }>("/api/agent-ops/catalog"), { enabled: open, interval: Infinity }).value?.entries;
+  const projects = useWorkshopResource(apiBase + "/api/libraries/projects@" + revision, read<{ projects: WorkshopProject[] }>("/api/libraries/projects", true), { enabled: open && hasToken, interval: Infinity }).value?.projects;
+  const go = (section: string, id?: string, query?: string) => {
+    if (section === "tasks" && id) { location.href = taskLink(id); return; }
+    const parameters = new URLSearchParams(); if (id) parameters.set("id", id); if (query) parameters.set("q", query);
+    location.href = "/#" + (section === "tasks" ? "goals" : section) + (parameters.size ? "?" + parameters.toString() : "");
+  };
+  const launch = async (id: string) => {
+    const app = apps.find(item => item.id === id); if (!app) return;
+    if (previewMode) { setError("Запуск приложений недоступен в тестовой Мастерской."); return; }
+    if (app.external) { window.open(app.url, `snarkroute-${app.id}`, "noopener"); return; }
+    const popup = app.desktop ? null : window.open("about:blank", `snarkroute-${app.id}`);
+    try { const result = await api<{ url: string }>(`/api/system/apps/${encodeURIComponent(app.id)}/open`, { method: "POST" }); if (popup) popup.location.href = result.url; else if (!app.desktop) location.href = result.url; }
+    catch (reason) { popup?.close(); setError(message(reason)); }
+  };
+  return <>{error ? <div className="errorBanner" role="alert">{error} <button type="button" onClick={() => setError("")}>Понятно</button></div> : null}
+    <WorkshopCommand apiBase={apiBase} open={open} onOpenChange={setOpen} apps={apps} projects={hasToken ? projects : undefined} tools={tools} onNavigate={go} onOpenApp={id => void launch(id)}
+      onDraftTask={(text, project, runWhen) => { try { sessionStorage.setItem(PENDING_DRAFT, JSON.stringify({ text, ...(project ? projectPreset(project) : {}), ...(runWhen ? { runWhen } : {}) })); } catch { setError("Браузер не сохранил текст поручения."); return; } go("today"); }} /></>;
+}
+
 function App() {
   const [loginError, setLoginError] = useState("");
   useEffect(() => { void redeemOwnerCode(apiBase).catch(reason => setLoginError(message(reason))); }, []);
-  if (location.pathname === "/dk-neuro") return <DkNeuroLivePage apiBase={apiBase} />;
-  if (location.pathname === "/image-lab") return <ImageLabPage apiBase={apiBase} />;
-  if (location.pathname === "/snarksculpt" || location.pathname.startsWith("/snarksculpt/")) return <SnarkSculptPage apiBase={apiBase} />;
-  if (location.pathname.startsWith("/logs")) return <TerminalPage apiBase={apiBase} />;
-  if (location.pathname === "/unreal") return <UnrealPage apiBase={apiBase} />;
-  if (location.pathname === "/snarkbrowser") return <SnarkBrowserPage apiBase={apiBase} />;
-  if (location.pathname === "/desktop-memory" || (location.pathname.startsWith("/agent-ops") && location.hash === "#desktop-memory")) return <DesktopMemoryPage apiBase={apiBase} />;
-  if (location.pathname.startsWith("/agent-ops")) return <AgentOpsPage apiBase={apiBase} />;
-  if (location.pathname.startsWith("/buzha")) return <BuzhaPage apiBase={apiBase} />;
-  if (location.pathname.startsWith("/white-rabbit")) return <WhiteRabbitPage apiBase={apiBase} />;
-  if (location.pathname === "/freehand" || location.pathname.startsWith("/freehand/")) return <FreehandPage apiBase={apiBase} />;
-  if (location.pathname === "/forma" || location.pathname.startsWith("/forma/")) return <FormaPage apiBase={apiBase} />;
-  if (location.pathname === "/unlimited-svg" || location.pathname.startsWith("/unlimited-svg/")) return <UnlimitedSVGPage apiBase={apiBase} />;
-  if (location.pathname === "/designos" || location.pathname.startsWith("/designos/")) return <DesignosPage apiBase={apiBase} />;
-  if (location.pathname === "/wvy" || location.pathname.startsWith("/wvy/")) return <WvyPage apiBase={apiBase} />;
-  if (location.pathname === "/anymove" || location.pathname.startsWith("/anymove/")) return <AnymovePage apiBase={apiBase} />;
-  if (location.pathname === "/ember" || location.pathname.startsWith("/ember/")) return <EmberWorkshopPage apiBase={apiBase} />;
-  return location.pathname.startsWith("/persona") ? <PersonaAgent /> : <Launcher loginError={loginError} />;
+  const page = (content: React.ReactElement) => <>{content}<CommandOnPage /></>;
+  if (location.pathname === "/dk-neuro") return page(<DkNeuroLivePage apiBase={apiBase} />);
+  if (location.pathname === "/image-lab") return page(<ImageLabPage apiBase={apiBase} />);
+  if (location.pathname === "/snarksculpt" || location.pathname.startsWith("/snarksculpt/")) return page(<SnarkSculptPage apiBase={apiBase} />);
+  if (location.pathname.startsWith("/logs")) return page(<TerminalPage apiBase={apiBase} />);
+  if (location.pathname === "/unreal") return page(<UnrealPage apiBase={apiBase} />);
+  if (location.pathname === "/snarkbrowser") return page(<SnarkBrowserPage apiBase={apiBase} />);
+  if (location.pathname === "/desktop-memory" || (location.pathname.startsWith("/agent-ops") && location.hash === "#desktop-memory")) return page(<DesktopMemoryPage apiBase={apiBase} />);
+  if (location.pathname.startsWith("/agent-ops")) return page(<AgentOpsPage apiBase={apiBase} />);
+  if (location.pathname.startsWith("/buzha")) return page(<BuzhaPage apiBase={apiBase} />);
+  if (location.pathname.startsWith("/white-rabbit")) return page(<WhiteRabbitPage apiBase={apiBase} />);
+  if (location.pathname === "/freehand" || location.pathname.startsWith("/freehand/")) return page(<FreehandPage apiBase={apiBase} />);
+  if (location.pathname === "/forma" || location.pathname.startsWith("/forma/")) return page(<FormaPage apiBase={apiBase} />);
+  if (location.pathname === "/unlimited-svg" || location.pathname.startsWith("/unlimited-svg/")) return page(<UnlimitedSVGPage apiBase={apiBase} />);
+  if (location.pathname === "/designos" || location.pathname.startsWith("/designos/")) return page(<DesignosPage apiBase={apiBase} />);
+  if (location.pathname === "/wvy" || location.pathname.startsWith("/wvy/")) return page(<WvyPage apiBase={apiBase} />);
+  if (location.pathname === "/anymove" || location.pathname.startsWith("/anymove/")) return page(<AnymovePage apiBase={apiBase} />);
+  if (location.pathname === "/ember" || location.pathname.startsWith("/ember/")) return page(<EmberWorkshopPage apiBase={apiBase} />);
+  return location.pathname.startsWith("/persona") ? page(<PersonaAgent />) : <Launcher loginError={loginError} />;
 }
 
 function Launcher({ loginError }: { loginError: string }) {
@@ -171,7 +203,7 @@ function Launcher({ loginError }: { loginError: string }) {
   const readSelection = () => new URLSearchParams(location.hash.split("?")[1] ?? "");
   const [selection, setSelection] = useState(readSelection);
   const [commandOpen, setCommandOpen] = useState(false);
-  const [preset, setPreset] = useState<ProjectLink & { text?: string; runWhen?: "computer_free" }>();
+  const [preset, setPreset] = useState<ProjectLink & { text?: string; runWhen?: "computer_free" } | undefined>(takePendingDraft);
   useWorkshopScroll(activeTab, selection.get("id") ?? undefined);
   const page = useRef<HTMLElement>(null);
   useRememberedDetails(page);
@@ -330,6 +362,7 @@ function Launcher({ loginError }: { loginError: string }) {
         selectedId={activeTab === "projects" ? selection.get("id") ?? undefined : undefined} onSelect={id => navigate("projects", id)}
         onRefresh={projects.refresh} request={ownerRequest} canEdit={owner} active={activeTab === "projects"} tasks={owner ? status?.tasks : undefined}
         onOpenTask={id => { location.href = taskLink(id); }}
+        onOpenApp={id => { const app = apps.find(item => item.id === id); if (app) void openApp(app); }}
         onDraftTask={project => { setPreset(projectPreset(project)); navigate("today"); }}
         onOpenBoojum={boojum && !previewMode ? (project, file) => openBoojumRoute(ownerRequest, projectPreset(project), file, boojum.url) : undefined}
         onOpenCanvas={livingCanvas ? () => void openApp(livingCanvas) : undefined} /> : null}
@@ -370,7 +403,7 @@ function Launcher({ loginError }: { loginError: string }) {
       {tab.id === "tools" ? <UnrealCard /> : null}
       {tab.id === "tools" ? <DesignosCard /> : null}
       {tab.id === "tools" ? <UnlimitedSVGCard apiBase={apiBase} /> : null}
-      {tab.id === "system" ? <ComputerProfiles apiBase={apiBase} owner={owner} resources={statusData.state === "ready" ? status?.resources ?? null : null} /> : null}
+      {tab.id === "system" ? <ComputerProfiles preselect={activeTab === "system" && selection.get("id")?.startsWith("profile-") ? selection.get("id")!.slice(8) : undefined} apiBase={apiBase} owner={owner} resources={statusData.state === "ready" ? status?.resources ?? null : null} /> : null}
       {tab.id === "system" ? <WorkshopPerformance apiBase={apiBase} owner={owner} /> : null}
       {tab.id === "system" ? <BackupCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <DesktopMemoryCard apiBase={apiBase} /> : null}

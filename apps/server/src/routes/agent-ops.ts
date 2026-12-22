@@ -1,5 +1,5 @@
+import { showInExplorer } from "../agent-ops/open-file";
 import { linkWork } from "../agent-ops/local-sources";
-import { spawn } from "node:child_process";
 import { commandTasks, mediaResult, resultChanges, resultDocument, resultFolder } from "../agent-ops/command-view";
 import { COMPUTER_PROFILES, computeProfiles, type ComputerProfileId } from "../agent-ops/computer-mode";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -170,11 +170,6 @@ function taskSummary(ops: AgentOps, task: ReturnType<AgentOps["tasks"]["requireR
         chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task) };
 }
 
-/** Quoted by hand: Explorer splits an unquoted path at a comma. A Windows name cannot hold a quote. */
-function showInExplorer(path: string) {
-  spawn("explorer.exe", [`"${path}"`], { detached: true, stdio: "ignore", windowsVerbatimArguments: true }).unref();
-}
-
 export function registerAgentOpsRoutes(app: FastifyInstance, options: {
   ops?: Promise<AgentOps>;
   codes?: OwnerLoginCodes;
@@ -286,7 +281,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
     ownerOnly(identity, "Отзыв доступа Unreal");
     return { ok: true, ...unrealGateway.revokeProject() };
   }));
-  registerAdvancedDispatchRoutes(app, handle, ownerOnly, options.projectCatalog);
+  registerAdvancedDispatchRoutes(app, handle, ownerOnly, options.projectCatalog, options.openFolder, options.openFolder);
   const identified = (identity: AgentIdentity) => {
     if (identity.kind === "anonymous") throw new AgentOpsError("IDENTITY_REQUIRED", "Нужна идентификация: токен агента (x-snarkroute-agent-token) или сессия Мастерской.", {}, 401);
   };

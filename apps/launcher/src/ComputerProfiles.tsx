@@ -1,5 +1,5 @@
 import { humanError } from "./workshopResource";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AgentOpsStatus } from "./AgentOpsPanel";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
 import { useWorkshopResource } from "./workshopActivity";
@@ -102,16 +102,18 @@ function WatchedApps({ apiBase, apps, onDone }: { apiBase: string; apps: string[
   </details>;
 }
 
-export function ComputerProfiles({ apiBase, owner, resources }: { apiBase: string; owner: boolean; resources: Resources }) {
+export function ComputerProfiles({ apiBase, owner, resources, preselect }: { apiBase: string; owner: boolean; resources: Resources; preselect?: string }) {
   const [open, setOpen] = useState(false);
   const [selectedId, setSelectedId] = useState("");
+  const block = useRef<HTMLDetailsElement>(null);
+  useEffect(() => { if (!preselect || !block.current) return; setSelectedId(preselect); block.current.open = true; block.current.scrollIntoView({ block: "start" }); }, [preselect]);
   const { revision } = useOwnerSession();
   const path = "/api/agent-ops/mode/profiles";
   const query = useWorkshopResource(apiBase + path + "@" + revision,
     signal => workshopRequest<{ profiles: Profile[]; active?: string; watchedApps: string[] }>(apiBase, path, { signal }, true),
     { enabled: owner && open, interval: 60_000 });
   const selected = query.value?.profiles.find(profile => profile.id === (selectedId || query.value?.active)) ?? query.value?.profiles[0];
-  return <details className="workshopDeskCard workshopDataNotice" onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details ref={block} className="workshopDeskCard workshopDataNotice" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>Профили ресурсов</summary>
     {open && !owner ? <p>Профили доступны после входа.</p> : null}
     {open && owner ? <WorkshopDataNotice data={query} /> : null}

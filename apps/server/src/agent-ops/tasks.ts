@@ -1,4 +1,5 @@
-﻿import { loadOf, type ActivitySample } from "./activity";
+﻿import { formatFiles } from "./result-format";
+import { loadOf, type ActivitySample } from "./activity";
 import { awaitsIntegration, taskNotice, taskView } from "./task-view";
 import { expectedProof, planProof, prepareEnvironment, PROOF_OBSTACLE_LABELS, type Preparation, type ProofObstacleCode } from "./proof-plan";
 import { createHash, randomUUID } from "node:crypto";
@@ -2403,6 +2404,11 @@ export class AgentTaskService {
       return { check, ok: unexpected.length === 0, detail: unexpected.length ? "Есть вызов вне заявленной области." : "Серверный журнал подтверждает имена всех действий внутри инструментального контура; проверка не утверждает состояние других процессов.", content: JSON.stringify({ allowed: check.allowed, boundary: boundedBuzha ? "Buzha structured actions are mediated by trusted server code. Model transport is text-only without native tools. Browser actions use the paired Profile 13 and the existing central SnarkBridge work policy. Protected actions remain refused centrally. A delivered click/upload is not proof of publication or sending. workspace_write only writes this task's local directory. This receipt is generated from server state, not the model report." : "Only the named mediated tools are audited; native executor activity is not covered by this check.", calls: calls.map(c => ({ id: c.id, at: c.at, tool: c.tool, arguments: c.arguments, ok: c.ok })) }), source: "SnarkRoute:server-mediated-tool-receipts", observedAt: this.iso(), durationMs: 0 };
     }
     if (check.type === "goldfish_review") return this.deps.goldfish ? this.deps.goldfish.check(task, check, signal ?? new AbortController().signal, () => this.deps.store.saveTask(task)) : { check, ok: false, detail: "Сервис ревью Goldfish не подключён.", wait: "сервис ревью Goldfish не подключён", source: "SnarkRoute:goldfish-review", durationMs: 0, observedAt: this.iso() };
+    if (check.type === "result_format") {
+      const started = this.now(), found = await formatFiles(task, check.extensions);
+      return { check, ok: found.good.length > 0, detail: found.good.length ? `Формат подтверждён содержимым: ${found.good.slice(0, 10).join(", ")}.` : found.wrong.length ? `Содержимое не соответствует расширению: ${found.wrong.slice(0, 10).join(", ")}.` : `Среди изменённых файлов нет ни одного .${check.extensions.join(", .")}.`,
+        content: JSON.stringify(found), source: "SnarkRoute:result-format", observedAt: this.iso(), durationMs: this.now() - started };
+    }
     if (check.type === "report") {
       const summary = task.result?.summary ?? "";
       return { check, ok: Boolean(summary.trim()), detail: "Сохранённый ответ исполнителя: сам результат текстового поручения, но не доказательство внешних фактов.", content: summary.slice(0, 12000), truncated: summary.length > 12000, source: "SnarkRoute:saved-result", observedAt: this.iso(), durationMs: 0 };
@@ -2872,7 +2878,8 @@ export function normalizeSpec(input: TaskSpec): TaskSpec {
   for (const check of checks) {
     if (check.type === "foreman" && !validForemanProbe(check.probe)) throw new AgentOpsError("BAD_SPEC", "Foreman поддерживает file/grep/nogrep/doc/fresh; команды и HTTP задаются штатными проверками.", {}, 400);
     if (check.type === "command" && (!check.command?.trim() || /[\r\n]/.test(check.command))) throw new AgentOpsError("BAD_SPEC", "Команда проверки должна быть одной программой без переводов строк.", {}, 400);
-    if (!["foreman", "command", "file_exists", "file_contains", "file_content", "image", "http", "browser_read", "process", "tool", "tool_used", "tool_observations", "acceptor_cycle", "tool_scope", "task_verified", "goldfish_review"].includes(check.type)) throw new AgentOpsError("BAD_SPEC", "Неизвестный тип проверки.", {}, 400);
+    if (!["foreman", "command", "file_exists", "file_contains", "file_content", "image", "http", "browser_read", "process", "tool", "tool_used", "tool_observations", "acceptor_cycle", "tool_scope", "task_verified", "goldfish_review", "result_format"].includes(check.type)) throw new AgentOpsError("BAD_SPEC", "Неизвестный тип проверки.", {}, 400);
+    if (check.type === "result_format" && (!Array.isArray(check.extensions) || !check.extensions.length || check.extensions.length > 10 || check.extensions.some(item => !/^[a-z0-9]{1,8}$/.test(item)))) throw new AgentOpsError("BAD_SPEC", "result_format: 1–10 расширений без точки.", {}, 400);
     if (check.type === "goldfish_review") { const problem = goldfishCheckProblem(check); if (problem) throw new AgentOpsError("BAD_SPEC", problem, {}, 400); }
     if (check.type === "http") {
       const url = new URL(check.url); if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new AgentOpsError("BAD_SPEC", "HTTP проверка требует URL без учётных данных.", {}, 400);
@@ -2965,6 +2972,7 @@ export function describeCheck(check: NonNullable<TaskSpec["checks"]>[number]): s
   if (check.type === "report") return "read the saved result";
   if (check.type === "service_state") return `read the actual state: ${check.service}`;
   if (check.type === "tool") return `independent tool ${check.tool}: ${check.json ? `${check.json.path} = ${JSON.stringify(check.json.equals)}` : ""}${check.text ? ` contains ${check.text}` : ""}`;
+  if (check.type === "result_format") return `среди изменённых файлов есть настоящий ${check.extensions.map(item => "." + item).join(" или ")}`;
   if (check.type === "tool_used") return `actual model tool call and response recorded: ${check.tool}`;
   if (check.type === "browser_read") return `SnarkBrowser independently reads ${check.url}`;
   if (check.type === "tool_observations") return "independently repeat permitted read tools and observe their current results";

@@ -10,21 +10,22 @@ export type ProjectCatalog = () => Promise<ProjectLocation[]>;
 const folders = /^(?:docs|references?|assets|materials|routes|results|output|документы|референсы|материалы|маршруты|результаты)$/i;
 const brief = /^(?:project|brief|readme|requirements|decisions|spec|references|changelog|проект|задание|бриф|требования|решения|референсы|история)\.(?:md|txt)$/i;
 const privateName = /(?:^\.|[\x00-\x1f\\/:]|password|secret|credentials|(?:^|[-_. ])(?:token|key|private|пароли|секреты)(?:[-_. ]|$))/i;
+export const privateFile = (name: string) => privateName.test(name);
 const MAX_DOC_BYTES = 64 * 1024;
 const MAX_ENTRIES = 160;
 const MAX_FILES = 96;
 const MAX_DOCS = 12;
 
-function fileKind(path: string): ProjectFile["kind"] | undefined {
+export function fileKind(path: string): ProjectFile["kind"] | undefined {
   if (/\.(?:route|orp|opt)(?:\.(?:json|ya?ml))?$/i.test(path)) return "route";
   if (/\.(?:md|txt|pdf|docx|xlsx|pptx)$/i.test(path)) return "document";
-  if (/\.(?:png|jpe?g|webp|gif|tiff?|psd|svg|mp4|mov|webm|wav|mp3|ogg|flac|blend|glb)$/i.test(path)) {
+  if (/\.(?:png|jpe?g|webp|gif|tiff?|psd|psb|ai|svg|mp4|mov|webm|wav|mp3|ogg|flac|blend|glb|gltf|fbx|obj|stl|aep|prproj|toe|drp|c4d)$/i.test(path)) {
     return /^(?:references?|референсы)\//i.test(path) ? "reference" : "media";
   }
 }
 
 // The directory and all children are selected by the server. Never take a filename from a request.
-async function readSmall(path: string, limit = MAX_DOC_BYTES) {
+export async function readSmall(path: string, limit = MAX_DOC_BYTES) {
   const info = await lstat(path);
   if (!info.isFile() || info.nlink !== 1 || info.size > limit || relative(path, await realpath(path))) throw new Error("Unavailable file");
   const file = await open(path, "r");

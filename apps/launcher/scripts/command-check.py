@@ -32,6 +32,10 @@ class CommandStand(project["ProjectStand"]):
             dict(id="service:factory", kind="service", title="Фабрика", summary="Пауза по расписанию",
                  permitted=True, status={"registered": True, "available": False}, cost="none", invoke="status"),
         ]}
+        self.replies[ROOT + "registry"] = {"sources": {"factory": {"count": 1}}, "items": [
+            dict(system="factory-jobs", externalId="job-1", title="Печать открыток", state="needs_owner", detail="Нужен макет", updatedAt="2026-12-20T10:00:00Z"),
+            dict(system="factory", externalId="old", title="Готовое", state="done", updatedAt="2026-12-20T10:00:00Z"),
+        ]}
 
     def serve(self, route):
         req = route.request
@@ -39,6 +43,8 @@ class CommandStand(project["ProjectStand"]):
         if not req.url.startswith(ORIGIN + "/"):
             return super().serve(route)
         path = url.path
+        if path == "/logs":
+            return route.fulfill(path=self.dist / "index.html")
         if req.method == "GET" and ((path == ROOT + "tasks" and url.query.startswith("view=commands&"))
                 or re.fullmatch(ROOT + r"tasks/t-[0-9a-f-]+/(?:result|media-result|text-result|changes)", path)):
             full = path + ("?" + url.query if url.query else "")
@@ -86,6 +92,18 @@ def check(page, stand, api, folder, media):
     expect(button("Показать инструменты для изображений")).to_be_visible()
     command("Покажи, почему остановилась Фабрика")
     expect(dialog).to_contain_text("Пауза по расписанию")
+    expect(dialog).to_contain_text("Печать открыток")
+    expect(dialog).to_contain_text("Нужен макет")
+    expect(dialog).not_to_contain_text("Готовое")
+    query.fill("Освободи память для Blender")
+    expect(dialog).to_contain_text("Открыть управление памятью")
+    expect(dialog).to_contain_text("Профиль «Работаю с графикой»")
+    query.fill("Открой Проекты")
+    expect(dialog.locator("li").first).to_contain_text("Раздел Мастерской")
+    query.fill("Открой Boojum")
+    expect(dialog.locator("li").first).to_contain_text("Открыть приложение")
+    query.fill("эскиз маяка")
+    expect(dialog).to_contain_text("Утверждённый эскиз маяка")
     query.fill("Продолжи вчерашнюю задачу")
     expect(dialog).to_contain_text("Черновик вчерашнего дня")
     query.fill("Покажи изменения Claude за сегодня")
@@ -120,6 +138,9 @@ def check(page, stand, api, folder, media):
     page.get_by_label("Критерии приёмки", exact=False).fill("Пункт один\nПункт два")
     page.get_by_label("Ожидаемый результат", exact=True).fill("План работы")
     page.get_by_label("Формат результата", exact=True).fill("Markdown")
+    page.locator(".workshopCompose").get_by_role("combobox", name="Кто проверяет").select_option("strong")
+    expect(page.locator(".workshopCompose")).to_contain_text("Сейчас: ")
+    expect(page.locator(".workshopCompose")).to_contain_text("платные API поручению закрыты")
     page.locator(".workshopCompose").get_by_role("combobox", name="Приоритет").select_option("high")
     page.get_by_label("Когда запускать из очереди").select_option("computer_free")
     future = (datetime.now() + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M")
@@ -196,7 +217,17 @@ def check(page, stand, api, folder, media):
     expect(materials.locator("li")).to_have_count(0)
     assert len(stand.saved) == 1
     task_id, submitted = stand.saved[0]
+    page.goto(ORIGIN + "/logs")
+    command("Черновик с отдельной страницы")
+    dialog.get_by_role("button", name=re.compile("^Подготовить поручение")).click()
+    expect(draft).to_have_value("Черновик с отдельной страницы", timeout=20000)
+    page.goto(ORIGIN + "/logs")
+    command("Открой Проекты")
+    expect(dialog.locator("li").first).to_contain_text("Раздел Мастерской")
+    query.press("Enter")
+    expect(page.get_by_role("tab", name="Проекты", exact=True)).to_have_attribute("aria-selected", "true", timeout=20000)
     assert not stand.errors, stand.errors
+    print("Palette on a separate page: draft and section carried to the main window", flush=True)
     page.close()
     api.send(action="restart")
     api.send(method="POST", path=ROOT + "owner-session", body={})
@@ -205,6 +236,7 @@ def check(page, stand, api, folder, media):
     assert saved["state"] == "paused" and saved["attempts"] == [] and spec["dispatch"] == "manual"
     assert spec["projectId"] == submitted["projectId"] and spec["workspace"] == api.fixture["first"]
     assert spec["runWhen"] == "computer_free"
+    assert spec["review"]["forceStrong"] is True and not (spec.get("budget") or {}).get("providerCost")
     assert spec["priority"] == 70 and spec["deadline"] == submitted["deadline"]
     assert spec["acceptance"] == ["Пункт один", "Пункт два"] and "Markdown" in spec["expectedResult"]
     prompt = saved["handoff"]["prompts"][0]["text"]

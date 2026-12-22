@@ -104,8 +104,8 @@ export class AdvancedDispatch {
     const recommended = available[0];
     const nextCandidate = candidates.find(candidate => candidate !== recommended);
     return { taskKind: task.spec.requirements?.kind ?? "text", reason: recommended
-      ? `Router/лестница выбрали первый доступный подходящий вариант: ${recommended.reason}. Квота взята из общего журнала.`
-      : "Нет доступного подходящего кандидата: сохранённые причины и квоты показаны, запуск не предлагается.",
+      ? `первый доступный по общему порядку исполнителей, ${recommended.reason}. Квота взята из общего журнала.`
+      : "сейчас никого: ни один подходящий исполнитель не доступен. Причины и квоты показаны ниже.",
       ...(recommended ? { recommended } : {}), ...(nextCandidate ? { nextCandidate } : {}), candidates };
   }
 }

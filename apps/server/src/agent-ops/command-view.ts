@@ -6,9 +6,19 @@ import { changeText, resultFiles } from "./proof-plan";
 import { AgentOpsError } from "./tasks";
 import type { AgentTask } from "./types";
 
-type Query = { scope?: string; from?: string; until?: string };
+type Query = { scope?: string; from?: string; until?: string; q?: string };
 
 export function commandTasks(visible: AgentTask[], query: Query) {
+  if (query.scope === "search") {
+    // The whole visible queue, not the window the page happens to hold; archived tasks are found too and say so.
+    const words = (query.q ?? "").slice(0, 200).toLowerCase().replaceAll("ё", "е").split(/\s+/).filter(Boolean);
+    if (!words.length) throw new AgentOpsError("BAD_REQUEST", "Нужны слова для поиска.", {}, 400);
+    const hits = visible.flatMap(task => {
+      const title = task.title.toLowerCase().replaceAll("ё", "е"), all = [task.id, title, task.spec.goal.toLowerCase().replaceAll("ё", "е")].join(" ");
+      return words.every(word => all.includes(word)) ? [{ task, near: words.every(word => title.includes(word)) || task.id === words[0] }] : [];
+    }).sort((a, b) => Number(b.near) - Number(a.near) || b.task.updatedAt.localeCompare(a.task.updatedAt));
+    return { ok: true, total: hits.length, tasks: hits.slice(0, 12).map(({ task }) => ({ id: task.id, title: task.title, at: task.updatedAt, state: task.state, changes: [], totalFiles: 0, ...(task.archivedAt ? { archived: true } : {}) })) };
+  }
   const from = Date.parse(query.from ?? ""), until = Date.parse(query.until ?? "");
   const changes = query.scope === "claude";
   if ((!changes && query.scope !== "yesterday") || !(until > from && until - from <= 26 * 3600000)) {

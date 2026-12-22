@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { commandIntent, mergePrompt, toolSearchIntent } from "./commandIntent";
+import { commandIntent, mergePrompt, openTarget, toolSearchIntent } from "./commandIntent";
 import { catalogMatches } from "./WorkshopToolsCatalog";
 import { checkBatch, validLinks } from "./draftFiles";
 
@@ -16,6 +16,11 @@ describe("commands and draft materials", () => {
     expect(commandIntent("Освободи память для Blender")).toBe("memory");
     expect(commandIntent("Поставь тяжёлую обработку на ночь")).toBe("night");
     expect(commandIntent("Объясни, почему остановилась Фабрика в рассказе")).toBeUndefined();
+  });
+  it("drops only a leading command verb from the search", () => {
+    expect(openTarget("Открой Boojum")).toBe("Boojum"); expect(openTarget("перейди в раздел Система.")).toBe("Система"); expect(openTarget("Запусти приложение Живой холст")).toBe("Живой холст");
+    for (const text of ["Открой", "Нарисуй маяк", "Не открывай Boojum"]) expect(openTarget(text)).toBeUndefined();
+    expect(commandIntent("Что требует внимания?")).toBe("attention"); expect(commandIntent("Что требует внимания в сценарии")).toBeUndefined();
   });
   it("finds capabilities by action in Russian and preserves the query", () => {
     expect(toolSearchIntent("Чем можно убрать фон?")).toBe("убрать фон");

@@ -170,6 +170,21 @@ describe("D-28 owner dispatch to advanced executors", () => {
     } finally { unblock(); await h.close(); }
   });
 
+  it("suggests an executor from the live list with its quota, names the reasons of the rest, and starts nobody", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.owner, spec(h.work));
+      const first = await h.advanced.recommend(task.id, h.owner);
+      expect(first.recommended).toMatchObject({ executor: expect.stringMatching(/^(codex_cli|claude_code)$/), model: expect.any(String), available: true });
+      expect(first.candidates.map(item => item.executor).sort()).toEqual(["claude_code", "codex_cli"]);
+      // An exhausted subscription is passed over and says why.
+      h.ledger.recordQuotaReport(first.recommended!.executor, { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 100, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] });
+      const second = await h.advanced.recommend(task.id, h.owner);
+      expect(second.recommended?.executor).not.toBe(first.recommended!.executor); expect(second.candidates.find(item => item.executor === first.recommended!.executor)).toMatchObject({ available: false, reason: expect.stringMatching(/[а-я]/i) });
+      expect(h.calls).toEqual([]); expect(h.service.get(task.id)).toMatchObject({ state: "paused", attempts: [] });
+    } finally { await h.close(); }
+  });
+
   it("a prepared task waits «Готова к передаче» and no executor runs it by itself", async () => {
     const h = await harness();
     try {

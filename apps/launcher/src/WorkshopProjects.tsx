@@ -3,6 +3,8 @@ import { useRemembered } from "./remembered";
 import { FolderOpen, Image, Plus, Search, X } from "lucide-react";
 import { ProjectContext } from "./ProjectContext";
 import { projectPreset } from "./projectLinks";
+import { PROJECT_PRIORITY, PROJECT_STATUS, day, daysLeft } from "./ProjectCard";
+import { useWorkshopResource } from "./workshopActivity";
 import { updateShortcuts, withProject } from "./shortcuts";
 import { dataFailure } from "./workshopResource";
 import { DiscoveryStatus, discoveryMatch, type DiscoveryData, type WorkshopRequest } from "./WorkshopToolsCatalog";
@@ -50,7 +52,8 @@ export function saveProjectCover(request: WorkshopRequest, projectId: string, im
   return request<ProjectsReply>("/api/libraries/projects/" + encodeURIComponent(projectId) + "/cover", jsonPost({ imageId }));
 }
 
-export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request, onRefresh, canEdit = false, active = true, onDraftTask, onOpenCanvas, onOpenBoojum, tasks, onOpenTask }: {
+export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request, onRefresh, canEdit = false, active = true, onDraftTask, onOpenCanvas, onOpenBoojum, tasks, onOpenTask, onOpenApp }: {
+  onOpenApp?: (id: string) => void;
   apiBase: string;
   data: DiscoveryData<WorkshopProject[]>;
   selectedId?: string;
@@ -66,6 +69,9 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
   onOpenTask?: (id: string) => void;
 }) {
   const [query, setQuery] = useRemembered("projects.query", "");
+  const [status, setStatus] = useRemembered("projects.status", "");
+  const cards = useWorkshopResource(apiBase + "/api/agent-ops/project-cards@" + canEdit, signal => request!<{ cards: Record<string, { status?: string; priority?: string; deadline?: string }> }>("/api/agent-ops/project-cards", { signal }),
+    { enabled: canEdit && active && Boolean(request), interval: 120_000, changeEvent: "snarkroute:project-cards-changed" }).value?.cards ?? {};
   const [adding, setAdding] = useState(false);
   const [folder, setFolder] = useState("");
   const [busy, setBusy] = useState("");
@@ -76,7 +82,7 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
   const selected = projects.find(project => project.id === selectedId);
   const openedId = active ? selected?.id : undefined, openedTitle = selected && projectTitle(selected);
   useEffect(() => { if (openedId && openedTitle) updateShortcuts(state => withProject(state, { id: openedId, title: openedTitle })); }, [openedId, openedTitle]);
-  const shown = projects.filter(project => discoveryMatch(query, projectTitle(project), project.path));
+  const shown = projects.filter(project => discoveryMatch(query, projectTitle(project), project.path) && (!status || (cards[project.id]?.status ?? "none") === status));
   const editable = canEdit && request && (data.state === "empty" || data.state === "ready") ? request : undefined;
 
   async function perform(label: string, job: (send: WorkshopRequest) => Promise<void>) {
@@ -146,6 +152,7 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
       <label className="workshopDiscoverySearch"><Search size={17} aria-hidden="true" />
         <input type="search" value={query} onChange={event => setQuery(event.target.value)} aria-label="Поиск проекта" placeholder="Название или папка" />
       </label>
+      <label className="workshopDiscoveryField"><span>Статус</span><select value={status} onChange={event => setStatus(event.target.value)}><option value="">Все</option>{Object.entries(PROJECT_STATUS).map(([id, name]) => <option key={id} value={id}>{name}</option>)}<option value="none">Не указан</option></select></label>
       {editable && <button type="button" onClick={() => setAdding(value => !value)} aria-expanded={adding}>Добавить папку</button>}
     </div>
     {adding && editable && <form className="workshopDiscoveryToolbar" onSubmit={event => { event.preventDefault(); addFolder(); }}>
@@ -172,7 +179,7 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
         {editable && onDraftTask && <button type="button" disabled={Boolean(busy)} onClick={() => onDraftTask(selected)}>Подготовить поручение</button>}
       </div>
       {active && editable && <ProjectContext key={selected.id + selected.path} apiBase={apiBase} link={projectPreset(selected)}
-        onOpenTask={onOpenTask} onOpenBoojum={onOpenBoojum ? file => void perform("boojum", () => onOpenBoojum(selected, file)) : undefined} />}
+        onOpenTask={onOpenTask} onOpenApp={onOpenApp} onOpenBoojum={onOpenBoojum ? file => void perform("boojum", () => onOpenBoojum(selected, file)) : undefined} />}
       {request && <ProjectMaterials key={selected.id} apiBase={apiBase} project={selected} request={request} active={active}
         onChooseCover={editable ? image => chooseCover(selected, image) : undefined} busy={Boolean(busy)} />}
       {!request && tasks && <details className="workshopDiscoveryDetails">
@@ -191,6 +198,7 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
             aria-current={project.id === selectedId || undefined} onClick={() => onSelect(project.id)}>{projectTitle(project)}</button>
           <p>{project.path}</p>
           {project.current && <span className="workshopDiscoveryMeta">Текущий проект</span>}
+          {cards[project.id] && <span className="workshopDiscoveryMeta">{[PROJECT_STATUS[cards[project.id]!.status ?? ""], cards[project.id]!.priority && `приоритет: ${PROJECT_PRIORITY[cards[project.id]!.priority!]!.toLowerCase()}`, cards[project.id]!.deadline && `срок ${day(cards[project.id]!.deadline!)}, ${daysLeft(cards[project.id]!.deadline!)}`].filter(Boolean).join(" · ")}</span>}
         </li>;
       })}
     </ul>

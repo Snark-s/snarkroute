@@ -63,6 +63,8 @@ export type TaskCheck =
   | { type: "change"; path: string; part: number; parts: number; base?: string }
   | { type: "change_list"; files: string[]; omitted: string[] }
   | { type: "report"; omitted: string[] }
+  /** At least one file the server saw changed has this extension and really is such a file. */
+  | { type: "result_format"; extensions: string[] }
   | { type: "service_state"; service: "queue" | "tech_radar" }
   | { type: "file_exists"; path: string }
   | { type: "file_contains"; path: string; text: string }

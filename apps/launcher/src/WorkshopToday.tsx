@@ -39,7 +39,7 @@ type Priority = "low" | "normal" | "high" | "urgent";
 type Kind = "text" | "analysis" | "code_edit" | "code_review";
 type Draft = ProjectLink & {
   text: string; key: string; files?: DraftFile[]; links?: string;
-  deadline?: string; format?: string; review?: string;
+  deadline?: string; format?: string; review?: string; strong?: boolean;
   runWhen?: "computer_free"; kind?: Kind; priority?: Priority; expectedResult?: string; criteria?: string;
 };
 type Preset = ProjectLink & { text?: string; runWhen?: "computer_free" };
@@ -94,6 +94,15 @@ function ResultActions({ apiBase, task, reviewId }: { apiBase: string; task: Age
     </details> : null}
     {message ? <small role="status">{message}</small> : null}
   </div>;
+}
+
+/** Who could take the order right now and why not the others: the same words as in the bar above. */
+export function executorsNow(executors: AgentOpsStatus["executors"]): string {
+  return executors.filter(item => ["codex_cli", "claude_code"].includes(item.id)).map(item => {
+    const left = Math.min(...(item.ledger.quota.windows ?? []).map(window => 100 - (window.usedPercent ?? 100)));
+    const ready = item.probe?.installed && item.probe.authenticated !== false && item.availability.usable;
+    return `${item.label}: ${ready ? "доступен" : item.availability.reason ?? item.probe?.detail ?? "недоступен"}${Number.isFinite(left) ? `, остаток квоты ${Math.max(0, Math.round(left))}%` : ", квота неизвестна"}`;
+  }).join(" · ") || "сведений об исполнителях нет";
 }
 
 /** Progress is only what the Acceptor confirmed; without a check there is no percentage to show. */
@@ -286,7 +295,7 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
         body: JSON.stringify({
           title: prompt.split("\n")[0].slice(0, 100), summary: prompt, prompt,
           source: "Мастерская · Сегодня", idempotencyKey: draft.key, ...projectPayload(draft),
-          runWhen: draft.runWhen, kind: draft.kind, priority: draft.priority, expectedResult: expectedResult || undefined,
+          runWhen: draft.runWhen, kind: draft.kind, priority: draft.priority, expectedResult: expectedResult || undefined, resultFormat: draft.format?.trim() || undefined, review: draft.strong ? "strong" : undefined,
           doneCriteria, deadline: deadline?.toISOString(),
           attachments: attachments.length ? attachments : undefined, links: links.length ? links : undefined,
         }),
@@ -374,6 +383,8 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
             <option>Проверить результат и приложить подтверждение.</option>
             <option>Проверить результат, граничные случаи и регрессии. Приложить отчёт.</option>
           </select></label>
+          <label>Кто проверяет <select value={draft.strong ? "strong" : ""} disabled={sending} onChange={event => changeDraft({ strong: event.target.value === "strong" || undefined })}>
+            <option value="">Как решит Приёмщик</option><option value="strong">Сразу сильная модель по подписке</option></select></label>
           <label>Ожидаемый результат <input value={draft.expectedResult ?? ""} disabled={sending} maxLength={4000}
             onChange={event => changeDraft({ expectedResult: event.target.value })} /></label>
           <label>Критерии приёмки, по одному на строку <textarea value={draft.criteria ?? ""} disabled={sending} rows={3} maxLength={6000}
@@ -390,7 +401,8 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
         {draft.files?.map(file => <span key={file.id}>{file.name}</span>)}
         {draft.links && <pre>{draft.links}</pre>}
         {draft.projectId && <small>Источники проекта «{draft.project}» показаны в разделе «Что войдёт в поручение».</small>}
-        <small>После сохранения вы сможете выбрать исполнителя и модель. Автоматического запуска и оплаты нет.</small>
+        {owner && data.value ? <span>Сейчас: {executorsNow(data.value.executors)}</span> : null}
+        <small>После сохранения вы сможете выбрать исполнителя и модель, система предложит подходящих. Одно нажатие — один запуск по подписке. Автоматического запуска нет, платные API поручению закрыты.</small>
       </details>
       <button className="secretaryButton primary" type="submit" disabled={!owner || sending || adding || !!incoming || !draft.text.trim()}>{sending ? "Сохраняю…" : "Подготовить к передаче"}</button>
       {saved ? <p role="status"><a href={taskLink(saved)}>Поручение готово к передаче</a></p> : null}

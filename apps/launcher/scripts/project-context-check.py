@@ -79,7 +79,7 @@ class ProjectStand(base["Stand"]):
             assert request.method == "POST"
             return route.fulfill(json={"url": STUDIO if "boojum" in path else CANVAS, "started": False})
         if path in [LIB, LIB + "/add", LIB + "/open"] or path in [
-                ROOT + name for name in ("status", "owner-session", "project-context", "project-file", "project-route", "handoff/prepare")]:
+                ROOT + name for name in ("status", "owner-session", "project-context", "project-file", "project-card", "project-card/open-folder", "project-cards", "project-search", "project-route", "handoff/prepare")]:
             self.calls[path] += 1
             payload = request.post_data_json if request.post_data else None
             response = self.api.send(method=request.method, path=path,
@@ -125,6 +125,54 @@ def run(browser, dist, api):
     card.get_by_role("button", name="Версии", exact=True).first.click()
     expect(card.locator(".projectVersions")).to_contain_text("Сейчас")
     expect(card.locator(".projectVersions")).to_contain_text("не ведётся в git")
+    card.get_by_label("Тип материала").select_option("reference")
+    card.get_by_role("button", name="Просмотр", exact=True).first.click()
+    image = card.locator(".projectPreview img")
+    expect(image).to_be_visible()
+    assert image.evaluate("img => img.decode().then(() => img.naturalWidth)") == 1
+    card.get_by_role("button", name="Открыть в программе", exact=True).first.click()
+    page.wait_for_timeout(500)
+    assert api.send(action="opened")["opened"][-1].endswith("маяк.png")
+    card.get_by_label("Тип материала").select_option("")
+    versions = card.get_by_label("Версии и правки")
+    versions.select_option("week")
+    expect(card.get_by_text("result.txt", exact=True)).to_be_visible()
+    versions.select_option("saved")
+    expect(card.get_by_text("result.txt", exact=True)).to_have_count(0)
+    versions.select_option("")
+    card.get_by_label("Найти материал").fill("неон")
+    card.get_by_role("button", name="Искать внутри файлов").click()
+    expect(card.locator(".projectInside")).to_contain_text("PROJECT.md:8")
+    card.get_by_label("Найти материал").fill("")
+    # Outside the project and outside hidden folders, whose files are never attached.
+    outside = tempfile.TemporaryDirectory(prefix="workshop-card-")
+    loose = Path(outside.name).resolve() / "смета, итог.md"
+    loose.write_text("Итого двенадцать", encoding="utf8")
+    card.get_by_role("button", name="Изменить карточку").click()
+    card.get_by_label("Описание", exact=True).fill("Фильм о северном маяке")
+    card.locator(".projectCardForm").get_by_role("combobox", name="Статус").select_option("active")
+    card.locator(".projectCardForm").get_by_role("combobox", name="Приоритет").select_option("high")
+    card.get_by_label("Срок", exact=True).fill("2030-02-01")
+    card.get_by_label("Отдельные файлы, по одному на строку").fill(str(loose))
+    card.get_by_label("Другие папки проекта, по одной на строку").fill(api.fixture["second"] + "-нет")
+    card.get_by_label("Boojum", exact=True).check()
+    card.get_by_role("button", name="Сохранить карточку").click()
+    expect(card.locator(".projectCard [role=status]")).to_contain_text("Не найдено")
+    card.get_by_label("Другие папки проекта, по одной на строку").fill(str(loose.parent))
+    card.get_by_role("button", name="Сохранить карточку").click()
+    expect(card.locator(".projectCard")).to_contain_text("В работе · приоритет: высокий · срок 01.02.2030")
+    expect(card).to_contain_text("Фильм о северном маяке")
+    expect(card.get_by_text("привязан, лежит вне папки проекта")).to_be_visible()
+    card.get_by_role("button", name=str(loose.parent), exact=True).click()
+    expect(card.locator(".projectCard [role=status]")).to_contain_text("Папка открыта")
+    assert Path(api.send(action="opened")["opened"][-1]) == loose.parent
+    card.get_by_text(re.compile("^История изменений")).click()
+    expect(card.get_by_text("Статус: пусто → В работе")).to_be_visible()
+    card.get_by_text(re.compile("^Финансы")).click()
+    expect(card).to_contain_text("Отдельного лимита у проекта нет")
+    assert loose.read_text(encoding="utf8") == "Итого двенадцать"
+    outside.cleanup()
+    print("Project card with a refused folder, attached file, preview, open, text search and history passed", flush=True)
     card.get_by_label("Тип материала").select_option("route")
     for width in (390, 1280, 1366, 1440, 1920):
         page.set_viewport_size({"width": width, "height": 844})
