@@ -22,10 +22,12 @@ async function main() {
     const { createPreviewQueue } = await import("./workshop-preview-agent-ops");
     const root = join(dir, "projects"), first = join(root, "Маяк"), second = join(root, "Маяк-2");
     const url = "http://127.0.0.1:4518";
+    // What the stand would have shown on the desktop.
+    const opened: string[] = [];
     const open = async () => {
       const ops = await createPreviewQueue(url, dir);
       const api = Fastify(), codes = new OwnerLoginCodes();
-      registerAgentOpsRoutes(api, { ops: Promise.resolve(ops), codes });
+      registerAgentOpsRoutes(api, { ops: Promise.resolve(ops), codes, openFolder: path => { opened.push(path); } });
       await registerLibraryRoutes(api);
       await api.ready();
       let session = "";
@@ -85,6 +87,26 @@ async function main() {
           demo.task.attempts.push({ n: 1, executor: "claude", startedAt: now, endedAt: now, changedFiles: ["отчёт.md"] });
           Object.assign(task, { result: { ...task.result, summary: "Эскиз принят", changedFiles: ["references/маяк.png", ...(req.media ? ["demo.wav", "demo.webm"] : [])] } });
           reply({ seeded: true });
+        } else if (req.action === "today-sample") {
+          // «Running» is written by hand: no executor works here. The other two orders and the results are real queue records.
+          await mkdir(join(first, "docs"), { recursive: true });
+          await writeFile(join(first, "docs", "Смета, итог.md"), "Итого 12");
+          await writeFile(join(first, "docs", "запуск.cmd"), "exit");
+          const running = await app.ops.tasks.submit(owner, { goal: "Собрать ролик маяка", workspace: second, dispatch: "manual" });
+          running.task.state = "running";
+          running.task.executor = "claude_code";
+          running.task.attempts.push({ n: 1, executor: "claude_code", startedAt: new Date().toISOString() });
+          const names: Record<string, string> = { running: running.task.id };
+          for (const [key, goal] of [["pause", "Поставить на паузу"], ["cancel", "Отменить ненужное"]]) names[key!] = (await app.ops.tasks.submit(owner, { goal, workspace: second, access: "read" })).task.id;
+          const extra = await app.ops.tasks.submit(owner, {
+            goal: "Смета маяка", workspace: first, checks: [{ type: "file_contains", path: "docs/Смета, итог.md", text: "Итого" }],
+            criteria: [{ id: "sum", description: "Итог посчитан", required: true, checkIndexes: [0], review: "machine" }],
+          }, { inspectExisting: true });
+          await app.ops.tasks.verify(extra.task.id, owner);
+          Object.assign(extra.task, { result: { ...extra.task.result, summary: "Смета готова", changedFiles: ["docs/Смета, итог.md", "docs/запуск.cmd"] } });
+          reply({ ...names, result: extra.task.id, state: extra.task.state });
+        } else if (req.action === "opened") {
+          reply({ opened });
         } else if (req.action === "restart") {
           await app.close();
           app = await open();
@@ -102,7 +124,7 @@ async function main() {
           assert.ok(allowed.includes(req.path) || (req.method === "GET" && (
             (target.pathname === "/api/agent-ops/tasks" && target.searchParams.get("view") === "commands")
             || /^\/api\/agent-ops\/tasks\/t-[a-f0-9-]+(?:\/(?:handoff|result|text-result|media-result|changes))?$/.test(target.pathname)
-          )));
+          )) || (req.method === "POST" && /^\/api\/agent-ops\/tasks\/t-[a-f0-9-]+\/(?:pause|cancel|owner-review|open-file|open-folder)$/.test(target.pathname)));
           // The stand never opens windows on the owner's desktop.
           if (req.path === "/api/agent-ops/project-file") assert.equal(req.body.action, "versions");
           if (["/api/libraries/projects/add", "/api/libraries/projects/open"].includes(req.path)) assert.equal(req.body.path, first);

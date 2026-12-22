@@ -12,7 +12,9 @@
 .tasksPage .serviceBlock > h3 { background: #0f1222; }
 .tasksPage .secretaryArchive summary { padding: 8px 0; }
 .tasksPage .goalCardNew { flex: none; border: 1px solid #262b47; border-radius: 12px; background: #161a2e; padding: 10px 12px; }
-.tasksPage .goalCardNew > summary { cursor: pointer; display: flex; flex-direction: column; gap: 3px; list-style: none; }
+.tasksPage .goalCardNew > summary { cursor: pointer; display: flex; flex-direction: column; gap: 3px; list-style: none; position: relative; padding-right: 20px; }
+.tasksPage .goalCardNew > summary::after { content: "▾"; position: absolute; right: 2px; top: 0; color: #8d96b5; }
+.tasksPage .goalCardNew[open] > summary::after { content: "▴"; }
 .tasksPage .goalCardNew.stalled, .tasksPage .goalCardNew.needs_owner { border-color: #5a3341; }
 .tasksPage .goalTitleLine { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; font-size: 14px; }
 .tasksPage .goalMeta { color: #a3a8c6; font-size: 12px; }

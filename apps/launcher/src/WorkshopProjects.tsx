@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useRemembered } from "./remembered";
 import { FolderOpen, Image, Plus, Search, X } from "lucide-react";
 import { ProjectContext } from "./ProjectContext";
 import { projectPreset } from "./projectLinks";
@@ -64,7 +65,7 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
   tasks?: ProjectTask[];
   onOpenTask?: (id: string) => void;
 }) {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useRemembered("projects.query", "");
   const [adding, setAdding] = useState(false);
   const [folder, setFolder] = useState("");
   const [busy, setBusy] = useState("");

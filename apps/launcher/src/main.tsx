@@ -52,6 +52,8 @@ import { ProviderMoneyCard } from "./ProviderMoneyCard";
 import { ProviderKeysCard } from "./ProviderKeysCard";
 import { TechRadarCard } from "./TechRadarCard";
 import { useSecretaryInbox } from "./SecretaryPanel";
+import { useRemembered, useRememberedDetails } from "./remembered";
+import { readStartSection } from "./startSection";
 import { OwnerLibraries } from "./OwnerLibraries";
 import { useBridgeInbox } from "./BridgePanel";
 import { GoalsPanel, OwnerMailPanel } from "./GoalsPanel";
@@ -95,13 +97,14 @@ const workshopTabs = [
 
 const previewMode = import.meta.env.VITE_WORKSHOP_PREVIEW === "1";
 const tabStorageKey = "snarkroute.workshop.section";
+const startSections = workshopTabs.map(({ id, label }) => ({ id, label }));
 function sectionFromUrl(useSaved = false): string {
   const section = location.hash.slice(1).split(/[?&]/, 1)[0];
   if (section === "bridge-panel") return "secretary";
   if (workshopTabs.some(tab => tab.id === section)) return section;
   if (useSaved) {
     try {
-      const saved = localStorage.getItem(tabStorageKey);
+      const start = readStartSection(), saved = start === "last" ? localStorage.getItem(tabStorageKey) : start;
       if (saved && workshopTabs.some(tab => tab.id === saved)) return saved;
     } catch { /* private browsing */ }
   }
@@ -121,15 +124,21 @@ function useWorkshopScroll(section: string, item?: string) {
     return () => { window.removeEventListener("pagehide", save); save(); history.scrollRestoration = previousRestoration; };
   }, []);
   useEffect(() => {
-    const frame = window.requestAnimationFrame(() => {
-      if (!item && location.hash !== "#bridge-panel") {
-        const previous = positions.current[section];
-        window.scrollTo(0, typeof previous === "number" && Number.isFinite(previous) ? previous : 0);
-      }
-    });
-    const read = () => { positions.current[section] = Math.max(0, window.scrollY); };
+    const saved = positions.current[section], target = !item && location.hash !== "#bridge-panel" ? (typeof saved === "number" && Number.isFinite(saved) ? saved : 0) : undefined;
+    // After a reload the section is still short; the place is reached when its data arrive, unless the person scrolls first.
+    let restoring = target !== undefined, frame = 0;
+    const until = performance.now() + 4000;
+    const settle = () => {
+      if (!restoring) return;
+      window.scrollTo(0, target!);
+      if (Math.abs(window.scrollY - target!) <= 1 || performance.now() > until) restoring = false; else frame = window.requestAnimationFrame(settle);
+    };
+    frame = window.requestAnimationFrame(settle);
+    const read = () => { if (!restoring) positions.current[section] = Math.max(0, window.scrollY); };
+    const taken = () => { restoring = false; };
     window.addEventListener("scroll", read, { passive: true });
-    return () => { window.cancelAnimationFrame(frame); window.removeEventListener("scroll", read); };
+    for (const name of ["wheel", "touchstart", "keydown", "pointerdown"]) window.addEventListener(name, taken, { passive: true });
+    return () => { window.cancelAnimationFrame(frame); window.removeEventListener("scroll", read); for (const name of ["wheel", "touchstart", "keydown", "pointerdown"]) window.removeEventListener(name, taken); };
   }, [section, item]);
 }
 function taskLink(id: string) { return "/agent-ops?task=" + encodeURIComponent(id); }
@@ -164,8 +173,10 @@ function Launcher({ loginError }: { loginError: string }) {
   const [commandOpen, setCommandOpen] = useState(false);
   const [preset, setPreset] = useState<ProjectLink & { text?: string; runWhen?: "computer_free" }>();
   useWorkshopScroll(activeTab, selection.get("id") ?? undefined);
+  const page = useRef<HTMLElement>(null);
+  useRememberedDetails(page);
   const [visited, setVisited] = useState(() => new Set([activeTab]));
-  const [diagnostics, setDiagnostics] = useState(true);
+  const [diagnostics, setDiagnostics] = useRemembered("board", true);
   const [localLoginError, setLocalLoginError] = useState("");
   const { hasToken, revision } = useOwnerSession();
   const { status, data: statusData } = useAgentOpsStatus(apiBase);
@@ -264,7 +275,7 @@ function Launcher({ loginError }: { loginError: string }) {
   }
 
 
-  return <main className="launcherPage workshopHome">
+  return <main className="launcherPage workshopHome" ref={page}>
     <header className="workshopHeader">
       <div className="workshopMasthead">
         <div className="launcherBrand"><img src="/launcher-icon.png" alt="" /><h1>Локальная мастерская</h1></div>
@@ -313,7 +324,7 @@ function Launcher({ loginError }: { loginError: string }) {
     <div className="workshopPane">
     {workshopTabs.filter(tab => visited.has(tab.id) || tab.id === activeTab).map(tab => <WorkshopPanelActivity.Provider key={tab.id} value={activeTab === tab.id}>
       <section className="appGrid workshopPanel" id={`workshop-panel-${tab.id}`} role="tabpanel" aria-labelledby={`workshop-tab-${tab.id}`} hidden={activeTab !== tab.id}>
-      {tab.id === "today" ? <WorkshopToday apiBase={apiBase} data={statusData} owner={owner} taskLink={taskLink} attention={attention} preset={preset} onNavigate={navigate}
+      {tab.id === "today" ? <WorkshopToday apiBase={apiBase} data={statusData} owner={owner} taskLink={taskLink} attention={attention} preset={preset} onNavigate={navigate} sections={startSections}
         onOpenApp={id => { const app = apps.find(item => item.id === id); if (app) void openApp(app); }} /> : null}
       {tab.id === "projects" ? <WorkshopProjects apiBase={apiBase} data={owner ? { ...projects, value: projects.value?.projects } : { state: "unauthorized" }}
         selectedId={activeTab === "projects" ? selection.get("id") ?? undefined : undefined} onSelect={id => navigate("projects", id)}
@@ -340,7 +351,7 @@ function Launcher({ loginError }: { loginError: string }) {
           ["Доработка", "Точечные художественные правки", "Сохрани исходную версию. Измени только запрошенное, сравни результат с исходником."],
           ["Пространство", "Интерактивные трёхмерные миры", "Создай интерактивное пространство. Проверь геометрию, свет, звук и навигацию. Рассмотри Three.js/WebGPU."]
         ].map(([title, description, instruction]) => <div className="appCard" key={title}>
-          <button className="cardMain" onClick={() => { setPreset({ text: "Творческий режим: " + title + "\\n" + instruction + "\\nЗадача: " }); navigate("today"); }}>
+          <button className="cardMain" onClick={() => { setPreset({ text: "Творческий режим: " + title + "\n" + instruction + "\nЗадача: " }); navigate("today"); }}>
             <span className="appIcon"><Sparkles /></span><span className="appCopy"><strong>{title}</strong><small>{description}</small></span><span className="cardFooter">Создать задачу <ArrowUpRight /></span>
           </button>
         </div>)}
@@ -366,7 +377,7 @@ function Launcher({ loginError }: { loginError: string }) {
       {tab.id === "system" ? <AgentOpsCard apiBase={apiBase} /> : null}
       {tab.id === "research" && livingCanvas ? <TechRadarCard apiBase={apiBase} running={livingCanvas.running} busy={busy === "tech-radar"} index={0} onOpen={() => void openApp(livingCanvas, "/tech-radar")} /> : null}
       {tab.id === "research" ? <WhiteRabbitCard /> : null}
-      {tab.id === "research" && !livingCanvas ? <WorkshopDataNotice data={appsData} /> : null}
+      {(tab.id === "research" && !livingCanvas) || (tab.id === "agents" && !apps.length) ? <WorkshopDataNotice data={appsData} /> : null}
       {tab.appIds.flatMap(id => apps.filter(app => app.id === id)).map((app, appIndex) => {
         const index = appIndex;
         if (app.controllable) return <AutonomousAppCard key={app.id} app={app.id === "buzha" ? { ...app, description: "Поручения, постоянная память, инструменты и Приёмщик" } : app} apiBase={apiBase} index={index} openPath={app.id === "buzha" ? "/buzha" : undefined} />;

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { History, Search, Star, X } from "lucide-react";
 import { dataFailure, dataMessages, type DataSnapshot } from "./workshopResource";
 import { updateShortcuts } from "./shortcuts";
+import { useRemembered } from "./remembered";
 import "./WorkshopDiscovery.css";
 
 export type DiscoveryData<T> = DataSnapshot<T>;
@@ -126,12 +127,12 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
   active?: boolean;
   search?: string;
 }) {
-  const [query, setQuery] = useState(search ?? "");
-  const [category, setCategory] = useState("");
-  const [view, setView] = useState<"all" | "favorites" | "recent">("all");
-  const [localOnly, setLocalOnly] = useState(false);
-  const [freeOnly, setFreeOnly] = useState(false);
-  const [availableOnly, setAvailableOnly] = useState(false);
+  const [query, setQuery] = useRemembered("tools.query", "");
+  const [category, setCategory] = useRemembered("tools.category", "");
+  const [view, setView] = useRemembered("tools.view", "all");
+  const [localOnly, setLocalOnly] = useRemembered("tools.local", false);
+  const [freeOnly, setFreeOnly] = useRemembered("tools.free", false);
+  const [availableOnly, setAvailableOnly] = useRemembered("tools.available", false);
   const [preferences, setPreferences] = useState(loadPreferences);
   const selected = data.value?.find(entry => entry.id === selectedId);
 

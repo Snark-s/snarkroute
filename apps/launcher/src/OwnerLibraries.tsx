@@ -1,3 +1,4 @@
+import { useRemembered } from "./remembered";
 import { humanError } from "./workshopResource";
 import { useEffect, useMemo, useState } from "react";
 import { BookOpen, Lightbulb, Trophy, Search, RefreshCw, LockKeyhole, Library, UserRound, Palette, Clapperboard, Wrench, FlaskConical, UsersRound, Boxes, Compass, FolderOpen } from "lucide-react";
@@ -21,7 +22,7 @@ const safeUrl=(s?:string)=>{try{const u=new URL(s??"");return u.protocol==="http
 
 export function OwnerLibraries({apiBase,active}:{apiBase:string;active:boolean}) {
   const [data,setData]=useState<Data>();const [error,setError]=useState("");const [busy,setBusy]=useState(false);
-  const [revision,setRevision]=useState(0);const [category,setCategory]=useState<Category>("all");const [query,setQuery]=useState("");const [tag,setTag]=useState("");
+  const [revision,setRevision]=useState(0);const [category,setCategory]=useRemembered("libraries.category","all") as [Category,(value:Category)=>void];const [query,setQuery]=useRemembered("libraries.query","");const [tag,setTag]=useRemembered("libraries.tag","");
   useEffect(()=>{
     if(!active)return;
     let alive=true;const controller=new AbortController();setBusy(true);setError("");

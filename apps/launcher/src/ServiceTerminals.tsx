@@ -1,3 +1,4 @@
+import { useRemembered } from "./remembered";
 import { humanError } from "./workshopResource";
 import { useWorkshopActive } from "./workshopActivity";
 import { ChevronDown, ChevronUp, Copy, Eraser, ExternalLink, Pause, Play, Search, SquareTerminal, X } from "lucide-react";
@@ -139,8 +140,8 @@ export function TerminalsButton({ apiBase }: { apiBase: string }) {
 /* ---------- panel under the deck ---------- */
 
 export function TerminalPanel({ apiBase }: { apiBase: string }) {
-  const [open, setOpen] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
+  const [open, setOpen] = useRemembered("terminals.open", false);
+  const [collapsed, setCollapsed] = useRemembered("terminals.collapsed", false);
   const { services } = useServiceLogs(apiBase, open && !collapsed);
   const [active, setActive] = useState<string>();
   const [height, setHeight] = useState(() => readJson<number>(HEIGHT_KEY) ?? 300);

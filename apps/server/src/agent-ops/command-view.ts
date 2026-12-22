@@ -92,6 +92,19 @@ export async function resultChanges(task: AgentTask) {
   return { files: shown, total: files.length };
 }
 
+/** Reading formats only: nothing that runs, no pages, no office files with macros. */
+const OPENABLE = /\.(pdf|docx|xlsx|pptx|odt|ods|rtf|txt|md|csv|png|jpe?g|webp|gif|mp4|webm|mp3|wav|ogg)$/i;
+/** The browser names a position in the accepted result, never a path; the path is rechecked the same way as a preview. */
+export async function resultDocument(task: AgentTask, index: unknown, roots: string[]): Promise<string> {
+  const missing = () => new AgentOpsError("NOT_FOUND", "Этого файла больше нет в рабочей папке поручения.", {}, 404);
+  const name = task.state === "verified" && Number.isInteger(index) ? task.result?.changedFiles?.[index as number]?.replaceAll("\\", "/") : undefined;
+  if (!name || isAbsolute(name) || /[:\x00-\x1f]/.test(name) || name.split("/").some(part => !part || part.startsWith("."))) throw missing();
+  if (!OPENABLE.test(name) || PRIVATE_FILE.test(name)) throw new AgentOpsError("NOT_OPENABLE", "Такие файлы Мастерская сама не открывает. Открой папку и реши сам.", {}, 415);
+  const folder = await resultFolder(task, roots), path = await realpath(resolve(folder, name)).catch(() => undefined);
+  if (!path || !workspaceAllowed(path, [folder]) || !(await stat(path)).isFile() || !OPENABLE.test(path)) throw missing();
+  return path;
+}
+
 /** The folder comes from the task's own record, never from the request. */
 export async function resultFolder(task: AgentTask, roots: string[]): Promise<string> {
   const folder = task.workdir ? await realpath(task.workdir).catch(() => undefined) : undefined;

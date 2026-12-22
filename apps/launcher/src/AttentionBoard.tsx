@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRemembered } from "./remembered";
 import { categories, selectAttention, sourceOf, sources, type AttentionRow, type AttentionView } from "./attention";
 import type { useAttention } from "./useAttention";
 import { useOwnerSession, workshopRequest } from "./ownerSession";
@@ -49,7 +49,7 @@ function Context({ row, taskLink }: { row: AttentionRow; taskLink: (id: string) 
 
 const openLabel = (r: AttentionRow) => ["grant", "bridge"].includes(sourceOf(r.id)) ? "Проверить запрос" : "Обсудить";
 
-export function TodayAttention({ view, taskLink }: { view: AttentionView; taskLink: (id: string) => string }) {
+export function TodayAttention({ view, taskLink }: { view: AttentionView & { defer?: (rows: AttentionRow[], ms: number) => void }; taskLink: (id: string) => string }) {
   return <div className="attentionToday">
     <a href="#secretary">Открыть Секретаря ({view.count ?? "—"})</a>
     {view.warnings.length > 0 && <p role="status">Данные неполные · {view.warnings.join(" · ")}</p>}
@@ -58,6 +58,7 @@ export function TodayAttention({ view, taskLink }: { view: AttentionView; taskLi
       <strong>{categories[row.category]}</strong>
       <Context row={row} taskLink={taskLink} />
       <a href={"#secretary?id=" + encodeURIComponent(row.id)}>{openLabel(row)}</a>
+      {row.canDefer && view.defer ? <button type="button" className="secretaryButton" onClick={() => view.defer!([row], 3600_000)}>Отложить на час</button> : null}
     </article>)}
   </div>;
 }
@@ -65,9 +66,9 @@ export function TodayAttention({ view, taskLink }: { view: AttentionView; taskLi
 type Props = { apiBase: string; view: ReturnType<typeof useAttention>; id?: string; select: (id?: string) => void;
   refresh: () => void; taskLink: (id: string) => string };
 export function AttentionBoard({ apiBase, view, id, select, refresh, taskLink }: Props) {
-  const [filter, setFilter] = useState("active");
-  const [source, setSource] = useState("");
-  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useRemembered("attention.filter", "active");
+  const [source, setSource] = useRemembered("attention.source", "");
+  const [query, setQuery] = useRemembered("attention.query", "");
   const selected = id && view.rows.find(r => r.targets.includes(id));
   const target = selected ? id : undefined;
   const visible = selectAttention(view.rows, filter, source, query);

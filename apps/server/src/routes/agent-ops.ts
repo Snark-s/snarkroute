@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { commandTasks, mediaResult, resultChanges, resultFolder } from "../agent-ops/command-view";
+import { commandTasks, mediaResult, resultChanges, resultDocument, resultFolder } from "../agent-ops/command-view";
 import { COMPUTER_PROFILES, computeProfiles, type ComputerProfileId } from "../agent-ops/computer-mode";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -167,6 +167,11 @@ function taskSummary(ops: AgentOps, task: ReturnType<AgentOps["tasks"]["requireR
         // D-28: the owner-facing dispatch status and the last dispatch (executor, model, effort, receipt).
         handoff: { status: handoffStatus(task), manual: task.spec.dispatch === "manual", last: task.handoff?.dispatches.at(-1) ?? null },
         chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task) };
+}
+
+/** Quoted by hand: Explorer splits an unquoted path at a comma. A Windows name cannot hold a quote. */
+function showInExplorer(path: string) {
+  spawn("explorer.exe", [`"${path}"`], { detached: true, stdio: "ignore", windowsVerbatimArguments: true }).unref();
 }
 
 export function registerAgentOpsRoutes(app: FastifyInstance, options: {
@@ -701,7 +706,14 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
   app.post(`${ROOT}/tasks/:id/open-folder`, handle(async (ops, identity, request) => {
     ownerOnly(identity, "Открытие папки результата");
     const folder = await resultFolder(ops.tasks.requireReadable((request.params as { id: string }).id, identity), ops.registry.policyForAgent(identity.id).workspaceRoots);
-    (options.openFolder ?? (path => { spawn("explorer.exe", [path], { detached: true, stdio: "ignore" }).unref(); }))(folder);
+    (options.openFolder ?? showInExplorer)(folder);
+    return { ok: true };
+  }));
+
+  app.post(`${ROOT}/tasks/:id/open-file`, handle(async (ops, identity, request) => {
+    ownerOnly(identity, "Открытие документа результата");
+    const path = await resultDocument(ops.tasks.requireReadable((request.params as { id: string }).id, identity), (request.body as { index?: unknown } | undefined)?.index, ops.registry.policyForAgent(identity.id).workspaceRoots);
+    (options.openFolder ?? showInExplorer)(path);
     return { ok: true };
   }));
 

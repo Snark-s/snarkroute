@@ -1,6 +1,6 @@
 import { humanError } from "./workshopResource";
 import { TodayAttention } from "./AttentionBoard";
-import type { AttentionView } from "./attention";
+import type { AttentionRow, AttentionView } from "./attention";
 import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { AgentOpsStatus } from "./AgentOpsPanel";
 import { workshopRequest, useOwnerSession } from "./ownerSession";
@@ -15,6 +15,8 @@ import type { DataSnapshot } from "./workshopResource";
 import { STATUS_ICON, type TaskView } from "./taskGuide";
 import { progressText } from "./tasksModel";
 import { frequentApps, readShortcuts, SHORTCUTS_EVENT } from "./shortcuts";
+import { readSentOrders, rememberOrder } from "./sentOrders";
+import { readStartSection, saveStartSection } from "./startSection";
 import { moveTodayBlock, readTodayLayout, visibleTodayBlocks, type TodayBlockId } from "./todayLayout";
 
 const draftKey = "snarkroute.workshop.draft";
@@ -110,6 +112,23 @@ function ResultChanges({ apiBase, taskId }: { apiBase: string; taskId: string })
   </details>;
 }
 
+/** Documents a person reads or listens to. Programs, scripts, pages and files that can carry macros are opened from the folder, knowingly. */
+export const OPENABLE = /\.(pdf|docx|xlsx|pptx|odt|ods|rtf|txt|md|csv|png|jpe?g|webp|gif|mp4|webm|mp3|wav|ogg)$/i;
+function ResultFiles({ apiBase, taskId, names }: { apiBase: string; taskId: string; names: string[] }) {
+  const [busy, setBusy] = useState<number>(), [message, setMessage] = useState("");
+  const files = names.map((name, index) => ({ name, index })).filter(file => OPENABLE.test(file.name));
+  if (!files.length) return null;
+  const open = async (index: number) => {
+    setBusy(index); setMessage("");
+    try { await workshopRequest(apiBase, "/api/agent-ops/tasks/" + encodeURIComponent(taskId) + "/open-file", { method: "POST", body: JSON.stringify({ index }) }, true, 20_000); setMessage("Открыто: " + names[index]); }
+    catch (reason) { setMessage(humanError(reason)); }
+    finally { setBusy(undefined); }
+  };
+  return <details onToggle={event => event.stopPropagation()}><summary>Открыть документ в своей программе ({files.length})</summary>
+    {files.slice(0, 40).map(file => <button type="button" className="secretaryButton" key={file.index} disabled={busy !== undefined} aria-label={"Открыть " + file.name} onClick={() => void open(file.index)}>{file.name}</button>)}
+    {message ? <small role="status">{message}</small> : null}</details>;
+}
+
 function ResultActions({ apiBase, task, reviewId }: { apiBase: string; task: AgentOpsStatus["tasks"][number]; reviewId?: string }) {
   const [note, setNote] = useState(""), [busy, setBusy] = useState(false), [message, setMessage] = useState("");
   const base = "/api/agent-ops/tasks/" + encodeURIComponent(task.id);
@@ -171,7 +190,8 @@ function ShortcutsBlock({ onNavigate, onOpenApp }: { onNavigate: (section: strin
     {!state.projects.length && !apps.length && !state.tools.length ? <p>Здесь появятся проекты и приложения, которые ты открываешь, и инструменты со звёздочкой.</p> : null}</>;
 }
 
-function ResultCard({ apiBase, task, taskLink, onSeen }: {
+function ResultCard({ apiBase, task, taskLink, onSeen, fresh }: {
+  fresh: boolean;
   apiBase: string;
   task: AgentOpsStatus["tasks"][number];
   taskLink: (id: string) => string;
@@ -192,28 +212,30 @@ function ResultCard({ apiBase, task, taskLink, onSeen }: {
   useEffect(() => {
     if (open && result.state === "ready" && details && (!details.artifactPath || body.state === "ready")) onSeen(task.id);
   }, [open, result.state, details, body.state, task.id, onSeen]);
-  return <details onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>{task.title}</summary>
+  return <details className="todayResult" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{task.title}{fresh ? <> <small className="todayFresh">новое</small></> : null}</summary>
     <WorkshopDataNotice data={result} />
     {details?.summary ? <p>{details.summary}</p> : null}
     {details?.changedFiles?.length ? <p>Изменено файлов {details.changedFiles.length}</p> : null}
     {open && details?.changedFiles?.length ? <ResultMedia apiBase={apiBase} taskId={task.id} names={details.changedFiles} /> : null}
     {details?.artifactPath ? <WorkshopDataNotice data={body} /> : null}
     {body.value?.text ? <><pre className="opsLog">{body.value.text}</pre>{body.value.truncated ? <p>Показано начало результата.</p> : null}</> : null}
+    {open && hasToken && details?.changedFiles?.length ? <ResultFiles apiBase={apiBase} taskId={task.id} names={details.changedFiles} /> : null}
     {open && details?.changedFiles?.length ? <ResultChanges apiBase={apiBase} taskId={task.id} /> : null}
     {open && hasToken ? <ResultActions apiBase={apiBase} task={task} reviewId={(task.lastDecision as { id?: string } | undefined)?.id} /> : null}
     <a href={taskLink(task.id)}>Открыть поручение</a>
   </details>;
 }
 
-export function WorkshopToday({ apiBase, owner, data, taskLink, attention, preset, onNavigate = () => undefined, onOpenApp = () => undefined }: {
+export function WorkshopToday({ apiBase, owner, data, taskLink, attention, preset, sections = [], onNavigate = () => undefined, onOpenApp = () => undefined }: {
+  sections?: Array<{ id: string; label: string }>;
   onNavigate?: (section: string, id?: string) => void;
   onOpenApp?: (id: string) => void;
   apiBase: string;
   owner: boolean;
   data: DataSnapshot<AgentOpsStatus>;
   taskLink: (id: string) => string;
-  attention: AttentionView;
+  attention: AttentionView & { defer?: (rows: AttentionRow[], ms: number) => void };
   preset?: Preset;
 }) {
   const [draft, setDraft] = useState(readDraft);
@@ -234,6 +256,9 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
   function moveBlock(id: TodayBlockId, direction: -1 | 1) {
     setLayout(previous => moveTodayBlock(previous, id, direction));
   }
+  const [sent, setSent] = useState(readSentOrders);
+  const [start, setStart] = useState(readStartSection);
+  const [onlyNew, setOnlyNew] = useState(false);
   const [seen, setSeen] = useState(readSeenResults);
   const markSeen = useCallback((id: string) => {
     setSeen(previous => {
@@ -320,6 +345,7 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
       }, true, 45_000);
       if (!response.taskId) throw new Error("Сервер не вернул номер поручения.");
       setSaved(response.taskId);
+      setSent(rememberOrder({ taskId: response.taskId, at: new Date().toISOString(), text: draft.text, projectId: draft.projectId, project: draft.project, workspace: draft.workspace }));
       if (currentKey.current === draft.key) {
         setShowContext(false);
         saveDraft({ text: "", key: crypto.randomUUID() });
@@ -333,6 +359,7 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
   const tasks = owner ? data.value?.tasks : undefined;
   const active = tasks?.filter(task => task.view ? ["running", "checking", "fixing", "queued"].includes(task.view.status) : ["running", "queued", "waiting_window", "waiting_resources", "waiting_executor", "awaiting_verification"].includes(task.state));
   const complete = tasks?.filter(task => task.state === "verified");
+  const fresh = complete?.filter(task => !seen.includes(task.id)).length;
   const blocks: Record<TodayBlockId, ReactNode> = {
     compose: <form className="workshopDeskCard workshopCompose" style={{ gridColumn: "1 / -1" }} onSubmit={event => void submit(event)}
       onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
@@ -420,6 +447,14 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
       <button className="secretaryButton primary" type="submit" disabled={!owner || sending || adding || !!incoming || !draft.text.trim()}>{sending ? "Сохраняю…" : "Подготовить к передаче"}</button>
       {saved ? <p role="status"><a href={taskLink(saved)}>Поручение готово к передаче</a></p> : null}
       {error ? <p className="errorBanner" role="alert">{error}</p> : null}
+      {owner && sent.length ? <details className="taskSentOrders"><summary>Прежние поручения ({sent.length})</summary>
+        <ul>{sent.map(order => <li key={order.taskId}><a href={taskLink(order.taskId)}>{order.text.split("\n")[0]!.slice(0, 100)}</a> · {new Date(order.at).toLocaleString("ru-RU")}{order.project ? ` · ${order.project}` : ""}{" "}
+          <button type="button" className="secretaryButton" disabled={sending} aria-label={"Взять текст: " + order.text.split("\n")[0]!.slice(0, 100)} onClick={() => {
+            const next: Preset = { text: order.text, projectId: order.projectId, project: order.project, workspace: order.workspace };
+            setSaved(""); setError("");
+            if (draft.text.trim() && draft.text !== order.text) setIncoming(next); else changeDraft(next);
+            document.getElementById("workshop-task-draft")?.focus();
+          }}>Взять текст</button></li>)}</ul></details> : null}
     </form>,
     attention: <section className="workshopDeskCard">
       <h2>{blockTitles.attention}</h2>
@@ -434,8 +469,9 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
     results: <section className="workshopDeskCard">
       <h2>{blockTitles.results}</h2>
       {data.state === "ready" && complete?.length === 0 ? <p>Принятых результатов в списке нет.</p> : null}
-      {complete ? complete.slice(0, 6).sort((a, b) => Number(seen.includes(a.id)) - Number(seen.includes(b.id)))
-        .map(task => <ResultCard key={task.id} apiBase={apiBase} task={task} taskLink={taskLink} onSeen={markSeen} />) : null}
+      {fresh ? <label><input type="checkbox" checked={onlyNew} onChange={event => setOnlyNew(event.target.checked)} /> Только непросмотренные ({fresh})</label> : complete?.length ? <p>Все результаты просмотрены.</p> : null}
+      {complete ? complete.filter(task => !onlyNew || !fresh || !seen.includes(task.id)).slice(0, 6).sort((a, b) => Number(seen.includes(a.id)) - Number(seen.includes(b.id)))
+        .map(task => <ResultCard key={task.id} apiBase={apiBase} task={task} taskLink={taskLink} onSeen={markSeen} fresh={!seen.includes(task.id)} />) : null}
       {owner ? null : <a href="#goals">Открыть задачи</a>}
     </section>,
     shortcuts: <section className="workshopDeskCard">
@@ -476,6 +512,8 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
           </div>;
         })}
         <button className="secretaryButton" type="button" onClick={() => setLayout(readTodayLayout(null))}>Сбросить настройку</button>
+        {sections.length ? <label>Открывать Мастерскую на разделе <select value={start} onChange={event => { if (saveStartSection(event.target.value)) setStart(event.target.value); }}>
+          <option value="last">Где остановился</option>{sections.map(section => <option key={section.id} value={section.id}>{section.label}</option>)}</select></label> : null}
       </div>
     </details>
   </div>;

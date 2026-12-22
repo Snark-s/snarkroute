@@ -182,7 +182,7 @@ def run(browser, dist, queue):
         page.reload()
         expect(page.locator(".workshopVersions").first).to_contain_text("Сервер aaaaaaaaaaaa")
         with page.expect_response(lambda r: performance in r.url) as answer:
-            report.locator("summary").first.click()
+            expect(report).to_have_attribute("open", "")  # stays open after a reload
         assert answer.value.status == status, answer.value.status
         if status == 200:
             expect(report).to_contain_text("Повреждено журналов · 1")

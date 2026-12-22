@@ -48,6 +48,19 @@ describe("results and materials for the owner", () => {
     expect(opened).toHaveLength(1); expect(opened[0]!.toLowerCase()).toContain("today-actions-");
     task.workdir = join(root, "missing"); expect((await call("POST", `tasks/${task.id}/open-folder`, owner, {})).statusCode).toBe(404);
   });
+  it("opens an accepted document by its place in the result and nothing that runs", async () => {
+    const { task } = await ops.tasks.submit(ops.registry.owner("test"), { goal: "Документы", workspace: root, dispatch: "manual" }), before = opened.length;
+    await writeFile(join(root, "docs/смета, черновик.md"), "итог\n"); await writeFile(join(root, "run.cmd"), "exit"); await writeFile(join(root, "api-token.txt"), "x");
+    task.result = { summary: "", changedFiles: ["docs/смета, черновик.md", "run.cmd", "api-token.txt", "../outside.txt", "C:/Windows/win.txt", "gone.md"], checks: [] } as never;
+    const open = async (index: unknown, headers = owner) => (await call("POST", `tasks/${task.id}/open-file`, headers, { index })).statusCode;
+    expect(await open(0)).toBe(404); // not accepted yet
+    const state = task.state; task.state = "verified";
+    expect(await open(0, agent)).toBe(403); expect(opened).toHaveLength(before);
+    expect(await open(0)).toBe(200); expect(opened.slice(before)).toEqual([expect.stringMatching(/смета, черновик\.md$/)]);
+    expect([await open(1), await open(2)]).toEqual([415, 415]);
+    for (const index of [3, 4, 5, 6, -1, "0", 0.5, undefined]) expect(await open(index)).toBe(404);
+    expect(opened).toHaveLength(before + 1); task.state = state;
+  });
   it("lists saved versions of a listed material and refuses any other path", async () => {
     const ask = (file: string, headers = owner) => call("POST", "project-file", headers, { projectId: "lib", workspace: root, file, action: "versions" });
     const reply = (await ask("docs/brief.md")).json();
