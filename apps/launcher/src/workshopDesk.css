@@ -56,3 +56,11 @@
 .workshopDesk .taskDiff [data-line=add] { color: #8fe0b0; }
 .workshopDesk .taskDiff [data-line=del] { color: #ffa3a3; }
 .workshopDesk .todayActive small { color: #a3a8c6; }
+
+/* Task tree: nested lists inside the task card; long names wrap instead of widening the page. */
+.taskTree { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.taskTree ul { margin: 4px 0; padding-left: 18px; }
+.taskTree .taskTreePath { list-style: none; padding-left: 0; }
+.taskTree h5 { margin: 12px 0 4px; font-size: 13px; }
+.taskTree p { margin: 3px 0; }
+.taskTree summary { cursor: pointer; }

@@ -21,6 +21,8 @@ import { registerBuzhaAgentRoutes } from "./buzha-agent";
 import { smsGateway } from "../services/sms-gateway";
 import { agentOpsDataDirectory } from "../agent-ops/ledger-instance";
 import { registerForemanRoutes } from "./foreman";
+import { taskTree } from "../agent-ops/task-tree";
+import { componentLabels, coverageList } from "../agent-ops/source-coverage";
 import { registerSecretaryDiscussionRoutes } from "./secretary-discussions";
 import { goalDiscussionKey, taskDiscussionKey } from "../secretary/discussions";
 import { registerAutomationPolicyRoutes } from "./automation-policy";
@@ -498,7 +500,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
   // D4: work kept in other systems (Tove, Factory, …), projected read-only; a system may push its own items.
   app.get(`${ROOT}/registry`, handle(async (ops, identity, request) => {
     if (identity.kind !== "owner" && identity.policy.level < 3) throw new AgentOpsError("OWNER_ONLY", "Общий реестр видят владелец и доверенные агенты.", {}, 403);
-    return { ok: true, ...await ops.work.list({ refresh: (request.query as { refresh?: string }).refresh === "1" }) };
+    return { ok: true, ...await ops.work.list({ refresh: (request.query as { refresh?: string }).refresh === "1" }), coverage: coverageList(await componentLabels()) };
   }));
   app.put(`${ROOT}/registry/:system/:id`, handle(async (ops, identity, request) => {
     const params = request.params as { system: string; id: string };
@@ -664,6 +666,18 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
       (row.id === task.chain.parentTaskId || row.chain.parentTaskId === task.id) && ops.tasks.canRead(row, identity));
     const relations = taskRelations([task, ...adjacent])(task.id);
     return { ok: true, task, relations, summary: taskSummary(ops, task), chainBudget: ops.tasks.chainBudget(task.chain.rootTaskId), taskBudget: ops.tasks.budgetUsage(task), ...await ops.tasks.eventHistory(task.id) };
+  }));
+
+  app.get(`${ROOT}/tasks/:id/tree`, handle(async (ops, identity, request) => {
+    const task = ops.tasks.requireReadable((request.params as { id: string }).id, identity);
+    const chain = ops.tasks.list({ limit: Infinity }).filter(row => row.chain.rootTaskId === task.chain.rootTaskId);
+    let goal: { id: string; title: string; state: string } | undefined;
+    if (task.spec.goalId) try { const found = ops.goals.require(task.spec.goalId, identity); goal = { id: found.id, title: found.title, state: found.state }; } catch { /* the goal is not visible to this reader */ }
+    const projectTitle = task.spec.projectId && identity.kind === "owner"
+      ? (await (options.projectCatalog ?? (async () => (await import("../libraries/service")).projectLocations()))().catch(() => [])).find(project => project.id === task.spec.projectId)?.title : undefined;
+    return { ok: true, tree: taskTree(task, { chain, canRead: row => ops.tasks.canRead(row, identity), usage: ops.tasks.budgetUsage(task), goal, projectTitle,
+      // Discussions with the Secretary belong to the owner.
+      discussions: identity.kind === "owner" ? ops.secretary.discussions.list() : [] }) };
   }));
 
   app.get(`${ROOT}/tasks/:id/result`, handle(async (ops, identity, request) => {

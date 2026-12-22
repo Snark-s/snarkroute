@@ -1,5 +1,6 @@
 import { gaugeWindows, memoryPercent, validPercent, type QuotaReading } from "./dashboardReadings";
 import { ProgressNote, TaskLinks } from "./TaskLinks";
+import { TaskBudgetEditor, TaskReworkControl, TaskTree } from "./TaskTree";
 import type { TaskRelations } from "./tasksModel";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import { useWorkshopResource } from "./workshopActivity";
@@ -18,7 +19,7 @@ type ScheduleRule = { id: string; days: number[]; from: string; to: string; mode
 type Criterion = { id: string; description: string; required?: boolean; review: string; unverifiableReason?: string };
 type Review = { at: string; attempt: number; decision: string; reason: string; nextStep: string; criteria: Array<{ criterionId: string; status: string; reason: string; evidenceIds: string[] }>; reviewer?: { executor: string; model?: string; level: string } };
 type ChainBudget = { subscriptionRunsUsed: number; subscriptionRunsLeft: number; wallMinutesUsed: number; wallMinutesLeft: number };
-type TaskBudget = { wallMinutesUsed: number; wallMinutesLeft: number; wallMinutesLimit: number; subscriptionRunsUsed: number; subscriptionRunsLimit: number; attemptsUsed: number; attemptsLimit: number; providerCost: number };
+type TaskBudget = { activeMinutesUsed?: number; activeMinutesLimit?: number; wallMinutesUsed: number; wallMinutesLeft: number; wallMinutesLimit: number; subscriptionRunsUsed: number; subscriptionRunsLimit: number; attemptsUsed: number; attemptsLimit: number; providerCost: number };
 type TaskSummary = { view?: import("./taskGuide").TaskView; clientBound?: boolean; id: string; title: string; state: string; reason: string; executor?: string; agentId: string; priority: number; resourceOrigin?: "owner" | "agent"; depth: number; createdAt: string; updatedAt: string; lastProgress?: { at: string; kind: string }; archivedAt?: string; workdir?: string; attempts: number; nextStep?: string; nextAttemptAt?: string; lastDecision?: Review; criteria?: Criterion[]; chainBudget?: ChainBudget; taskBudget?: TaskBudget; actualModel?: string; actualProvider?: string; launchMethod?: string; handoff?: { status: { code: string; label: string }; manual: boolean; last: { executor: string; model: string; state: string } | null }; routing?: { checkedAt: string; preference: string; resourceReason?: string; candidates: Array<{ executorId: string; label: string; suitable: boolean; available?: boolean; reasons: string[]; availabilityReason?: string; model?: string; runtimeId?: string }> } };
 type Lease = { id: string; holder?: string; taskId?: string; runtimeId?: string; modelId?: string; purpose: string; class: "heavy" | "light"; vramMiB: number; residentVramMiB?: number; ramMiB?: number; cpuSlots?: number; diskHeavy?: boolean; agentId: string; state: string; estimateSource: string; grantedAt?: string };
 type ResourceEvent = { at: string; kind: "acquired" | "released"; lease: Lease };
@@ -379,6 +380,8 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
     {open === task.id && hasToken ? <WorkshopDataNotice data={detailSource} /> : null}
     {open === task.id && detail?.task.id === task.id ? <div className="opsDetail">
       <TaskLinks relations={detail.relations} labels={STATE_LABELS} />
+      <TaskTree apiBase={apiBase} taskId={task.id} running={task.state === "running"} />
+      {status.identity?.kind === "owner" ? <><TaskBudgetEditor apiBase={apiBase} task={task} onDone={changed} /><TaskReworkControl apiBase={apiBase} task={task} reviewId={(detail.task.reviews?.at(-1) as { id?: string } | undefined)?.id} onDone={changed} /></> : null}
       {detail.task.contract ? <>
         <p className="secretaryContext"><strong>Ожидаемый результат:</strong> {detail.task.contract.expectedResult} · версия {detail.task.contract.revision}</p>
         <ul className="opsChecks">{detail.task.contract.criteria.map(criterion => { const verdict = detail.task.reviews?.at(-1)?.criteria.find(v => v.criterionId === criterion.id); return <li key={criterion.id} className={verdict?.status === "confirmed" ? "ok" : "bad"}>

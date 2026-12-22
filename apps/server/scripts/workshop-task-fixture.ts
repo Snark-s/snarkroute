@@ -66,6 +66,12 @@ async function snapshot(directory: string) {
       read("tasks?view=board"), read("tasks/" + ids[0]), read("tasks/" + ids[1]), read("status"), read("goals"),
     ]);
     const accepted = await read("tasks/" + ids[2]);
+    const trees = await Promise.all(ids.map(id => read(`tasks/${id}/tree`)));
+    assert.equal(trees[0].tree.task.children[0].children[0].id, ids[2]);
+    assert.deepEqual(trees[2].tree.parents.map((item: { id: string }) => item.id), ids.slice(0, 2));
+    const denied = await api.inject({ method: "GET", path: prefix + `tasks/${ids[0]}/tree` });
+    assert.ok([401, 403].includes(denied.status));
+    assert.equal(JSON.stringify(denied.body).includes("Контроль"), false);
     assert.equal(board.total, 3);
     assert.equal(accepted.summary.lastProgress.kind, "accepted");
     assert.equal(accepted.task.result.checks[0].ok, true);
@@ -76,7 +82,7 @@ async function snapshot(directory: string) {
     assert.equal(child.task.state, "paused");
     assert.equal(child.summary.lastProgress, undefined);
     assert.equal(JSON.stringify(board).includes(hold.handoff.prompt), false);
-    return { ids, responses: { tasks: board, goals, status, ["tasks/" + ids[0]]: parent, ["tasks/" + ids[1]]: child, ["tasks/" + ids[2]]: accepted } };
+    return { ids, responses: { tasks: board, goals, status, ["tasks/" + ids[0]]: parent, ["tasks/" + ids[1]]: child, ["tasks/" + ids[2]]: accepted, ...Object.fromEntries(ids.map((id, index) => [`tasks/${id}/tree`, trees[index]])) } };
   } finally { await api.close(); }
 }
 

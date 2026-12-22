@@ -30,7 +30,8 @@ export function goalStateText(goal: Pick<Goal, "progress" | "measures" | "paused
 }
 const OWNER_REASON: Record<string, string> = { needs_money: "нужны деньги", owner_decision: "нужно твоё решение", external_barrier: "внешний барьер", unobtainable_info: "нужны сведения" };
 type ProjectionFeed = { label: string; ok: boolean; lastSuccessAt?: string; error?: string };
-type WorkView = { items: Projected[]; sources: Record<string, ProjectionFeed> };
+type SourceCoverage = { id: string; label: string; coverage: "tasks" | "partial" | "separate" | "none"; store?: string; note: string };
+type WorkView = { items: Projected[]; sources: Record<string, ProjectionFeed>; coverage?: SourceCoverage[] };
 type Projected = { system: string; taskId?: string; goalId?: string; externalId: string; title: string; state: string; detail?: string; progress?: string; updatedAt: string };
 const PROJECTED: Record<string, string> = { needs_owner: "нужен ты", stalled: "застряло", active: "в работе", waiting: "ждёт", failed: "не вышло", done: "готово" };
 type Letter = { id: string; from: string; subject: string; body: string; at: string; taskId?: string; goalId?: string };
@@ -379,6 +380,8 @@ export function GoalsPanel({ apiBase, secretaryPending, attentionRows = [], onOp
             <button type="button" className="secretaryButton" disabled={workBusy(item)} onClick={() => void answer(item, true)}>Снять</button>
           </form> : null}
         </div>)}</div></details> : null}
+      {work.coverage?.length ? <details className="secretaryArchive"><summary>Чего нет в этом списке ({work.coverage.filter(item => item.coverage === "separate").length} программ ведут работу отдельно)</summary>
+        <div className="secretaryArchiveList">{(["separate", "partial"] as const).map(kind => work.coverage!.filter(item => item.coverage === kind).map(item => <div key={item.id} className="goalStage"><span className="goalStageState">{kind === "separate" ? "отдельно" : "частично"}</span><span className="goalStageTitle">{item.label}: {item.note}</span></div>))}</div></details> : null}
       <FeedNotice label="Отчёты Секретаря" data={secretary} />
       {reports.length ? <details className="secretaryArchive"><summary>Отчёты Секретаря ({reports.length})</summary>
         <div className="secretaryArchiveList">{reports.slice(0, 30).map(report => <div key={report.id} className={`goalStage report-${report.kind}`}><span className="goalStageState">{when(report.at)}</span><span className="goalStageTitle">{report.text}</span></div>)}</div></details> : null}
