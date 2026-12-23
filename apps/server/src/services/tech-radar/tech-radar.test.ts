@@ -147,6 +147,34 @@ describe("durable research queue", () => {
     const second = service(root); await expect(second.init()).rejects.toThrow(/другим процессом/);
     await first.close(); const reopened = service(root); await reopened.init(); await reopened.close();
   });
+  it("takes the prioritized research first and leaves finished and missing jobs alone", async () => {
+    const root = await directory(); const analysed: string[] = [];
+    let now = new Date("2026-12-23T00:00:00Z"), blocked = true;
+    const radar = service(root, {
+      now: () => now,
+      // The waiting jobs model the real catalog: no subscription may analyse now, so the whole queue is parked.
+      gate: async () => (blocked ? { wait: { reason: "Нет подписки", until: now.getTime() + 3_600_000 } } : {}),
+      collect: async (url: string) => ({ ...structuredClone(snapshot), canonicalUrl: url, name: url.split("/").at(-1)!, sources: [{ ...snapshot.sources[0], url: `${url}/blob/main/README.md` }] }),
+      analyse: async (taken: Snapshot) => { analysed.push(taken.name); return structuredClone(analysis); }
+    });
+    await radar.init();
+    const first = await radar.enqueue("https://github.com/demo/first");
+    const second = await radar.enqueue("https://github.com/demo/second");
+    const third = await radar.enqueue("https://github.com/demo/third");
+    await radar.drain();
+    expect(analysed).toEqual([]);
+    const result = await radar.prioritize([third.jobId!, first.jobId!], "Сначала экономия токенов");
+    expect(result.applied.map(item => item.jobId)).toEqual([third.jobId, first.jobId]);
+    expect(result.order.map(item => item.jobId)).toEqual([third.jobId, first.jobId, second.jobId]);
+    blocked = false; now = new Date("2026-12-23T02:00:00Z");
+    await radar.drain();
+    expect(analysed).toEqual(["third", "first", "second"]);
+    const finished = await radar.prioritize([first.jobId!, "missing"]);
+    expect(finished.applied).toEqual([]);
+    expect(finished.ignored.map(item => item.jobId)).toEqual([first.jobId, "missing"]);
+    expect((await radar.catalog()).projects).toHaveLength(3);
+    await radar.close();
+  });
   it("checks watched projects only when explicitly enabled and due", async () => {
     const root = await directory(); let now = new Date("2026-10-01T00:00:00Z");
     const radar = service(root, { now: () => now }); await radar.init();

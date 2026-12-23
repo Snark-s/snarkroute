@@ -26,6 +26,8 @@ const ACTIVE_JOB = ["queued", "fetching", "analysing"];
 /** A job that keeps hitting a wall (network, quota) waits instead of failing, but not forever. */
 export const RADAR_MAX_RETRIES = 6;
 const LINK = /https?:\/\/[^\s<>"'`\])]+/gi;
+/** Queue order: a higher priority first, then the arrival order (default 0 keeps the previous first-in-first-out). */
+export const byPriority = (a: Job, b: Job) => (b.priority ?? 0) - (a.priority ?? 0) || Date.parse(a.createdAt) - Date.parse(b.createdAt);
 
 /** Errors worth waiting out: network, provider usage/quota limits, GitHub rate limits. Everything else fails the job. */
 export function radarRetryDelay(error: unknown, retries: number): { reason: string; delayMs: number } | undefined {
@@ -157,6 +159,31 @@ export class TechRadarService {
       accepted.push({ url: canonical, ...result });
     }
     return { accepted, unsupported };
+  }
+
+  /**
+   * Queue order: the listed research jobs go first, in the order given; the rest keep the arrival order.
+   * Only waiting jobs can be reordered — a job already being fetched or analysed is never interrupted.
+   */
+  async prioritize(jobIds: string[], note?: string) {
+    await this.init();
+    if (this.closed) throw new Error("Технорадар остановлен.");
+    const wanted = [...new Set(jobIds.map(id => String(id)))];
+    const result = await this.change(state => {
+      const applied: Array<{ jobId: string; projectId: string; priority: number }> = [], ignored: Array<{ jobId: string; reason: string }> = [];
+      for (const [index, id] of wanted.entries()) {
+        const job = state.jobs.find(item => item.id === id);
+        if (!job) { ignored.push({ jobId: id, reason: "Исследование не найдено." }); continue; }
+        if (job.status !== "queued") { ignored.push({ jobId: id, reason: `Исследование уже в состоянии «${job.status}»: очередь его не трогает.` }); continue; }
+        job.priority = wanted.length - index; job.updatedAt = this.timestamp();
+        if (note) job.priorityNote = note.slice(0, 500); else delete job.priorityNote;
+        applied.push({ jobId: job.id, projectId: job.projectId, priority: job.priority });
+      }
+      const order = state.jobs.filter(job => job.status === "queued").slice().sort(byPriority)
+        .map(job => ({ jobId: job.id, projectId: job.projectId, project: state.projects.find(p => p.id === job.projectId)?.name ?? job.projectId, priority: job.priority ?? 0 }));
+      return { applied, ignored, order };
+    });
+    this.kick(); return result;
   }
 
   /** What the tile shows: real work state, not "the service process is up". */
@@ -481,7 +508,7 @@ export class TechRadarService {
       const due = (j: Job) => j.status === "queued" && (!j.waiting || Date.parse(j.waiting.until) <= nowMs);
       const review=this.state.review;
       if(review?.status==="queued" && (!review.waiting || Date.parse(review.waiting.until)<=nowMs)){await this.runReview();continue;}
-      const job = this.state.jobs.find(due);
+      const job = this.state.jobs.filter(due).sort(byPriority)[0];
       if (!job) { this.wakeAt([...this.state.jobs.filter(j => j.status === "queued" && j.waiting).map(j => Date.parse(j.waiting!.until)), ...(review?.status==="queued"&&review.waiting?[Date.parse(review.waiting.until)]:[])]); return; }
       try {
         await this.change(state => { const j = this.job(state, job.id); j.status = j.snapshot ? "analysing" : "fetching"; j.updatedAt = this.timestamp(); });

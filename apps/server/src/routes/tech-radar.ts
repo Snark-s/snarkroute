@@ -12,6 +12,7 @@ const decisionSchema = z.object({ status: z.enum(["skip", "watch", "test", "revi
 const watchSchema = z.object({ enabled: z.boolean(), intervalDays: z.number().int().min(1).max(365).optional() }).strict();
 const intakeSchema = z.object({ text: z.string().min(1).max(20_000), source: z.string().min(1).max(120), note: z.string().max(500).optional() }).strict();
 const telegramSchema = z.object({ url: z.string().min(1).max(300), kind: z.enum(["channel", "comments", "group"]).optional(), intervalMinutes: z.number().int().min(10).max(1440).optional() }).strict();
+const orderSchema = z.object({ jobIds: z.array(z.string().min(1).max(100)).min(1).max(50), note: z.string().max(500).optional() }).strict();
 const handoffSchema = z.object({ priority: z.enum(["low", "normal", "high", "urgent"]).optional(), note: z.string().max(2000).optional() }).strict();
 
 export function registerTechRadarRoutes(app: FastifyInstance, service: TechRadarService = techRadarService()) {
@@ -24,6 +25,11 @@ export function registerTechRadarRoutes(app: FastifyInstance, service: TechRadar
     const state = await service.catalog();
     return { review: state.review ?? null, projects: state.projects.map(p => publicProject(p, false)), jobs: state.jobs.map(({ snapshot, ...job }) => ({ ...job, savedSourceCount: snapshot?.sources.length ?? 0 })), inventory: state.inventory, capabilities: await service.capabilities() };
   }));
+  // Queue order: the listed waiting research jobs go first, the rest keep the arrival order. Nothing is started or cancelled here.
+  app.post("/api/tech-radar/queue/order", { bodyLimit: 16_384 }, async (request, reply) => {
+    const parsed = orderSchema.safeParse(request.body); if (!parsed.success) return reply.code(400).send({ error: "Нужен jobIds — список исследований в нужном порядке (до 50) и необязательный note." });
+    return handle(reply, () => service.prioritize(parsed.data.jobIds, parsed.data.note));
+  });
   app.post("/api/tech-radar/review", async (_request, reply) => handle(reply, async () => ({ review: await service.startReview() })));
   app.post<{Params:{id:string}}>("/api/tech-radar/review/:id/apply", async (request,reply)=>handle(reply,async()=>({review:await service.applyReview(request.params.id)})));
   app.post<{Params:{id:string}}>("/api/tech-radar/projects/:id/restore", async (request,reply)=>handle(reply,async()=>({project:publicProject(await service.restoreReviewProject(request.params.id))})));
