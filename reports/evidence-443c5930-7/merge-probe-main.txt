@@ -12,4 +12,4 @@ agent/t-20261220-66a21d23: КОНФЛИКТ (exit 1)
 100644 8d4880999133d4d1c731965541e4e187f34e81ee 2	docs/WORKSHOP-PASSPORT.md
 100644 ec2a362c8f9a2a25091d43074ea65fd3955ac9c1 3	docs/WORKSHOP-PASSPORT.md
 100644 4026e1acc2502218321289f7686860b51329f24a 1	docs/agent-acceptor.md
-main: конфликтов нет (дерево c153af83)
+main: конфликтов нет (дерево 34c31306)
