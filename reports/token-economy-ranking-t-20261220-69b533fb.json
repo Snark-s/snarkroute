@@ -1,0 +1,394 @@
+{
+ "task": "t-20261220-69b533fb",
+ "observedAt": "2026-12-22T20:27:51.582Z",
+ "scope": "Локальные живые API и уже сохранённые данные. Модельных, платных вызовов, установок и скачиваний нет.",
+ "quotaBaseline": {
+  "revision": 67,
+  "codex": {
+   "fiveHour": {
+    "limitPercent": 73,
+    "usedPercent": 0,
+    "remainingPercent": 100,
+    "resetsAt": "2026-12-23T01:21:31.000Z",
+    "observedAt": "2026-12-22T20:21:32.447Z",
+    "source": "codex app-server account/rateLimits/read",
+    "stale": false,
+    "trend": {
+     "ratePercentPerHour": null,
+     "estimatedExhaustionAt": null,
+     "estimatedReserveAt": null,
+     "warning": null
+    }
+   },
+   "week": {
+    "limitPercent": 41,
+    "usedPercent": 97,
+    "remainingPercent": 3,
+    "resetsAt": "2026-12-27T08:27:28.000Z",
+    "observedAt": "2026-12-22T20:21:32.447Z",
+    "source": "codex app-server account/rateLimits/read",
+    "stale": false,
+    "trend": {
+     "ratePercentPerHour": null,
+     "estimatedExhaustionAt": null,
+     "estimatedReserveAt": null,
+     "warning": "Осталось не более 5% квоты"
+    }
+   },
+   "availability": {
+    "usable": false,
+    "retryAt": "2026-12-27T08:27:28.000Z",
+    "reason": "Codex: достигнут резерв владельца (неделя: расход 97%, разрешено 41%)."
+   }
+  },
+  "claude": {
+   "fiveHour": {
+    "limitPercent": 19,
+    "usedPercent": 6,
+    "remainingPercent": 94,
+    "resetsAt": "2026-12-23T01:20:00.000Z",
+    "observedAt": "2026-12-22T20:20:31.782Z",
+    "source": "claude oauth usage",
+    "stale": false,
+    "trend": {
+     "ratePercentPerHour": null,
+     "estimatedExhaustionAt": null,
+     "estimatedReserveAt": null,
+     "warning": null
+    }
+   },
+   "week": {
+    "limitPercent": 30,
+    "usedPercent": 31,
+    "remainingPercent": 69,
+    "resetsAt": "2026-12-29T05:00:00.000Z",
+    "observedAt": "2026-12-22T20:20:31.782Z",
+    "source": "claude oauth usage",
+    "stale": false,
+    "trend": {
+     "ratePercentPerHour": null,
+     "estimatedExhaustionAt": null,
+     "estimatedReserveAt": null,
+     "warning": "Достигнут резерв владельца"
+    }
+   },
+   "availability": {
+    "usable": false,
+    "retryAt": "2026-12-29T05:00:00.000Z",
+    "reason": "Claude: достигнут резерв владельца (неделя: расход 31%, разрешено 30%)."
+   }
+  },
+  "localFallbackEnabled": true,
+  "preferLocalInFreeSchedule": true,
+  "cloudExecutorsEnabled": true,
+  "note": "trend.ratePercentPerHour/estimatedExhaustionAt=null во всех окнах: монитор скорости не набрал выборок."
+ },
+ "tokenBaseline": [
+  {
+   "executorId": "codex_cli",
+   "kind": "code_edit",
+   "attempts": 355,
+   "verified": 6,
+   "unknown": 307,
+   "inputPerRun": 792009,
+   "outputPerRun": 4791,
+   "tokenSampleCoverage": "40/355",
+   "inputPerAcceptedEstimate": 46860516
+  },
+  {
+   "executorId": "codex_cli",
+   "kind": "text",
+   "attempts": 31,
+   "verified": 1,
+   "unknown": 29,
+   "inputPerRun": 75875,
+   "outputPerRun": 1961,
+   "tokenSampleCoverage": "3/31",
+   "inputPerAcceptedEstimate": 2352115
+  },
+  {
+   "executorId": "claude_code",
+   "kind": "code_edit",
+   "attempts": 170,
+   "verified": 4,
+   "unknown": 123,
+   "inputPerRun": 53717,
+   "outputPerRun": 11145,
+   "tokenSampleCoverage": "26/170",
+   "inputPerAcceptedEstimate": 2282971
+  },
+  {
+   "executorId": "codex_cli",
+   "kind": "analysis",
+   "attempts": 76,
+   "verified": 20,
+   "unknown": 52,
+   "inputPerRun": 84408,
+   "outputPerRun": 2933,
+   "tokenSampleCoverage": "28/76",
+   "inputPerAcceptedEstimate": 320749
+  },
+  {
+   "executorId": "opencode_cli",
+   "kind": "analysis",
+   "attempts": 13,
+   "verified": 5,
+   "unknown": 0,
+   "inputPerRun": 43970,
+   "outputPerRun": 8700,
+   "tokenSampleCoverage": "4/13",
+   "inputPerAcceptedEstimate": 114322
+  },
+  {
+   "executorId": "claude_code",
+   "kind": "analysis",
+   "attempts": 23,
+   "verified": 10,
+   "unknown": 4,
+   "inputPerRun": 5763,
+   "outputPerRun": 3320,
+   "tokenSampleCoverage": "15/23",
+   "inputPerAcceptedEstimate": 13256
+  },
+  {
+   "executorId": "claude_code",
+   "kind": "text",
+   "attempts": 10,
+   "verified": 3,
+   "unknown": 5,
+   "inputPerRun": 13,
+   "outputPerRun": 5791,
+   "tokenSampleCoverage": "5/10",
+   "inputPerAcceptedEstimate": 43
+  },
+  {
+   "executorId": "qoder_cli",
+   "kind": "code_edit",
+   "attempts": 2,
+   "verified": 1,
+   "unknown": 1,
+   "inputPerRun": 0,
+   "outputPerRun": 0,
+   "tokenSampleCoverage": "1/2",
+   "inputPerAcceptedEstimate": 0
+  },
+  {
+   "executorId": "codex_cli",
+   "kind": "code_review",
+   "attempts": 1,
+   "verified": 0,
+   "unknown": 1,
+   "inputPerRun": 583800,
+   "outputPerRun": 3283,
+   "tokenSampleCoverage": "1/1",
+   "inputPerAcceptedEstimate": null
+  },
+  {
+   "executorId": "jabberwock",
+   "kind": "text",
+   "attempts": 3,
+   "verified": 0,
+   "unknown": 1,
+   "inputPerRun": 144774,
+   "outputPerRun": 2744,
+   "tokenSampleCoverage": "1/3",
+   "inputPerAcceptedEstimate": null
+  },
+  {
+   "executorId": "api_free",
+   "kind": "text",
+   "attempts": 2,
+   "verified": 0,
+   "unknown": 1,
+   "inputPerRun": 155522,
+   "outputPerRun": 62951,
+   "tokenSampleCoverage": "1/2",
+   "inputPerAcceptedEstimate": null
+  },
+  {
+   "executorId": "opencode_cli",
+   "kind": "code_edit",
+   "attempts": 86,
+   "verified": 0,
+   "unknown": 6,
+   "inputPerRun": 177806,
+   "outputPerRun": 22734,
+   "tokenSampleCoverage": "6/86",
+   "inputPerAcceptedEstimate": null
+  },
+  {
+   "executorId": "local_route",
+   "kind": "text",
+   "attempts": 1,
+   "verified": 0,
+   "unknown": 1,
+   "inputPerRun": 798,
+   "outputPerRun": 70,
+   "tokenSampleCoverage": "1/1",
+   "inputPerAcceptedEstimate": null
+  }
+ ],
+ "baselineCaveats": [
+  "Покрытие замеров токенов неполное (40/355 у главной строки).",
+  "unknown-попытка не равна отказу исполнителя.",
+  "Часть разброса может объясняться размером задач, а не моделью."
+ ],
+ "radar": {
+  "projects": 56,
+  "jobs": 73,
+  "reviewStatus": "queued",
+  "reviewId": "b487dbc5-5bbd-47cc-8eb7-491b72ccfa20"
+ },
+ "changedIds": [
+  {
+   "id": "tech_fc8c7b5e18d4d68a414212c7",
+   "what": "cospan",
+   "action": "intake mention from agent:t-20261220-69b533fb",
+   "result": "duplicate:true, нового задания нет, решения нет"
+  },
+  {
+   "id": "60f6c45e-67b5-46a0-aab5-af32c06c118a",
+   "what": "cospan research job",
+   "action": "не менялось",
+   "result": "queued, ждёт Codex до 2026-12-27T08:27:28.000Z"
+  },
+  {
+   "id": "owner:97e16e07fc487c58e22e",
+   "what": "antigravity.google/docs/models",
+   "action": "POST /api/tech-radar/links",
+   "result": "в очереди Белого Кролика"
+  },
+  {
+   "id": "owner:08466d0b735b880432f4",
+   "what": "antigravity.google/docs/faq",
+   "action": "POST /api/tech-radar/links",
+   "result": "в очереди Белого Кролика"
+  },
+  {
+   "id": "owner:caee9d2256b1a97df136",
+   "what": "antigravity.google/terms",
+   "action": "POST /api/tech-radar/links",
+   "result": "в очереди Белого Кролика"
+  }
+ ],
+ "notSupported": [
+  {
+   "url": "https://antigravity.google/docs/models",
+   "reason": "Пока исследуются только публичные GitHub-репозитории; ссылка не открывалась."
+  },
+  {
+   "url": "https://antigravity.google/docs/faq",
+   "reason": "то же"
+  }
+ ],
+ "ranking": [
+  "A1 кеш-токены в журнал и аналитику",
+  "A2 покрытие замеров токенов",
+  "A3 выборки trend монитора квот",
+  "B4 сократить класс unknown-попыток",
+  "B5 режим контекстного бюджета",
+  "B6 детерминированная навигация (graphify, preflight, знания)",
+  "B7 кеш промптов CLI",
+  "B8 детерминированные инструменты вместо ходов модели",
+  "B9 повторное использование результата",
+  "B10 квотный шлюз вместо сгорания",
+  "B11 отложенная передача и потолок ходов",
+  "C12 лестница дешёвый→сильный",
+  "C13 бесплатные облачные на анализ",
+  "C14 локальные модели",
+  "C15 маршрутизация code_edit по цене контекста (гипотеза)",
+  "D16 Cospan — следить, не внедрять",
+  "D17 Antigravity Carbon+Astra — доступность не подтверждена",
+  "D18 MemT-1.0 — гипотеза, последнее место"
+ ],
+ "codeChanged": {
+  "commit": "2b57a938",
+  "mergedInto": "main (fast-forward c08484c1..2b57a938)",
+  "why": "Очередь Технорадара брала задания строго по времени поступления; штатного интерфейса порядка не было",
+  "files": [
+   "apps/server/src/services/tech-radar/types.ts",
+   "apps/server/src/services/tech-radar/service.ts",
+   "apps/server/src/routes/tech-radar.ts",
+   "apps/server/src/services/tech-radar/tech-radar.test.ts",
+   "apps/server/src/routes/tech-radar.test.ts",
+   "apps/studio/src/features/tech-radar/TechRadar.tsx",
+   "apps/studio/src/features/tech-radar/TechRadar.test.tsx",
+   "docs/tech-radar.md"
+  ],
+  "api": "POST /api/tech-radar/queue/order {jobIds, note?}",
+  "checks": {
+   "vitest apps/server (tech-radar service + routes)": "32 passed",
+   "vitest apps/studio (TechRadar)": "9 passed",
+   "tsc --noEmit apps/server": "clean",
+   "tsc --noEmit apps/studio": "clean",
+   "node scripts/passport-check.mjs": "ПРОЙДЕНО (паспорт 2026-12-23.1, решений 51)"
+  }
+ },
+ "autostart": false,
+ "ownerDecisionsChanged": false,
+ "cardsDeleted": false,
+ "updatedAt": "2026-12-23T06:38:26.110Z",
+ "queueOrder": {
+  "appliedToLiveQueue": false,
+  "blockedBy": {
+   "call": "POST /api/agent-ops/restart {service: snarkroute}",
+   "status": 403,
+   "code": "RESTART_NOT_GRANTED",
+   "detail": "Перезапуск разрешён только mcp:claude-code и mcp:local-agent-mode-snarkroute-via-mcp-remote-0.15.2 (D-19); мой идентификатор task:t-20261220-69b533fb",
+   "peers": "ListAgents: других сессий на машине нет"
+  },
+  "applyCommand": "node scripts/radar-queue-order-t-20261220.cjs",
+  "liveProbe": "POST /api/tech-radar/queue/order -> 404 (правка ещё не загружена живым сервером)",
+  "order": [
+   {
+    "position": 1,
+    "project": "cospan",
+    "projectId": "tech_fc8c7b5e18d4d68a414212c7",
+    "jobId": "60f6c45e-67b5-46a0-aab5-af32c06c118a",
+    "why": "единственный ожидающий кандидат по теме экономии токенов (оркестрация, сравнение с agent-ops); поставлен владельцем 21.12 как гипотеза экономии"
+   },
+   {
+    "position": 2,
+    "project": "moss-vl",
+    "projectId": "tech_efa0a712d8bf3fa66a068da5",
+    "jobId": "4d714aab-b788-42c9-aa15-886173e30215",
+    "why": "единственный ожидающий кандидат в локальных исполнителях: локальная визуальная модель вместо платных вызовов на разбор рендеров"
+   }
+  ],
+  "untouched": "остальные 14 ожидающих заданий сохраняют порядок поступления и пометки владельца",
+  "effect": "порядок не запускает и не отменяет исследования: очередь по-прежнему ждёт квоту подписки"
+ },
+ "antigravity": {
+  "catalogCard": "штатно невозможна: каталог хранит только публичные GitHub-репозитории, intake на antigravity.google возвращает unsupported",
+  "regularPath": "Белый Кролик (находки Технорадара)",
+  "rabbitRunAt": "2026-12-22T20:25:11.848Z",
+  "findings": [
+   {
+    "name": "Google Antigravity Carbon Orchestrator",
+    "url": "https://antigravity.google/docs/models",
+    "verdict": "watch",
+    "why": "Закрытый облачный оркестратор с Astra как субагентом; может быть интересен для экономии токенов, но не подходит для локального запуска и имеет ограничения доступа."
+   },
+   {
+    "name": "Google Antigravity Carbon Orchestrator",
+    "url": "https://antigravity.google/docs/faq",
+    "verdict": "watch",
+    "why": "Закрытый облачный инструмент без публичного репозитория; использование обёрток agy ограничено, а доступ из РФ не подтверждён."
+   }
+  ],
+  "availabilityRechecked": false,
+  "availabilityNote": "сетевой перепроверки сегодня не было: инструмента чтения страниц нет, модельное исследование ради этого запрещено задачей"
+ },
+ "snapshots": {
+  "catalogBefore": "reports/radar-snapshot-before-t-20261220-69b533fb.json",
+  "rabbitAntigravity": "reports/radar-rabbit-antigravity-t-20261220-69b533fb.json",
+  "catalogCounts": {
+   "projects": 56,
+   "jobs": 73,
+   "queued": 16,
+   "completed": 41,
+   "failed": 16
+  }
+ },
+ "servicesRestarted": false
+}
