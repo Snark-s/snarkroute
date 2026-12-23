@@ -24,6 +24,21 @@ import {
 } from "../src/index";
 
 describe("OpenRouter adapter", () => {
+  it("passes over a host that refuses a long prompt, asks for the same model again and stops after two such hosts", async () => {
+    const refusal = (name: string) => new Response(JSON.stringify({ error: { message: "Provider returned error", code: 400, metadata: { raw: JSON.stringify({ error: { message: "Requested input length 20633 exceeds maximum input length 16383" } }), provider_name: name } } }), { status: 400 });
+    const answers = [refusal("DeepInfra"), refusal("Some Host"), new Response(JSON.stringify({ ok: 1 }))], bodies: any[] = [];
+    const client = (replies: Response[]) => createOpenRouterClient({ apiKey: "k", fetchImpl: (async (_url: unknown, init: RequestInit) => { bodies.push(JSON.parse(String(init.body))); return replies.shift()!; }) as never });
+    await expect(client(answers).chatCompletions({ model: "m", provider: { sort: "price" } })).resolves.toEqual({ ok: 1 });
+    expect(bodies.map(body => body.provider)).toEqual([{ sort: "price" }, { sort: "price", ignore: ["deepinfra"] }, { sort: "price", ignore: ["deepinfra", "some-host"] }]);
+    expect(new Set(bodies.map(body => body.model))).toEqual(new Set(["m"]));
+    bodies.length = 0;
+    await expect(client([refusal("A"), refusal("B"), refusal("C"), refusal("D")]).chatCompletions({ model: "m" })).rejects.toThrow(/16383/);
+    expect(bodies).toHaveLength(3);
+    bodies.length = 0;
+    await expect(client([new Response('{"error":{"message":"bad","metadata":{"provider_name":"A"}}}', { status: 400 })]).chatCompletions({ model: "m" })).rejects.toThrow(/bad/);
+    expect(bodies).toHaveLength(1);
+  });
+
   it("builds first/last-frame video requests with supported controls", () => {
     expect(buildOpenRouterVideoRequestBody("kwaivgi/kling-video-o1", "move", {
       duration: "5",

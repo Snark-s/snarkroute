@@ -235,11 +235,21 @@ export function createOpenRouterClient(options: OpenRouterClientOptions = {}) {
     },
 
     async chatCompletions(body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-      return request("/chat/completions", {
-        method: "POST",
-        body: JSON.stringify(body),
-        signal
-      }, true);
+      const preferences = objectRecord(body.provider), ignored = Array.isArray(preferences.ignore) ? preferences.ignore.map(String) : [];
+      for (let skipped = 0; ; skipped++) {
+        try {
+          return await request("/chat/completions", {
+            method: "POST",
+            body: JSON.stringify(ignored.length ? { ...body, provider: { ...preferences, ignore: ignored } } : body),
+            signal
+          }, true);
+        } catch (error) {
+          // The request was refused before the model ran, so nothing was charged: ask OpenRouter for another host of the same model.
+          const host = smallWindowHost(errorMessage(error));
+          if (!host || skipped >= 2 || ignored.includes(host) || Array.isArray(preferences.only) || signal?.aborted) throw error;
+          ignored.push(host);
+        }
+      }
     }
   };
 }
@@ -1270,6 +1280,13 @@ function actualCostFromUsage(usage: unknown): number | null {
 function numberFromPricing(value: unknown): number | undefined {
   const number = optionalNumber(value);
   return number === undefined ? undefined : number;
+}
+
+/** One host behind OpenRouter may accept far less than the model's catalog promises (23.12.2026: 16 383 tokens instead of a million). Its slug, or undefined for any other failure. */
+function smallWindowHost(message: string): string | undefined {
+  if (!/^OpenRouter request failed \(400\)/.test(message) || !/exceeds? (the )?maximum (input|context) length|maximum context length/i.test(message)) return undefined;
+  const name = /"provider_name"\s*:\s*"([^"]+)"/.exec(message)?.[1];
+  return name?.trim().toLowerCase().replace(/\s+/g, "-");
 }
 
 function openRouterHttpError(status: number, body: string): string {
