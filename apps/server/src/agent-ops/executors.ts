@@ -9,7 +9,7 @@ import type { AgentPolicy, AgentTask, ExecutorTier, FailureClass, TaskKind, Agen
 import {randomUUID} from "node:crypto";
 import {basename} from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AdvancedModel } from "./advanced-executors";
+import type { AdvancedModel, AutomaticModelTier } from "./advanced-executors";
 import { selectAutomaticModel } from "./advanced-executors";
 
 export function foremanHookSettings() {
@@ -154,9 +154,12 @@ export class CodexExecutor implements ExecutorAdapter {
     const nativeToolWrites:Promise<void>[]=[];
     try {
       const configuredModel = this.deps.model?.();
+      const automaticTier: AutomaticModelTier = context.modelTier === "top" || context.task.spec.requirements?.quality === "high" || context.task.ladder?.rung === "stronger" || context.task.ladder?.rung === "council" || context.task.ladder?.rung === "top" ? "strong" : "normal";
       const automaticModel = !context.model && !configuredModel && this.deps.modelCatalog
-        ? selectAutomaticModel(await this.deps.modelCatalog().catch(() => []), context.modelTier === "top" || context.task.spec.requirements?.quality === "high" || context.task.ladder?.rung === "stronger" || context.task.ladder?.rung === "council" || context.task.ladder?.rung === "top" ? "strong" : "normal")?.id
+        ? selectAutomaticModel(await this.deps.modelCatalog().catch(() => []), automaticTier)?.id
         : undefined;
+      // The attempt card already shows the actual model and the quota window; this says why the automatic one was picked.
+      if (automaticModel) context.log(`[codex model] автоматический выбор: ${automaticModel} (${automaticTier === "strong" ? "сильная ступень" : "обычная работа"}${context.task.ladder?.rung ? `, ступень ${context.task.ladder.rung}` : ""})`);
       const result: CodexExecResult = await (this.deps.run ?? runCodexExec)({
         // D-28: an owner's choice wins; "default" is his explicit choice of the CLI default (no -m flag).
         model: context.model ? (context.model === "default" ? undefined : context.model) : context.modelTier === "top" ? process.env.AGENT_OPS_CODEX_TOP_MODEL?.trim() || configuredModel || automaticModel : configuredModel || automaticModel,

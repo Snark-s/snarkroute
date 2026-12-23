@@ -141,7 +141,7 @@ Foreman 2.4 — расширение того же Приёмщика, отде�
   разрешаются через ту же политику, что абсолютные пути. `bridge_diagnostics` объясняет права;
   `agent_status` читает исходные t-ID и дочерние задачи. Локальный `recovery_supervisor.py`
   использует прежний watchdog, SHA256 обновления и health-gated rollback; удалённого shell нет.
-- Исторические хранилища других приложений остаются проекциями; глобальная миграция не выполнена. Секретарь уже работает внутри сервера. Agent-ops 20.12.2026: automatic Codex берёт модели из live `AdvancedModel` catalog (`codex debug models`): Luna для normal, сильную доступную для high/top; явные env/owner-модели не заменяются, reserve/review исключены, квоты и fallback прежние.
+- Исторические хранилища других приложений остаются проекциями; глобальная миграция не выполнена. Секретарь уже работает внутри сервера. Agent-ops 20.12.2026: automatic Codex берёт модели из live `AdvancedModel` catalog (`codex debug models`): Luna для normal, сильную доступную для high/top; явные env/owner-модели не заменяются, reserve/review и CLI-default алиас исключены (это выбор «без `-m`», а не имя модели), мотив автоматического выбора пишется строкой `[codex model]` в журнал попытки, квоты и fallback прежние.
 - Этап E: один такт `agent_schedules` и конверт `agent_money_*` с лимитом «Решения» №41, общим с Шорьком; E3 согласован
   10.11 (ChatGPT → SnarkBridge `buzha-schedule` → Бужа): [E3](buzha-schedule-handoff.md). Этап G пройден 11.11: страж D-08 в `main`, выводы — [G](workshop-pilot-g.md).
 
