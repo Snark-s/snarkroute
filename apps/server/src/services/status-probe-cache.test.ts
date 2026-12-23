@@ -8,6 +8,15 @@ function deferred<T>() {
 }
 
 describe("createStatusProbe", () => {
+  it("lets go of a probe that never answers: its readers get an error, the next one asks anew", async () => {
+    let calls = 0;
+    const probe = createStatusProbe(() => ++calls === 1 ? new Promise<number>(() => undefined) : Promise.resolve(7), 100, () => 0, 0, 30);
+    const both = await Promise.allSettled([probe.read(), probe.read()]);
+    expect(both.map(item => item.status)).toEqual(["rejected", "rejected"]);
+    expect(calls).toBe(1);
+    expect(await probe.read()).toBe(7);
+  });
+
   it("shares concurrent requests and measures freshness from successful completion", async () => {
     let now = 0;
     const first = deferred<number>();

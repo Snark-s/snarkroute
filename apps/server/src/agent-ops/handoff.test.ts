@@ -319,6 +319,18 @@ describe("D-28 owner dispatch to advanced executors", () => {
   const wants = (work: string) => ({ ...spec(work), checks: [{ type: "file_contains" as const, path: "result.txt", text: "готово" }] });
   const write = (ctx: ExecutorRunContext, text: string) => writeFile(join(ctx.workdir!, "result.txt"), text);
 
+  it("starts the owner's dispatch even when the tool catalog never answers", async () => {
+    const h = await harness();
+    try {
+      const hung = vi.fn(() => new Promise<string>(() => undefined));
+      Object.assign((h.service as unknown as { deps: object }).deps, { toolHints: hung, knowledgeHints: hung });
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "opus", effort: "high", requestKey: "hung-catalog" });
+      await vi.waitFor(() => expect(task.state, task.reason).toBe("verified"), { timeout: 5000 });
+      expect(hung).not.toHaveBeenCalled();
+    } finally { await h.close(); }
+  });
+
   it("D-31: remarks go back to the same model until the result is accepted; nobody else is asked", async () => {
     const h = await harness({ step: async (n, ctx) => write(ctx, n < 3 ? `черновик ${n}` : "готово") });
     try {

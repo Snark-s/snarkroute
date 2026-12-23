@@ -207,6 +207,12 @@ function dropProofPlan(task: AgentTask): void {
   task.proof = undefined;
 }
 const MAX_PREPARE_ATTEMPTS = 2;
+const HINT_WAIT_MS = 20_000;
+/** Something useful but not necessary: a source that hangs must not hold the work (23.12.2026, a dispatch stood for half an hour). */
+function within<T>(work: Promise<T> | undefined, ms: number): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([Promise.resolve(work), new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`нет ответа за ${ms / 1000} с`)), ms); timer.unref?.(); })]).finally(() => clearTimeout(timer));
+}
 /** D-31: real tries on one choice of the owner, his own press included. A closed quota, a lost network or a restart is not a try. */
 const MANUAL_TRIES = 6;
 const MANUAL_DISPATCHES = 20;
@@ -2072,8 +2078,10 @@ export class AgentTaskService {
       controller.signal.addEventListener("abort", () => { if (attempt.pid && !adapter.profile.settlesAbort) killProcessTree(attempt.pid); const stopped = this.stopRequested.delete(task.id); resolve({ ok: false, failureClass: task.cancelRequestedAt || stopped ? "cancelled" : "timeout", message: task.cancelRequestedAt ? "Отменено поручителем." : stopped ? "Попытка остановлена владельцем; задача сохранена и может быть отправлена снова." : "Истёк лимит времени этапа." }); }, { once: true });
     });
     // F: 2–3 knowledge sections as hints, only for executors whose context is large enough (not 8k local models).
-    const hints = (adapter.profile.maxContextTokens ?? 0) >= 32_000 ? await this.deps.knowledgeHints?.(task).catch(() => undefined) : undefined;
-    const tools = (adapter.profile.maxContextTokens ?? 0) >= 32_000 ? await this.deps.toolHints?.(task).catch(() => undefined) : undefined;
+    // The owner's own dispatch sends his exact text, so nothing is looked up for it; a hint is never waited for long.
+    const roomy = !dispatch && (adapter.profile.maxContextTokens ?? 0) >= 32_000;
+    const hints = roomy ? await within(this.deps.knowledgeHints?.(task), HINT_WAIT_MS).catch(() => undefined) : undefined;
+    const tools = roomy ? await within(this.deps.toolHints?.(task), HINT_WAIT_MS).catch(() => undefined) : undefined;
     // D-28: the owner's dispatch sends exactly the saved prompt version he saw (plus the effect protocol, if any).
     const prompt = dispatch ? (task.handoff!.prompts.find(version => version.n === dispatch.promptVersion)?.text ?? buildTaskPrompt(task, partial)) + effectProtocol(task)
       : buildTaskPrompt(task, partial) + (hints ? `\n\n${hints}` : "") + (tools ? `\n\n${tools}` : "") + this.designConstraints(task);
@@ -2497,7 +2505,7 @@ export class AgentTaskService {
       const started = this.now(), probes = await import("./live-probes"), workdir = task.workdir!;
       const read = check.type === "named_code" ? probes.readNamedCode(workdir, task.result?.summary ?? "")
         : check.probe === "launcher_page" ? probes.readLauncherPages(workdir, check.files, (await import("./proof-plan")).isolatedEnv(), signal)
-          : check.probe === "knowledge_graph" ? probes.readKnowledgeGraph(workdir, check.files) : this.deps.liveState?.(check.probe);
+          : check.probe === "knowledge_graph" ? probes.readKnowledgeGraph(workdir, check.files) : within(this.deps.liveState?.(check.probe), 45_000);
       const content = await Promise.resolve(read).catch(error => JSON.stringify({ notRead: String(error).slice(0, 500) })) ?? JSON.stringify({ notRead: "Это чтение здесь не подключено." });
       // Reading is always finished; what could not be read is said in the text and proves nothing either way.
       return { check, ok: true, detail: check.type === "named_code" ? "Прочитаны места кода, названные в отчёте." : `Живое наблюдение: ${probes.LIVE_PROBE_LABELS[check.probe]}.`, content: content.slice(0, 12000), truncated: content.length > 12000, source: `SnarkRoute:live:${check.type === "live" ? check.probe : "named-code"}`, observedAt: this.iso(), durationMs: this.now() - started };
