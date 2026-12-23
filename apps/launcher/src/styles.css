@@ -383,6 +383,13 @@ button:disabled { opacity: .5; cursor: wait; } .spin { animation: spin 1s linear
 .opsQuotaSlider strong { text-align: right; font-size: 12px; }
 .opsQuotaSave { margin: 8px 0 0; color: #8f98ac; font-size: 10px; }
 .opsQuotaError { margin: 6px 0 0; color: #ff9c8a; font-size: 11px; overflow-wrap: anywhere; }
+.judgePanel { position: relative; z-index: 2; min-width: 0; padding: 0 16px 8px; color: #cbd2e2; font-size: 12px; }
+.judgePanel > summary { cursor: pointer; font-weight: 700; overflow-wrap: anywhere; }
+.judgePanel[open] > :not(summary) { margin-top: 8px; }
+.judgePanel label { display: grid; gap: 3px; min-width: 0; }
+.judgePanel label > span, .judgePanel small { color: #8f98ac; font-size: 11px; }
+.judgePanel small { display: block; }
+.judgePanel select { width: 100%; min-width: 0; padding: 6px 8px; border: 1px solid #343b50; border-radius: 6px; background: #181d2b; color: inherit; font: inherit; }
 .opsQuotaError button { margin-left: 6px; border: 1px solid #343b50; border-radius: 6px; background: #181d2b; color: inherit; cursor: pointer; }
 .opsCardDetails { position: relative; z-index: 1; width: 100%; padding: 8px 16px 12px; border: 0; background: transparent; text-align: left; cursor: pointer; }
 .opsCardDetails:hover { color: #e0dcff; }

@@ -2303,7 +2303,7 @@ export class AgentTaskService {
       let reason = "", nextStep = "", reviewer: import("./types").AcceptanceReview["reviewer"];
       // Deterministic failure is decisive; an LLM cannot override it or waive a criterion.
       if (!missing().length && (task.contract.criteria.some(c => c.review === "model") || task.spec.review?.forceStrong)) {
-        const level = task.spec.review?.forceStrong || task.reviews?.some(r => r.decision === "change_approach") ? "strong" : "local";
+        const level = task.spec.review?.forceStrong || task.reviews?.some(r => r.decision === "change_approach") || await this.deps.reviewer?.ownerChose?.() ? "strong" : "local";
         // A finished result must always get its independent check: the work is already spent, and blocking it
         // on the chain's step ceiling turns a technical limit into an owner question (D-03). Each task keeps a small
         // reserve of strong reviews beyond the ceiling; the subscription's own quota still decides availability.

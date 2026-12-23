@@ -61,6 +61,7 @@ import { CouncilService, estimateTextCostUsd, type AdvisorModel } from "./ladder
 import { ProviderSpendService } from "./provider-spend";
 import { modelFamily } from "./goldfish";
 import { CatalogAcceptanceReviewer } from "./acceptor-reviewer";
+import { AcceptanceJudge } from "./acceptance-judge";
 import type { QuotaLedger } from "./quota-ledger";
 import { processAlive } from "./workspace";
 import { BuzhaTools, buzhaObserverFile, buzhaTelegramPaused } from "../buzha/tools";
@@ -282,6 +283,12 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   const ownerGrants = new OwnerGrantService({ store, onRequest: grant => grantRequestSink?.(grant) });
   await ownerGrants.init();
   const grantUse = (grantId: string, action: string, target: string) => ownerGrants.recordUse(grantId, action, target);
+  // D-32: the owner's judge. Injected adapters (tests, controlled runs) keep the automatic order.
+  const judge = new AcceptanceJudge(store, async () => {
+    if (options.transports) return options.transports;
+    const [{ codexTransport, claudeTransport }, { geminiFreeTransport }] = await Promise.all([import("./advanced-transports"), import("./gemini-free-executor")]);
+    return [codexTransport(), claudeTransport(), geminiFreeTransport()];
+  });
   tasks = new AgentTaskService({ store, registry, ledger, locks, dispatcher, adapters, mode, onGrantUse: grantUse,
     // Injected adapters (tests, controlled runs) never call live models or read the live catalog.
     ...(options.adapters ? {} : { council, toolHints: async (task: import("./types").AgentTask) => toolCatalog ? toolHintText(await toolCatalog.list(registry.owner("ladder tool search"), { availableOnly: true }), `${task.title} ${task.spec.goal}`) : undefined }), apiUrl: options.apiUrl ?? "http://127.0.0.1:4317",
@@ -315,6 +322,10 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
           runText: async (target, prompt, signal, call) => textRunner ? textRunner(target, prompt, signal, call) : { ok: false, error: "Model Gateway ещё не подключён." } }) }),
       approvedTask: id => tasks!.get(id) }),
     reviewer: options.reviewer ?? new CatalogAcceptanceReviewer({ adapters, registry, ledger, dispatcher, store,
+      ...(options.adapters ? {} : { judge, geminiJudge: async (id: string) => {
+        const model = (await (await import("./gemini-free-executor")).geminiFreeModels()).find(item => item.providerModelId === id);
+        return model && new ApiReviewerExecutor(model, { spend: providerSpend, runText: async (target, prompt, signal, call) => textRunner ? textRunner(target, prompt, signal, call) : { ok: false, error: "Model Gateway ещё не подключён." } });
+      } }),
       // Injected adapters (tests, controlled runs) never pick a live model of this machine.
       local: new LocalRouteExecutor({ pickModel: prompt => options.adapters ? Promise.resolve(undefined) : pickLocalTextModel(prompt, process.env.AGENT_OPS_REVIEW_MODEL ?? "qwen"), runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }) }) });
   await tasks.init();
@@ -645,7 +656,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       executors: adapters.map(adapter => ({ id: adapter.id, label: adapter.label, tier: adapter.profile.costTier, probe: taskService.probeSnapshot().get(adapter.id) ?? null,
         ledger: ledger.view(adapter.id), coverage: ledger.coverage(adapter.id, adapter.profile.costTier), availability: ledger.availability(adapter.id, adapter.profile.costTier) })),
       ledgerLimits: ledger.limits,
-      automationPolicy: ledger.automationPolicy()
+      automationPolicy: ledger.automationPolicy(),
+      judge: await judge.settings()
     };
   }
 
@@ -729,7 +741,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   function close(): void { scheduler.close(); clearInterval(sampler); clearInterval(appPidTimer); activityMonitor.stop(); secretary.close(); telegram.stop(); taskService.close(); buzha.close(); void buzhaTools.close(); }
 
   toolCatalog = catalog;
-  return { apiUrl, callers, scheduler, ownerGrants, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, integration, advanced, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setWatchedApps, previewComputerProfile, idleModelReleases: () => idleModels?.releases() ?? releasedModels, setComputerProfile, applyComputerProfile, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
+  return { apiUrl, callers, scheduler, ownerGrants, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, integration, advanced, judge, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setWatchedApps, previewComputerProfile, idleModelReleases: () => idleModels?.releases() ?? releasedModels, setComputerProfile, applyComputerProfile, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
     modeState: () => modeState };
 }
 
