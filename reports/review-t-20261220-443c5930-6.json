@@ -1,0 +1,76 @@
+{
+  "task": "t-20261220-443c5930",
+  "attempt": 6,
+  "date": "2026-12-23",
+  "branch": "agent/t-20261220-443c5930",
+  "base": "main 358fe19d (предок HEAD 44792aa2, перепроверено git merge-base --is-ancestor)",
+  "what_was_missing": "Решение Приёмщика 23.12 13:15 (continue): продуктовый код и содержимое новых проверок не показаны, пробы выполнены только node --check, граф старше исходников, зависимость 66a21d23 не описана. Продуктовых изменений в этой попытке нет — собраны недостающие независимые доказательства того же кода.",
+  "checks": [
+    {
+      "name": "vitest apps/server src/agent-ops/handoff.test.ts src/agent-ops/workshop-cycle.test.ts --reporter=verbose (без --silent, имена видны)",
+      "result": "2 файла, 43 теста зелёные, 24.0 с. В выводе перечислены все 12 проверок блока «D-28 «В очередь»: сохранённая авторизация и безопасная граница запуска» и пилот «runs a mixed queue through restart, reordering, quota, a missing model, missing dependencies and an unknown outcome» (21.5 с, мок-исполнители)"
+    },
+    {
+      "name": "vitest apps/launcher src/dispatchQueueView.test.ts src/advancedDispatchModel.test.ts src/tasksModel.test.ts --reporter=verbose",
+      "result": "3 файла, 38 тестов зелёные. Видны все 9 имён dispatchQueueView (карточка рекомендации, ожидание в очереди, матрица двух кнопок) и «tells a saved queue authorization apart from an owner pause and from «Готова к передаче»» в tasksModel"
+    },
+    {
+      "name": "node scripts/mutation-probe-443c5930-queue.cjs (ФАКТИЧЕСКИЙ запуск, не node --check)",
+      "result": "3 из 3: «workspace lock key is no longer normalized» FAILED as expected exit 1; «a busy executor may be dispatched immediately again» FAILED as expected exit 1; «an unknown mode silently becomes a queue authorization» FAILED as expected exit 1. Каждый файл восстановлен byte-for-byte, git status после прогона чист"
+    },
+    {
+      "name": "node scripts/baseline-probe-443c5930.cjs (ФАКТИЧЕСКИЙ запуск) и те же два файла без отката",
+      "result": "С откатом моей единственной продуктовой правки: 3 failed | 21 passed. Без отката: ровно те же 3 имени (model-routing-integration «B: fails with a policy explanation…», models-api «applies semantic requirements…», models-api «preserves manual model selection…»). Падения не мои. Файл восстановлен byte-for-byte"
+    },
+    {
+      "name": "node scripts/dependency-status-443c5930.cjs (ФАКТИЧЕСКИЙ запуск)",
+      "result": "t-20261220-66a21d23: API 403 NOT_YOUR_TASK, head 9b490879, предок main — нет. t-20261220-bfd33a48: API 403 NOT_YOUR_TASK, head 44453e42, предок main — да"
+    },
+    {
+      "name": "node scripts/merge-probe-443c5930.cjs и scripts/merge-probe-443c5930-dep.cjs (ФАКТИЧЕСКИЙ запуск)",
+      "result": "HEAD + main: конфликтов нет (дерево caf63cf3). HEAD + agent/t-20261220-66a21d23: конфликт в proof-plan.ts, proof-plan.test.ts, docs/WORKSHOP-PASSPORT.md, docs/agent-acceptor.md. main + agent/t-20261220-66a21d23 без моей работы: конфликт в ТЕХ ЖЕ четырёх файлах — новых конфликтов эта работа не добавляет"
+    }
+  ],
+  "product_code_shown": [
+    {
+      "criterion": "criterion-1 — детерминированная бесплатная рекомендация",
+      "where": "apps/server/src/agent-ops/advanced-transports.ts:90-111 (recommend)",
+      "what": "Порядок берётся из существующего this.deps.tasks.rank(task) (router/ladder), доступность и модели — из живого каталога executors.views(), квота — из view.quota общего журнала. Ни одного обращения к модели: в теле только rank(), views() и фильтры. Отключённый исполнитель выпадает (view.enabled), available = route.suitable && view.available && model, recommended = первый доступный, nextCandidate = следующий кандидат, reason словами. taskKind из task.spec.requirements.kind"
+    },
+    {
+      "criterion": "criterion-2 — кнопка только подставляет поля",
+      "where": "apps/launcher/src/AdvancedDispatch.tsx:98-106 (RecommendationNote), 156-161 (applyRecommendation)",
+      "what": "applyRecommendation вызывает только resolveChoice + update (setChoice и saveChoice) — ни fetch, ни request, ни send. Отправка живёт отдельно в send(mode) (строка 163). Ручной выбор главнее: choice хранится отдельно и перетирается лишь pickExecutor/update по действию владельца"
+    },
+    {
+      "criterion": "criterion-3 — сохранённый выбор доходит до старта, прежняя немедленная отправка не изменена",
+      "where": "apps/server/src/routes/advanced-dispatch.ts:72-83 (parseDispatchRequest), apps/server/src/agent-ops/tasks.ts:504-570 (startDispatch)",
+      "what": "mode = body.mode === \"queue\" ? \"queue\" : \"now\" — неизвестный режим не становится очередью. requestKey обязателен и дедуплицирует (строки 509-516). tasks.ts:531: при mode=\"now\" прежний dispatchPrecheck и прежний DISPATCH_REFUSED сохранены дословно; при \"queue\" проверка переносится на безопасный момент. Сохраняются именно выбранные executor, model, effort, promptVersion, workspace, isolation, permissions, timeoutMinutes (553-555), state \"scheduled\" + deferred: true"
+    },
+    {
+      "criterion": "criterion-4 — единый диспетчер, порядок, приоритет, пауза, отмена, зависимости, папки, busy, ресурсы, режим компьютера",
+      "where": "apps/server/src/agent-ops/tasks.ts:573-631 (dependencyReady/dependencyReason/activateScheduledDispatch), 481-497 (dispatchPrecheck), 351-371 (handoffView.queue)",
+      "what": "Пауза и отмена выходят первой строкой 586. Зависимость: dependencyReady требует state === \"verified\" И перенесённый результат (awaitsIntegration), иначе «Ждёт, пока результат перенесут в Мастерскую» — ответ модели зависимостью не считается. runWhen === computer_free сверяется с живым deps.mode(). Пересечение папок — существующий deps.locks.list() + lockKeysOverlap по нормализованному ключу (492-494). busy — ownerAvailability общего журнала и учёт уже стартующей задачи (609-615). RAM/VRAM — существующий deps.dispatcher.preview с requiresExplicitRuntimeConfirmation (621-627). Порядок и приоритет владельца — сортировка b.priority - a.priority || createdAt в handoffView (354-355) и awaited-очередь по важности (613)"
+    },
+    {
+      "criterion": "criterion-5 — повторный precheck у фактического старта, запрет повтора при неизвестном исходе",
+      "where": "apps/server/src/agent-ops/tasks.ts:655-696 (tryStartManual), 421-438 (dispatchBlocker)",
+      "what": "У самого старта ещё раз: зависимость (659), validateManualDispatch по модели и усилию (664), dispatchPrecheck (691), reconcileEffects (694-696). Отложенная отправка при отказе возвращается в scheduled с точной причиной и nextAttemptAt +30 с (669, 683), немедленная — в refused, как раньше. dispatchBlocker:430 закрывает постановку при unknown_outcome, 428 — пока жив процесс прошлой попытки, 431 — когда авторизация уже в очереди"
+    },
+    {
+      "criterion": "criterion-6 — явные состояния, «Выполняется» только при подтверждённом приёме",
+      "where": "apps/server/src/agent-ops/handoff.ts:184-214 (HANDOFF_STATUS_LABELS/handoffStatus), apps/launcher/src/advancedDispatchModel.ts:97-117 (dispatchAbility, DISPATCH_STATE_LABELS), apps/launcher/src/tasksModel.ts:161-172 (manualStatus), apps/launcher/src/AdvancedDispatch.tsx:89-95 (QueueNote)",
+      "what": "Доступность словами: dispatchAbility возвращает canSend/canQueue и причину — занятый исполнитель (kind busy) даёт canSend:false, canQueue:true, а disabled/no_transport, недоступная модель, неподтверждённое разрешение и не-владелец закрывают обе кнопки. Ярлыки: «В очереди», «Отправляется», «Принята исполнителем», «Выполняется» — причём running только при last.acceptedAt (204), иначе «Отправляется». Отдельное состояние сверки: «Состояние запуска не подтверждено» (tasksModel.ts:163) и «Неизвестный результат». QueueNote показывает позицию «N из M», приоритет, точную причину, режим компьютера и зависимости; без очереди не говорит ничего"
+    }
+  ],
+  "dependencies": {
+    "t-20261220-bfd33a48": "интегрирована: head 44453e42 — предок main; понятные статусы переиспользованы как есть (handoffStatus/HANDOFF_STATUS_LABELS, manualStatus), не продублированы",
+    "t-20261220-66a21d23": "НЕ интегрирована: head 9b490879 не предок main, API отвечает 403 NOT_YOUR_TASK (её состояние читать нечем, кроме git). Её предмет — экономия кредитов — в этой работе не дублировался: рекомендация ничего не тратит, потому что читает уже существующие rank() и каталог, а пилот идёт на мок-исполнителях. Пересечений по файлам с ней у этой работы нет: её конфликты с main (proof-plan.ts/.test.ts, docs/WORKSHOP-PASSPORT.md, docs/agent-acceptor.md) существуют и без неё — проверено пробным слиянием"
+  },
+  "live_page": "Пустая вкладка «Задачи» в живой Мастерской — наблюдение главного чекаута, а не этой ветки: Мастерская отдаётся из собранного dist основного рабочего каталога, трогать который запрещено («Основную ветку и основную рабочую копию не меняй»). Поэтому поведение интерфейса доказывается тестами на настоящей разметке (dispatchQueueView.test.ts рендерит QueueNote и RecommendationNote), а не живой страницей. Перенос в Мастерскую делает владелец кнопкой.",
+  "not_done": [
+    "Живые подписочные CLI в этой попытке не запускались: работоспособность продвинутых исполнителей этим отчётом не подтверждается",
+    "Платные API не авторизовались, кредиты не тратились",
+    "main и основная рабочая копия не изменялись"
+  ]
+}
