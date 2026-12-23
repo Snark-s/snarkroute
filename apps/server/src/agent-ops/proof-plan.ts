@@ -59,8 +59,25 @@ export async function resultFiles(task: AgentTask): Promise<{ files: string[]; b
     const tracked = await git(task.workdir, ["diff", "--name-only", "-z", base]);
     const untracked = await git(task.workdir, ["ls-files", "--others", "--exclude-standard", "-z"]);
     files = (tracked + untracked).split("\0").filter(Boolean);
+    const taken = await takenFromMain(task.workdir, task.worktree.repo, base, files);
+    if (taken.size < files.length) files = files.filter(path => !taken.has(path));
   }
   return { files: [...new Set(files.map(slash))].filter(path => !IGNORED.test(path)).sort(), base, git: repo };
+}
+
+/** Files that stand exactly as the main branch had them after the base: brought over by a copy instead of a merge, not made by the task. */
+async function takenFromMain(workdir: string, repo: string, base: string, files: string[]): Promise<Set<string>> {
+  try {
+    const main = (await git(repo, ["rev-parse", "HEAD"])).trim();
+    const seen = new Set<string>();
+    for (const row of (await git(repo, ["-c", "core.quotepath=false", "log", "-m", "--raw", "--no-abbrev", "--no-renames", "--format=", `${base}..${main}`])).split("\n")) {
+      const match = /^:\d+ \d+ \w+ (\w+) \w\t(.+)$/.exec(row); if (match) seen.add(`${match[1]} ${match[2]}`);
+    }
+    if (!seen.size) return new Set();
+    const edited = new Set((await git(workdir, ["diff", "--name-only", "-z", "HEAD"])).split("\0").filter(Boolean));
+    const now = new Map((await git(workdir, ["ls-tree", "-r", "-z", "HEAD"])).split("\0").filter(Boolean).map(row => { const [meta, path] = row.split("\t"); return [path!, meta!.split(" ")[2]!] as const; }));
+    return new Set(files.filter(path => !edited.has(path) && seen.has(`${now.get(path) ?? "0".repeat(40)} ${path}`)));
+  } catch { return new Set(); }
 }
 
 /** The change of one file as text: a patch against the base, or the whole file when it is new. */

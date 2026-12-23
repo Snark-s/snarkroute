@@ -171,6 +171,22 @@ describe("the base of the proof does not go stale when the main branch moves on"
     } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
   });
 
+  it("does not count files of the main branch brought over by a copy instead of a merge", async () => {
+    const { dir, repo, tree, task } = await movedMain();
+    try {
+      for (const name of ["one", "two", "three"]) await put(tree, `other/${name}.js`, `export const ${name} = 1;\n`);
+      git(tree, "add", "."); git(tree, "commit", "-qm", "перенёс main копией");
+      await put(tree, "app/value.js", "export const value = 2;\n"); await put(tree, "other/two.js", "export const two = 22;\n");
+      git(tree, "commit", "-aqm", "своя работа");
+      // The main branch goes on; the copied files keep an older version of it.
+      await put(repo, "other/one.js", "export const one = 11;\n"); git(repo, "commit", "-aqm", "main дальше");
+      expect((await resultFiles(task)).files).toEqual(["app/value.js", "other/two.js"]);
+      // An uncommitted edit of a copied file is the task's own again.
+      await put(tree, "other/three.js", "export const three = 33;\n");
+      expect((await resultFiles(task)).files).toContain("other/three.js");
+    } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+  });
+
   it("shows work that is not committed yet and leaves a base that holds no result alone", async () => {
     const { dir, tree, task } = await movedMain();
     try {
