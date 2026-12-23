@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { access, readFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
+import { LIVE_PROBE_LABELS, liveProbesFor, namedPlaces } from "./live-probes";
 import { inferTaskKind } from "./router";
 import { git, gitTopLevel, killProcessTree } from "./workspace";
 import type { AgentTask, TaskCheck, TaskSpec } from "./types";
@@ -10,11 +11,11 @@ import type { AgentTask, TaskCheck, TaskSpec } from "./types";
  * never be proven and the owner was asked to pick files (four tasks of 20 December 2026). The plan is built from what
  * actually changed. It never calls a model, never runs the executor again and never reaches the network by itself.
  */
-export type ProofObstacleCode = "not_configured" | "not_run" | "missing_dependencies" | "executor_unavailable" | "no_resources" | "defect" | "insufficient_evidence" | "unknown_outcome" | "no_result";
+export type ProofObstacleCode = "not_configured" | "not_run" | "missing_dependencies" | "executor_unavailable" | "no_resources" | "defect" | "insufficient_evidence" | "unknown_outcome" | "no_result" | "needs_live";
 export const PROOF_OBSTACLE_LABELS: Record<ProofObstacleCode, string> = {
   not_configured: "Проверка ещё не настроена", not_run: "Проверка не запускалась", missing_dependencies: "Для проверки не хватает зависимостей",
   executor_unavailable: "Проверяющая модель недоступна", no_resources: "Не хватает ресурсов компьютера", defect: "Проверка нашла ошибку",
-  insufficient_evidence: "Доказательств недостаточно", unknown_outcome: "Исход прошлого запуска неизвестен", no_result: "Исполнитель не оставил изменений"
+  insufficient_evidence: "Доказательств недостаточно", unknown_outcome: "Исход прошлого запуска неизвестен", no_result: "Исполнитель не оставил изменений", needs_live: "Осталась живая проверка"
 };
 
 export const PART_CHARS = 11_000;
@@ -35,16 +36,18 @@ const exists = (path: string) => access(path).then(() => true, () => false);
  * change out of the evidence and the Acceptor sees hundreds of files instead of a few (task of 20 December 2026 saw
  * 338). The branch point of the task's own commits is taken instead — the newest commit of the branch that some other
  * ref already holds — and only when the recorded baseline is its ancestor, so the result itself is never cut away.
+ * Commits made on this very branch stay the task's own even after somebody has already merged them (its reflog knows).
  */
-async function branchPoint(workdir: string, branch: string, recorded: string): Promise<string> {
+async function branchPoint(workdir: string, branch: string, recorded: string): Promise<{ base: string; own: Set<string> }> {
   const refs = await git(workdir, ["for-each-ref", "--format=%(objectname) %(refname)"]).catch(() => "");
   const others = [...new Set(refs.split("\n").map(line => line.trim().split(" ")).filter(([, name]) => name && name !== `refs/heads/${branch}`).map(([commit]) => commit!))];
   const own = new Set((await git(workdir, ["rev-list", "HEAD", "--not", ...others]).catch(() => "")).trim().split("\n").filter(Boolean));
+  for (const row of (await git(workdir, ["reflog", "show", branch, "--format=%H %gs"]).catch(() => "")).split("\n")) { const made = /^(\w{40}) commit(?: \((?:amend|initial)\))?:/.exec(row); if (made) own.add(made[1]!); }
   const line = (await git(workdir, ["rev-list", "--topo-order", `--max-count=${own.size + 2}`, "HEAD"]).catch(() => "")).trim().split("\n").filter(Boolean);
   const point = line.find(commit => !own.has(commit));
-  if (!point || point === recorded) return recorded;
+  if (!point || point === recorded) return { base: recorded, own };
   const narrows = await git(workdir, ["merge-base", "--is-ancestor", recorded, point]).then(() => true, () => false);
-  return narrows ? point : recorded;
+  return { base: narrows ? point : recorded, own };
 }
 
 /** Files of the result: everything different from the task's base in its own worktree, or what the attempts recorded in a shared folder. */
@@ -53,25 +56,26 @@ export async function resultFiles(task: AgentTask): Promise<{ files: string[]; b
   if (!task.workdir) return { files: [], git: false };
   const repo = Boolean(await gitTopLevel(task.workdir));
   const recordedBase = task.attempts.find(attempt => attempt.baseline?.head)?.baseline?.head;
-  const base = repo && task.worktree && recordedBase ? await branchPoint(task.workdir, task.worktree.branch, recordedBase) : recordedBase;
+  const start = repo && task.worktree && recordedBase ? await branchPoint(task.workdir, task.worktree.branch, recordedBase) : undefined, base = start?.base ?? recordedBase;
   let files = recorded;
   if (repo && task.worktree && base) {
     const tracked = await git(task.workdir, ["diff", "--name-only", "-z", base]);
     const untracked = await git(task.workdir, ["ls-files", "--others", "--exclude-standard", "-z"]);
     files = (tracked + untracked).split("\0").filter(Boolean);
-    const taken = await takenFromMain(task.workdir, task.worktree.repo, base, files);
+    const taken = await takenFromMain(task.workdir, task.worktree.repo, base, files, start?.own);
     if (taken.size < files.length) files = files.filter(path => !taken.has(path));
   }
   return { files: [...new Set(files.map(slash))].filter(path => !IGNORED.test(path)).sort(), base, git: repo };
 }
 
 /** Files that stand exactly as the main branch had them after the base: brought over by a copy instead of a merge, not made by the task. */
-async function takenFromMain(workdir: string, repo: string, base: string, files: string[]): Promise<Set<string>> {
+async function takenFromMain(workdir: string, repo: string, base: string, files: string[], own = new Set<string>()): Promise<Set<string>> {
   try {
     const main = (await git(repo, ["rev-parse", "HEAD"])).trim();
-    const seen = new Set<string>();
-    for (const row of (await git(repo, ["-c", "core.quotepath=false", "log", "-m", "--raw", "--no-abbrev", "--no-renames", "--format=", `${base}..${main}`])).split("\n")) {
-      const match = /^:\d+ \d+ \w+ (\w+) \w\t(.+)$/.exec(row); if (match) seen.add(`${match[1]} ${match[2]}`);
+    const seen = new Set<string>(); let mine = false;
+    for (const row of (await git(repo, ["-c", "core.quotepath=false", "log", "-m", "--raw", "--no-abbrev", "--no-renames", "--format=commit %H", `${base}..${main}`])).split("\n")) {
+      const commit = /^commit (\w{40})/.exec(row); if (commit) { mine = own.has(commit[1]!); continue; }
+      const match = mine ? null : /^:\d+ \d+ \w+ (\w+) \w\t(.+)$/.exec(row); if (match) seen.add(`${match[1]} ${match[2]}`);
     }
     if (!seen.size) return new Set();
     const edited = new Set((await git(workdir, ["diff", "--name-only", "-z", "HEAD"])).split("\0").filter(Boolean));
@@ -140,6 +144,8 @@ export async function planProof(task: AgentTask, limit = 28): Promise<ProofPlan>
     checks.push({ type: "command", command: "node", args: ["scripts/passport-check.mjs"], isolated: true }); labels.push("паспорт Мастерской");
   }
   for (const service of servicesNamed(task.spec)) { checks.push({ type: "service_state", service }); labels.push(service === "queue" ? "состояние очереди" : "состояние Технорадара"); }
+  for (const probe of liveProbesFor(task.spec, files)) { checks.push({ type: "live", probe, files: probe === "launcher_page" || probe === "knowledge_graph" ? files : [] }); labels.push(LIVE_PROBE_LABELS[probe]); }
+  if (workdir && repo && namedPlaces(task.result?.summary ?? "").length) { checks.push({ type: "named_code" }); labels.push("места кода, названные в отчёте"); }
   // Production code first: when the budget of parts ends, documents are left out before sources, and the omission is stated.
   const rank = (path: string) => TEST.test(path) ? 1 : CODE.test(path) ? 0 : path.startsWith("docs/") || path.endsWith(".md") ? 3 : 2;
   let parts = 0, shown = 0;

@@ -28,6 +28,7 @@ import { componentLabels, coverageList } from "../agent-ops/source-coverage";
 import { registerSecretaryDiscussionRoutes } from "./secretary-discussions";
 import { goalDiscussionKey, taskDiscussionKey } from "../secretary/discussions";
 import { registerAutomationPolicyRoutes } from "./automation-policy";
+import { registerAcceptanceJudgeRoutes } from "./acceptance-judge";
 import { registerWhiteRabbitRoutes } from "./white-rabbit";
 import { registerAdvancedDispatchRoutes } from "./advanced-dispatch";
 import { handoffStatus } from "../agent-ops/handoff";
@@ -248,6 +249,7 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
     };
   registerSecretaryDiscussionRoutes(app, handle);
   registerAutomationPolicyRoutes(app, handle);
+  registerAcceptanceJudgeRoutes(app, handle);
   const ownerOnly = (identity: AgentIdentity, what: string) => {
     if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", `${what}: только владелец (сессия Мастерской).`, { identity: identity.id }, identity.kind === "anonymous" ? 401 : 403);
   };

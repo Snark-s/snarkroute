@@ -259,6 +259,7 @@ export function GoalsPanel({ apiBase, secretaryPending, attentionRows = [], onOp
     if (kind === "restart" && busyNow.length && !armedRestart) { setArmedRestart(true); setError(`Сейчас выполняется: ${busyNow[0]!.title}. Перезапуск прервёт работу. Нажми ещё раз, если всё равно нужно.`); return; }
     void act(task.id, async () => {
       if (kind === "recheck" || kind === "allow_network") { await call(apiBase, path + "/recheck", "POST", { allowNetwork: kind === "allow_network" }); return "Проверяю сохранённый результат. Исполнитель не запускается."; }
+      if (kind === "accept") { await call(apiBase, path + "/resolve", "POST", { action: "mark_verified", note: "Владелец принял без живой проверки; посмотрит в Мастерской сам" }); return "Принято. Если изменения ещё в отдельной копии, появится кнопка переноса."; }
       if (kind === "resume") { await call(apiBase, path + "/resume", "POST", {}); return `Продолжаю: ${task.title}`; }
       if (kind === "integrate") { await call(apiBase, path + "/integrate", "POST", {}); return "Проверяю вместе с основной веткой и переношу."; }
       if (kind === "restart") { setArmedRestart(false); await call(apiBase, "/restart", "POST", { service: "snarkroute", reason: `Владелец: запустить перенесённый результат ${task.id}` }); return "SnarkRoute перезапускается. Страница обновится сама."; }

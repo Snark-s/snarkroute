@@ -39,6 +39,7 @@ class Stand(base["Stand"]):
         self.replies[prefix + "desktop-memory"] = dict(ok=True, freeRam=21968, gpuFree=6144, plan=["a" * 24], items=[
             dict(id="a" * 24, name="Notion", reason="Заметки и документы: только штатное закрытие после сохранения.", privateRam=2048, vram=512),
             dict(id="b" * 24, name="Photoshop", reason="Редактор изображений.", privateRam=8192, vram=2048)])
+        self.judge = dict(main=dict(executor="claude_code", model="opus"), reserve=None, whenBusy="auto")
         self.run = None
         self.posts = []
         self.server_down = False
@@ -72,6 +73,17 @@ class Stand(base["Stand"]):
                 steps=[dict(id="typecheck", label="Проверить код сервера", why="Ошибка нашлась бы только при запуске"), dict(id="drain", label="Дождаться текущих поручений", why="Новые не начнутся"),
                        dict(id="server", label="Перезапустить SnarkRoute", why="Исходники сервера изменились после запуска")],
                 manual=[dict(id="personacore", label="PersonaCore", reason="Код новее запуска. Закрой и открой её.")], working=[dict(id="t-1", title="Собрать отчёт")], notes=["Проверенной резервной копии нет."])))
+        if path == prefix + "acceptance-judge":
+            assert request.headers.get(base["HEADER"]) == "fixture-owner"
+            if request.method == "PUT":
+                self.judge = request.post_data_json
+                return route.fulfill(json=dict(ok=True, settings=self.judge))
+            self.calls[path] += 1
+            model = lambda i, label, efforts=(), **rest: dict(id=i, label=label, efforts=list(efforts), available=True, **rest)
+            return route.fulfill(json=dict(ok=True, settings=self.judge, options=dict(
+                claude_code=dict(models=[model("opus", "Opus", ["high", "max"], defaultEffort="high"), model("sonnet", "Sonnet")]),
+                codex_cli=dict(models=[], error="нет входа"),
+                gemini_free=dict(models=[model("gemini-helium", "Gemini Helium (Гелий)"), dict(id="gemini-4-hydrogen", label="Gemini 4 Hydrogen", efforts=[], available=False, reason="нужен ключ")]))))
         if path in self.outage:
             return route.fulfill(status=self.outage[path], json={"error": "Нет доступа к источнику"})
         if path in [base["STATUS"], profiles, performance, watched, "/api/sentinel"] or path.startswith(profiles + "/"):
@@ -136,6 +148,24 @@ def run(browser, dist, queue):
     panel.get_by_text("Журнал перезапусков, обновлений и откатов", exact=True).click()
     expect(panel).to_contain_text("SnarkRoute: в перезапуске отказано · рано")
     print("Plan, apply, wait, cancel, restart of the server, return and journal", flush=True)
+    judge = page.locator(".judgePanel")
+    expect(judge.locator("summary")).to_have_text("Судья: Claude · opus")
+    assert stand.calls[prefix + "acceptance-judge"] == 0, "model lists are read only when the block is open"
+    judge.locator("summary").click()
+    expect(judge.get_by_label("Основной")).to_have_value("claude_code|opus")
+    expect(judge.get_by_role("button", name="Сохранить")).to_be_disabled()
+    judge.get_by_label("Уровень рассуждения").select_option("max")
+    judge.get_by_label("Запасной").select_option("gemini_free|gemini-helium")
+    expect(judge).to_contain_text("Google может использовать")
+    judge.get_by_label("Если они заняты").select_option("wait")
+    if os.environ.get("WORKSHOP_SHOTS"):
+        judge.scroll_into_view_if_needed()
+        page.screenshot(path=os.path.join(os.environ["WORKSHOP_SHOTS"], "judge.png"))
+    judge.get_by_role("button", name="Сохранить").click()
+    expect(judge).to_contain_text("Действует со следующей проверки")
+    expect(judge.locator("summary")).to_have_text("Судья: Claude · Opus · max; запасной Gemini · Gemini Helium (Гелий)")
+    assert stand.judge == dict(main=dict(executor="claude_code", model="opus", effort="max"), reserve=dict(executor="gemini_free", model="gemini-helium"), whenBusy="wait"), stand.judge
+    print("The owner's judge: lists on demand, main, reserve, wait, saved", flush=True)
     profile = page.locator("details").filter(has=page.get_by_text("Профили ресурсов", exact=True)).last
     profile.locator("summary").first.click()
     selector = profile.locator("select").first

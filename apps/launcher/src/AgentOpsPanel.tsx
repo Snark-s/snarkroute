@@ -13,6 +13,7 @@ import { requestOwnerLogin } from "./ownerSession";
 import { useCallback, useEffect, useState } from "react";
 import { AutomationPolicyPanel, type AutomationPolicy } from "./AutomationPolicyPanel";
 import { DesktopMemoryPanel } from "./DesktopMemoryPanel";
+import { JudgePanel } from "./JudgePanel";
 import { ArrowLeft, ArrowUpRight, Ban, CalendarClock, Cpu, FileText, ListChecks, LoaderCircle, Lock, MemoryStick, Plus, ScrollText, Trash2 } from "lucide-react";
 import { continueWithAdditionalAttempt, subscriptionStepsExhausted } from "./task-attempt-control";
 import { AdvancedDispatchPanel, AdvancedExecutorsSettings } from "./AdvancedDispatch";
@@ -41,6 +42,7 @@ type ExecutorStatus = { id: string; label: string; tier: string; probe: { instal
 type OwnerActivity = { busy: boolean; confidence: "measured" | "unknown"; reasons: string[]; signals: string[]; sampledAt?: string };
 export type AgentOpsStatus = {
   automationPolicy?: AutomationPolicy;
+  judge?: import("../../server/src/agent-ops/acceptance-judge").JudgeSettings;
   identity?: {kind:string};
   mode: { mode: Mode; label: string; source: string; reason: string; localTime: string; until?: string };
   manual: { mode: Mode; until?: string | null } | null;
@@ -190,6 +192,7 @@ export function AgentOpsCard({ apiBase }: { apiBase: string }) {
     <span className="appCopy"><strong>Диспетчер задач агентов</strong><small>Очередь и лимиты подписок</small></span>
   </button>
     {status?.automationPolicy ? <AutomationPolicyPanel compact apiBase={apiBase} owner={status.identity?.kind === "owner"} initialPolicy={status.automationPolicy} /> : <p className="opsQuotaSave">{error ? "Лимиты недоступны" : "Лимиты загружаются…"}</p>}
+    {status?.judge ? <JudgePanel apiBase={apiBase} owner={status.identity?.kind === "owner"} initial={status.judge} /> : null}
     <button type="button" className="cardFooter opsCardDetails" title="Открыть диспетчер задач агентов" onClick={() => { location.href = "/agent-ops"; }}><span className={status ? "status on" : "status"}>{status ? `${status.queue.active} незавершённых` : error ? "недоступен" : "подключается"}</span><ArrowUpRight /></button>
   </div>;
 }
@@ -454,6 +457,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
     {open && !activeTask ? (detail?.summary ? taskRow(detail.summary) : <WorkshopDataNotice data={hasToken ? detailSource : { state: "unauthorized" }} />) : null}
 
     <AutomationPolicyPanel apiBase={apiBase} owner={status.identity?.kind === "owner"} initialPolicy={status.automationPolicy} />
+    {status.judge ? <JudgePanel apiBase={apiBase} owner={status.identity?.kind === "owner"} initial={status.judge} /> : null}
     <section className="opsColumns">
       <div className="opsColumn">
         <h3>Активные ({active.length})</h3>

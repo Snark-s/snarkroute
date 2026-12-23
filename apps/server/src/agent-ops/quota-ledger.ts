@@ -227,6 +227,17 @@ export class QuotaLedger {
     return { usable: true, automation };
   }
 
+  /**
+   * D-32: the judge the owner chose. Like his own dispatch it is not held by the usage caps, and a short review may run
+   * beside a working executor. His switch «разрешить автоматическую работу», login and the provider's own limit still close it.
+   */
+  judgeAvailability(executorId: string): Availability {
+    const family = subscriptionFamily(executorId), paused = family ? this.limits.ownerPaused?.[family] : undefined;
+    if (paused) return this.automationAllowance(executorId, "subscription");
+    const own = this.ownerAvailability(executorId);
+    return own.usable || own.kind === "busy" ? { usable: true } : own;
+  }
+
   /** Safe before each model round: excludes the queue's own concurrency counters. */
   automationAllowance(executorId: string, tier: ExecutorTier): Availability {
     if (tier === "local" && this.limits.localFallbackEnabled === false) return { usable: false, reason: "Локальное автоматическое исполнение выключено владельцем." };
