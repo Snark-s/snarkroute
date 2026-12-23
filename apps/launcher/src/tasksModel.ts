@@ -82,7 +82,7 @@ export function taskBucket(task: QueueTask, goals: Map<string, GoalLike>, tasks:
   return "service";
 }
 
-const EXECUTOR: Record<string, string> = { codex_cli: "Codex", buzha_codex: "Codex", claude_code: "Claude", buzha_claude: "Claude", chatgpt_shift: "ChatGPT", freehand_cli: "Freehand",
+const EXECUTOR: Record<string, string> = { codex_cli: "Codex", buzha_codex: "Codex", claude_code: "Claude", buzha_claude: "Claude", chatgpt_shift: "ChatGPT", freehand_cli: "Freehand", gemini_free: "Gemini",
   buzha_local: "локально", jabberwock: "локально", local_route: "локально", buzha_free: "бесплатная", api_free: "бесплатная", api_paid: "платный API",
   opencode_cli: "OpenCode", qoder_cli: "Qoder", external: "внешний" };
 /** Smart, counted against a subscription: the owner watches these. */

@@ -41,6 +41,7 @@ export const PROVIDER_BALANCE_SOURCES: Source[] = [
   { id: "openai", label: "OpenAI API", keys: ["OPENAI_API_KEY"], note: "OpenAI не отдаёт остаток по ключу API: смотреть в кабинете platform.openai.com." },
   { id: "replicate", label: "Replicate", keys: ["REPLICATE_API_TOKEN"], note: "У Replicate нет API остатка: оплата по факту, смотреть в кабинете." },
   { id: "gemini", label: "Google Gemini", keys: ["GEMINI_API_KEY"], note: "У Gemini API нет остатка по ключу: оплата через Google Cloud." },
+  { id: "gemini_free", label: "Google Gemini · бесплатный канал", keys: ["GEMINI_FREE_API_KEY"], note: "Отдельный проект Google с выключенным биллингом: денежного остатка нет, есть только лимиты бесплатного уровня." },
   { id: "minimax", label: "MiniMax", keys: ["MINIMAX_API_KEY"], note: "Чтение остатка MiniMax не подключено." },
   { id: "rutronix", label: "Rutronix", keys: ["RUTRONIX_API_KEY"], note: "Чтение остатка Rutronix не подключено." },
   { id: "jev", label: "JEV", keys: ["JEV_API_KEY"], note: "Чтение остатка JEV не подключено." }

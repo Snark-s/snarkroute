@@ -111,6 +111,14 @@ export function isGeminiEnabled(): boolean {
   return Boolean(process.env.GEMINI_API_KEY?.trim());
 }
 
+/**
+ * The separate free Gemini channel (provider `gemini_free`): its own key of a Google Cloud project with billing
+ * disabled. Never the paid `GEMINI_API_KEY`: without its own key the free source stays closed (fail-closed).
+ */
+export function isGeminiFreeEnabled(): boolean {
+  return Boolean(process.env.GEMINI_FREE_API_KEY?.trim());
+}
+
 export function isOpenAiEnabled(): boolean {
   return Boolean(process.env.OPENAI_API_KEY?.trim());
 }

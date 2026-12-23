@@ -56,6 +56,7 @@ import { IntegrationService } from "./integration";
 import { launchSource } from "../services/workshop-version";
 import { AdvancedDispatch, codexTransport } from "./advanced-transports";
 import { FreehandExecutor } from "./freehand-executor";
+import { geminiFreeExecutor } from "./gemini-free-executor";
 import { CouncilService, estimateTextCostUsd, type AdvisorModel } from "./ladder";
 import { ProviderSpendService } from "./provider-spend";
 import { modelFamily } from "./goldfish";
@@ -262,6 +263,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     // Free routes are found by price first (listFreeApiModels); paid ones come from the reviewer selection with a price
     // and the owner's weekly limit. Each executor caches its list for 10 minutes.
     adapters.push(new ApiAgentExecutor("free", { models: () => listFreeApiModels(), runText: cloudText, spend: providerSpend }));
+    adapters.push(geminiFreeExecutor({ runText: cloudText, spend: providerSpend }));
     adapters.push(new ApiAgentExecutor("paid", { models: () => listApiReviewerModels(async provider => (await providerSpend.remainingUsd(provider)) > 0), runText: cloudText, spend: providerSpend }));
   }
   let toolCatalog: { list: CapabilityCatalog["list"] } | undefined;

@@ -62,7 +62,14 @@ export class ApiAgentExecutor implements ExecutorAdapter {
   readonly profile: ExecutorProfile;
   private cache?: { at: number; models: ApiReviewerModel[] };
 
-  constructor(readonly tier: "free" | "paid", private readonly deps: { models: () => Promise<ApiReviewerModel[]>; runText: ApiTextCall; spend: ApiSpend; now?: () => number }) {
+  /** `own`: one named channel the owner picks himself. Its model is never replaced by another one (D-28). */
+  constructor(readonly tier: "free" | "paid", private readonly deps: { models: () => Promise<ApiReviewerModel[]>; runText: ApiTextCall; spend: ApiSpend; now?: () => number }, private readonly own?: { id: string; label: string; missing: string }) {
+    if (own) {
+      this.id = own.id; this.label = own.label;
+      this.profile = { kinds: ["code_edit", "code_review", "analysis", "text"], editsFiles: true, shell: false, maxContextTokens: MAX_CONTEXT, quality: "high",
+        pause: "stage_boundary", costTier: tier, order: 4, explicitOnly: true, gatewayManaged: true, permissionBase: CLOUD_PERMISSION_BASE, requiresWorkspace: true };
+      return;
+    }
     this.id = `api_${tier}`;
     this.label = tier === "free" ? "API-модели каталога · бесплатные (инструменты рабочей папки)" : "API-модели каталога · платные, ступени 3–4 в недельном лимите (D-17)";
     // D-22 (owner, 20.11.2026): free OpenRouter models are unreliable (429, empty answers, unknown windows) — last resort.
@@ -84,7 +91,7 @@ export class ApiAgentExecutor implements ExecutorAdapter {
     return { installed: Boolean(first), authenticated: first ? true : null, checkedAt: new Date(this.now()).toISOString(), source: "shared model catalog + model exposure + provider-spend",
       model: first?.providerModelId, maxContextTokens: first ? Math.min(MAX_CONTEXT, first.contextTokens) : undefined,
       detail: first ? `${models.length} моделей; первая ${first.displayName} (${first.provider})${this.tier === "paid" ? "; только ступени 3–4 лестницы, резерв недельного лимита перед каждым ходом" : ""}`
-        : this.tier === "free" ? "В каталоге нет бесплатных текстовых API-моделей, открытых владельцем." : "Нет платных моделей со свежей ценой и остатком недельного лимита провайдера." };
+        : this.own ? this.own.missing : this.tier === "free" ? "В каталоге нет бесплатных текстовых API-моделей, открытых владельцем." : "Нет платных моделей со свежей ценой и остатком недельного лимита провайдера." };
   }
 
   resourceRequest(): ReturnType<ExecutorAdapter["resourceRequest"]> { return { class: "light", cpuSlots: 1, ramMiB: 256 }; }
@@ -96,8 +103,9 @@ export class ApiAgentExecutor implements ExecutorAdapter {
       return { ok: false, failureClass: "model_unavailable", message: "Платный API допускается только на ступенях 3–4 лестницы (D-17); вызова не было.", ...none };
     // Free models: proven by an accepted task first, models cooling after 429 or an empty answer last (free-model-health).
     const models = this.tier === "free" ? freeModelHealth.order(await this.models()) : await this.models();
-    let model = models.find(item => item.providerModelId === context.expectedModel) ?? models[0];
-    if (!model) return { ok: false, failureClass: "model_unavailable", message: this.tier === "free" ? "Бесплатной API-модели в каталоге больше нет." : "Нет платной модели с ценой и недельным лимитом.", ...none };
+    const chosen = this.own ? context.expectedModel : undefined;
+    let model = models.find(item => item.providerModelId === context.expectedModel) ?? (chosen ? undefined : models[0]);
+    if (!model) return { ok: false, failureClass: "model_unavailable", message: this.own ? `Модель ${chosen ?? ""} сейчас не видна этому каналу. ${this.own.missing}` : this.tier === "free" ? "Бесплатной API-модели в каталоге больше нет." : "Нет платной модели с ценой и недельным лимитом.", ...none };
     const targetOf = (picked: ApiReviewerModel): LocalTextModel => ({ provider: picked.provider, providerModelId: picked.providerModelId, displayName: picked.displayName, runtimeId: "", contextTokens: picked.contextTokens });
     const budgetOf = (picked: ApiReviewerModel) => Math.max(8_000, (Math.min(MAX_CONTEXT, picked.contextTokens) - MAX_OUTPUT_TOKENS - 1_000) * 3);
     let target = targetOf(model);
@@ -142,7 +150,7 @@ export class ApiAgentExecutor implements ExecutorAdapter {
       if (!result.ok || !result.text?.trim()) {
         const reason = result.error ?? "пустой ответ API-модели", failureClass = apiFailureClass(reason);
         if (this.tier === "free" && (failureClass === "rate_limited" || failureClass === "model_unavailable")) freeModelHealth.failure(model, reason);
-        const next = this.tier === "free" && (failureClass === "rate_limited" || failureClass === "model_unavailable") ? models.find(item => !tried.has(item.providerModelId)) : undefined;
+        const next = !this.own && this.tier === "free" && (failureClass === "rate_limited" || failureClass === "model_unavailable") ? models.find(item => !tried.has(item.providerModelId)) : undefined;
         if (next) {
           context.log(`[${this.id}] ${model.providerModelId}: ${reason.slice(0, 160)} → следующая бесплатная модель ${next.providerModelId}`);
           tried.add(next.providerModelId); model = next; target = targetOf(next); modelId = next.providerModelId; budgetChars = budgetOf(next);
