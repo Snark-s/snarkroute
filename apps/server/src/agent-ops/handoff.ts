@@ -84,10 +84,13 @@ function reviewSection(task: AgentTask): string {
   return [`Последнее решение Приёмщика (попытка ${review.attempt}): ${review.decision}. ${review.reason.replace(/\s+/g, " ").slice(0, 1200)}`, unmet.length ? `Не подтверждено:\n${unmet.slice(0, 15).join("\n")}` : ""].filter(Boolean).join("\n");
 }
 
+/** 23.12.2026: an executor fast-forwarded main to its own branch before the result was accepted. */
+const NO_MERGE = "Основную ветку (main) и основную рабочую копию не меняй и ничего в них не вливай: принятый результат переносит владелец.";
+
 function workspaceSection(task: AgentTask, workspace = task.workdir): string {
   if (!workspace) return "Рабочей папки нет: ответ — текстом.";
   return [`Рабочая папка: ${workspace}. Работай только в ней.`,
-    task.worktree && workspace === task.workdir ? `Это отдельный git worktree на ветке ${task.worktree.branch}; коммить туда, если задача требует коммита.` : "",
+    task.worktree && workspace === task.workdir ? `Это отдельный git worktree на ветке ${task.worktree.branch}; коммить туда, если задача требует коммита. ${NO_MERGE}` : "",
     "Если в рабочей папке или репозитории есть AGENTS.md, CLAUDE.md, docs/WORKSHOP-PASSPORT.md и docs/decisions/REGISTRY.md — прочитай их до изменений и соблюдай: принятые решения владельца обязательны."].filter(Boolean).join("\n");
 }
 
@@ -159,6 +162,7 @@ export function buildContinuationPrompt(task: AgentTask, base: string): string {
     checks ? `Результаты проверок SnarkRoute:\n${checks}` : "",
     review,
     task.nextStep ? `Оставшиеся действия: ${task.nextStep}` : "Проверь оставшиеся критерии завершения.",
+    task.worktree && !original.includes(NO_MERGE) ? NO_MERGE : "",
     "Сначала сверь текущее состояние и уже принятые результаты.",
     end,
   ].filter(Boolean).join("\n");

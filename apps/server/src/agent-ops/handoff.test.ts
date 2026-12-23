@@ -344,6 +344,18 @@ describe("D-28 owner dispatch to advanced executors", () => {
     } finally { await h.close(); }
   }, 15_000);
 
+  it("tells an executor with its own branch, in every continuation too, that main is not his to change", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      const own = { ...task, worktree: { path: h.work, branch: "agent/x", repo: h.dir } } as typeof task;
+      const again = buildContinuationPrompt(own, "ПРОМПТ v1");
+      expect(again.match(/ничего в них не вливай/g)).toHaveLength(1);
+      expect(buildContinuationPrompt(own, again).match(/ничего в них не вливай/g)).toHaveLength(1);
+      expect(buildContinuationPrompt(task, "ПРОМПТ v1")).not.toContain("не вливай");
+    } finally { await h.close(); }
+  });
+
   it("D-31: ever-changing but never accepted work stops after six tries", async () => {
     const h = await harness({ step: async (n, ctx) => write(ctx, `версия ${n}`) });
     try {
