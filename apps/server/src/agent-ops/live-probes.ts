@@ -124,7 +124,7 @@ async function openStand(workdir: string, files: string[], env: NodeJS.ProcessEn
   finally { await browser?.close().catch(() => undefined); if (child.pid && !ended) killProcessTree(child.pid); }
 }
 
-/** Facts for the owner: only live observations are left. Decided by the strong judge, checked here. */
+/** Only live observations are left. The strong judge marks them; a failed check of the server never carries the mark. */
 export function onlyLiveLeft(task: AgentTask, unconfirmed: Array<{ status: string; needs?: string }>): boolean {
-  return task.spec.dispatch === "manual" && unconfirmed.length > 0 && unconfirmed.every(item => item.status === "unverifiable" && item.needs === "live");
+  return task.spec.dispatch === "manual" && unconfirmed.length > 0 && unconfirmed.every(item => item.needs === "live");
 }

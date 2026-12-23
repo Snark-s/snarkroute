@@ -57,7 +57,9 @@ describe("D-33: the Acceptor looks for itself", () => {
     expect(reviewPrompt(task, [], [], "strong")).toContain('"live" ONLY when'); expect(reviewPrompt(task, [], [], "local")).not.toContain('"live" ONLY when');
     const live = { status: "unverifiable", needs: "live" };
     expect(onlyLiveLeft(task, [live, live])).toBe(true);
-    for (const other of [{ status: "missing", needs: "live" }, { status: "unverifiable", needs: "executor" }, { status: "unverifiable" }]) expect(onlyLiveLeft(task, [live, other])).toBe(false);
+    // Opus marked «not seen live» as missing on the first real review (23.12.2026); a failed server check has no mark at all.
+    expect(onlyLiveLeft(task, [live, { status: "missing", needs: "live" }])).toBe(true);
+    for (const other of [{ status: "missing" }, { status: "unverifiable", needs: "executor" }, { status: "unverifiable" }]) expect(onlyLiveLeft(task, [live, other])).toBe(false);
     expect(onlyLiveLeft(task, [])).toBe(false);
     expect(onlyLiveLeft({ ...task, spec: { goal: "x" } } as AgentTask, [live])).toBe(false);
     expect(parseReview(JSON.stringify({ decision: "continue", reason: "r", nextStep: "n", criteria: [{ criterionId: "c", status: "unverifiable", evidenceIds: [], reason: "r", needs: "live" }] }), ["c"]).criteria[0]!.needs).toBe("live");
