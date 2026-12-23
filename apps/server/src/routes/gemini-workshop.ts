@@ -17,6 +17,7 @@ import {
   GEMINI_FREE_DEPENDENCY_TASK,
   GEMINI_FREE_KEY_ENV,
   GEMINI_MODALITIES,
+  GEMINI_PAID_CONFIRM,
   GEMINI_PAID_KEY_ENV,
   redactGeminiSecrets,
   resolveGeminiChannelKey,
@@ -82,13 +83,18 @@ async function freeChannel() {
   return geminiFreeChannelState(task ? { id: task.id, state: task.state, title: task.title } : undefined, process.env);
 }
 
-/** Text price: the normalized catalog carries the Standard tier verified against Google's own price page. */
-function textPriceView(pricing: { prompt: number; completion: number } | undefined, support: ReturnType<typeof geminiAdapterSupport>, usd: number | null): GeminiPriceView {
+/**
+ * Text price: the normalized catalog carries the Standard tier verified against Google's own price page.
+ * `usd` is the estimate of one concrete request and stays null in the model list — the confirmed tariff
+ * itself is always reported in `rate`, so an empty estimate is never read as «цена неизвестна».
+ */
+export function textPriceView(pricing: { prompt: number; completion: number } | undefined, support: ReturnType<typeof geminiAdapterSupport>, usd: number | null): GeminiPriceView {
   if (!pricing) return unknownGeminiPrice("Для этой модели нет подтверждённой цены текста.");
   const fresh = Date.now() < Date.parse(support.priceExpiresAt);
   if (!fresh) return unknownGeminiPrice(`Проверенная цена истекла ${support.priceExpiresAt}: нужна новая сверка с прайс-листом Google.`);
   return {
     status: "confirmed_official",
+    rate: { kind: "tokens", promptUsdPerMTok: Number((pricing.prompt * 1e6).toFixed(6)), completionUsdPerMTok: Number((pricing.completion * 1e6).toFixed(6)) },
     estimatedUsd: usd,
     currency: "USD",
     note: `Paid Standard: ${(pricing.prompt * 1e6).toFixed(2)} $ за 1 млн входных и ${(pricing.completion * 1e6).toFixed(2)} $ за 1 млн выходных токенов, сверено ${support.priceCheckedAt.slice(0, 10)}, действительно до ${support.priceExpiresAt.slice(0, 10)}.`,
@@ -116,6 +122,7 @@ async function imagePriceView(model: string, config?: Awaited<ReturnType<typeof 
   }
   return {
     status: "owner_confirmed",
+    rate: { kind: "image", perImageUsd: quote.estimatedCost },
     estimatedUsd: quote.estimatedCost,
     currency: quote.currency ?? "USD",
     note: "Локальная ручная цена владельца, официально не перепроверена; действует, пока свежа по существующему правилу TTL.",
@@ -123,6 +130,22 @@ async function imagePriceView(model: string, config?: Awaited<ReturnType<typeof 
     checkedAt: quote.pricingUpdatedAt ?? null,
     expiresAt: quote.pricingExpiresAt ?? null
   };
+}
+
+/**
+ * The one place that turns a concrete chat request into a priced estimate, shared by the estimate route and
+ * the paid run, so the number the owner confirms is the number that is reserved.
+ */
+export function chatQuote(input: ReturnType<typeof validateGeminiChat>):
+  | { ok: true; pricing: { prompt: number; completion: number }; price: GeminiPriceView }
+  | { ok: false; error: string } {
+  const support = geminiAdapterSupport();
+  const pricing = support.text[input.model];
+  if (!pricing) {
+    return { ok: false, error: `Модель ${input.model} не поддержана текстовым маршрутом адаптера. Поддержаны: ${Object.keys(support.text).join(", ")}.` };
+  }
+  const estimate = estimateGeminiTextUsd(pricing, { promptChars: input.prompt.length, imageCount: input.attachments.length, maxOutputTokens: input.maxTokens });
+  return { ok: true, pricing, price: textPriceView(pricing, support, estimate) };
 }
 
 function usageCostUsd(pricing: { prompt: number; completion: number } | undefined, usage: Record<string, unknown> | undefined): number | null {
@@ -256,17 +279,70 @@ export async function registerGeminiWorkshopRoutes(app: FastifyInstance) {
     }
   });
 
+  /**
+   * Price of a concrete request before anything is spent: no provider call, no reservation, no generation.
+   * The panel may enable its paid button only after this answers with an estimate it can show.
+   */
+  app.post("/api/workshop/gemini/chat/estimate", async (request, reply) => {
+    let input: ReturnType<typeof validateGeminiChat>;
+    try { input = validateGeminiChat(request.body); }
+    catch (error) { return reply.code(400).send({ ok: false, error: safeError(error) }); }
+    const quote = chatQuote(input);
+    if (!quote.ok) return reply.code(409).send({ ok: false, error: quote.error });
+    const budget = await geminiBudget();
+    const decision = geminiSpendDecision({
+      channel: input.channel, price: quote.price, remainingUsd: budget.remainingUsd, limitSet: budget.limitSet, confirm: GEMINI_PAID_CONFIRM
+    });
+    return {
+      ok: true,
+      kind: "chat",
+      model: input.model,
+      price: quote.price,
+      estimatedUsd: quote.price.estimatedUsd,
+      allowed: decision.allowed,
+      requiresOwnerConfirm: input.channel === "paid",
+      ...(decision.reason ? { reason: decision.reason } : {}),
+      budget,
+      note: "Оценка-верхняя-граница по промпту, вложениям и потолку ответа. Это только расчёт: ни запроса к Gemini, ни резерва, ни генерации.",
+      snapshotAt: new Date().toISOString()
+    };
+  });
+
+  app.post("/api/workshop/gemini/image/estimate", async (request, reply) => {
+    let input: ReturnType<typeof validateGeminiImage>;
+    try { input = validateGeminiImage(request.body); }
+    catch (error) { return reply.code(400).send({ ok: false, error: safeError(error) }); }
+    const support = geminiAdapterSupport();
+    if (!support.image.includes(input.model)) {
+      return reply.code(409).send({ ok: false, error: `Модель ${input.model} не поддержана маршрутом изображений. Поддержаны: ${support.image.join(", ")}.` });
+    }
+    const price = await imagePriceView(input.model);
+    const budget = await geminiBudget();
+    const decision = geminiSpendDecision({
+      channel: input.channel, price, remainingUsd: budget.remainingUsd, limitSet: budget.limitSet, confirm: GEMINI_PAID_CONFIRM
+    });
+    return {
+      ok: true,
+      kind: "image",
+      model: input.model,
+      price,
+      estimatedUsd: price.estimatedUsd,
+      allowed: decision.allowed,
+      requiresOwnerConfirm: input.channel === "paid",
+      ...(decision.reason ? { reason: decision.reason } : {}),
+      budget,
+      note: "Цена одного изображения по локальному ручному прайсу владельца. Это только расчёт: ни запроса к Gemini, ни резерва, ни генерации.",
+      snapshotAt: new Date().toISOString()
+    };
+  });
+
   app.post("/api/workshop/gemini/chat", async (request, reply) => {
     let input: ReturnType<typeof validateGeminiChat>;
     try { input = validateGeminiChat(request.body); }
     catch (error) { return reply.code(400).send({ ok: false, error: safeError(error) }); }
-    const support = geminiAdapterSupport();
-    const pricing = support.text[input.model];
-    if (!pricing) {
-      return reply.code(409).send({ ok: false, error: `Модель ${input.model} не поддержана текстовым маршрутом адаптера. Поддержаны: ${Object.keys(support.text).join(", ")}.` });
-    }
-    const estimate = estimateGeminiTextUsd(pricing, { promptChars: input.prompt.length, imageCount: input.attachments.length, maxOutputTokens: input.maxTokens });
-    const price = textPriceView(pricing, support, estimate);
+    const quote = chatQuote(input);
+    if (!quote.ok) return reply.code(409).send({ ok: false, error: quote.error });
+    const { pricing, price } = quote;
     const budget = await geminiBudget();
     const decision = geminiSpendDecision({ channel: input.channel, price, remainingUsd: budget.remainingUsd, limitSet: budget.limitSet, confirm: input.confirm });
     if (!decision.allowed) return reply.code(402).send({ ok: false, error: decision.reason, price, budget });

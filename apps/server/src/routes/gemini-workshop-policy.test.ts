@@ -4,6 +4,7 @@ import {
   estimateGeminiTextUsd,
   geminiFreeChannelState,
   geminiKeySeparation,
+  geminiPriceConfirmed,
   GEMINI_FREE_DEPENDENCY_TASK,
   GEMINI_FREE_KEY_ENV,
   GEMINI_MODALITIES,
@@ -21,8 +22,15 @@ import {
 
 const PAID_KEY = "AIzaPaidWorkingKey0000000000";
 const FREE_KEY = "AIzaFreeProjectKey1111111111";
+const officialRate = { kind: "tokens" as const, promptUsdPerMTok: 0.75, completionUsdPerMTok: 3.75 };
+/** A model tariff as the catalog reports it: confirmed, but with no request priced yet. */
+const listedPrice: GeminiPriceView = {
+  status: "confirmed_official", rate: officialRate, estimatedUsd: null, currency: "USD",
+  note: "Paid Standard, проверено 16.12.2026", source: "https://aistudio.google.com/docs/pricing",
+  checkedAt: "2026-12-16T00:00:00.000Z", expiresAt: "2027-01-01T00:00:00.000Z"
+};
 const officialPrice: GeminiPriceView = {
-  status: "confirmed_official", estimatedUsd: 0.004, currency: "USD",
+  status: "confirmed_official", rate: officialRate, estimatedUsd: 0.004, currency: "USD",
   note: "Paid Standard, проверено 16.12.2026", source: "https://aistudio.google.com/docs/pricing",
   checkedAt: "2026-12-16T00:00:00.000Z", expiresAt: "2027-01-01T00:00:00.000Z"
 };
@@ -76,8 +84,18 @@ describe("Gemini panel: unknown pricing blocks a paid call", () => {
   it("refuses an unknown or non-positive price without guessing", () => {
     expect(geminiSpendDecision({ ...base, price: unknownGeminiPrice("Цена изображения не подтверждена.") }))
       .toMatchObject({ allowed: false, reserveUsd: 0, reason: expect.stringContaining("не подтверждена") });
-    expect(geminiSpendDecision({ ...base, price: { ...officialPrice, estimatedUsd: null } }).allowed).toBe(false);
     expect(geminiSpendDecision({ ...base, price: { ...officialPrice, estimatedUsd: 0 } }).allowed).toBe(false);
+  });
+  it("tells a confirmed tariff without an estimate apart from an unconfirmed price", () => {
+    // The catalog reports the tariff with no request priced yet: that is not «цена неизвестна»…
+    expect(geminiPriceConfirmed(listedPrice)).toBe(true);
+    expect(geminiPriceConfirmed(unknownGeminiPrice("нет цены"))).toBe(false);
+    expect(geminiPriceConfirmed({ ...officialPrice, rate: null })).toBe(false);
+    // …but a paid run still needs the estimate of this very request, with its own distinct reason.
+    expect(geminiSpendDecision({ ...base, price: listedPrice }))
+      .toMatchObject({ allowed: false, reserveUsd: 0, reason: expect.stringContaining("не рассчитана") });
+    expect(geminiSpendDecision({ ...base, price: { ...officialPrice, estimatedUsd: 0.004 } }))
+      .toEqual({ allowed: true, reserveUsd: 0.004 });
   });
   it("refuses without a weekly limit and when the estimate exceeds what is left", () => {
     expect(geminiSpendDecision({ ...base, limitSet: false, price: officialPrice }))
@@ -128,7 +146,10 @@ describe("Gemini panel: honest availability", () => {
     expect(rows[0].verifiedAt).toBe("2026-12-22T10:00:00.000Z");
   });
   it("keeps the raw Google methods and marks an unpriced model as unknown", () => {
-    const rows = classifyGeminiModels(raw, catalog, { "gemini-3.8-flash": officialPrice });
+    const rows = classifyGeminiModels(raw, catalog, { "gemini-3.8-flash": listedPrice });
+    // A listed model carries its confirmed tariff even with no request priced: no false «цена неизвестна».
+    expect(rows[0].price).toMatchObject({ status: "confirmed_official", rate: officialRate, estimatedUsd: null });
+    expect(geminiPriceConfirmed(rows[0].price)).toBe(true);
     expect(rows[2].methods).toEqual(["embedContent"]);
     expect(rows[1].price.status).toBe("unknown");
     expect(rows[1].price.estimatedUsd).toBeNull();

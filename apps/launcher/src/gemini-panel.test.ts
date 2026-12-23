@@ -3,8 +3,11 @@ import {
   AVAILABILITY_LABEL,
   geminiAttachmentError,
   geminiBudgetLine,
+  geminiEstimateLabel,
   geminiModelLabel,
+  geminiPriceConfirmed,
   geminiPriceLabel,
+  geminiRateLabel,
   geminiRunnableModels,
   geminiSubmitBlock,
   GEMINI_MAX_ATTACHMENTS,
@@ -12,12 +15,16 @@ import {
   type GeminiPanelStatus
 } from "./gemini-panel";
 
+/** Exactly what /models answers for a confirmed text model: a tariff, and no request priced yet. */
 const confirmedPrice = {
-  status: "confirmed_official" as const, estimatedUsd: 0.0123, currency: "USD",
+  status: "confirmed_official" as const,
+  rate: { kind: "tokens" as const, promptUsdPerMTok: 0.75, completionUsdPerMTok: 3.75 },
+  estimatedUsd: null, currency: "USD",
   note: "Paid Standard", source: "https://aistudio.google.com/docs/pricing",
   checkedAt: "2026-12-16T00:00:00.000Z", expiresAt: "2027-01-01T00:00:00.000Z"
 };
-const unknownPrice = { status: "unknown" as const, estimatedUsd: null, currency: "USD", note: "нет цены", source: null, checkedAt: null, expiresAt: null };
+const unknownPrice = { status: "unknown" as const, rate: null, estimatedUsd: null, currency: "USD", note: "нет цены", source: null, checkedAt: null, expiresAt: null };
+const requestEstimate = { estimatedUsd: 0.0123, currency: "USD", allowed: true };
 
 const textModel: GeminiPanelModel = {
   id: "gemini-3.8-flash", displayName: "Gemini 3.8 Flash", methods: ["generateContent"],
@@ -42,14 +49,28 @@ const status: GeminiPanelStatus = {
   budget: { limitSet: true, limitUsd: 2, spentUsd: 0.1, reservedUsd: 0, remainingUsd: 1.9, weekStart: "2026-12-21T21:00:00.000Z" },
   adapter: { text: { "gemini-3.8-flash": {} }, image: ["gemini-3-pro-image"] }
 };
-const ready = { channel: "paid" as const, prompt: "Привет", model: textModel, confirmed: true, busy: false, status, attachments: 0 };
+const ready = {
+  channel: "paid" as const, prompt: "Привет", model: textModel, confirmed: true, busy: false, status,
+  attachments: 0, estimate: requestEstimate, estimatePending: false
+};
 
 describe("Gemini panel view: honest availability and price", () => {
-  it("labels a model with its availability and price state", () => {
+  it("labels a model with its confirmed tariff when no request is priced yet", () => {
     expect(AVAILABILITY_LABEL.discovered).toBe("обнаружена");
-    expect(geminiModelLabel(textModel)).toBe("gemini-3.8-flash · поддержана адаптером · 0.0123 USD · подтверждённая цена");
+    expect(geminiModelLabel(textModel)).toBe("gemini-3.8-flash · поддержана адаптером · 0.75/3.75 USD за 1 млн токенов (вход/выход) · подтверждённая цена");
     expect(geminiPriceLabel(unknownPrice)).toBe("цена неизвестна");
-    expect(geminiPriceLabel({ ...confirmedPrice, status: "owner_confirmed" })).toContain("локальная ручная цена");
+    expect(geminiPriceLabel({ ...confirmedPrice, estimatedUsd: 0.0123 })).toBe("0.0123 USD · подтверждённая цена");
+    expect(geminiRateLabel({ ...confirmedPrice, status: "owner_confirmed", rate: { kind: "image", perImageUsd: 0.04 } }))
+      .toBe("0.0400 USD за изображение · локальная ручная цена");
+    expect(geminiRateLabel(unknownPrice)).toBe("цена неизвестна");
+  });
+  it("tells a confirmed tariff without an estimate apart from an unconfirmed price", () => {
+    expect(geminiPriceConfirmed(confirmedPrice)).toBe(true);
+    expect(geminiPriceConfirmed(unknownPrice)).toBe(false);
+    expect(geminiPriceConfirmed({ ...confirmedPrice, rate: null })).toBe(false);
+    expect(geminiEstimateLabel(requestEstimate, false)).toBe("0.0123 USD");
+    expect(geminiEstimateLabel(null, true)).toBe("оценка считается…");
+    expect(geminiEstimateLabel(null, false)).toBe("оценка не получена");
   });
   it("offers only adapter-supported models for a run, by output modality", () => {
     const all = [textModel, imageModel, discovered];
@@ -65,6 +86,19 @@ describe("Gemini panel view: a paid run never starts by itself", () => {
     expect(geminiSubmitBlock({ ...ready, prompt: "   " })).toBe("Введите запрос.");
     expect(geminiSubmitBlock({ ...ready, model: undefined })).toContain("Выберите модель");
     expect(geminiSubmitBlock({ ...ready, busy: true })).toContain("уже выполняется");
+  });
+  it("sends a chat whose confirmed tariff carries no catalog estimate, once the request is priced", () => {
+    // The defect this guards: /models answers estimatedUsd=null for a confirmed tariff, which must not read
+    // as «цена неизвестна» — the block may only come from a missing estimate of this very request.
+    expect(ready.model.price.estimatedUsd).toBeNull();
+    expect(geminiSubmitBlock(ready)).toBeNull();
+    expect(geminiSubmitBlock({ ...ready, estimate: null })).toContain("Оценка стоимости этого запроса не получена");
+    expect(geminiSubmitBlock({ ...ready, estimate: { ...requestEstimate, estimatedUsd: null } })).toContain("не получена");
+    expect(geminiSubmitBlock({ ...ready, estimatePending: true })).toContain("Считаю стоимость");
+    expect(geminiSubmitBlock({ ...ready, estimate: { estimatedUsd: 5, currency: "USD", allowed: true } }))
+      .toContain("Недельного бюджета не хватает: нужно 5.0000 $");
+    expect(geminiSubmitBlock({ ...ready, estimate: { ...requestEstimate, allowed: false, reason: "Сервер: лимит не задан." } }))
+      .toBe("Сервер: лимит не задан.");
   });
   it("blocks an unknown price, a missing limit and an exhausted week", () => {
     expect(geminiSubmitBlock({ ...ready, model: imageModel })).toContain("Цена этой модели не подтверждена");

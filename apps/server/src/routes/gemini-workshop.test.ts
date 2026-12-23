@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildServer } from "../app";
-import { runGeminiImageRoute, runGeminiTextRoute } from "./gemini-workshop";
-import { GEMINI_PAID_CONFIRM, validateGeminiAttachments } from "./gemini-workshop-policy";
+import { geminiAdapterSupport } from "../providers/gemini-catalog";
+import { chatQuote, runGeminiImageRoute, runGeminiTextRoute, textPriceView } from "./gemini-workshop";
+import { geminiPriceConfirmed, geminiSpendDecision, GEMINI_PAID_CONFIRM, validateGeminiAttachments, validateGeminiChat } from "./gemini-workshop-policy";
 
 const KEY = "AIzaTestOnlyKeyValue00000000";
 
@@ -18,7 +19,9 @@ describe("Gemini Workshop panel routes", () => {
       ["GET", "/api/workshop/gemini/status", undefined],
       ["GET", "/api/workshop/gemini/models", undefined],
       ["POST", "/api/workshop/gemini/chat", { channel: "paid", model: "gemini-3.8-flash", prompt: "hi", maxTokens: 16, confirm: GEMINI_PAID_CONFIRM }],
-      ["POST", "/api/workshop/gemini/image", { channel: "paid", model: "gemini-3-pro-image", prompt: "кот", confirm: GEMINI_PAID_CONFIRM }]
+      ["POST", "/api/workshop/gemini/image", { channel: "paid", model: "gemini-3-pro-image", prompt: "кот", confirm: GEMINI_PAID_CONFIRM }],
+      ["POST", "/api/workshop/gemini/chat/estimate", { channel: "paid", model: "gemini-3.8-flash", prompt: "hi", maxTokens: 16 }],
+      ["POST", "/api/workshop/gemini/image/estimate", { channel: "paid", model: "gemini-3-pro-image", prompt: "кот" }]
     ] as const) {
       const response = await app.inject({ method, url, ...(payload ? { payload } : {}) });
       // 403, not 404: the route exists and the owner guard, not a missing handler, stopped it.
@@ -41,6 +44,43 @@ describe("Gemini Workshop panel routes", () => {
     });
     expect(response.statusCode).toBe(403);
     expect(fetchImpl).not.toHaveBeenCalled();
+    await app.close();
+  });
+
+  it("reports the confirmed tariff in the model list and a priced estimate for a concrete request", () => {
+    const support = geminiAdapterSupport();
+    const [model, pricing] = Object.entries(support.text)[0];
+    // What /models answers: confirmed status and a real tariff, with no request priced yet.
+    const listed = textPriceView(pricing, support, null);
+    expect(listed).toMatchObject({ status: "confirmed_official", estimatedUsd: null });
+    expect(listed.rate).toEqual({ kind: "tokens", promptUsdPerMTok: Number((pricing.prompt * 1e6).toFixed(6)), completionUsdPerMTok: Number((pricing.completion * 1e6).toFixed(6)) });
+    expect(geminiPriceConfirmed(listed)).toBe(true);
+    // What the estimate route answers for a request: the same tariff plus the cost of this very request.
+    const quote = chatQuote(validateGeminiChat({ channel: "paid", model, prompt: "Привет", maxTokens: 256 }));
+    expect(quote.ok).toBe(true);
+    if (!quote.ok) return;
+    expect(quote.price.rate).toEqual(listed.rate);
+    expect(quote.price.estimatedUsd).toBeGreaterThan(0);
+    expect(geminiSpendDecision({ channel: "paid", price: quote.price, remainingUsd: 5, limitSet: true, confirm: GEMINI_PAID_CONFIRM }))
+      .toEqual({ allowed: true, reserveUsd: quote.price.estimatedUsd });
+    // An unsupported model is refused instead of being priced.
+    expect(chatQuote(validateGeminiChat({ channel: "paid", model: "gemini-3-pro-image", prompt: "hi", maxTokens: 16 })).ok).toBe(false);
+  });
+
+  it("prices a request without calling the provider or reserving anything", async () => {
+    vi.stubEnv("GEMINI_API_KEY", KEY);
+    const fetchImpl = vi.fn();
+    vi.stubGlobal("fetch", fetchImpl);
+    const app = buildServer();
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/workshop/gemini/chat/estimate",
+      payload: { channel: "paid", model: "gemini-3.8-flash", prompt: "Привет", maxTokens: 256 }
+    });
+    // Owner guard still applies; the point is that nothing reached Google on the way.
+    expect(response.statusCode).toBe(403);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(response.body).not.toContain(KEY);
     await app.close();
   });
 

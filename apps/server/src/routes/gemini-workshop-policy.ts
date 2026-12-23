@@ -82,8 +82,15 @@ export const GEMINI_MODALITIES: Array<{ id: string; title: string; status: "supp
 ];
 
 export type GeminiPriceStatus = "confirmed_official" | "owner_confirmed" | "unknown";
+/** The tariff of the model itself. Exists without any request, so a model list can show it honestly. */
+export type GeminiPriceRate =
+  | { kind: "tokens"; promptUsdPerMTok: number; completionUsdPerMTok: number }
+  | { kind: "image"; perImageUsd: number };
 export type GeminiPriceView = {
   status: GeminiPriceStatus;
+  /** Confirmed tariff; null only when there is no confirmed price at all. */
+  rate: GeminiPriceRate | null;
+  /** Cost of one concrete request. null in the catalog, where no request exists yet — never «unknown price». */
   estimatedUsd: number | null;
   currency: string;
   note: string;
@@ -93,7 +100,12 @@ export type GeminiPriceView = {
 };
 
 export function unknownGeminiPrice(note: string): GeminiPriceView {
-  return { status: "unknown", estimatedUsd: null, currency: "USD", note, source: null, checkedAt: null, expiresAt: null };
+  return { status: "unknown", rate: null, estimatedUsd: null, currency: "USD", note, source: null, checkedAt: null, expiresAt: null };
+}
+
+/** True when the model has a confirmed tariff. Says nothing about any single request's estimate. */
+export function geminiPriceConfirmed(price: GeminiPriceView): boolean {
+  return price.status !== "unknown" && price.rate !== null;
 }
 
 /** Conservative upper bound: the reservation must not be smaller than the real bill. */
@@ -124,8 +136,11 @@ export function geminiSpendDecision(input: {
   if (input.confirm !== GEMINI_PAID_CONFIRM) {
     return { allowed: false, reserveUsd: 0, reason: "Платный запрос Gemini выполняется только по явному подтверждению владельца в этом же запросе." };
   }
-  if (input.price.status === "unknown" || input.price.estimatedUsd === null || !(input.price.estimatedUsd > 0)) {
+  if (!geminiPriceConfirmed(input.price)) {
     return { allowed: false, reserveUsd: 0, reason: `Цена этой модели не подтверждена (${input.price.note}). Платный вызов заблокирован, оценка не выдумывается.` };
+  }
+  if (input.price.estimatedUsd === null || !(input.price.estimatedUsd > 0)) {
+    return { allowed: false, reserveUsd: 0, reason: "Стоимость этого запроса не рассчитана: платный вызов без подтверждённой оценки не выполняется." };
   }
   if (!input.limitSet) {
     return { allowed: false, reserveUsd: 0, reason: "Недельный лимит провайдера gemini не задан: Мастерская → Система → «Деньги провайдеров»." };

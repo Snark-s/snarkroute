@@ -5,14 +5,27 @@ export const GEMINI_ATTACHMENT_TYPES = ["image/png", "image/jpeg", "image/webp"]
 export const GEMINI_ATTACHMENT_LIMIT_BYTES = 5 * 1024 * 1024;
 export const GEMINI_MAX_ATTACHMENTS = 4;
 
+export type GeminiPanelRate =
+  | { kind: "tokens"; promptUsdPerMTok: number; completionUsdPerMTok: number }
+  | { kind: "image"; perImageUsd: number };
 export type GeminiPanelPrice = {
   status: "confirmed_official" | "owner_confirmed" | "unknown";
+  /** Confirmed tariff of the model; present in the list even though no request has been priced yet. */
+  rate: GeminiPanelRate | null;
+  /** Estimate of one concrete request; null in the list, which is not the same as an unknown price. */
   estimatedUsd: number | null;
   currency: string;
   note: string;
   source: string | null;
   checkedAt: string | null;
   expiresAt: string | null;
+};
+/** Estimate of the request being composed, as answered by the server's read-only estimate route. */
+export type GeminiPanelEstimate = {
+  estimatedUsd: number | null;
+  currency: string;
+  allowed: boolean;
+  reason?: string;
 };
 export type GeminiPanelModel = {
   id: string;
@@ -40,10 +53,35 @@ export const AVAILABILITY_LABEL: Record<GeminiPanelModel["availability"], string
   verified: "проверена вызовом"
 };
 
+/** A confirmed tariff, not a priced request. The list shows the tariff; the estimate comes per request. */
+export function geminiPriceConfirmed(price: GeminiPanelPrice): boolean {
+  return price.status !== "unknown" && price.rate !== null;
+}
+
+function priceOrigin(price: GeminiPanelPrice): string {
+  return price.status === "confirmed_official" ? "подтверждённая цена" : "локальная ручная цена";
+}
+
+export function geminiRateLabel(price: GeminiPanelPrice): string {
+  if (!geminiPriceConfirmed(price) || !price.rate) return "цена неизвестна";
+  const rate = price.rate;
+  const tariff = rate.kind === "tokens"
+    ? `${rate.promptUsdPerMTok.toFixed(2)}/${rate.completionUsdPerMTok.toFixed(2)} ${price.currency} за 1 млн токенов (вход/выход)`
+    : `${rate.perImageUsd.toFixed(4)} ${price.currency} за изображение`;
+  return `${tariff} · ${priceOrigin(price)}`;
+}
+
+/** Shows the request estimate when one exists, otherwise the confirmed tariff — never a false «неизвестна». */
 export function geminiPriceLabel(price: GeminiPanelPrice): string {
-  if (price.status === "unknown" || price.estimatedUsd === null) return "цена неизвестна";
-  const amount = `${price.estimatedUsd.toFixed(4)} ${price.currency}`;
-  return price.status === "confirmed_official" ? `${amount} · подтверждённая цена` : `${amount} · локальная ручная цена`;
+  if (!geminiPriceConfirmed(price)) return "цена неизвестна";
+  if (price.estimatedUsd === null) return geminiRateLabel(price);
+  return `${price.estimatedUsd.toFixed(4)} ${price.currency} · ${priceOrigin(price)}`;
+}
+
+export function geminiEstimateLabel(estimate: GeminiPanelEstimate | null | undefined, pending: boolean): string {
+  if (pending) return "оценка считается…";
+  if (!estimate || estimate.estimatedUsd === null) return "оценка не получена";
+  return `${estimate.estimatedUsd.toFixed(4)} ${estimate.currency}`;
 }
 
 export function geminiModelLabel(model: GeminiPanelModel): string {
@@ -65,6 +103,9 @@ export type GeminiSubmitState = {
   status?: GeminiPanelStatus;
   attachments: number;
   requiresAttachment?: boolean;
+  /** Estimate of this very request from the server; a paid run without it stays blocked. */
+  estimate?: GeminiPanelEstimate | null;
+  estimatePending?: boolean;
 };
 
 /**
@@ -81,11 +122,17 @@ export function geminiSubmitBlock(state: GeminiSubmitState): string | null {
     return state.status?.channels.free.selectable ? null : (state.status?.channels.free.note ?? "Бесплатный канал: подключение не завершено.");
   }
   if (!state.status?.channels.paid.configured) return "Платный ключ Gemini не настроен.";
-  if (state.model.price.status === "unknown" || state.model.price.estimatedUsd === null) {
-    return "Цена этой модели не подтверждена — платный запуск заблокирован.";
-  }
+  if (!geminiPriceConfirmed(state.model.price)) return "Цена этой модели не подтверждена — платный запуск заблокирован.";
   if (!state.status.budget.limitSet) return "Недельный лимит gemini не задан: Система → «Деньги провайдеров».";
   if (state.status.budget.remainingUsd <= 0) return "Недельный бюджет gemini исчерпан.";
+  if (state.estimatePending) return "Считаю стоимость этого запроса…";
+  if (!state.estimate || state.estimate.estimatedUsd === null) {
+    return "Оценка стоимости этого запроса не получена — платный запуск заблокирован.";
+  }
+  if (state.estimate.estimatedUsd > state.status.budget.remainingUsd) {
+    return `Недельного бюджета не хватает: нужно ${state.estimate.estimatedUsd.toFixed(4)} $, осталось ${state.status.budget.remainingUsd.toFixed(4)} $.`;
+  }
+  if (!state.estimate.allowed) return state.estimate.reason ?? "Сервер не разрешил платный запрос.";
   if (!state.confirmed) return "Подтвердите платный запрос галочкой.";
   return null;
 }

@@ -4,12 +4,15 @@ import { OwnerLoginRequired, ownerHeaders, requestOwnerLogin } from "./AgentOpsP
 import {
   geminiAttachmentError,
   geminiBudgetLine,
+  geminiEstimateLabel,
   geminiModelLabel,
   geminiPriceLabel,
+  geminiRateLabel,
   geminiRunnableModels,
   geminiSubmitBlock,
   GEMINI_MAX_ATTACHMENTS,
   GEMINI_PAID_CONFIRM,
+  type GeminiPanelEstimate,
   type GeminiPanelModel,
   type GeminiPanelStatus
 } from "./gemini-panel";
@@ -56,7 +59,10 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loginNeeded, setLoginNeeded] = useState(false);
+  const [estimate, setEstimate] = useState<GeminiPanelEstimate | null>(null);
+  const [estimatePending, setEstimatePending] = useState(false);
   const loading = useRef<Promise<void> | null>(null);
+  const estimateRequest = useRef(0);
 
   useEffect(() => {
     document.title = "Gemini · Мастерская";
@@ -121,10 +127,53 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
 
   const runnable = geminiRunnableModels(models, mode === "image" ? "image" : "text");
   const selected = runnable.find(model => model.id === (mode === "image" ? imageModel : textModel));
+  const selectedId = selected?.id ?? "";
+  const attachmentKey = attachments.map(item => item.dataUri.length).join(",");
+
+  /** Price of exactly this request, asked of the server before anything can be spent. Nothing is generated here. */
+  useEffect(() => {
+    if (mode === "catalog" || channel !== "paid" || !selectedId || !prompt.trim() || busy) {
+      setEstimate(null); setEstimatePending(false);
+      return;
+    }
+    const ticket = ++estimateRequest.current;
+    setEstimatePending(true);
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const result = await call(mode === "image" ? "image/estimate" : "chat/estimate", {
+            channel, model: selectedId, prompt,
+            ...(attachments.length ? { attachments: attachments.map(item => item.dataUri) } : {}),
+            ...(mode === "image" ? { aspectRatio } : { maxTokens })
+          }) as { estimatedUsd: number | null; price: { currency: string }; allowed: boolean; reason?: string };
+          if (ticket !== estimateRequest.current) return;
+          setEstimate({
+            estimatedUsd: result.estimatedUsd,
+            currency: result.price?.currency ?? "USD",
+            allowed: result.allowed,
+            ...(result.reason ? { reason: result.reason } : {})
+          });
+        } catch (e) {
+          if (ticket !== estimateRequest.current) return;
+          setEstimate(null);
+          setNotice(`Оценка стоимости не получена: ${e instanceof Error ? e.message : String(e)}`);
+        } finally {
+          if (ticket === estimateRequest.current) setEstimatePending(false);
+        }
+      })();
+    }, 400);
+    return () => { clearTimeout(timer); };
+  }, [call, mode, channel, selectedId, prompt, maxTokens, aspectRatio, attachmentKey, attachments, busy]);
+
+  /** A changed estimate invalidates the owner's confirmation: the checkbox always refers to the shown number. */
+  useEffect(() => { setConfirmed(false); }, [estimate?.estimatedUsd]);
+
   const block = geminiSubmitBlock({
     channel, prompt, model: selected, confirmed, busy, status: status ?? undefined,
     attachments: attachments.length,
-    requiresAttachment: false
+    requiresAttachment: false,
+    estimate,
+    estimatePending
   });
 
   async function run() {
@@ -205,7 +254,11 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
           {runnable.map(model => <option key={model.id} value={model.id}>{geminiModelLabel(model)}</option>)}
         </select>
       </label>
-      {selected && <p className="geminiHint">{selected.availabilityNote} Цена: {geminiPriceLabel(selected.price)}. {selected.price.note}</p>}
+      {selected && <p className="geminiHint">{selected.availabilityNote} Тариф: {geminiRateLabel(selected.price)}. {selected.price.note}</p>}
+      {channel === "paid" && selected && <p className="geminiHint">
+        Оценка этого запроса: <strong>{geminiEstimateLabel(estimate, estimatePending)}</strong>
+        {estimate?.reason ? ` · ${estimate.reason}` : " · считается сервером по промпту, вложениям и потолку ответа, до любых трат."}
+      </p>}
 
       <label className="geminiField">{mode === "image" ? "Что нарисовать или как изменить вложенное изображение" : "Запрос"}
         <textarea rows={6} maxLength={mode === "image" ? 4000 : 8000} value={prompt} disabled={busy}
@@ -243,7 +296,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
 
       {channel === "paid" && <label className="geminiConfirm">
         <input type="checkbox" checked={confirmed} disabled={busy} onChange={event => setConfirmed(event.target.checked)} />
-        <span>Подтверждаю платный запрос Gemini на оценку {selected?.price.estimatedUsd !== null && selected?.price.estimatedUsd !== undefined ? `${selected.price.estimatedUsd.toFixed(4)} $` : "— цена неизвестна, запуск заблокирован"}. Ничего не отправляется без этой галочки.</span>
+        <span>Подтверждаю платный запрос Gemini на оценку {geminiEstimateLabel(estimate, estimatePending)}. Ничего не отправляется без этой галочки.</span>
       </label>}
 
       <button type="button" className="geminiPrimary" disabled={Boolean(block)} onClick={() => void run()}>
