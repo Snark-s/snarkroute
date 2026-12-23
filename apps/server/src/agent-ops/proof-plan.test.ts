@@ -100,6 +100,7 @@ describe("the Acceptor plans and runs the proof itself", () => {
       await settled(task, "paused");
       await new Promise(resolve => setTimeout(resolve, 300));
       expect(h.run).toHaveBeenCalledTimes(1); expect(task.reviews!.at(-1)!.decision).toBe("owner_action");
+      expect(h.service.dispatchBlocker(task)).toBeUndefined();
       expect(taskView(task)).toMatchObject({ status: "decision", needsOwner: true, stage: "Осталась живая проверка", action: { kind: "accept", label: "Принять" }, reason: expect.stringContaining("Открой /gemini") });
       await expect(h.service.resolve(task.id, h.agent, "mark_verified", "сам")).rejects.toThrow();
       await whenFree(() => h.service.resolve(task.id, h.owner, "mark_verified", "принял"));

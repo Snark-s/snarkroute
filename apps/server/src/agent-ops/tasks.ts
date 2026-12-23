@@ -2432,6 +2432,8 @@ export class AgentTaskService {
         const left = `Подтверждено ${verdicts.length - unconfirmed.length} из ${verdicts.length}. Остальное видно только вживую:\n${nextStep}`.slice(0, 1500);
         task.proof ??= { attempt: task.attempts.at(-1)?.n ?? 0, at: this.iso(), from: task.spec.checks?.length ?? 0, criteria: [], labels: [], omitted: [], packages: [], prepAttempts: 0 };
         task.proof.obstacle = { code: "needs_live", text: left, at: this.iso() };
+        // After a restart in the middle of a run the dispatch still looks open and would forbid returning the task to work.
+        const open = activeDispatch(task); if (open) { open.state = "finished"; open.endedAt ??= task.attempts.at(-1)?.endedAt ?? this.iso(); }
         await this.saveReview(task, review);
         await this.setState(task, "paused", left, "live_check_left", { criteria: unconfirmed.map(v => v.criterionId) });
         return;
