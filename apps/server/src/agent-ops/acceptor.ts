@@ -114,7 +114,7 @@ export function mergeModelVerdicts(task: AgentTask, machine: CriterionVerdict[],
     const candidate = model.criteria.find(item => item.criterionId === verdict.criterionId)!;
     const cited = candidate.evidenceIds.map(id => evidence.find(item => item.id === id));
     if (candidate.status === "confirmed" && (!cited.length || cited.some(item => !item || item.criterionId !== criterion.id || !item.ok || !verdict.evidenceIds.includes(item.id))
-      || cited.some(item => item?.truncated) || !cited.some(item => evidenceText(item, evidence)?.trim()))) return { ...verdict, reason: "Модель заявила подтверждение без полного независимого содержательного доказательства." };
+      || !cited.some(item => !item?.truncated && evidenceText(item, evidence)?.trim()))) return { ...verdict, reason: "Модель заявила подтверждение без полного независимого содержательного доказательства." };
     return candidate;
   });
 }

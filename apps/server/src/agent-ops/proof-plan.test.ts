@@ -39,7 +39,8 @@ async function harness(work: (dir: string) => Promise<void>, options: { review?:
     reviews.push(input);
     const decision = options.review?.(input) ?? "accept";
     if (typeof decision === "object") return { status: "reviewed", reviewer: { executor: "test", level: "strong" }, review: { decision: "continue", reason: "Не видно", nextStep: "Показать", show: decision,
-      criteria: input.task.contract!.criteria.map(c => ({ criterionId: c.id, status: "unverifiable" as const, reason: "Не показано", evidenceIds: [], needs: decision.needs ?? "show" as const })) } };
+      // The second criterion is confirmed without a citation, as Opus did on 24.12.2026: it must not send the task to the executor.
+      criteria: input.task.contract!.criteria.map((c, i) => i && !decision.needs ? { criterionId: c.id, status: "confirmed" as const, reason: "Верно", evidenceIds: [] } : { criterionId: c.id, status: "unverifiable" as const, reason: "Не показано", evidenceIds: [], needs: decision.needs ?? "show" as const }) } };
     if (decision === "live") return { status: "reviewed", reviewer: { executor: "test", level: "strong" }, review: { decision: "continue", reason: "Осталось живое", nextStep: "1. Открой /gemini и проверь список.",
       criteria: input.task.contract!.criteria.map((c, i) => i ? { criterionId: c.id, status: "unverifiable" as const, reason: "Видно только после установки", evidenceIds: [], needs: "live" as const } : { criterionId: c.id, status: "confirmed" as const, reason: "Прочитано", evidenceIds: input.evidence.filter(e => e.criterionId === c.id && e.ok && evidenceText(e, input.evidence)?.trim()).map(e => e.id) }) } };
     return { status: "reviewed", reviewer: { executor: "test", level: input.level }, review: { decision, reason: "Оценка", nextStep: "—",

@@ -1323,7 +1323,7 @@ export class AgentTaskService {
    * D-34: the judge asked to see files or tests. Everything asked is kept for the next plan; when nothing else is wrong,
    * the same result is checked again with it and the executor is not started. At most two such rounds per attempt.
    */
-  private async showToJudge(task: AgentTask, show: { files?: string[]; tests?: string[] } | undefined, unconfirmed: Array<{ needs?: string }>): Promise<boolean> {
+  private async showToJudge(task: AgentTask, show: { files?: string[]; tests?: string[] } | undefined, unconfirmed: Array<{ status: string; needs?: string }>): Promise<boolean> {
     if (!show || !task.proof?.criteria.length) return false;
     const attempt = task.attempts.at(-1)?.n ?? 0, old = task.asked ?? { files: [], tests: [], missing: [], attempt, rounds: 0 };
     const clean = (list: string[] | undefined, seen: string[]) => [...new Set((list ?? []).map(name => name.trim()).filter(name => name && name.length < 300 && !seen.includes(name)))].slice(0, 8);
@@ -1331,7 +1331,7 @@ export class AgentTaskService {
     if (!files.length && !tests.length) return false;
     // The newest requests stay: an old one was either shown already or no longer matters.
     task.asked = { files: [...old.files, ...files].slice(-10), tests: [...old.tests, ...tests].slice(-10), missing: old.missing, attempt, rounds };
-    if (rounds >= 2 || !unconfirmed.some(item => item.needs === "show") || !unconfirmed.every(item => item.needs === "show" || item.needs === "live")) return false;
+    if (rounds >= 2 || !unconfirmed.some(item => item.needs === "show") || !unconfirmed.every(item => item.needs === "show" || item.needs === "live" || !item.needs && item.status === "unverifiable")) return false; // No mark: the judge confirmed it with a wrong citation, and the next round settles that.
     task.asked.rounds = rounds + 1;
     dropProofPlan(task); task.reviewPending = true; task.nextAttemptAt = undefined;
     await this.setState(task, "awaiting_verification", `Судья попросил показать: ${[...files, ...tests].join(", ")}. Собираю и проверяю снова, исполнитель не запускается.`.slice(0, 1500), "judge_asked", { files, tests, round: rounds + 1 });
