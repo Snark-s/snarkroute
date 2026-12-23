@@ -1,7 +1,0 @@
-Graph has 20357 nodes (above 5000 limit). Building aggregated community view...
-graph.html written (aggregated: 912 community nodes, 2532 cross-community edges)
-Tip: run with --obsidian for full node-level detail.
-[graphify watch] Rebuilt: 20357 nodes, 49724 edges, 912 communities
-[graphify watch] graph.json, graph.html and GRAPH_REPORT.md updated in graphify-out
-Code graph updated. For doc/paper/image changes run /graphify --update in your AI assistant.
-graphify exit 0

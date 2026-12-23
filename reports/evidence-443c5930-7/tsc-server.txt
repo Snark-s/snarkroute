@@ -1,3 +1,0 @@
-$ cd apps/server && node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json
-exit code: 0
-duration: 29.9 s

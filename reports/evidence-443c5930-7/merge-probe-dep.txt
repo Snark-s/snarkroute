@@ -1,8 +1,0 @@
-$ cd . && node scripts/merge-probe-443c5930-dep.cjs
-exit code: 0
-duration: 0.2 s
-main + зависимость: КОНФЛИКТ (exit 1) в файлах:
-- apps/server/src/agent-ops/proof-plan.test.ts
-- apps/server/src/agent-ops/proof-plan.ts
-- docs/WORKSHOP-PASSPORT.md
-- docs/agent-acceptor.md
