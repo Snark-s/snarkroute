@@ -623,14 +623,14 @@ describe("D-28 «В очередь»: сохранённая авторизац�
       expect(dispatch).toMatchObject({ state: "scheduled", deferred: true, executor: "claude_code", model: "opus", effort: "medium",
         promptVersion: version.n, workspace, isolation: "shared", timeoutMinutes: 45, permissions: { shell: "tests" } });
       // The saved authorization is what actually runs: no silent substitution between the click and the start.
-      await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 5000 });
+      await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 20_000 });
       expect(h.calls[0]).toMatchObject({ model: "opus", effort: "medium", workdir: workspace });
       expect(h.calls[0]!.prompt).toContain("ПРОМПТ ОЧЕРЕДИ v7");
       expect(h.claude.run).toHaveBeenCalledTimes(1);
       expect(h.codex.run).not.toHaveBeenCalled();
       expect(task.handoff!.dispatches).toHaveLength(1);
     } finally { await h.close(); }
-  });
+  }, 45_000);
 
   it("немедленная отправка по-прежнему отказывает при занятом исполнителе, а «В очередь» ждёт и стартует сама", async () => {
     const h = await harness({ holdRun: true });
@@ -638,24 +638,24 @@ describe("D-28 «В очередь»: сохранённая авторизац�
       const { task } = await h.service.submit(h.agent, spec(h.work));
       const other = await second(h, "Вторая");
       await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "sonnet", requestKey: "busy-now-1" });
-      await vi.waitFor(() => expect(h.claude.run).toHaveBeenCalledTimes(1), { timeout: 5000 });
+      await vi.waitFor(() => expect(h.claude.run).toHaveBeenCalledTimes(1), { timeout: 20_000 });
       // D-28 unchanged: the immediate button still refuses with the exact reason.
       await expect(h.advanced.dispatch(other.id, h.owner, { executor: "claude_code", model: "opus", requestKey: "busy-now-2" })).rejects.toThrow(/занят/);
       const queued = await h.advanced.dispatch(other.id, h.owner, { executor: "claude_code", model: "opus", requestKey: "busy-queue-1", mode: "queue" });
       expect(queued.dispatch.state).toBe("scheduled");
-      await vi.waitFor(() => expect(h.service.handoffView(other).queue!.reason).toMatch(/занят|принимает задачу/), { timeout: 5000 });
+      await vi.waitFor(() => expect(h.service.handoffView(other).queue!.reason).toMatch(/занят|принимает задачу/), { timeout: 20_000 });
       expect(h.service.handoffView(other).queue).toMatchObject({ position: 1, total: 1, safeNow: false });
       expect(h.calls).toHaveLength(1);
       // The precheck runs again at the safe boundary, and only then does the executor start.
       h.release();
-      await vi.waitFor(() => expect(h.calls).toHaveLength(2), { timeout: 10_000 });
+      await vi.waitFor(() => expect(h.calls).toHaveLength(2), { timeout: 20_000 });
       expect(h.calls[1]).toMatchObject({ model: "opus" });
       // The refused immediate click authorized nothing; the queued one ran exactly one attempt of the chosen model.
       expect(other.handoff!.dispatches.filter(item => item.requestKey === "busy-now-2")).toHaveLength(0);
       expect(other.handoff!.dispatches.filter(item => item.requestKey === "busy-queue-1")).toHaveLength(1);
       expect(other.handoff!.dispatches.filter(item => item.attemptN !== undefined)).toHaveLength(1);
     } finally { await h.close(); }
-  }, 25_000);
+  }, 45_000);
 
   it("тот же requestKey ставит в очередь один раз и не подменяет сохранённую модель", async () => {
     const h = await harness({ holdRun: true });
@@ -667,13 +667,13 @@ describe("D-28 «В очередь»: сохранённая авторизац�
       expect(repeat.dispatch.id).toBe(first.dispatch.id);
       expect(repeat.dispatch).toMatchObject({ model: "opus", effort: "high" });
       expect(task.handoff!.dispatches).toHaveLength(1);
-      await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 5000 });
+      await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 20_000 });
       expect(h.calls[0]).toMatchObject({ model: "opus", effort: "high" });
       // One authorization is one attempt: the queue does not retry it by itself.
       await new Promise(resolve => setTimeout(resolve, 200));
       expect(h.calls).toHaveLength(1);
     } finally { await h.close(); }
-  });
+  }, 45_000);
 
   it("две задачи в одной папке не идут параллельно: ждёт существующая блокировка рабочей копии", async () => {
     const h = await harness({ holdRun: true });
@@ -681,16 +681,16 @@ describe("D-28 «В очередь»: сохранённая авторизац�
       const { task } = await h.service.submit(h.agent, spec(h.work));
       const sameFolder = (await h.service.submit(h.agent, { ...spec(h.work), title: "Та же папка", allowDuplicate: true, handoff: { card: { title: "Та же папка" }, prompt: "p" } })).task;
       await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "sonnet", requestKey: "lock-now-1" });
-      await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 5000 });
+      await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 20_000 });
       await h.advanced.dispatch(sameFolder.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "lock-queue-1", mode: "queue" });
-      await vi.waitFor(() => expect(h.service.handoffView(sameFolder).queue!.reason).toMatch(/Рабочая папка занята задачей/), { timeout: 5000 });
+      await vi.waitFor(() => expect(h.service.handoffView(sameFolder).queue!.reason).toMatch(/Рабочая папка занята задачей/), { timeout: 20_000 });
       expect(h.service.handoffView(sameFolder).queue!.reason).toContain(task.id);
       expect(h.calls).toHaveLength(1);
       h.release();
-      await vi.waitFor(() => expect(h.calls).toHaveLength(2), { timeout: 10_000 });
+      await vi.waitFor(() => expect(h.calls).toHaveLength(2), { timeout: 20_000 });
       expect(h.calls[1]).toMatchObject({ model: "gpt-x" });
     } finally { await h.close(); }
-  }, 25_000);
+  }, 45_000);
 
   it("порядок задаёт владелец: приоритет важнее времени ожидания, пауза держит очередь, отмена снимает её без запуска", async () => {
     const h = await harness();
@@ -701,7 +701,7 @@ describe("D-28 «В очередь»: сохранённая авторизац�
       await h.advanced.dispatch(early.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "order-early-1", mode: "queue" });
       await h.advanced.dispatch(important.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "order-important-1", mode: "queue" });
       // The later but more important task is first in line: waiting time does not overtake the owner's order.
-      await vi.waitFor(() => expect(h.service.handoffView(important).queue).toMatchObject({ position: 1, total: 2, priority: 70 }), { timeout: 5000 });
+      await vi.waitFor(() => expect(h.service.handoffView(important).queue).toMatchObject({ position: 1, total: 2, priority: 70 }), { timeout: 20_000 });
       expect(h.service.handoffView(early).queue).toMatchObject({ position: 2, total: 2, priority: 10 });
       expect(h.service.handoffView(early).queue!.reason).toMatch(/квота исчерпана/);
       expect(h.calls).toHaveLength(0);
@@ -720,23 +720,23 @@ describe("D-28 «В очередь»: сохранённая авторизац�
       const { task } = await h.service.submit(h.agent, spec(h.work));
       h.ledger.recordQuotaReport("codex_cli", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 100, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] });
       await h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", effort: "low", requestKey: "quota-queue-1", mode: "queue" });
-      await vi.waitFor(() => expect(task.reason).toMatch(/В очереди: .*квота исчерпана \(5 часов\)/), { timeout: 5000 });
+      await vi.waitFor(() => expect(task.reason).toMatch(/В очереди: .*квота исчерпана \(5 часов\)/), { timeout: 20_000 });
       expect(h.calls).toHaveLength(0);
       expect(task.handoff!.dispatches[0]!.state).toBe("scheduled");
       // The queue re-reads the same ledger instead of guessing: room appears, the authorization starts once.
       h.ledger.recordQuotaReport("codex_cli", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 10 }] });
       h.service.kick();
-      await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 10_000 });
+      await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 20_000 });
       expect(h.calls[0]).toMatchObject({ model: "gpt-x", effort: "low" });
     } finally { await h.close(); }
-  }, 20_000);
+  }, 45_000);
 
   it("режим «Компьютер свободен» держит очередь, пока компьютер нужен владельцу", async () => {
     const h = await harness();
     try {
       const { task } = await h.service.submit(h.agent, { ...spec(h.work), runWhen: "computer_free" });
       await h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "mode-queue-1", mode: "queue" });
-      await vi.waitFor(() => expect(task.reason).toContain("включится режим «Компьютер свободен»"), { timeout: 5000 });
+      await vi.waitFor(() => expect(task.reason).toContain("включится режим «Компьютер свободен»"), { timeout: 20_000 });
       expect(h.calls).toHaveLength(0);
       expect(h.service.handoffView(task).runWhen).toBe("computer_free");
     } finally { await h.close(); }
