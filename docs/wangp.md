@@ -56,25 +56,46 @@ WanGP, порт не слушается. Дочерний процесс пол�
 ```powershell
 pnpm --filter @snarkroute/server exec vitest run src/services/wangp-local.test.ts src/providers/wangp-local.test.ts
 pnpm --filter @snarkroute/server exec tsx scripts/wangp-smoke.ts                    # контракт MCP, живой каталог, готовность весов
-pnpm --filter @snarkroute/server exec tsx scripts/wangp-smoke.ts "бумажный кораблик" # одна настоящая генерация через раннер шлюза
+pnpm --filter @snarkroute/server exec tsx scripts/wangp-smoke.ts "бумажный кораблик" # задание в Model Gateway этой рабочей копии
+pnpm --filter @snarkroute/server exec tsx scripts/wangp-smoke.ts "бумажный кораблик" t2v_1.3B --http # то же, но в работающий сервер
 ```
 
-Живая проверка 23.12.2026: `initialize` за 12–28 с, WanGP MCP 1.30.0, API 2.1, 12 инструментов
-(`wangp_models`, `wangp_model`, `wangp_validate`, `wangp_generate`, `wangp_io`, `wangp_toolbox`,
-`wangp_templates`, `wangp_list_gallery`, `wangp_postprocess`, `wangp_session`, `wangp_workspace`,
-`mcp_resource`); живой каталог — 30 моделей текст→видео, 10 отклонено как требующие референс;
-весь опрос 20–23 с, веса не читались, рендера не было.
+Генерацию смоук не вызывает у раннера напрямую: он отправляет задание в Model Gateway
+(`modelGatewayJobService.create` — тот же вызов, что делает маршрут `POST /api/model-gateway/jobs`),
+ждёт состояния задания и во время работы снимает пики RAM/VRAM, а готовый файл проверяет `ffprobe`.
+Ключ `--http` отправляет задание в уже запущенный сервер; ему нужны и `WANGP_ENABLED=1` в его
+окружении, и этот код в том, что он запускает, — иначе шлюз не знает провайдера `wangp_local`
+и уводит задание в сетевого исполнителя.
+
+Живая проверка 23.12.2026 (независимо, двумя путями — сырым JSON-RPC по stdio мимо адаптера и самим
+адаптером): `initialize` за 10–29 с, WanGP v21.33, MCP-сервер 1.30.0, протокол 2025-03-26, API 2.1,
+12 инструментов (`mcp_resource`, `wangp_models`, `wangp_model`, `wangp_templates`,
+`wangp_list_gallery`, `wangp_io`, `wangp_toolbox`, `wangp_validate`, `wangp_generate`,
+`wangp_postprocess`, `wangp_session`, `wangp_workspace`); живой каталог — 30 моделей текст→видео и
+10 отклонено как требующие референс (сырой перебор страниц `wangp_models` даёт 80 строк, слой берёт
+первые 40 и проверяет каждую); выходной корень `Y:\Приложения\WanGP\outputs`; весь опрос 10–47 с,
+веса не читались, рендера не было. Задание в Model Gateway (`gen_abc1ea44…`, `t2v_1.3B`) дошло до
+провайдера `wangp_local` и отказалось через 5,9 с ровно на блокере весов:
+«WanGP: Wan2.1 Text2video 1.3B не запускается — веса не скачаны», списаний нет.
 
 ## Чего не хватает для генерации (23.12.2026)
 
 В установке нет ни одного файла весов: папки `ckpts` нет, `checkpoints_paths` —
-`["ckpts", "."]`. Поэтому `wangp_validate` отвечает `availability.status = missing` для всех
-моделей, и живой смоук честно упирается в блокер, а не выдаёт за генерацию ответ каталога.
+`["ckpts", "."]`, перебор корня установки (кроме `env_venv`) не находит ни одного
+`*.safetensors/ckpt/gguf/bin/pth` — 0 файлов весов; `models/` и `loras/` содержат только код
+WanGP и пустые каталоги. Поэтому `wangp_validate` отвечает `availability.status = missing` для
+всех моделей (проверено и адаптером, и сырым JSON-RPC на `t2v_1.3B`, `hunyuan_1_5_480_t2v`,
+`vace_1.3B`, `k6_lite_distill`), и живой смоук честно упирается в блокер, а не выдаёт за
+генерацию ответ каталога.
 
 Минимальный набор для самой лёгкой модели `t2v_1.3B` (Wan2.1 Text2video 1.3B, 480×272, до 97
 кадров при 16 кадрах/с), по объявлению самой WanGP — репозиторий
 `https://huggingface.co/DeepBeepMeep/Wan2.1` (зеркало, на карточке лицензия не объявлена;
-первоисточник `Wan-AI/Wan2.1-T2V-1.3B` — Apache-2.0; решение о лицензии за владельцем):
+первоисточник `Wan-AI/Wan2.1-T2V-1.3B` — Apache-2.0; решение о лицензии за владельцем).
+Имена файлов, папки и репозиторий сверены локально по самой установке
+(`defaults/t2v_1.3B.json` объявляет трансформер, `models/wan/*.py` — текстовый энкодер `umt5-xxl`,
+`Wan2.1_VAE.safetensors` и токенизатор `xlm-roberta-large`). Размеры и SHA-256 ниже — из листинга
+репозитория (сеть), локально их сверить нечем, пока файлов нет:
 
 | Файл | Размер | SHA-256 |
 | --- | --- | --- |
