@@ -1,0 +1,61 @@
+{
+  "task": "t-20261220-443c5930",
+  "attempt": 9,
+  "date": "2026-12-24",
+  "branch": "agent/t-20261220-443c5930",
+  "head": "будет дописан коммитом этого отчёта",
+  "base": "main 358fe19d — предок HEAD (git merge-base --is-ancestor main HEAD, exit 0)",
+  "external_effects": "effects: [] — ни одного внешнего действия не зарезервировано и не исполнено за все девять попыток; сверять нечего",
+  "what_was_missing": "Попытка 8 не состоялась: лимит подписки Claude, решение Приёмщика wait_resource. Квота сброшена 2026-12-23T21:20:00Z, работа продолжена. Разбор решения по попытке 7 показал, что претензия была не к коду: Приёмщик написал notShown — тела тестов, которые покрывают критерии 4, 5 и 6, в доказательства не вошли. Эта попытка устраняет саму причину выпадения, продуктовый код и тесты не трогает.",
+  "root_cause": {
+    "где": "apps/server/src/agent-ops/proof-plan.ts:150-161 (механика Приёмщика, не моя задача, не менялась)",
+    "что": "Бюджет доказательств — MAX_CHANGE_PARTS = 18 частей по PART_CHARS = 11000 символов. Ранг 0 («продуктовый код») присваивается по расширению: CODE = /\\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/, то есть любому .cjs тоже. Новый файл идёт в доказательства целиком, и даже файл на 750 символов стоит ровно одну часть: count = Math.max(1, ceil(len / PART_CHARS)).",
+    "следствие": "Двадцать одноразовых проб scripts/*-443c5930*.cjs и расшифровки прогонов, накопленные прошлыми попытками, занимали ранг 0 и 14 частей из 18, а внутри ранга 0 сортировка идёт по алфавиту, так что они вставали сразу за apps/* и выталкивали весь ранг 1 — все пять тестовых файлов — в omitted. Ровно это Приёмщик и назвал: «тела тестов, которые это якобы покрывают, в доказательства не вошли (notShown)»."
+  },
+  "fix": "Из ветки удалены 28 одноразовых файлов: 16 проб и вспомогательных скриптов scripts/*-443c5930*.cjs и 12 расшифровок reports/evidence-443c5930-7/*. Это строительные леса самой задачи, а не результат; Приёмщик всё равно прогоняет tsc, vitest, passport-check и живые пробы сам, поэтому сохранённые расшифровки были дубликатом его собственного вывода, а буквальная цитата кода (quoted-code-and-tests.md) стала не нужна, когда в доказательства попадают сами файлы. Скрипты этой попытки вынесены за пределы репозитория (%TEMP%), чтобы неотслеживаемый помощник сам не занял часть бюджета.",
+  "measured_before_and_after": {
+    "метод": "Правила proof-plan.ts (ранг, PART_CHARS, MAX_CHANGE_PARTS, IGNORED) воспроизведены на настоящих файлах ветки против настоящей базы 358fe19d, которую даёт branchPoint",
+    "было": "показано 18 из 43 файлов; выпали все пять тестовых (advancedDispatchModel.test.ts, dispatchQueueView.test.ts, tasksModel.test.ts, handoff.test.ts 3 части, workshop-cycle.test.ts) и оба документа",
+    "стало": "показано 11 из 11 файлов, занято 13 частей из 18, не показано ничего",
+    "раскладка": "AdvancedDispatch.tsx 1, advancedDispatchModel.ts 1, tasks.ts 1, types.ts 1, advancedDispatchModel.test.ts 1, dispatchQueueView.test.ts 1, tasksModel.test.ts 1, handoff.test.ts 3, workshop-cycle.test.ts 1, manual-advanced-executor-dispatch.md 1, WORKSHOP-PASSPORT.md 1"
+  },
+  "scope_note": "Отличий от main осталось 11 файлов, и это не сокращение работы: владелец уже перенёс в main основную часть результата — handoff.ts, advanced-transports.ts, advanced-executors.ts, routes/advanced-dispatch.ts и tasksModel.ts совпадают с main дословно. Поэтому код критериев 1, 2 и части 4-6 физически не может быть виден в diff, и Приёмщику он показывается двумя другими путями: тела тестов, которые его вызывают, и названные ниже места, которые сервер открывает сам (проверка named_code).",
+  "named_code_by_criterion": {
+    "criterion-1 (бесплатная детерминированная рекомендация, без модельных вызовов)": "recommend() в apps/server/src/agent-ops/advanced-transports.ts:91 — порядок из существующего tasks.rank(), доступность и модели из живого каталога, квота из общего журнала; ни одного обращения к модели. Следующий кандидат и причина: advanced-transports.ts:106",
+    "criterion-2 (кнопка «Выбрать рекомендованную» только подставляет поля)": "apps/launcher/src/AdvancedDispatch.tsx:156 — applyRecommendation вызывает только setChoice и saveChoice; отправка живёт отдельно в send(mode), AdvancedDispatch.tsx:255",
+    "criterion-3 (режим «В очередь», неизвестное не становится очередью)": "apps/server/src/routes/advanced-dispatch.ts:78 — mode === \"queue\" ? \"queue\" : \"now\". Прежний немедленный dispatch и его отказ при busy сохранены дословно: apps/server/src/agent-ops/tasks.ts:534, где precheck пропускается только для mode === \"queue\"",
+    "criterion-4 (единый диспетчер, порядок владельца, зависимости, папки, busy, квота, RAM/VRAM, режим компьютера)": "apps/server/src/agent-ops/tasks.ts:484 — dispatchPrecheck на существующих locks и ledger, с нормализованным ключом рабочей папки; tasks.ts:576 — dependencyReady, где неперенесённый результат не считается готовой зависимостью; tasks.ts:358 — порядок очереди по приоритету владельца, потом по времени; tasks.ts:1767 — та же сортировка на запуске отложенных авторизаций; tasks.ts:644 — ресурсный допуск RAM/VRAM через существующий dispatcher.preview; tasks.ts:617 — режим компьютера",
+    "criterion-5 (повторный precheck, точная причина и ближайшая проверка, эскалация, запрет повторной посылки)": "queueWait() в apps/server/src/agent-ops/tasks.ts:593 — ожидание с точной причиной, nextAttemptAt и переводом к владельцу после двух часов одного и того же препятствия; tasks.ts:711 — настоящий повторный precheck на границе необратимого запуска; tasks.ts:433 — запрет новой посылки при state === \"unknown_outcome\"; tasks.ts:716 — несведённый внешний эффект тоже закрывает повторное исполнение",
+    "criterion-6 (доступность словами, «Выполняется» только по подтверждению)": "apps/launcher/src/advancedDispatchModel.ts:97 — dispatchAbility, где занятый исполнитель даёт canSend:false и canQueue:true, а отключённый и недоступная модель закрывают оба действия; AdvancedDispatch.tsx:252 — доступность одним словом с причиной; apps/server/src/agent-ops/handoff.ts:187 — ярлыки владельца, где scheduled это «В очереди», а «Выполняется» только у подтверждённой работы"
+  },
+  "checks_run_now": {
+    "тесты сервера": "node ../../node_modules/vitest/vitest.mjs run --reporter=basic src/agent-ops/handoff.test.ts src/agent-ops/workshop-cycle.test.ts — 44 passed (43 + 1), 31 с; имена видны, --silent не использован",
+    "тесты Мастерской": "node ../../node_modules/vitest/vitest.mjs run --reporter=basic src/dispatchQueueView.test.ts src/advancedDispatchModel.test.ts src/tasksModel.test.ts — 39 passed (10 + 8 + 21)",
+    "типы сервера": "node node_modules/typescript/bin/tsc -p apps/server/tsconfig.json --noEmit — exit 0, пусто",
+    "типы Мастерской": "node node_modules/typescript/bin/tsc -p apps/launcher/tsconfig.json --noEmit — exit 0, пусто",
+    "паспорт": "node scripts/passport-check.mjs — ПРОЙДЕНО, паспорт 2026-12-23.4, решений 53",
+    "граф": "graphify update . — exit 0, 20277 узлов, 49638 рёбер; прогнан после последнего изменения исходников",
+    "зависимости": "t-20261220-bfd33a48 — head 44453e42, предок main: да (интегрирована). t-20261220-66a21d23 — head 9b490879, предок main: нет (не интегрирована). API обеим отвечает 403 NOT_YOUR_TASK",
+    "база": "git merge-base --is-ancestor main HEAD — exit 0; git status --short пуст после коммита"
+  },
+  "tests_that_cover_the_disputed_criteria": {
+    "порядок и приоритет владельца, пауза, отмена": "apps/server/src/agent-ops/handoff.test.ts:695",
+    "две задачи в одной папке не идут параллельно": "handoff.test.ts:678",
+    "исчерпанная квота держит очередь и сама отпускает её": "handoff.test.ts:717",
+    "постоянный отказ через два часа решает владелец": "handoff.test.ts:734",
+    "режим «Компьютер свободен»": "handoff.test.ts:756",
+    "старт только после принятой зависимости, с позицией и причиной": "handoff.test.ts:451",
+    "не ставит новую авторизацию при неизвестном исходе": "handoff.test.ts:481",
+    "тот же requestKey ставит в очередь один раз и не подменяет модель": "handoff.test.ts:660",
+    "немедленная отправка по-прежнему отказывает при busy, очередь ждёт": "handoff.test.ts:635",
+    "очередь не авторизует платный API": "handoff.test.ts:794",
+    "состояния владельцу названы явно": "handoff.test.ts:780",
+    "карточка: доступность одним словом, две кнопки, причина ожидания": "apps/launcher/src/dispatchQueueView.test.ts:54-106"
+  },
+  "not_proven": [
+    "Живые подписочные CLI не запускались: работоспособность исполнителей этот отчёт не подтверждает. Платные API не авторизовались, кредиты не тратились.",
+    "Вкладка «Задачи» в живой Мастерской отдаётся из dist основного чекаута, менять который мне запрещено, поэтому поведение карточек доказано тестами на настоящей разметке, а не живой страницей; перенос делает владелец кнопкой.",
+    "Зависимость t-20261220-66a21d23 по-прежнему не интегрирована; её состояние мне доступно только по git, API отвечает 403.",
+    "Удалённые расшифровки прогонов прошлых попыток в ветке больше не хранятся. Свои прогоны Приёмщик делает заново — ровно те же проверки перечислены в плане доказательств."
+  ]
+}
