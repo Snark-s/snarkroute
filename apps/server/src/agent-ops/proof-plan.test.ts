@@ -14,13 +14,14 @@ import { QuotaLedger } from "./quota-ledger";
 import { ResourceDispatcher } from "./resources";
 import { AgentOpsStore } from "./store";
 import { AgentTaskService, normalizeSpec } from "./tasks";
+import { taskView } from "./task-view";
 import { preparedTaskSpec } from "../routes/advanced-dispatch";
 
 const put = async (root: string, path: string, text: string) => { await mkdir(dirname(join(root, path)), { recursive: true }); await writeFile(join(root, path), text); };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...args], { cwd, encoding: "utf8" });
 
 /** A real git repository, real worktree, real checks; the executor and the reviewing model are controlled. */
-async function harness(work: (dir: string) => Promise<void>, options: { review?: (input: ReviewInput) => "accept" | "continue"; prepare?: typeof prepareEnvironment } = {}) {
+async function harness(work: (dir: string) => Promise<void>, options: { review?: (input: ReviewInput) => "accept" | "continue" | "live"; prepare?: typeof prepareEnvironment } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "proof-")), repo = join(dir, "repo");
   await put(repo, "app/package.json", JSON.stringify({ name: "app" }));
   await put(repo, "app/value.js", "export const value = 1;\n");
@@ -37,6 +38,8 @@ async function harness(work: (dir: string) => Promise<void>, options: { review?:
   const reviewer: AcceptanceReviewer = { review: async input => {
     reviews.push(input);
     const decision = options.review?.(input) ?? "accept";
+    if (decision === "live") return { status: "reviewed", reviewer: { executor: "test", level: "strong" }, review: { decision: "continue", reason: "Осталось живое", nextStep: "1. Открой /gemini и проверь список.",
+      criteria: input.task.contract!.criteria.map((c, i) => i ? { criterionId: c.id, status: "unverifiable" as const, reason: "Видно только после установки", evidenceIds: [], needs: "live" as const } : { criterionId: c.id, status: "confirmed" as const, reason: "Прочитано", evidenceIds: input.evidence.filter(e => e.criterionId === c.id && e.ok && evidenceText(e, input.evidence)?.trim()).map(e => e.id) }) } };
     return { status: "reviewed", reviewer: { executor: "test", level: input.level }, review: { decision, reason: "Оценка", nextStep: "—",
       criteria: input.task.contract!.criteria.map(c => ({ criterionId: c.id, status: decision === "accept" ? "confirmed" as const : "missing" as const, reason: "Прочитано", evidenceIds: input.evidence.filter(e => e.criterionId === c.id && e.ok && evidenceText(e, input.evidence)?.trim()).map(e => e.id) })) } };
   } };
@@ -55,6 +58,21 @@ const settled = (task: { state: string; reason: string }, state: string) => vi.w
 const whenFree = <T>(run: () => Promise<T>) => vi.waitFor(run, { timeout: 5000, interval: 20 });
 
 describe("the Acceptor plans and runs the proof itself", () => {
+  it("D-33: when only a live look is left the executor is not started again; the owner gets the list and accepts", async () => {
+    const h = await harness(dir => put(dir, "app/value.js", "export const value = 2;\n"), { review: () => "live" });
+    try {
+      const task = await h.submit(); await h.send(task.id);
+      await vi.waitFor(() => expect(task.proof?.obstacle?.code, task.reason).toBe("needs_live"), { timeout: 15_000 });
+      await settled(task, "paused");
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(h.run).toHaveBeenCalledTimes(1); expect(task.reviews!.at(-1)!.decision).toBe("owner_action");
+      expect(taskView(task)).toMatchObject({ status: "decision", needsOwner: true, stage: "Осталась живая проверка", action: { kind: "accept", label: "Принять" }, reason: expect.stringContaining("Открой /gemini") });
+      await expect(h.service.resolve(task.id, h.agent, "mark_verified", "сам")).rejects.toThrow();
+      await whenFree(() => h.service.resolve(task.id, h.owner, "mark_verified", "принял"));
+      expect(task.state).toBe("verified"); expect(taskView(task).action.kind).toBe("integrate"); expect(h.run).toHaveBeenCalledTimes(1);
+    } finally { await h.close(); }
+  }, 30_000);
+
   it("accepts a task that arrived with text criteria only, from the actual change and not from the report", async () => {
     const h = await harness(dir => put(dir, "app/value.js", "export const value = 2;\n"));
     try {
@@ -170,6 +188,15 @@ describe("the base of the proof does not go stale when the main branch moves on"
       expect(result.base).toBe(moved);
     } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
   });
+
+  it("still shows the task's own commits when somebody has already merged them into the main branch", async () => {
+    const { dir, repo, tree, task } = await movedMain();
+    try {
+      git(tree, "merge", "-q", "--ff-only", "main"); await put(tree, "own.js", "export const own = 1;\n"); git(tree, "add", "."); git(tree, "commit", "-qm", "своя работа");
+      git(repo, "merge", "-q", "--ff-only", "agent/t");
+      expect((await resultFiles(task)).files).toEqual(["own.js"]);
+    } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5 }); }
+  }, 20_000);
 
   it("does not count files of the main branch brought over by a copy instead of a merge", async () => {
     const { dir, repo, tree, task } = await movedMain();

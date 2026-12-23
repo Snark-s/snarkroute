@@ -1,6 +1,7 @@
 ﻿import { formatFiles } from "./result-format";
 import { loadOf, type ActivitySample } from "./activity";
 import { awaitsIntegration, taskNotice, taskView } from "./task-view";
+import { onlyLiveLeft } from "./live-probes";
 import { expectedProof, planProof, prepareEnvironment, PROOF_OBSTACLE_LABELS, type Preparation, type ProofObstacleCode } from "./proof-plan";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
@@ -144,6 +145,8 @@ export type TaskServiceDeps = {
   reviewer?: AcceptanceReviewer;
   /** Fresh read of a service the task was meant to change (the queue itself is read here). */
   serviceState?: (service: "tech_radar") => Promise<string>;
+  /** D-33: free read-only facts of the running Workshop: live model lists, local runtimes. */
+  liveState?: (probe: import("./live-probes").LiveProbe) => Promise<string>;
   prepareProof?: typeof prepareEnvironment;
   toolCheck?: (task: AgentTask, check: Extract<NonNullable<TaskSpec["checks"]>[number], { type: "tool" }>) => Promise<import("./types").CheckResult>;
   toolObservations?: (task: AgentTask) => Promise<import("./types").CheckResult>;
@@ -1500,7 +1503,8 @@ export class AgentTaskService {
       }
     }
     if (!["requeue", "continue", "mark_failed", "mark_verified"].includes(action)) throw new AgentOpsError("BAD_REQUEST", "Неизвестное действие.");
-    if (!["unknown_outcome", "blocked", "failed", "awaiting_verification"].includes(task.state)) throw new AgentOpsError("BAD_STATE", `Задача в состоянии ${task.state}; решение не требуется.`);
+    const liveLeft = task.state === "paused" && task.proof?.obstacle?.code === "needs_live" && action === "mark_verified";
+    if (!liveLeft && !["unknown_outcome", "blocked", "failed", "awaiting_verification"].includes(task.state)) throw new AgentOpsError("BAD_STATE", `Задача в состоянии ${task.state}; решение не требуется.`);
     if (this.watching.has(id)) throw new AgentOpsError("STILL_RUNNING", "Процесс исполнителя ещё работает; дождитесь его завершения или отмените задачу.");
     if (this.verifying.has(id)) throw new AgentOpsError("STILL_RUNNING", "Приёмщик ещё проверяет результат.");
     if (action === "mark_verified") {
@@ -1509,7 +1513,7 @@ export class AgentTaskService {
       const evidence = task.contract!.criteria.map(c => ({ id: randomUUID(), criterionId: c.id, attempt: task.attempts.at(-1)?.n ?? 0, revision: task.contract!.revision, checkIndex: -1, source: `owner:${identity.id}`, observedAt: this.iso(), independent: true as const, ok: true, detail: note, digest: createHash("sha256").update(note).digest("hex") }));
       (task.evidence ??= []).push(...evidence);
       await this.saveReview(task, makeReview(task, evidence.map(e => ({ criterionId: e.criterionId, status: "confirmed", evidenceIds: [e.id], reason: `Независимое подтверждение владельцем: ${note}` })), "accept", `Подтверждено владельцем: ${note}`, "Задача принята владельцем.", this.iso()));
-      task.reviewPending = false;
+      task.reviewPending = false; if (task.proof) task.proof.obstacle = undefined;
       const ownerReviewId = task.reviews?.at(-1)?.id;
       if (ownerReviewId) (task.ownerReviewHistory ??= []).push({ reviewId: ownerReviewId, at: this.iso(), by: identity.id, decision: "accept", note });
       await this.finish(task, "verified", `Подтверждено владельцем${note ? `: ${note}` : ""}.`);
@@ -2388,6 +2392,16 @@ export class AgentTaskService {
         const code: ProofObstacleCode = failed.length || modelDecision === "continue" && unconfirmed.some(v => v.status === "missing") ? "defect" : "insufficient_evidence";
         task.proof.obstacle = { code, text: (failed.length ? failed.map(result => `${describeCheck(result.check)}: ${result.detail.slice(-400)}`).join("\n") : unconfirmed.map(v => `${task.contract!.criteria.find(c => c.id === v.criterionId)?.description.slice(0, 160)}: ${v.reason}`).join("\n")).slice(0, 1500), action: "recheck", at: this.iso() };
       }
+      // D-33: the work is done and what is left can be seen only live. Another run of the executor cannot show it.
+      if (reviewer?.level === "strong" && !modelStops && onlyLiveLeft(task, unconfirmed) && await this.reconcileEffects(task)) {
+        review.decision = "owner_action"; task.reviewPending = false; task.nextStep = nextStep;
+        const left = `Подтверждено ${verdicts.length - unconfirmed.length} из ${verdicts.length}. Остальное видно только вживую:\n${nextStep}`.slice(0, 1500);
+        task.proof ??= { attempt: task.attempts.at(-1)?.n ?? 0, at: this.iso(), from: task.spec.checks?.length ?? 0, criteria: [], labels: [], omitted: [], packages: [], prepAttempts: 0 };
+        task.proof.obstacle = { code: "needs_live", text: left, at: this.iso() };
+        await this.saveReview(task, review);
+        await this.setState(task, "paused", left, "live_check_left", { criteria: unconfirmed.map(v => v.criterionId) });
+        return;
+      }
       const previous = (task.reviews ?? []).filter(r => r.decision === "continue" || r.decision === "change_approach");
       const unchanged = previous.filter(r => r.failureSignature === review.failureSignature && r.resultFingerprint === review.resultFingerprint).length;
       if (!ownerReason && (decision === "change_approach" || unchanged + 1 >= (task.spec.retry?.sameFailureLimit ?? 2) && decision === "continue")) {
@@ -2478,6 +2492,15 @@ export class AgentTaskService {
         : await this.deps.serviceState?.(check.service).catch(error => `Ошибка чтения: ${String(error)}`);
       const ok = content !== undefined && !content.startsWith("Ошибка чтения");
       return { check, ok, detail: ok ? "Прочитано фактическое состояние сервиса." : content ?? "Чтение этого сервиса не подключено.", content: content?.slice(0, 12000), truncated: (content?.length ?? 0) > 12000, source: `SnarkRoute:state:${check.service}`, observedAt: this.iso(), durationMs: 0 };
+    }
+    if (check.type === "live" || check.type === "named_code") {
+      const started = this.now(), probes = await import("./live-probes"), workdir = task.workdir!;
+      const read = check.type === "named_code" ? probes.readNamedCode(workdir, task.result?.summary ?? "")
+        : check.probe === "launcher_page" ? probes.readLauncherPages(workdir, check.files, (await import("./proof-plan")).isolatedEnv(), signal)
+          : check.probe === "knowledge_graph" ? probes.readKnowledgeGraph(workdir, check.files) : this.deps.liveState?.(check.probe);
+      const content = await Promise.resolve(read).catch(error => JSON.stringify({ notRead: String(error).slice(0, 500) })) ?? JSON.stringify({ notRead: "Это чтение здесь не подключено." });
+      // Reading is always finished; what could not be read is said in the text and proves nothing either way.
+      return { check, ok: true, detail: check.type === "named_code" ? "Прочитаны места кода, названные в отчёте." : `Живое наблюдение: ${probes.LIVE_PROBE_LABELS[check.probe]}.`, content: content.slice(0, 12000), truncated: content.length > 12000, source: `SnarkRoute:live:${check.type === "live" ? check.probe : "named-code"}`, observedAt: this.iso(), durationMs: this.now() - started };
     }
     if (check.type === "tool_observations") return this.deps.toolObservations ? this.deps.toolObservations(task) : { check, ok: false, detail: "Транспорт независимого наблюдения инструментов не подключён.", source: "actor-tool-observations", durationMs: 0, observedAt: this.iso() };
     if (check.type === "tool" || check.type === "tool_used") {
@@ -3049,6 +3072,8 @@ export function describeCheck(check: NonNullable<TaskSpec["checks"]>[number]): s
   if (check.type === "change_list") return "read the list of changed files";
   if (check.type === "report") return "read the saved result";
   if (check.type === "service_state") return `read the actual state: ${check.service}`;
+  if (check.type === "live") return `observe live: ${check.probe}`;
+  if (check.type === "named_code") return "read the code at the places the report names";
   if (check.type === "tool") return `independent tool ${check.tool}: ${check.json ? `${check.json.path} = ${JSON.stringify(check.json.equals)}` : ""}${check.text ? ` contains ${check.text}` : ""}`;
   if (check.type === "result_format") return `среди изменённых файлов есть настоящий ${check.extensions.map(item => "." + item).join(" или ")}`;
   if (check.type === "tool_used") return `actual model tool call and response recorded: ${check.tool}`;

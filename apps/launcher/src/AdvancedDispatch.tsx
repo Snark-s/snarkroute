@@ -170,6 +170,7 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged, onQue
       {owner ? <div className="opsActions">
         {view.proof.canRecheck && obstacle?.action !== "allow_network" ? <button type="button" className="secretaryButton primary" disabled={Boolean(busy)} onClick={() => void run("recheck", () => post("recheck"), "Проверяю сохранённый результат. Исполнитель не запускается.")}>{busy === "recheck" ? <LoaderCircle className="spin" /> : null} Проверить ещё раз без исполнителя</button> : null}
         {obstacle?.action === "allow_network" ? <button type="button" className="secretaryButton primary" disabled={Boolean(busy)} onClick={() => void run("network", () => post("recheck", { allowNetwork: true }), "Скачиваю недостающие пакеты по файлу зависимостей и проверяю результат.")}>Разрешить загрузку пакетов для проверки</button> : null}
+        {now.action.kind === "accept" ? <button type="button" className="secretaryButton primary" disabled={Boolean(busy)} onClick={() => void run("accept", () => post("resolve", { action: "mark_verified", note: "Владелец принял без живой проверки; посмотрит в Мастерской сам" }), "Принято.")}>{now.action.label}</button> : null}
         {now.action.kind === "integrate" ? <button type="button" className="secretaryButton primary" disabled={Boolean(busy)} onClick={() => void run("integrate", () => post("integrate"), "Проверяю вместе с основной веткой и переношу.")}>{now.action.label}</button> : null}
       </div> : null}
     </section>

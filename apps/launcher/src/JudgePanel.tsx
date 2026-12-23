@@ -55,7 +55,7 @@ export function JudgePanel({ apiBase, owner, initial }: { apiBase: string; owner
         <PickSelect title="Запасной" empty="Без запасного" value={draft.reserve} options={options} disabled={busy} onChange={reserve => change({ reserve })} />
         <label><span>Если они заняты</span><select value={draft.whenBusy} disabled={busy} onChange={event => change({ whenBusy: event.target.value as JudgeSettings["whenBusy"] })}>
           <option value="auto">Пусть судит другая модель</option><option value="wait">Ждать, другим не отдавать</option></select></label>
-        <small>Если работу делала модель той же фирмы, что и основной судья, первым судит запасной. Лимиты автоматики для подписок действуют и здесь.</small>
+        <small>Если работу делала модель той же фирмы, что и основной судья, первым судит запасной. Подписку судья берёт сверх ползунков, до настоящего лимита. Снятая галочка Codex или Claude выключает и его.</small>
       </> : null}
       {[draft.main, draft.reserve].some(pick => pick?.executor === "gemini_free") ? <small>Бесплатный Gemini: Google может использовать присланный код и тексты для обучения.</small> : null}
       <button type="button" className="secretaryButton" disabled={busy || JSON.stringify(draft) === JSON.stringify(saved)} onClick={() => void run(draft)}>{busy ? "Сохраняю…" : "Сохранить"}</button>

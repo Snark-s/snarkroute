@@ -66,6 +66,8 @@ export type TaskCheck =
   /** At least one file the server saw changed has this extension and really is such a file. */
   | { type: "result_format"; extensions: string[] }
   | { type: "service_state"; service: "queue" | "tech_radar" }
+  | { type: "live"; probe: import("./live-probes").LiveProbe; files: string[] }
+  | { type: "named_code" }
   | { type: "file_exists"; path: string }
   | { type: "file_contains"; path: string; text: string }
   | { type: "file_content"; path: string }
@@ -91,7 +93,7 @@ export type ModelCall = { id?: string; at: string; provider: string; model: stri
 
 export type TaskCriterion = { id: string; description: string; required?: boolean; checkIndexes?: number[]; review: "machine" | "model" | "unverifiable"; unverifiableReason?: string; maxAgeMs?: number };
 export type TaskContract = { version: 1; revision: number; originalGoal: string; expectedResult: string; criteria: TaskCriterion[]; amendments: Array<{ at: string; by: string; note: string; previous: TaskSpec }> };
-export type CriterionVerdict = { criterionId: string; status: "confirmed" | "missing" | "unverifiable"; evidenceIds: string[]; reason: string };
+export type CriterionVerdict = { criterionId: string; status: "confirmed" | "missing" | "unverifiable"; evidenceIds: string[]; reason: string; /** D-33: who can still prove it — the executor, or only the installed Workshop. */ needs?: "executor" | "live" };
 export type ImageInput={path:string;sha256:string;mime:"image/png"|"image/jpeg"};
 export type TaskEvidence = { id: string; attempt: number; revision: number; criterionId: string; checkIndex: number; source: string; observedAt: string; independent: true; ok: boolean; detail: string; content?: string; /** Same observation as this earlier item: the text is stored once. */ contentOf?: string; truncated?: boolean; digest: string;imageInput?:ImageInput };
 export type AcceptorDecision = "accept" | "continue" | "change_approach" | "wait_resource" | "blocked" | "owner_action";

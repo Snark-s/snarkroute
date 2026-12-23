@@ -312,6 +312,20 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       const catalog = JSON.parse(await (await import("node:fs/promises")).readFile(join(repoRoot, "data", "radars", "tech-radar", "catalog.json"), "utf8")) as { projects: Array<Record<string, unknown>>; jobs: Array<Record<string, unknown>> };
       return JSON.stringify({ projects: catalog.projects.map(p => ({ name: p.name, url: p.canonicalUrl, decision: (p.decision as { status?: string } | undefined)?.status })), activeJobs: catalog.jobs.filter(j => !["done", "completed", "failed", "cancelled"].includes(String(j.status))).map(j => ({ project: j.projectId, status: j.status })) });
     },
+    // D-33: read only and free; the answers never carry a key.
+    liveState: options.adapters ? undefined : async probe => {
+      const observedAt = new Date().toISOString();
+      if (probe === "executor_models") { const lists = await judge.options(); return JSON.stringify({ observedAt, note: "Live lists of the installed CLIs, read by SnarkRoute.", codex: lists.codex_cli, claude: lists.claude_code }); }
+      if (probe === "gemini_models") {
+        const token = process.env.GEMINI_API_KEY?.trim();
+        if (!token) return JSON.stringify({ observedAt, notRead: "GEMINI_API_KEY is not set." });
+        const { createGeminiClient } = await import("@snarkroute/gemini");
+        const models = await createGeminiClient({ token }).listModels(AbortSignal.timeout(15_000));
+        return JSON.stringify({ observedAt, note: "Google models.list with the owner's key; nothing was generated.", count: models.length, models: models.map(model => `${model.name.replace(/^models\//, "")}: ${(model.supportedGenerationMethods ?? []).join(",")}`) });
+      }
+      const snapshot = await supervisor.readLocalRuntimeStatusSnapshot(), { localRuntimeInstalled } = await import("../services/local-runtime-installed");
+      return JSON.stringify({ observedAt, gpu: snapshot.gpu, memory: snapshot.memory, runtimes: snapshot.runtimes.map(runtime => ({ id: runtime.id, online: runtime.online, installed: localRuntimeInstalled(runtime.id, runtime.online) })) });
+    },
     goldfish: new GoldfishReviewService({ registry, ledger, dispatcher, store, isolationRoot: join(directory, "goldfish"),
       reviewers: adapters.filter(adapter => ["codex_cli", "claude_code"].includes(adapter.id)),
       localModels: options.adapters ? undefined : listLocalTextModels,

@@ -100,7 +100,7 @@ export class CatalogAcceptanceReviewer implements AcceptanceReviewer {
       if (window && needed > window) { notes.push(`${adapter.label}: проверке нужно ~${needed} токенов, модель вмещает ${window}`); continue; }
       if(images.length&&adapter.id!=="codex_cli"){notes.push(`${adapter.label}: входные изображения не подключены к этому проверяющему транспорту`);continue;}
       if (adapter.resourceRequest(readonlyTask, probe).class === "heavy" && !policy.canUseHeavyGpu) { notes.push(`${adapter.label}: политика поручителя не разрешает тяжёлую работу GPU`); continue; }
-      const availability = isApi(adapter.id) ? { usable: true, reason: "" } : this.deps.ledger.availability(adapter.id, adapter.profile.costTier);
+      const availability = isApi(adapter.id) ? { usable: true, reason: "" } : pick ? this.deps.ledger.judgeAvailability(adapter.id) : this.deps.ledger.availability(adapter.id, adapter.profile.costTier);
       if (!availability.usable) { if (pick) held = true; notes.push(`${adapter.label}: ${availability.reason}`); continue; }
       if (candidate.tier === "subscription" && !isApi(adapter.id)) {
         const quota = this.deps.ledger.view(adapter.id).quota;
