@@ -73,10 +73,10 @@ describe("the Acceptor plans and runs the proof itself", () => {
   it("reports a real defect from a failing check without asking the model; the same defect ends the retries and a recheck never starts the executor", async () => {
     const h = await harness(dir => put(dir, "app/extra.mjs", "export const value = ;\n"));
     try {
-      const task = await h.submit(); await h.send(task.id); await settled(task, "paused");
-      expect(task.proof?.obstacle?.code).toBe("defect");
+      const task = await h.submit(); await h.send(task.id);
       // D-31: the executor gets the defect back; the third identical result stops it.
       await vi.waitFor(() => expect(task.handoff!.dispatches.at(-1)!.stopped, task.reason).toMatch(/три раза подряд/), { timeout: 15_000 });
+      await settled(task, "paused"); expect(task.proof?.obstacle?.code).toBe("defect");
       expect(h.reviews).toHaveLength(0); expect(h.run).toHaveBeenCalledTimes(3);
       await put(task.worktree!.path, "app/extra.mjs", "export const value = 2;\n");
       await whenFree(() => h.service.recheck(task.id, h.owner)); await settled(task, "verified");
@@ -115,9 +115,9 @@ describe("the Acceptor plans and runs the proof itself", () => {
   it("says that nothing was produced instead of calling it a defect", async () => {
     const h = await harness(async () => undefined);
     try {
-      const task = await h.submit(); await h.send(task.id); await settled(task, "paused");
-      expect(h.reviews).toHaveLength(0);
+      const task = await h.submit(); await h.send(task.id);
       await vi.waitFor(() => expect(task.handoff!.dispatches.at(-1)!.stopped, task.reason).toMatch(/три раза подряд/), { timeout: 15_000 });
+      expect(h.reviews).toHaveLength(0);
       await vi.waitFor(() => expect(task.proof?.obstacle?.code).toBe("no_result")); expect(h.run).toHaveBeenCalledTimes(3);
     } finally { await h.close(); }
   }, 30_000);

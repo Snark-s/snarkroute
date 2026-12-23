@@ -38,6 +38,26 @@ async function fixture() {
   return { reviewer, task, store, ledger, dispatcher, input, local,adapter, setMode: (value: typeof mode) => { mode = value; }, calls: () => calls, localCalls: () => localCalls, observed: () => observed };
 }
 describe("catalog-backed acceptance reviewer", () => {
+  it("23.12.2026: keeps the reviewer that already judged the task, skips a small window, goes on after a refusal and does not count refusals", async () => {
+    const f = await fixture(), called: string[] = [];
+    const answer = JSON.stringify({ decision: "accept", reason: "Read content", nextStep: "done", criteria: [{ criterionId: "content", status: "confirmed", evidenceIds: ["proof"], reason: "Complete" }] });
+    const api = (id: string, window: number, refuses = false): ExecutorAdapter => ({ id, label: id, profile: { kinds: ["analysis"], editsFiles: false, shell: false, maxContextTokens: window, quality: "high", pause: "none", costTier: "subscription", order: 50 },
+      probe: async () => ({ installed: true, authenticated: true, source: "test", checkedAt: new Date().toISOString(), maxContextTokens: window }), resourceRequest: () => ({ class: "light", ramMiB: 128 }),
+      run: async () => { called.push(id); return refuses ? { ok: false, failureClass: "process", message: "OpenRouter request failed (400). too long" } : { ok: true, message: "ok", summary: answer, model: id }; } });
+    const review = (list: ExecutorAdapter[]) => f.reviewer.review({ ...f.input("strong"), apiReviewers: async () => [...list], subscriptionRunsLeft: () => 0 });
+    expect(await review([api("tiny", 16_384), api("refuses", 200_000, true), api("good", 200_000)])).toMatchObject({ status: "reviewed", reviewer: { executor: "good" } });
+    expect(called).toEqual(["refuses", "good"]);
+    called.length = 0;
+    expect(await review([api("cheaper", 200_000), api("good", 200_000)])).toMatchObject({ reviewer: { executor: "good" } });
+    expect(called).toEqual(["good"]);
+    f.task.spec.review = { maxRuns: 3 };
+    f.task.reviewRuns!.push(...Array.from({ length: 9 }, () => ({ ...f.task.reviewRuns![0]!, outcome: "failed", error: "Error: OpenRouter request failed (400). x" }) as never));
+    expect((await review([api("good", 200_000)])).status).toBe("reviewed");
+    expect(await review([api("good", 200_000)])).toMatchObject({ status: "waiting", reason: expect.stringContaining("Бюджет запусков") });
+    f.task.spec.review = { maxRuns: 99 };
+    expect(await review([api("refuses", 200_000, true)])).toMatchObject({ status: "error", reason: expect.stringContaining("(400)") });
+  });
+
   it("D-20: with every subscription reviewer closed an API reviewer reviews; while one is open the API is not called", async () => {
     const f = await fixture();
     let apiCalls = 0, offered = 0;
