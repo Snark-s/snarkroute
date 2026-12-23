@@ -3,6 +3,7 @@ import {
   AVAILABILITY_LABEL,
   geminiAttachmentError,
   geminiBudgetLine,
+  geminiConfirmLabel,
   geminiEstimateLabel,
   geminiModelLabel,
   geminiPriceConfirmed,
@@ -71,6 +72,15 @@ describe("Gemini panel view: honest availability and price", () => {
     expect(geminiEstimateLabel(requestEstimate, false)).toBe("0.0123 USD");
     expect(geminiEstimateLabel(null, true)).toBe("оценка считается…");
     expect(geminiEstimateLabel(null, false)).toBe("оценка не получена");
+  });
+  it("names a sum in the confirmation only when the server has priced this very request", () => {
+    expect(geminiConfirmLabel(requestEstimate, false))
+      .toBe("Подтверждаю платный запрос Gemini на оценку 0.0123 USD. Ничего не отправляется без этой галочки.");
+    // No invented number while the estimate is still being calculated or was refused.
+    expect(geminiConfirmLabel(null, true)).toBe("Стоимость этого запроса ещё считается: подтверждать нечего.");
+    expect(geminiConfirmLabel(null, false)).toBe("Стоимость этого запроса не получена: платный запуск заблокирован.");
+    expect(geminiConfirmLabel({ ...requestEstimate, estimatedUsd: null }, false))
+      .toBe("Стоимость этого запроса не получена: платный запуск заблокирован.");
   });
   it("offers only adapter-supported models for a run, by output modality", () => {
     const all = [textModel, imageModel, discovered];

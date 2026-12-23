@@ -84,6 +84,13 @@ export function geminiEstimateLabel(estimate: GeminiPanelEstimate | null | undef
   return `${estimate.estimatedUsd.toFixed(4)} ${estimate.currency}`;
 }
 
+/** The checkbox names a sum only when one exists; otherwise it says plainly that there is nothing to confirm yet. */
+export function geminiConfirmLabel(estimate: GeminiPanelEstimate | null | undefined, pending: boolean): string {
+  if (pending) return "Стоимость этого запроса ещё считается: подтверждать нечего.";
+  if (!estimate || estimate.estimatedUsd === null) return "Стоимость этого запроса не получена: платный запуск заблокирован.";
+  return `Подтверждаю платный запрос Gemini на оценку ${geminiEstimateLabel(estimate, false)}. Ничего не отправляется без этой галочки.`;
+}
+
 export function geminiModelLabel(model: GeminiPanelModel): string {
   return `${model.id} · ${AVAILABILITY_LABEL[model.availability]} · ${geminiPriceLabel(model.price)}`;
 }

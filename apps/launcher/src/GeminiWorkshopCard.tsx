@@ -4,6 +4,7 @@ import { OwnerLoginRequired, ownerHeaders, requestOwnerLogin } from "./AgentOpsP
 import {
   geminiAttachmentError,
   geminiBudgetLine,
+  geminiConfirmLabel,
   geminiEstimateLabel,
   geminiModelLabel,
   geminiPriceLabel,
@@ -296,7 +297,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
 
       {channel === "paid" && <label className="geminiConfirm">
         <input type="checkbox" checked={confirmed} disabled={busy} onChange={event => setConfirmed(event.target.checked)} />
-        <span>Подтверждаю платный запрос Gemini на оценку {geminiEstimateLabel(estimate, estimatePending)}. Ничего не отправляется без этой галочки.</span>
+        <span>{geminiConfirmLabel(estimate, estimatePending)}</span>
       </label>}
 
       <button type="button" className="geminiPrimary" disabled={Boolean(block)} onClick={() => void run()}>
