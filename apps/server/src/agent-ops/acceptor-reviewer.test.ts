@@ -54,6 +54,14 @@ describe("catalog-backed acceptance reviewer", () => {
     f.task.reviewRuns!.push(...Array.from({ length: 9 }, () => ({ ...f.task.reviewRuns![0]!, outcome: "failed", error: "Error: OpenRouter request failed (400). x" }) as never));
     expect((await review([api("good", 200_000)])).status).toBe("reviewed");
     expect(await review([api("good", 200_000)])).toMatchObject({ status: "waiting", reason: expect.stringContaining("Бюджет запусков") });
+    // Without the delegator's number the budget belongs to one attempt, and the owner's recheck starts it anew.
+    delete f.task.spec.review; f.task.attempts[0]!.startedAt = "2020-01-01T00:00:00.000Z";
+    f.task.reviewRuns = Array.from({ length: 20 }, () => ({ ...f.task.reviewRuns![0]!, startedAt: "2019-01-01T00:00:00.000Z", outcome: "succeeded" }) as never);
+    expect((await review([api("good", 200_000)])).status).toBe("reviewed");
+    f.task.reviewRuns = Array.from({ length: 8 }, () => ({ ...f.task.reviewRuns![0]!, startedAt: "2021-01-01T00:00:00.000Z" }) as never);
+    expect(await review([api("good", 200_000)])).toMatchObject({ status: "waiting", reason: expect.stringContaining("Бюджет запусков") });
+    f.task.reviewsFrom = "2022-01-01T00:00:00.000Z";
+    expect((await review([api("good", 200_000)])).status).toBe("reviewed");
     f.task.spec.review = { maxRuns: 99 };
     expect(await review([api("refuses", 200_000, true)])).toMatchObject({ status: "error", reason: expect.stringContaining("(400)") });
   });

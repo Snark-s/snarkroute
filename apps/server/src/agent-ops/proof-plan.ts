@@ -112,6 +112,46 @@ function servicesNamed(spec: TaskSpec): Array<"queue" | "tech_radar"> {
   return [...(/технорадар|tech.?radar/.test(text) ? ["tech_radar" as const] : []), ...(/(создан|скорректирован|порядок|приоритет)[^.]{0,60}очеред|очеред[^.]{0,60}(создан|скорректирован|порядок)/.test(text) ? ["queue" as const] : [])];
 }
 
+const SHOWN_PARTS = 3;
+/** D-34: files and tests the judge asked for. What does not exist, is private or is ambiguous is said, never guessed. */
+export async function askedProof(task: AgentTask): Promise<{ checks: TaskCheck[]; labels: string[]; missing: string[]; packages: string[] }> {
+  const checks: TaskCheck[] = [], labels: string[] = [], missing: string[] = [], packages = new Set<string>(), workdir = task.workdir;
+  if (!task.asked || !workdir || !await gitTopLevel(workdir)) return { checks, labels, missing: task.asked ? [...task.asked.files, ...task.asked.tests] : [], packages: [] };
+  const known = [...new Set((await git(workdir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])).split("\0").filter(Boolean).map(slash))];
+  const find = (name: string, endings = [""]) => {
+    const wanted = slash(name).replace(/^\.\//, "");
+    for (const ending of endings) { const found = known.filter(path => path === wanted + ending || path.endsWith(`/${wanted}${ending}`)); if (found.length) return found.find(path => path === wanted + ending) ?? (found.length === 1 ? found[0] : undefined); }
+    return undefined;
+  };
+  for (const name of task.asked.files) {
+    const at = /^(.*?):(\d{1,6})(?:-\d+)?$/.exec(name), path = find(at ? at[1]! : name);
+    if (!path || PRIVATE.test(path) || IGNORED.test(path) || !TEXT.test(path) || !await exists(join(workdir, path))) { missing.push(name); continue; }
+    if (at) checks.push({ type: "shown", path, line: Number(at[2]) });
+    else { const parts = Math.min(SHOWN_PARTS, Math.max(1, Math.ceil((await readFile(join(workdir, path), "utf8")).length / PART_CHARS))); for (let part = 1; part <= parts; part++) checks.push({ type: "shown", path, part, parts }); }
+  }
+  const groups = new Map<string, string[]>();
+  for (const name of task.asked.tests) {
+    const path = find(name, ["", ".test.ts", ".test.tsx"]), folder = path && TEST.test(path) ? await packageOf(workdir, path) : undefined;
+    if (!path || !folder || task.spec.permissions?.shell === "none") { missing.push(name); continue; }
+    groups.set(folder, [...(groups.get(folder) ?? []), path.slice(folder.length + 1)]);
+  }
+  for (const [folder, tests] of groups) {
+    const own = /"vitest"/.test(await readFile(join(workdir, folder, "package.json"), "utf8").catch(() => "{}"));
+    checks.push({ type: "command", command: "node", args: [own ? "node_modules/vitest/vitest.mjs" : `${"../".repeat(folder.split("/").length)}node_modules/vitest/vitest.mjs`, "run", "--silent", "--reporter=verbose", ...new Set(tests)], cwd: folder, timeoutMs: 600_000, isolated: true });
+    packages.add(folder);
+  }
+  if (checks.length) labels.push(`по просьбе судьи: ${[...task.asked.files, ...task.asked.tests].filter(name => !missing.includes(name)).map(name => basename(name)).join(", ")}`);
+  return { checks, labels, missing, packages: [...packages] };
+}
+
+/** One asked file: the place around the line, or a part of the whole text. */
+export async function shownText(workdir: string, check: Extract<TaskCheck, { type: "shown" }>): Promise<string> {
+  const text = await readFile(join(workdir, check.path), "utf8"), lines = text.split(/\r?\n/);
+  if (check.line) { const from = Math.max(0, check.line - 40); return `${check.path}, lines ${from + 1}-${Math.min(lines.length, check.line + 90)} of ${lines.length}\n${lines.slice(from, check.line + 90).join("\n")}`.slice(0, PART_CHARS); }
+  const part = check.part ?? 1, parts = check.parts ?? 1, rest = text.length - PART_CHARS * parts;
+  return `${check.path}, part ${part} of ${parts}${rest > 0 && part === parts ? `; ${rest} more characters are not shown, ask for "path:line"` : ""}\n${text.slice(PART_CHARS * (part - 1), PART_CHARS * part)}`;
+}
+
 export async function planProof(task: AgentTask, limit = 28): Promise<ProofPlan> {
   const { files, base, git: repo } = await resultFiles(task);
   const checks: TaskCheck[] = [], labels: string[] = [], omitted: string[] = [], packages = new Set<string>();
@@ -143,6 +183,7 @@ export async function planProof(task: AgentTask, limit = 28): Promise<ProofPlan>
   if (workdir && files.includes("docs/WORKSHOP-PASSPORT.md") && await exists(join(workdir, "scripts/passport-check.mjs"))) {
     checks.push({ type: "command", command: "node", args: ["scripts/passport-check.mjs"], isolated: true }); labels.push("паспорт Мастерской");
   }
+  if (task.asked) { const asked = await askedProof(task); checks.push(...asked.checks.slice(0, 14)); labels.push(...asked.labels); task.asked.missing = asked.missing; for (const folder of asked.packages) packages.add(folder); }
   for (const service of servicesNamed(task.spec)) { checks.push({ type: "service_state", service }); labels.push(service === "queue" ? "состояние очереди" : "состояние Технорадара"); }
   for (const probe of liveProbesFor(task.spec, files)) { checks.push({ type: "live", probe, files: probe === "launcher_page" || probe === "knowledge_graph" ? files : [] }); labels.push(LIVE_PROBE_LABELS[probe]); }
   if (workdir && repo && namedPlaces(task.result?.summary ?? "").length) { checks.push({ type: "named_code" }); labels.push("места кода, названные в отчёте"); }

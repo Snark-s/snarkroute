@@ -128,6 +128,11 @@ export async function runCheck(check: TaskCheck, workdir: string | undefined, si
       if (check.part === check.parts && text.length > PART_CHARS * check.parts) outputTruncated = true;
       return done(true, `Изменение ${check.path}, часть ${check.part} из ${check.parts}.`, text.slice(PART_CHARS * (check.part - 1), PART_CHARS * check.part) || "(пустое изменение)");
     }
+    if (check.type === "shown") {
+      if (!workdir) return done(false, "Нет рабочей папки.");
+      insideWorkdir(workdir, check.path);
+      return done(true, `Показано по просьбе судьи: ${check.path}${check.line ? `:${check.line}` : ""}.`, await (await import("./proof-plan")).shownText(workdir, check));
+    }
     if (check.type === "change_list") return done(true, `Изменённых файлов: ${check.files.length}.`, JSON.stringify({ changedFiles: check.files, notShown: check.omitted, note: check.omitted.length ? "Files in notShown changed too, but their content was not provided. A criterion that depends on them is unverifiable." : "Every changed file is provided." }));
     if (check.type === "result_format" || check.type === "report" || check.type === "service_state" || check.type === "live" || check.type === "named_code" || check.type === "tool" || check.type === "tool_used" || check.type === "tool_observations" || check.type === "acceptor_cycle" || check.type === "tool_scope" || check.type === "task_verified" || check.type === "goldfish_review" || check.type === "browser_read") return done(false, "Проверка требует общего agent-ops контекста.");
     if (check.type === "http") {

@@ -62,6 +62,15 @@ export function geminiFreeErrorStatus(error: unknown): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
+/** What exactly Google closed: the minute or the day, how much is allowed. The full body is long and hides it at the end. */
+export function geminiFreeLimit(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  const ids = [...new Set([...text.matchAll(/"quotaId":\s*"([^"]+)"/g)].map(match => match[1]!))], values = [...text.matchAll(/"quotaValue":\s*"(\d+)"/g)].map(match => match[1]!), wait = /"retryDelay":\s*"([^"]+)"/.exec(text)?.[1];
+  if (!ids.length) return "";
+  const what = ids.map((id, i) => `${/PerDay/i.test(id) ? "за сутки" : /PerMinute/i.test(id) ? "за минуту" : id}${/Token/i.test(id) ? ", токены" : /Request/i.test(id) ? ", запросы" : ""}${values[i] ? `: ${values[i]}` : ""}`);
+  return `Закрыт лимит ${what.join("; ")}${wait ? `. Google просит подождать ${wait}` : ""}. `;
+}
+
 /** A provider message never leaves the key in it, even if a future error body were to echo a credential. */
 export function sanitizeGeminiFreeError(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
@@ -105,7 +114,7 @@ export async function geminiFreeGenerateText(input: {
       if (attempt >= MAX_TRANSIENT_RETRIES || !geminiFreeTransient(error)) {
         const status = geminiFreeErrorStatus(error);
         throw new GeminiFreeUnavailableError(status === 429
-          ? `Бесплатный Gemini (${model}): лимит провайдера исчерпан или частота ограничена (429); перехода на платный канал нет. ${sanitizeGeminiFreeError(error)}`
+          ? `Бесплатный Gemini (${model}): лимит провайдера исчерпан или частота ограничена (429); перехода на платный канал нет. ${geminiFreeLimit(error)}${sanitizeGeminiFreeError(error)}`
           : `Бесплатный Gemini (${model}) недоступен: ${sanitizeGeminiFreeError(error)}`);
       }
       await sleep(RETRY_BASE_DELAY_MS * (attempt + 1));

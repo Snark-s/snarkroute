@@ -63,6 +63,7 @@ describe("D-33: the Acceptor looks for itself", () => {
     expect(onlyLiveLeft(task, [])).toBe(false);
     expect(onlyLiveLeft({ ...task, spec: { goal: "x" } } as AgentTask, [live])).toBe(false);
     expect(parseReview(JSON.stringify({ decision: "continue", reason: "r", nextStep: "n", criteria: [{ criterionId: "c", status: "unverifiable", evidenceIds: [], reason: "r", needs: "live" }] }), ["c"]).criteria[0]!.needs).toBe("live");
+    expect(parseReview(JSON.stringify({ decision: "continue", ownerReason: null, reason: "r", nextStep: "n", extra: 1, show: { files: ["a.ts"], tests: null }, criteria: [{ criterionId: "c", status: "confirmed", evidenceIds: ["e"], reason: "r", needs: null }] }), ["c"])).toMatchObject({ show: { files: ["a.ts"] } });
   });
 });
 
@@ -75,6 +76,10 @@ describe("D-32: quota of the chosen judge", () => {
     const end = ledger.begin("claude_code"); expect(ledger.judgeAvailability("claude_code").usable).toBe(true); end();
     ledger.limits.ownerPaused = { claude: { since: at } };
     expect(ledger.judgeAvailability("claude_code")).toMatchObject({ usable: false, reason: expect.stringContaining("выключена владельцем") });
+    const now = Date.now(), wait = () => Math.round((Date.parse(ledger.view("gemini_free").nextAttemptAt!) - now) / 60_000);
+    const refused = () => { ledger.recordFailure("gemini_free", { class: "rate_limited", message: "429", source: "t" }); return wait(); };
+    expect([refused(), refused(), refused(), refused(), refused(), refused(), refused()]).toEqual([2, 4, 8, 16, 32, 60, 60]);
+    ledger.recordSuccess("gemini_free"); expect(refused()).toBe(2);
     ledger.limits.ownerPaused = {}; report(100);
     expect(ledger.judgeAvailability("claude_code").usable).toBe(false);
   });

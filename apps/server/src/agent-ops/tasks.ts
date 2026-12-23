@@ -1304,7 +1304,7 @@ export class AgentTaskService {
     this.assertGoalOpen(task);
     dropProofPlan(task);
     task.proof = options.allowNetwork ? { attempt: 0, at: this.iso(), from: task.spec.checks?.length ?? 0, criteria: [], labels: [], omitted: [], packages: [], prepAttempts: 0, allowNetwork: true } : undefined;
-    task.pauseRequestedAt = undefined; task.nextAttemptAt = undefined; task.finishedAt = undefined; task.ownerReason = undefined; task.reviewPending = true;
+    task.pauseRequestedAt = undefined; task.nextAttemptAt = undefined; task.finishedAt = undefined; task.ownerReason = undefined; task.reviewPending = true; task.reviewsFrom = this.iso();
     await this.setState(task, "awaiting_verification", "Проверяю сохранённый результат заново. Исполнитель не запускается.", "recheck", { by: identity.id, allowNetwork: options.allowNetwork === true });
     this.kick(); return task;
   }
@@ -1317,6 +1317,25 @@ export class AgentTaskService {
     task.nextAttemptAt = undefined;
     // reviewPending stays: resuming continues the check and can never start the executor again.
     await this.setState(task, "paused", `${PROOF_OBSTACLE_LABELS[code]}. ${text}`.slice(0, 3000), "verification_obstacle", { code });
+  }
+
+  /**
+   * D-34: the judge asked to see files or tests. Everything asked is kept for the next plan; when nothing else is wrong,
+   * the same result is checked again with it and the executor is not started. At most two such rounds per attempt.
+   */
+  private async showToJudge(task: AgentTask, show: { files?: string[]; tests?: string[] } | undefined, unconfirmed: Array<{ needs?: string }>): Promise<boolean> {
+    if (!show || !task.proof?.criteria.length) return false;
+    const attempt = task.attempts.at(-1)?.n ?? 0, old = task.asked ?? { files: [], tests: [], missing: [], attempt, rounds: 0 };
+    const clean = (list: string[] | undefined, seen: string[]) => [...new Set((list ?? []).map(name => name.trim()).filter(name => name && name.length < 300 && !seen.includes(name)))].slice(0, 8);
+    const files = clean(show.files, old.files), tests = clean(show.tests, old.tests), rounds = old.attempt === attempt ? old.rounds : 0;
+    if (!files.length && !tests.length) return false;
+    // The newest requests stay: an old one was either shown already or no longer matters.
+    task.asked = { files: [...old.files, ...files].slice(-10), tests: [...old.tests, ...tests].slice(-10), missing: old.missing, attempt, rounds };
+    if (rounds >= 2 || !unconfirmed.some(item => item.needs === "show") || !unconfirmed.every(item => item.needs === "show" || item.needs === "live")) return false;
+    task.asked.rounds = rounds + 1;
+    dropProofPlan(task); task.reviewPending = true; task.nextAttemptAt = undefined;
+    await this.setState(task, "awaiting_verification", `Судья попросил показать: ${[...files, ...tests].join(", ")}. Собираю и проверяю снова, исполнитель не запускается.`.slice(0, 1500), "judge_asked", { files, tests, round: rounds + 1 });
+    return true;
   }
 
   /** Builds the plan for unmapped criteria from the actual result. Returns false when the check stopped. */
@@ -2312,6 +2331,7 @@ export class AgentTaskService {
       const missing = () => verdicts.filter(v => required(v.criterionId) && v.status === "missing");
       let modelDecision: "accept" | "continue" | "escalate" | "blocked" | "owner_action" | undefined;
       let modelOwnerReason: OwnerReason | undefined;
+      let show: { files?: string[]; tests?: string[] } | undefined;
       let reason = "", nextStep = "", reviewer: import("./types").AcceptanceReview["reviewer"];
       // Deterministic failure is decisive; an LLM cannot override it or waive a criterion.
       if (!missing().length && (task.contract.criteria.some(c => c.review === "model") || task.spec.review?.forceStrong)) {
@@ -2346,6 +2366,10 @@ export class AgentTaskService {
             await this.saveReview(task,makeReview(task,verdicts,"blocked",assessment.reason,"Сохранить результат; повторное исполнение не разрешено.",this.iso()));
             await this.blockBudget(task,"Достигнут потолок подписочных шагов владельца для обязательной независимой проверки; результат не принят.");return;
           }
+          // Nobody but the owner can add runs, so a manual task must not wait in silence for him to guess it.
+          if (task.spec.dispatch === "manual" && assessment.status === "waiting" && /^Бюджет запусков/.test(assessment.reason)) {
+            retainFresh(); await this.holdProof(task, "executor_unavailable", "Судья не дал решения за все разрешённые запуски этой попытки. Повторная проверка начнёт счёт заново, исполнитель не запускается.", "recheck"); return;
+          }
           if (assessment.status !== "waiting") retainFresh();
           const decision = makeReview(task, repeated?.criteria ?? verdicts, "wait_resource", assessment.reason, "Дождаться разрешённой проверяющей модели; исполнитель повторно не запускается.", this.iso());
           const waitingFor = "resourceWait" in assessment && assessment.resourceWait ? "resource" : "executor";
@@ -2363,6 +2387,7 @@ export class AgentTaskService {
         retainFresh();
         verdicts = mergeModelVerdicts(task, verdicts, assessment.review, evidence);
         reviewer = assessment.reviewer; modelDecision = assessment.review.decision; reason = assessment.review.reason; nextStep = assessment.review.nextStep;
+        show = assessment.review.show;
         const claimed = (assessment.review as { ownerReason?: string }).ownerReason;
         modelOwnerReason = claimed && (OWNER_REASONS as readonly string[]).includes(claimed) ? claimed as OwnerReason : undefined;
       }
@@ -2386,6 +2411,7 @@ export class AgentTaskService {
         catch (error) { await this.event(task, "capability_proof_error", `Задача принята, но пригодность исполнителя не обновлена: ${error instanceof Error ? error.message : String(error)}`); }
         return;
       }
+      if (reviewer?.level === "strong" && !["blocked", "owner_action"].includes(modelDecision ?? "") && await this.showToJudge(task, show, unconfirmed)) return;
       reason ||= unconfirmed.map(v => `${v.criterionId}: ${v.reason}`).join("; ").slice(0, 3000);
       nextStep ||= `Продолжить исходное поручение. Исправить и подтвердить: ${unconfirmed.map(v => `${v.criterionId} — ${v.reason}`).join("; ")}`;
       // D-03: the owner is asked only with one of the four allowed reasons; "can't do it this way" is a change of approach.
@@ -3081,6 +3107,7 @@ export function describeCheck(check: NonNullable<TaskSpec["checks"]>[number]): s
   if (check.type === "report") return "read the saved result";
   if (check.type === "service_state") return `read the actual state: ${check.service}`;
   if (check.type === "live") return `observe live: ${check.probe}`;
+  if (check.type === "shown") return `show the judge ${check.path}${check.line ? `:${check.line}` : ""}${(check.parts ?? 1) > 1 ? ` (${check.part}/${check.parts})` : ""}`;
   if (check.type === "named_code") return "read the code at the places the report names";
   if (check.type === "tool") return `independent tool ${check.tool}: ${check.json ? `${check.json.path} = ${JSON.stringify(check.json.equals)}` : ""}${check.text ? ` contains ${check.text}` : ""}`;
   if (check.type === "result_format") return `среди изменённых файлов есть настоящий ${check.extensions.map(item => "." + item).join(" или ")}`;

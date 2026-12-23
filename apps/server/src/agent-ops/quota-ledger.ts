@@ -29,6 +29,8 @@ export type ExecutorLedgerEntry = {
   usageHistory?: UsageSample[];
   nextAttemptAt?: string;
   lastFailure?: { class: FailureClass; at: string; message: string; simulated?: boolean };
+  /** Refusals for frequency in a row without a named end: each next pause is twice as long, up to an hour. */
+  rateStreak?: number;
   lastSuccessAt?: string;
   lastVerifiedAt?: string;
   day: string;
@@ -307,7 +309,7 @@ export class QuotaLedger {
   recordSuccess(executorId: string, options: { verified?: boolean } = {}): void {
     const entry = this.entry(executorId);
     const at = new Date(this.now()).toISOString();
-    entry.lastSuccessAt = at;
+    entry.lastSuccessAt = at; entry.rateStreak = undefined;
     if (options.verified) entry.lastVerifiedAt = at;
     if (!["exhausted", "rate_limited"].includes(entry.quota.state)) entry.nextAttemptAt = undefined;
     if (entry.auth.state === "unknown") entry.auth = { state: "ok", source: "successful-run", checkedAt: at };
@@ -324,7 +326,8 @@ export class QuotaLedger {
       entry.nextAttemptAt = failure.resetsAt ?? new Date(now + UNKNOWN_RESET_BACKOFF_MS).toISOString();
     } else if (failure.class === "rate_limited") {
       entry.quota = { state: "rate_limited", resetsAt: failure.resetsAt, source: failure.source, observedAt: at, detail: failure.message.slice(0, 300), simulated: failure.simulated, ...(entry.quota.windows ? { windows: entry.quota.windows } : {}) };
-      entry.nextAttemptAt = failure.resetsAt ?? new Date(now + RATE_LIMIT_BACKOFF_MS).toISOString();
+      entry.rateStreak = failure.resetsAt ? undefined : Math.min(6, (entry.rateStreak ?? 0) + 1);
+      entry.nextAttemptAt = failure.resetsAt ?? new Date(now + Math.min(3_600_000, RATE_LIMIT_BACKOFF_MS * 2 ** ((entry.rateStreak ?? 1) - 1))).toISOString();
     } else if (failure.class === "auth") {
       entry.auth = { state: "not_logged_in", source: failure.source, detail: failure.message.slice(0, 300), checkedAt: at };
       entry.nextAttemptAt = new Date(now + AUTH_BACKOFF_MS).toISOString();

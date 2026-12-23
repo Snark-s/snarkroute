@@ -22,8 +22,11 @@ export interface AcceptanceReviewer {
 class ReviewerResourceWait extends Error {}
 /** Room for the answer and the reasoning of an API reviewer. */
 const REPLY_TOKENS = 16_000;
+/** Without the delegator's own number the budget belongs to one attempt: a task that went a long way must not be left without a judge. */
+const RUNS_PER_ATTEMPT = 8;
+const reviewsAllowed = (task: AgentTask) => task.spec.review?.maxRuns ?? RUNS_PER_ATTEMPT;
 /** Reviews that count against the budget. A request refused before any model ran is not a review. */
-const reviewsSpent = (task: AgentTask) => (task.reviewRuns ?? []).filter(run => run.purpose !== "goldfish" && !(run.outcome === "failed" && /request failed \(4\d\d\)/.test(run.error ?? ""))).length;
+const reviewsSpent = (task: AgentTask) => (task.reviewRuns ?? []).filter(run => run.purpose !== "goldfish" && (task.spec.review?.maxRuns !== undefined || run.startedAt >= [task.attempts.at(-1)?.startedAt ?? "", task.reviewsFrom ?? ""].sort().at(-1)!) && !(run.outcome === "failed" && /request failed \(4\d\d\)/.test(run.error ?? ""))).length;
 
 /** Same catalog adapters, quota ledger, dispatcher and ai.text path as execution.
  * No executor conversation, write tools, network or delegated tokens. Paid API only per D-20: when no subscription
@@ -40,7 +43,7 @@ export class CatalogAcceptanceReviewer implements AcceptanceReviewer {
     const subscriptionRunsLeft = () => input.subscriptionRunsLeft?.() ?? (task.spec.budget?.subscriptionRuns ?? this.deps.registry.policyForAgent(task.agentId).chainBudget.subscriptionRuns) -
       task.attempts.reduce((sum, attempt) => sum + (attempt.modelCalls ? attempt.modelCalls.filter(call => call.tier === "subscription").length : this.deps.adapters.find(a => a.id === attempt.executor)?.profile.costTier === "subscription" ? 1 : 0), 0) -
       (task.reviewRuns ?? []).filter(run => this.deps.adapters.find(a => a.id === run.executor)?.profile.costTier === "subscription").length;
-    if (reviewsSpent(task) >= (task.spec.review?.maxRuns ?? 12)) return { status: "waiting", reason: "Бюджет запусков проверяющей модели исчерпан; требуется пересмотр бюджета поручителем." };
+    if (reviewsSpent(task) >= reviewsAllowed(task)) return { status: "waiting", reason: "Бюджет запусков проверяющей модели исчерпан; требуется пересмотр бюджета поручителем." };
     const images=[...new Map(input.evidence.filter(e=>e.ok&&e.imageInput).map(e=>[e.imageInput!.path,e.imageInput!])).values()];
     if(images.length>8)return{status:"error",reason:"Для одной визуальной проверки разрешено до восьми изображений."};
     if(images.length&&level==="local")return{status:"error",reason:"Изображения требуют подключённого сильного мультимодального исполнителя."};
@@ -120,7 +123,7 @@ export class CatalogAcceptanceReviewer implements AcceptanceReviewer {
       try {
         const run = async (text: string) => {
           if (input.signal.aborted) throw new Error("Проверка приостановлена или отменена.");
-          if (reviewsSpent(task) >= (task.spec.review?.maxRuns ?? 12)) throw new ReviewerResourceWait("Бюджет запусков проверяющей модели исчерпан; результат не принят.");
+          if (reviewsSpent(task) >= reviewsAllowed(task)) throw new ReviewerResourceWait("Бюджет запусков проверяющей модели исчерпан; результат не принят.");
           if (adapter.profile.costTier === "subscription" && !isApi(adapter.id) && subscriptionRunsLeft() <= 0) throw new ReviewerResourceWait("Общий бюджет подписочных модельных шагов исчерпан; результат не принят.");
           if (!activeLease) {
             const next = await this.deps.dispatcher.acquire({ ...adapter.resourceRequest(readonlyTask, probe), holder: task.id, agentId: `acceptor:${task.id}`, origin: "agent", purpose: `Приёмщик · ${task.id} · ${level}`, ttlMs: 300000 });

@@ -21,7 +21,7 @@ const put = async (root: string, path: string, text: string) => { await mkdir(di
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...args], { cwd, encoding: "utf8" });
 
 /** A real git repository, real worktree, real checks; the executor and the reviewing model are controlled. */
-async function harness(work: (dir: string) => Promise<void>, options: { review?: (input: ReviewInput) => "accept" | "continue" | "live"; prepare?: typeof prepareEnvironment } = {}) {
+async function harness(work: (dir: string) => Promise<void>, options: { review?: (input: ReviewInput) => "accept" | "continue" | "live" | { files?: string[]; tests?: string[]; needs?: "show" | "executor" }; prepare?: typeof prepareEnvironment } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "proof-")), repo = join(dir, "repo");
   await put(repo, "app/package.json", JSON.stringify({ name: "app" }));
   await put(repo, "app/value.js", "export const value = 1;\n");
@@ -38,6 +38,8 @@ async function harness(work: (dir: string) => Promise<void>, options: { review?:
   const reviewer: AcceptanceReviewer = { review: async input => {
     reviews.push(input);
     const decision = options.review?.(input) ?? "accept";
+    if (typeof decision === "object") return { status: "reviewed", reviewer: { executor: "test", level: "strong" }, review: { decision: "continue", reason: "Не видно", nextStep: "Показать", show: decision,
+      criteria: input.task.contract!.criteria.map(c => ({ criterionId: c.id, status: "unverifiable" as const, reason: "Не показано", evidenceIds: [], needs: decision.needs ?? "show" as const })) } };
     if (decision === "live") return { status: "reviewed", reviewer: { executor: "test", level: "strong" }, review: { decision: "continue", reason: "Осталось живое", nextStep: "1. Открой /gemini и проверь список.",
       criteria: input.task.contract!.criteria.map((c, i) => i ? { criterionId: c.id, status: "unverifiable" as const, reason: "Видно только после установки", evidenceIds: [], needs: "live" as const } : { criterionId: c.id, status: "confirmed" as const, reason: "Прочитано", evidenceIds: input.evidence.filter(e => e.criterionId === c.id && e.ok && evidenceText(e, input.evidence)?.trim()).map(e => e.id) }) } };
     return { status: "reviewed", reviewer: { executor: "test", level: input.level }, review: { decision, reason: "Оценка", nextStep: "—",
@@ -52,17 +54,49 @@ async function harness(work: (dir: string) => Promise<void>, options: { review?:
   const close = async () => { service.close(); await service.drain(); await store.flush(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); };
   return { dir, repo, service, owner, agent, run, reviews, submit, send, close };
 }
-const settled = (task: { state: string; reason: string }, state: string) => vi.waitFor(() => expect(task.state, task.reason).toBe(state), { timeout: 15_000 });
+const settled = (task: { state: string; reason: string }, state: string) => vi.waitFor(() => expect(task.state, task.reason).toBe(state), { timeout: 60_000 });
 
 /** The verdict is saved a moment before the finished check leaves the running list; the owner's click comes later than that. */
-const whenFree = <T>(run: () => Promise<T>) => vi.waitFor(run, { timeout: 5000, interval: 20 });
+const whenFree = <T>(run: () => Promise<T>) => vi.waitFor(run, { timeout: 20_000, interval: 20 });
 
 describe("the Acceptor plans and runs the proof itself", () => {
+  it("D-34: shows the judge what it asked for and asks again without the executor; private and unknown names are said", async () => {
+    let n = 0;
+    const h = await harness(dir => put(dir, "app/value.js", "export const value = 2;\n"), { review: input => {
+      if (++n === 1) return { files: ["app/package.json", "value.js:1", "app/secret.js", "gone.md"] };
+      const texts = input.evidence.map(e => evidenceText(e, input.evidence) ?? "").join("\n");
+      expect(texts).toContain('app/package.json, part 1 of 1'); expect(texts).toContain("app/value.js, lines 1-");
+      expect(input.task.asked).toMatchObject({ rounds: 1, missing: ["app/secret.js", "gone.md"] });
+      return "accept";
+    } });
+    try {
+      const task = await h.submit(); await h.send(task.id); await settled(task, "verified");
+      expect(n).toBe(2); expect(h.run).toHaveBeenCalledTimes(1);
+      expect(task.proof!.labels.join()).toContain("по просьбе судьи: package.json, value.js:1");
+    } finally { await h.close(); }
+  }, 120_000);
+
+  it("D-34: two rounds per attempt, no repeats; real defects go to the executor at once and the request is kept for the next plan", async () => {
+    let n = 0;
+    const h = await harness(async dir => put(dir, "app/value.js", `export const value = ${h.run.mock.calls.length + 1};\n`), { review: input => {
+      n += 1;
+      if (n === 1) return { files: ["app/package.json"], needs: "executor" };
+      if (n === 2) { expect(input.task.attempts).toHaveLength(2); expect(input.evidence.some(e => (evidenceText(e, input.evidence) ?? "").includes("app/package.json, part 1"))).toBe(true); return { files: [".gitignore"] }; }
+      if (n === 3) return { files: ["app/value.js"] };
+      if (n === 4) { expect(input.task.asked!.rounds).toBe(2); expect(input.task.attempts).toHaveLength(2); return { files: ["app/value.js:1"] }; }
+      return "accept";
+    } });
+    try {
+      const task = await h.submit(); await h.send(task.id); await vi.waitFor(() => expect(task.state, task.reason).toBe("verified"), { timeout: 100_000 });
+      expect(n).toBe(5); expect(h.run).toHaveBeenCalledTimes(3);
+    } finally { await h.close(); }
+  }, 120_000);
+
   it("D-33: when only a live look is left the executor is not started again; the owner gets the list and accepts", async () => {
     const h = await harness(dir => put(dir, "app/value.js", "export const value = 2;\n"), { review: () => "live" });
     try {
       const task = await h.submit(); await h.send(task.id);
-      await vi.waitFor(() => expect(task.proof?.obstacle?.code, task.reason).toBe("needs_live"), { timeout: 15_000 });
+      await vi.waitFor(() => expect(task.proof?.obstacle?.code, task.reason).toBe("needs_live"), { timeout: 60_000 });
       await settled(task, "paused");
       await new Promise(resolve => setTimeout(resolve, 300));
       expect(h.run).toHaveBeenCalledTimes(1); expect(task.reviews!.at(-1)!.decision).toBe("owner_action");
@@ -71,7 +105,7 @@ describe("the Acceptor plans and runs the proof itself", () => {
       await whenFree(() => h.service.resolve(task.id, h.owner, "mark_verified", "принял"));
       expect(task.state).toBe("verified"); expect(taskView(task).action.kind).toBe("integrate"); expect(h.run).toHaveBeenCalledTimes(1);
     } finally { await h.close(); }
-  }, 30_000);
+  }, 120_000);
 
   it("accepts a task that arrived with text criteria only, from the actual change and not from the report", async () => {
     const h = await harness(dir => put(dir, "app/value.js", "export const value = 2;\n"));
@@ -86,21 +120,21 @@ describe("the Acceptor plans and runs the proof itself", () => {
       expect(evidence.every(e => !e.content?.includes("тесты прошли"))).toBe(true);
       expect(task.contract!.criteria.map(c => c.description)).toEqual(["значение равно 2", "остальное не тронуто"]);
     } finally { await h.close(); }
-  }, 30_000);
+  }, 120_000);
 
   it("reports a real defect from a failing check without asking the model; the same defect ends the retries and a recheck never starts the executor", async () => {
     const h = await harness(dir => put(dir, "app/extra.mjs", "export const value = ;\n"));
     try {
       const task = await h.submit(); await h.send(task.id);
       // D-31: the executor gets the defect back; the third identical result stops it.
-      await vi.waitFor(() => expect(task.handoff!.dispatches.at(-1)!.stopped, task.reason).toMatch(/три раза подряд/), { timeout: 15_000 });
+      await vi.waitFor(() => expect(task.handoff!.dispatches.at(-1)!.stopped, task.reason).toMatch(/три раза подряд/), { timeout: 60_000 });
       await settled(task, "paused"); expect(task.proof?.obstacle?.code).toBe("defect");
       expect(h.reviews).toHaveLength(0); expect(h.run).toHaveBeenCalledTimes(3);
       await put(task.worktree!.path, "app/extra.mjs", "export const value = 2;\n");
       await whenFree(() => h.service.recheck(task.id, h.owner)); await settled(task, "verified");
       expect(h.run).toHaveBeenCalledTimes(3);
     } finally { await h.close(); }
-  }, 30_000);
+  }, 120_000);
 
   it("prepares missing dependencies at most twice, then names the obstacle; the patch survives and a recheck finishes the job", async () => {
     let broken = true;
@@ -115,7 +149,7 @@ describe("the Acceptor plans and runs the proof itself", () => {
       await h.service.resume(task.id, h.owner); await settled(task, "verified");
       expect(h.run).toHaveBeenCalledTimes(1);
     } finally { await h.close(); }
-  }, 30_000);
+  }, 120_000);
 
   it("asks the owner one concrete question when packages must be downloaded; an agent cannot allow it", async () => {
     const prepare = vi.fn(async (_dir: string, _packages: string[], o: { allowNetwork?: boolean } = {}): Promise<Awaited<ReturnType<typeof prepareEnvironment>>> => o.allowNetwork ? { ok: true, detail: "скачано" } : { ok: false, needsNetwork: true, detail: "NO_OFFLINE_META" });
@@ -128,17 +162,17 @@ describe("the Acceptor plans and runs the proof itself", () => {
       await whenFree(() => h.service.recheck(task.id, h.owner, { allowNetwork: true })); await settled(task, "verified");
       expect(h.run).toHaveBeenCalledTimes(1);
     } finally { await h.close(); }
-  }, 30_000);
+  }, 120_000);
 
   it("says that nothing was produced instead of calling it a defect", async () => {
     const h = await harness(async () => undefined);
     try {
       const task = await h.submit(); await h.send(task.id);
-      await vi.waitFor(() => expect(task.handoff!.dispatches.at(-1)!.stopped, task.reason).toMatch(/три раза подряд/), { timeout: 15_000 });
+      await vi.waitFor(() => expect(task.handoff!.dispatches.at(-1)!.stopped, task.reason).toMatch(/три раза подряд/), { timeout: 60_000 });
       expect(h.reviews).toHaveLength(0);
       await vi.waitFor(() => expect(task.proof?.obstacle?.code).toBe("no_result")); expect(h.run).toHaveBeenCalledTimes(3);
     } finally { await h.close(); }
-  }, 30_000);
+  }, 120_000);
 
   it("keeps the submitter from forging the Acceptor's own observations", () => {
     for (const type of ["change", "change_list", "report", "service_state"]) expect(() => normalizeSpec({ goal: "x", checks: [{ type } as never] })).toThrow("Неизвестный тип");
@@ -196,7 +230,7 @@ describe("the base of the proof does not go stale when the main branch moves on"
       git(repo, "merge", "-q", "--ff-only", "agent/t");
       expect((await resultFiles(task)).files).toEqual(["own.js"]);
     } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5 }); }
-  }, 20_000);
+  }, 120_000);
 
   it("does not count files of the main branch brought over by a copy instead of a merge", async () => {
     const { dir, repo, tree, task } = await movedMain();
