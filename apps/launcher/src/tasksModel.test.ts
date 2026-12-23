@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { launchQueue, moveQueueRank, progressText, readBoardPages, taskGroups, manualStatus, needsOwnerReview, ownerAccepted, attemptChips, goalBucket, modelLabel, OWNER_JOB, taskBucket, usageByBucket, type GoalLike, type QueueTask } from "./tasksModel";
+import { launchQueue, moveQueueRank, progressText, readBoardPages, taskGroups, manualStatus, needsOwnerReview, ownerAccepted, attemptChips, goalBucket, modelLabel, workerLabel, OWNER_JOB, taskBucket, usageByBucket, type GoalLike, type QueueTask } from "./tasksModel";
 
 const NOW = Date.parse("2026-11-30T00:00:00Z");
 const task = (id: string, patch: Partial<QueueTask> = {}): QueueTask => ({ id, title: "Задача", state: "verified", reason: "", agentId: "app:tove", createdAt: "2026-11-29T10:00:00Z", updatedAt: "2026-11-29T10:00:00Z", spec: {}, ...patch });
@@ -65,6 +65,10 @@ describe("Tasks tab: which models worked and how much was spent", () => {
     expect(modelLabel("buzha_codex", "gpt-5.6-sol")).toBe("Codex · gpt-5.6-sol");
     expect(modelLabel("buzha_free", "nvidia/nemotron-3-ultra-550b-a55b:free")).toBe("бесплатная · nemotron-3-ultra-550b-a55b");
     expect(modelLabel("codex_cli")).toBe("Codex");
+    const luna = { executor: "codex_cli", model: "gpt-5.6-luna" }, opus = { executor: "claude_code", model: "opus" };
+    expect(workerLabel(luna, { ...opus, state: "scheduled" })).toMatch(/^выбран Claude · opus · раньше работал Codex · /);
+    expect(workerLabel(opus, { ...opus, state: "scheduled" })).toBe("выбран Claude · opus");
+    expect(workerLabel(opus, { ...opus, state: "finished" })).toBe("Claude · opus");
     expect(attemptChips([{ executor: "codex_cli", model: "gpt-5.6-sol", outcome: "succeeded" }, { executor: "codex_cli", model: "gpt-5.6-sol", outcome: "failed" }, { executor: "buzha_local", model: "qwen3:8b", outcome: "succeeded" }, { executor: "codex_cli", resourceWait: true }]))
       .toEqual([{ label: "Codex · gpt-5.6-sol", count: 2, ok: 1, subscription: true }, { label: "локально · qwen3:8b", count: 1, ok: 1, subscription: false }]);
   });

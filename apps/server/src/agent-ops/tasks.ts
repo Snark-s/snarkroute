@@ -204,6 +204,12 @@ function dropProofPlan(task: AgentTask): void {
   task.proof = undefined;
 }
 const MAX_PREPARE_ATTEMPTS = 2;
+/** D-31: real tries on one choice of the owner, his own press included. A closed quota, a lost network or a restart is not a try. */
+const MANUAL_TRIES = 6;
+const MANUAL_DISPATCHES = 20;
+/** A task stopped by a restart or by the older rule is taken up again while the owner's choice is this fresh. */
+const MANUAL_PICKUP_MS = 72 * 3600_000;
+const NOT_A_TRY = new Set<FailureClass>(["quota_exhausted", "rate_limited", "network"]);
 export class AgentTaskService {
   private decisionWrites = new Map<string, Promise<AgentTask>>();
   private pendingSubmissions = new Map<string, Promise<SubmissionReceipt>>();
@@ -709,6 +715,42 @@ export class AgentTaskService {
     task.routing = { checkedAt: this.iso(), preference: "subscription", candidates: [], selected: adapter.id };
     dispatch.deferred = false;
     await this.launch(task, adapter, decision.lease, dispatch);
+  }
+
+  /**
+   * D-31 (owner, 23.12.2026: «они должны сами доходить до конца»): after a rejection or a break the task goes on with the
+   * very executor, model and effort he chose, from the same files and with the remarks. Returns why it must not go on.
+   */
+  private async continueManual(task: AgentTask, why: string, options: { sameDefect?: number; retry?: boolean } = {}): Promise<string | undefined> {
+    const dispatches = task.handoff?.dispatches ?? [], last = dispatches.at(-1), attempt = task.attempts.at(-1);
+    if (!last || !attempt || attempt.dispatchId !== last.id) return "этой отправки не было";
+    if (last.stopped) return last.stopped;
+    if (task.pauseRequestedAt || task.cancelRequestedAt || last.state === "withdrawn" || attempt.failureClass === "cancelled") return "остановлено владельцем";
+    const closed = this.closedGoalReason(task);
+    if (closed) return closed;
+    const series = dispatches.slice(dispatches.map(item => Boolean(item.auto)).lastIndexOf(false));
+    const tries = series.filter(item => { const run = task.attempts.find(a => a.dispatchId === item.id); return run && run.outcome !== "unknown" && !(run.failureClass && NOT_A_TRY.has(run.failureClass)); }).length;
+    const stop = task.effects?.some(effect => effect.state === "started" || effect.state === "unknown") ? "сначала нужно сверить исход внешнего действия"
+      : attempt.failureClass === "auth" ? "исполнителю нужен вход владельца"
+      : attempt.failureClass === "model_unavailable" ? "выбранная модель недоступна"
+        : (options.sameDefect ?? 0) >= 2 ? "три раза подряд одно и то же замечание без изменения результата"
+          : tries >= MANUAL_TRIES || series.length >= MANUAL_DISPATCHES ? `сделано попыток: ${tries}, а результат всё ещё не принят` : undefined;
+    if (stop) { last.stopped = stop; return stop; }
+    if (activeDispatch(task)) { last.state = "failed"; last.endedAt ??= attempt.endedAt ?? this.iso(); last.reason ??= "Работа прервана до подтверждения результата."; }
+    const base = currentHandoffPrompt(task, () => buildHandoffPrompt(task, { describeCheck, workspace: task.workdir })).text;
+    let text = buildContinuationPrompt(task, base);
+    if (text.length > HANDOFF_PROMPT_MAX) text = buildContinuationPrompt({ ...task, result: undefined }, base);
+    if (text.length > HANDOFF_PROMPT_MAX) { last.stopped = "описание работы с замечаниями слишком длинное"; return last.stopped; }
+    const next: HandoffDispatch = { id: randomUUID(), requestKey: `auto:${last.id}`, by: "system", requestedAt: this.iso(), executor: last.executor, model: last.model, ...(last.effort ? { effort: last.effort } : {}),
+      promptVersion: this.pushPromptVersion(task, text, "system", "continuation"), workspace: task.workdir, isolation: last.isolation, permissions: last.permissions, timeoutMinutes: last.timeoutMinutes, state: "scheduled", deferred: true, auto: true };
+    task.handoff!.dispatches.push(next);
+    task.strategy = `manual-${task.handoff!.dispatches.length}`; task.strategyStartAttempt = attempt.n;
+    task.spec.executor = last.executor; delete task.excludedExecutors[last.executor];
+    task.spec.onPartial = "continue"; task.finishedAt = undefined; task.reviewPending = false;
+    task.nextAttemptAt = options.retry ? this.retryAt(task) : undefined;
+    await this.setState(task, "paused", `В очереди: продолжу сама, исполнитель тот же (${last.executor} · ${last.model}). ${why}`.slice(0, 3000), "manual_continue", { dispatchId: next.id, after: last.id, tries });
+    this.kick();
+    return undefined;
   }
 
   /** A manual task between dispatches: «Готова к передаче» with the reason of the last outcome. */
@@ -1281,6 +1323,11 @@ export class AgentTaskService {
       // An automatic task still has its own ladder for an empty attempt; only the owner's manual dispatch stops here.
       if (task.spec.dispatch !== "manual") { task.proof = undefined; return true; }
       await this.holdProof(task, "no_result", "Последняя попытка завершилась, но изменённых файлов нет. Проверять нечего: причина в отчёте исполнителя.");
+      // D-31: an empty attempt is returned to the same executor as well, at most twice in a row.
+      const empty = task.attempts.slice(task.attempts.map(item => Boolean(item.changedFiles?.length)).lastIndexOf(true) + 1).length - 1;
+      task.reviewPending = false; task.nextStep = "Прошлая попытка не оставила изменённых файлов. Выполни работу в рабочей папке; если это невозможно, назови в отчёте точную причину.";
+      const stop = await this.continueManual(task, "Прошлая попытка не оставила изменённых файлов.", { sameDefect: empty });
+      if (stop) { task.reviewPending = true; await this.holdProof(task, "no_result", `Изменённых файлов нет. Проверять нечего: причина в отчёте исполнителя. Дальше сама не продолжаю: ${stop}.`); }
       return false;
     }
     task.spec.checks = [...(task.spec.checks ?? []), ...plan.checks];
@@ -2152,9 +2199,11 @@ export class AgentTaskService {
       return;
     }
     if (task.spec.dispatch === "manual") {
-      // D-28: one owner dispatch is one attempt. No fallback, retry or other executor: the owner sees why and chooses.
+      // D-28 and D-31: never another executor or model; the same one goes on by itself when its quota is back or after a break.
       this.deps.locks.releaseOwner(task.id); task.lockKeys = [];
-      await this.holdManual(task, `${adapter.label}: ${failureLabel(failure)} — ${outcome.message.slice(0, 600)}${attempt.changedFiles.length ? ` Изменены файлы (${attempt.changedFiles.length}): работу можно продолжить другим исполнителем.` : ""}`);
+      const broke = `${adapter.label}: ${failureLabel(failure)} — ${outcome.message.slice(0, 600)}`;
+      const stop = await this.continueManual(task, broke, { retry: !["quota_exhausted", "rate_limited"].includes(failure), sameDefect: NOT_A_TRY.has(failure) ? 0 : repeated });
+      if (stop) await this.holdManual(task, `${broke}${attempt.changedFiles.length ? ` Изменены файлы (${attempt.changedFiles.length}).` : ""} Дальше сама не продолжаю: ${stop}.`);
       return;
     }
     if (attempt.changedFiles.length) {
@@ -2346,7 +2395,7 @@ export class AgentTaskService {
         task.strategy = `strategy-${previous.filter(r => r.decision === "change_approach").length + 1}`;
         review.nextStep = `Изменить стратегию (${task.strategy}): повтор без новых данных или изменения результата запрещён. Сначала выяснить причину и получить новое доказательство. ${nextStep}`;
         // Prefer another suitable executor if one exists; one controlled strategy change is still allowed with a single executor.
-        if (this.hasUsableAlternativeExecutor(task, task.executor)) { task.excludedExecutors[task.executor!] = "Повтор без прогресса; требуется другой исполнитель"; task.spec.executor = "auto"; }
+        if (task.spec.dispatch !== "manual" && this.hasUsableAlternativeExecutor(task, task.executor)) { task.excludedExecutors[task.executor!] = "Повтор без прогресса; требуется другой исполнитель"; task.spec.executor = "auto"; }
       }
       // D-03: the limit is on repeating a useless way. A tool that now refuses identically is a broken tool or
       // missing environment even when it worked earlier: neither a new approach nor a stronger model gets past it.
@@ -2368,9 +2417,10 @@ export class AgentTaskService {
         return;
       }
       if (task.spec.dispatch === "manual") {
-        // D-28: the Acceptor judges the result but never starts another run of a manual task by itself.
-        task.reviewPending = false;
-        await this.holdManual(task, `Приёмщик не подтвердил результат: ${review.reason.slice(0, 1200)} Следующий шаг: ${review.nextStep.slice(0, 800)}`);
+        // D-31: the remarks go back to the executor and model the owner chose. He is needed only when that stops helping.
+        task.reviewPending = false; task.nextStep = review.nextStep;
+        const stop = await this.continueManual(task, `Приёмщик вернул в работу: ${review.reason.slice(0, 1200)}`, { sameDefect: unchanged });
+        if (stop) await this.holdManual(task, `Приёмщик не подтвердил результат: ${review.reason.slice(0, 1200)} Следующий шаг: ${review.nextStep.slice(0, 800)} Дальше сама не продолжаю: ${stop}.`);
         return;
       }
       if (this.attemptsOnStrategy(task) >= this.attemptCap(task)) {
@@ -2522,15 +2572,29 @@ export class AgentTaskService {
       || await this.alive(a.pid, a.pidImage)) return false;
     d.state = "failed";
     d.endedAt = a.endedAt;
-    d.reason = "Исполнитель остановился. Результат не подтверждён. Автоповтора нет. Перед новым запуском проверь изменения в рабочей папке.";
+    d.reason = "Исполнитель остановился. Результат не подтверждён. Перед новым запуском проверь изменения в рабочей папке.";
     task.nextStep = d.reason;
     return true;
+  }
+
+  /** D-31: a fresh choice of the owner whose work ended without acceptance and without his own stop. */
+  private interruptedManual(task: AgentTask): boolean {
+    const last = task.handoff?.dispatches.at(-1), attempt = task.attempts.at(-1), review = task.reviews?.at(-1), asked = task.ownerReviewHistory?.at(-1);
+    return task.spec.dispatch === "manual" && task.state === "paused" && !task.pauseRequestedAt && !task.cancelRequestedAt && !task.callerExecution && !this.watching.has(task.id)
+      && Boolean(last && ["finished", "failed", "running"].includes(last.state) && !last.stopped && attempt?.endedAt && attempt.dispatchId === last.id && attempt.failureClass !== "cancelled")
+      && this.now() - Date.parse(last!.requestedAt) < MANUAL_PICKUP_MS && review?.attempt === attempt!.n && ["continue", "change_approach", "wait_resource"].includes(review.decision)
+      && !(asked && Date.parse(asked.at) > Date.parse(last!.requestedAt)) && !["missing_dependencies", "not_run"].includes(task.proof?.obstacle?.code ?? "");
   }
 
   private async reconcileAfterRestart(): Promise<void> {
     for (const task of this.tasks.values()) {
       if (task.state === "paused" && await this.closeInterruptedDispatch(task)) {
         await this.setState(task, "paused", task.handoff!.dispatches.at(-1)!.reason!, "dispatch_reconciled");
+      }
+      const run = task.attempts.at(-1);
+      if (this.interruptedManual(task) && !(run?.pid && await this.alive(run.pid, run.pidImage))) {
+        task.nextStep = task.reviews?.at(-1)?.nextStep ?? task.nextStep;
+        await this.continueManual(task, task.reason.replace(/^(Готова к передаче|В очереди)[.:]\s*/, "").slice(0, 1200));
       }
       // A crash can leave the first manifest on disk before the publication check.
       // Never release a running attempt or discard its evidence through this path.

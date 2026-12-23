@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { History, Search, Star, X } from "lucide-react";
 import { dataFailure, dataMessages, type DataSnapshot } from "./workshopResource";
-import { updateShortcuts } from "./shortcuts";
 import { useRemembered } from "./remembered";
 import "./WorkshopDiscovery.css";
 
@@ -150,11 +149,13 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
   const [localOnly, setLocalOnly] = useRemembered("tools.local", false);
   const [freeOnly, setFreeOnly] = useRemembered("tools.free", false);
   const [availableOnly, setAvailableOnly] = useRemembered("tools.available", false);
+  const [open, setOpen] = useRemembered("tools.open", false);
   const [preferences, setPreferences] = useState(loadPreferences);
   const selected = data.value?.find(entry => entry.id === selectedId);
 
   useEffect(() => {
     if (search === undefined) return;
+    setOpen(true);
     setQuery(search);
     setCategory("");
     setView("all");
@@ -174,12 +175,6 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
   useEffect(() => {
     try { localStorage.setItem(PREFERENCES_KEY, JSON.stringify(preferences)); } catch { /* Storage may be disabled. */ }
   }, [preferences]);
-
-  useEffect(() => {
-    if (!data.value) return;
-    const titles = new Map(data.value.map(entry => [entry.id, entry.title]));
-    updateShortcuts(state => ({ ...state, tools: preferences.favorites.flatMap(id => titles.has(id) ? [{ id, title: titles.get(id)! }] : []) }));
-  }, [data.value, preferences.favorites]);
 
   const shown = useMemo(() => {
     const favorites = new Set(preferences.favorites);
@@ -208,8 +203,13 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
     }));
   }
 
+  useEffect(() => { if (selectedId) setOpen(true); }, [selectedId]);
+
   return <section className="workshopDiscovery" aria-label="Каталог инструментов">
-    <h2>Каталог инструментов</h2>
+    <button type="button" className="workshopFoldToggle" aria-expanded={open} onClick={() => setOpen(value => !value)}><span aria-hidden="true">{open ? "▾" : "▸"}</span> Справочник: всё, что умеет Мастерская{data.value ? ` · ${data.value.length}` : ""}</button>
+    <DiscoveryStatus data={data} onRefresh={onRefresh} />
+    {open ? <>
+    <p className="workshopDiscoveryMuted">Здесь всё, что могут вызвать агенты: модели, службы и программы, с готовностью и ценой. Открывать программы удобнее карточками ниже.</p>
     <div className="workshopDiscoveryToolbar">
       <label className="workshopDiscoverySearch"><Search size={17} aria-hidden="true" />
         <input type="search" value={query} onChange={event => setQuery(event.target.value)} aria-label="Поиск инструмента" placeholder="Название или назначение" />
@@ -230,7 +230,6 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
       <label><input type="checkbox" checked={freeOnly} onChange={event => setFreeOnly(event.target.checked)} /> Без оплаты</label>
       <label><input type="checkbox" checked={availableOnly} onChange={event => setAvailableOnly(event.target.checked)} /> Доступные</label>
     </div>
-    <DiscoveryStatus data={data} onRefresh={onRefresh} />
     {selected && <CatalogInspector key={selected.id} entry={selected} request={active && data.state === "ready" ? request : undefined} onClose={() => onSelect(undefined)} />}
     {selectedId && !selected && (data.state === "ready" || data.state === "empty") && <p role="status">Запись по этой ссылке отсутствует в каталоге.</p>}
     {(data.state === "ready" || data.state === "empty") && !shown.length && <p className="workshopDiscoveryMuted" role="status">
@@ -254,6 +253,7 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
           {view === "used" && entry.lastUsed ? <span>{new Date(entry.lastUsed.at).toLocaleString("ru-RU")}</span> : null}</div>
       </li>)}
     </ul>
+    </> : null}
   </section>;
 }
 

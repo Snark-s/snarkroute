@@ -26,7 +26,9 @@ export type Research = {
 };
 export type Job = { id: string; projectId: string; status: "queued" | "fetching" | "analysing" | "completed" | "failed"; createdAt: string; updatedAt: string; error?: string; snapshot?: Snapshot;
   /** A queued job that may not run before `until`: quota of the analysing subscription, a network failure, GitHub limits. */
-  waiting?: { reason: string; until: string }; retries?: number };
+  waiting?: { reason: string; until: string }; retries?: number;
+  /** Order of the queue: a higher priority is taken first, equal priorities keep the arrival order (0 = as before). */
+  priority?: number; priorityNote?: string };
 export type ReviewEntry = { projectId: string; action: "keep" | "archive" | "synthesis" | "uncertain"; reason: string; relatedIds: string[]; proposal: string };
 export type CatalogReview = { id: string; status: "queued" | "running" | "completed" | "failed" | "applied"; createdAt: string; updatedAt: string; waiting?: { reason: string; until: string }; error?: string; entries?: ReviewEntry[]; model?: string; fingerprint?: string };
 export type Project = {

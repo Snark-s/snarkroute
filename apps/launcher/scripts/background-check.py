@@ -63,7 +63,7 @@ def open_page(browser, dist, sample, clock):
     else:
         page.add_init_script(PROBE)
     page.goto(ORIGIN + "/#owner-code=test-workshop")
-    expect(page.get_by_role("tab", name="Сегодня", exact=True)).to_be_visible()
+    expect(page.get_by_role("tab", name="Задачи", exact=True)).to_be_visible()
     return context, stand, page
 
 
@@ -152,7 +152,7 @@ def leak_check(browser, dist, sample):
     context, stand, page = open_page(browser, dist, sample, clock=False)
 
     def tour():
-        for name in TABS + ["Сегодня"]:
+        for name in TABS + ["Задачи"]:
             page.get_by_role("tab", name=name, exact=True).click()
             page.wait_for_timeout(60)
         page.wait_for_timeout(400)

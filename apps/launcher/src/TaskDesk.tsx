@@ -1,7 +1,5 @@
 import { humanError } from "./workshopResource";
-import { TodayAttention } from "./AttentionBoard";
-import type { AttentionRow, AttentionView } from "./attention";
-import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type { AgentOpsStatus } from "./AgentOpsPanel";
 import { workshopRequest, useOwnerSession } from "./ownerSession";
 import { useWorkshopResource } from "./workshopActivity";
@@ -13,28 +11,8 @@ import { remember, forget, uploads, validLinks, type DraftFile } from "./draftFi
 import { detachProject, projectPayload, type ProjectLink } from "./projectLinks";
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import type { DataSnapshot } from "./workshopResource";
-import { STATUS_ICON, type TaskView } from "./taskGuide";
-import { progressText } from "./tasksModel";
-import { frequentApps, readShortcuts, SHORTCUTS_EVENT } from "./shortcuts";
 import { readSentOrders, rememberOrder } from "./sentOrders";
-import { readStartSection, saveStartSection } from "./startSection";
-import { moveTodayBlock, readTodayLayout, visibleTodayBlocks, type TodayBlockId } from "./todayLayout";
-
 const draftKey = "snarkroute.workshop.draft";
-const todayLayoutKey = "snarkroute.workshop.today-layout";
-
-const blockTitles: Record<TodayBlockId, string> = {
-  compose: "Новое поручение",
-  attention: "Требуется моё участие",
-  active: "В работе",
-  results: "Последние результаты",
-  shortcuts: "Быстрый доступ",
-};
-
-function storedTodayLayout() {
-  try { return readTodayLayout(localStorage.getItem(todayLayoutKey)); }
-  catch { return readTodayLayout(null); }
-}
 type Priority = "low" | "normal" | "high" | "urgent";
 type Kind = "text" | "analysis" | "code_edit" | "code_review";
 type Draft = ProjectLink & {
@@ -105,48 +83,6 @@ export function executorsNow(executors: AgentOpsStatus["executors"]): string {
   }).join(" · ") || "сведений об исполнителях нет";
 }
 
-/** Progress is only what the Acceptor confirmed; without a check there is no percentage to show. */
-export function confirmedCriteria(task: { lastDecision?: unknown; criteria?: unknown[] }): string | undefined {
-  const rows = (task.lastDecision as { criteria?: Array<{ status?: string }> } | undefined)?.criteria;
-  if (!rows?.length) return task.criteria?.length ? `Условий приёмки: ${task.criteria.length}, проверка впереди` : undefined;
-  return `Подтверждено условий: ${rows.filter(row => row.status === "confirmed").length} из ${rows.length}`;
-}
-
-function ActiveTask({ apiBase, task, taskLink }: { apiBase: string; task: AgentOpsStatus["tasks"][number]; taskLink: (id: string) => string }) {
-  const [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const view: TaskView | undefined = task.view, progress = confirmedCriteria(task), moved = progressText(task);
-  const act = async (path: string) => {
-    setBusy(true); setError("");
-    try { await workshopRequest(apiBase, "/api/agent-ops/tasks/" + encodeURIComponent(task.id) + path, { method: "POST", body: "{}" }, true, 20_000); window.dispatchEvent(new Event("snarkroute:agent-ops-changed")); }
-    catch (reason) { setError(humanError(reason)); }
-    finally { setBusy(false); }
-  };
-  return <article className="todayActive">
-    <a href={taskLink(task.id)}>{task.title}</a>
-    <p>{view ? `${STATUS_ICON[view.status]} ${view.label}${view.stage && view.stage !== view.label ? ` · ${view.stage}` : ""}. ${view.reason}` : task.reason}{task.executor ? ` · ${task.actualModel ? `${task.executor}, ${task.actualModel}` : task.executor}` : ""}</p>
-    <small>{[progress, moved].filter(Boolean).join(" · ")}</small>
-    <div className="taskResultActions">
-      <button type="button" className="secretaryButton" disabled={busy} onClick={() => void act("/pause")}>Пауза</button>
-      <button type="button" className="secretaryButton" disabled={busy} onClick={() => void act("/cancel")}>Отменить</button>
-    </div>
-    {error ? <small role="alert">{error}</small> : null}
-  </article>;
-}
-
-function ShortcutsBlock({ onNavigate, onOpenApp }: { onNavigate: (section: string, id?: string) => void; onOpenApp: (id: string) => void }) {
-  const [state, setState] = useState(readShortcuts);
-  useEffect(() => {
-    const read = () => setState(readShortcuts());
-    read(); window.addEventListener(SHORTCUTS_EVENT, read); window.addEventListener("storage", read);
-    return () => { window.removeEventListener(SHORTCUTS_EVENT, read); window.removeEventListener("storage", read); };
-  }, []);
-  const apps = frequentApps(state);
-  const row = (title: string, items: Array<{ id: string; title: string }>, open: (id: string) => void) => items.length ? <div className="todayShortcuts"><small>{title}</small>
-    {items.map(item => <button type="button" className="secretaryButton" key={item.id} onClick={() => open(item.id)}>{item.title}</button>)}</div> : null;
-  return <>{row("Последние проекты", state.projects.slice(0, 6), id => onNavigate("projects", id))}{row("Частые приложения", apps, onOpenApp)}{row("Избранные инструменты", state.tools, id => onNavigate("tools", id))}
-    {!state.projects.length && !apps.length && !state.tools.length ? <p>Здесь появятся проекты и приложения, которые ты открываешь, и инструменты со звёздочкой.</p> : null}</>;
-}
-
 function ResultCard({ apiBase, task, taskLink, onSeen, fresh }: {
   fresh: boolean;
   apiBase: string;
@@ -184,17 +120,15 @@ function ResultCard({ apiBase, task, taskLink, onSeen, fresh }: {
   </details>;
 }
 
-export function WorkshopToday({ apiBase, owner, data, taskLink, attention, preset, sections = [], onNavigate = () => undefined, onOpenApp = () => undefined }: {
-  sections?: Array<{ id: string; label: string }>;
-  onNavigate?: (section: string, id?: string) => void;
-  onOpenApp?: (id: string) => void;
+/** A new order. Folded until it is needed; a prepared text, a kept draft or a link to it opens it. */
+export function NewOrder({ apiBase, owner, data, taskLink, preset }: {
   apiBase: string;
   owner: boolean;
   data: DataSnapshot<AgentOpsStatus>;
   taskLink: (id: string) => string;
-  attention: AttentionView & { defer?: (rows: AttentionRow[], ms: number) => void };
   preset?: Preset;
 }) {
+  const [open, setOpen] = useState(() => Boolean(preset || readDraft().text.trim() || location.hash.startsWith("#today")));
   const [draft, setDraft] = useState(readDraft);
   const currentKey = useRef(draft.key);
   const latest = useRef(draft);
@@ -203,28 +137,7 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
   const addingRef = useRef(false);
   const [storageError, setStorageError] = useState("");
   const [showContext, setShowContext] = useState(false);
-  const [layout, setLayout] = useState(storedTodayLayout);
-  useEffect(() => {
-    try { localStorage.setItem(todayLayoutKey, JSON.stringify(layout)); } catch { /* optional persistence */ }
-  }, [layout]);
-  function toggleBlock(id: TodayBlockId, property: "pinned" | "hidden") {
-    setLayout(previous => previous.map(block => block.id === id ? { ...block, [property]: !block[property] } : block));
-  }
-  function moveBlock(id: TodayBlockId, direction: -1 | 1) {
-    setLayout(previous => moveTodayBlock(previous, id, direction));
-  }
   const [sent, setSent] = useState(readSentOrders);
-  const [start, setStart] = useState(readStartSection);
-  const [onlyNew, setOnlyNew] = useState(false);
-  const [seen, setSeen] = useState(readSeenResults);
-  const markSeen = useCallback((id: string) => {
-    setSeen(previous => {
-      if (previous.includes(id)) return previous;
-      const next = [...previous, id].slice(-200);
-      try { localStorage.setItem(seenResultsKey, JSON.stringify(next)); } catch { /* optional persistence */ }
-      return next;
-    });
-  }, []);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<string>();
@@ -242,7 +155,7 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
     setShowContext(false);
     setSaved("");
     setError("");
-    setLayout(old => old.map(block => block.id === "compose" && block.hidden ? { ...block, hidden: false } : block));
+    setOpen(true);
     if (preset.text && draft.text.trim() && draft.text !== preset.text) setIncoming(preset);
     else {
       setIncoming(undefined);
@@ -294,7 +207,7 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
         method: "POST",
         body: JSON.stringify({
           title: prompt.split("\n")[0].slice(0, 100), summary: prompt, prompt,
-          source: "Мастерская · Сегодня", idempotencyKey: draft.key, ...projectPayload(draft),
+          source: "Мастерская · Задачи", idempotencyKey: draft.key, ...projectPayload(draft),
           runWhen: draft.runWhen, kind: draft.kind, priority: draft.priority, expectedResult: expectedResult || undefined, resultFormat: draft.format?.trim() || undefined, review: draft.strong ? "strong" : undefined,
           doneCriteria, deadline: deadline?.toISOString(),
           attachments: attachments.length ? attachments : undefined, links: links.length ? links : undefined,
@@ -313,12 +226,9 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
       setError(humanError(reason));
     } finally { setSending(false); }
   }
-  const tasks = owner ? data.value?.tasks : undefined;
-  const active = tasks?.filter(task => task.view ? ["running", "checking", "fixing", "queued"].includes(task.view.status) : ["running", "queued", "waiting_window", "waiting_resources", "waiting_executor", "awaiting_verification"].includes(task.state));
-  const complete = tasks?.filter(task => task.state === "verified");
-  const fresh = complete?.filter(task => !seen.includes(task.id)).length;
-  const blocks: Record<TodayBlockId, ReactNode> = {
-    compose: <form className="workshopDeskCard workshopCompose" style={{ gridColumn: "1 / -1" }} onSubmit={event => void submit(event)}
+  return <details className="workshopDesk workshopFold" open={open} onToggle={event => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}>
+    <summary>Новое поручение{!open && draft.text.trim() ? " · есть черновик" : ""}</summary>
+    <form className="workshopDeskCard workshopCompose" style={{ gridColumn: "1 / -1" }} onSubmit={event => void submit(event)}
       onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
       onDrop={event => {
         if (!event.dataTransfer.types.includes("Files")) return;
@@ -333,8 +243,8 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
           : file);
         void addFiles(files);
       }}>
-      <label htmlFor="workshop-task-draft">{blockTitles.compose}</label>
-      <textarea id="workshop-task-draft" rows={4} maxLength={12000} placeholder="Что нужно сделать?" value={draft.text}
+      <label htmlFor="workshop-task-draft">Что нужно сделать</label>
+      <textarea id="workshop-task-draft" rows={4} maxLength={12000} placeholder="Опиши задачу своими словами" value={draft.text}
         disabled={sending} onChange={event => changeDraft({ text: event.target.value })} />
       {incoming && <div className="taskDraftDecision" role="group" aria-label="Текст из палитры">
         <strong>Уже есть черновик. Как использовать новый текст?</strong>
@@ -415,66 +325,29 @@ export function WorkshopToday({ apiBase, owner, data, taskLink, attention, prese
             if (draft.text.trim() && draft.text !== order.text) setIncoming(next); else changeDraft(next);
             document.getElementById("workshop-task-draft")?.focus();
           }}>Взять текст</button></li>)}</ul></details> : null}
-    </form>,
-    attention: <section className="workshopDeskCard">
-      <h2>{blockTitles.attention}</h2>
-      {owner ? <TodayAttention view={attention} taskLink={taskLink} /> : <p>Вопросы доступны после входа.</p>}
-    </section>,
-    active: <section className="workshopDeskCard">
-      <h2>{blockTitles.active}</h2>
-      {!owner ? <p>Поручения доступны после входа.</p> : <WorkshopDataNotice data={data} />}
-      {data.state === "ready" && active?.length === 0 ? <p>Активных поручений нет.</p> : null}
-      {active?.slice(0, 6).map(task => <ActiveTask key={task.id} apiBase={apiBase} task={task} taskLink={taskLink} />)}
-    </section>,
-    results: <section className="workshopDeskCard">
-      <h2>{blockTitles.results}</h2>
+    </form>
+  </details>;
+}
+
+/** Accepted results, newest first; folded with the number of the ones not opened yet. */
+export function LatestResults({ apiBase, data, taskLink }: { apiBase: string; data: DataSnapshot<AgentOpsStatus>; taskLink: (id: string) => string }) {
+  const [onlyNew, setOnlyNew] = useState(false);
+  const [seen, setSeen] = useState(readSeenResults);
+  const markSeen = useCallback((id: string) => {
+    setSeen(previous => {
+      if (previous.includes(id)) return previous;
+      const next = [...previous, id].slice(-200);
+      try { localStorage.setItem(seenResultsKey, JSON.stringify(next)); } catch { /* optional persistence */ }
+      return next;
+    });
+  }, []);
+  const complete = data.value?.tasks.filter(task => task.state === "verified");
+  const fresh = complete?.filter(task => !seen.includes(task.id)).length;
+  return <details className="workshopDesk workshopFold">
+    <summary>Последние результаты{fresh ? ` · новых ${fresh}` : ""}</summary>
       {data.state === "ready" && complete?.length === 0 ? <p>Принятых результатов в списке нет.</p> : null}
       {fresh ? <label><input type="checkbox" checked={onlyNew} onChange={event => setOnlyNew(event.target.checked)} /> Только непросмотренные ({fresh})</label> : complete?.length ? <p>Все результаты просмотрены.</p> : null}
       {complete ? complete.filter(task => !onlyNew || !fresh || !seen.includes(task.id)).slice(0, 6).sort((a, b) => Number(seen.includes(a.id)) - Number(seen.includes(b.id)))
         .map(task => <ResultCard key={task.id} apiBase={apiBase} task={task} taskLink={taskLink} onSeen={markSeen} fresh={!seen.includes(task.id)} />) : null}
-      {owner ? null : <a href="#goals">Открыть задачи</a>}
-    </section>,
-    shortcuts: <section className="workshopDeskCard">
-      <h2>{blockTitles.shortcuts}</h2>
-      <ShortcutsBlock onNavigate={onNavigate} onOpenApp={onOpenApp} />
-    </section>,
-  };
-  const visibleBlocks = visibleTodayBlocks(layout);
-
-  return <div className="workshopDesk">
-    <h1>Сегодня</h1>
-    <div className="workshopDeskGrid">
-      {visibleBlocks.map(({ id }) => <Fragment key={id}>{blocks[id]}</Fragment>)}
-    </div>
-    <details className="workshopTaskConditions">
-      <summary>Настроить блоки</summary>
-      <div>
-        {[...visibleBlocks, ...layout.filter(block => block.hidden)].map(block => {
-          const title = blockTitles[block.id];
-          const peers = visibleBlocks.filter(peer => peer.pinned === block.pinned);
-          const index = peers.indexOf(block);
-          return <div key={block.id} role="group" aria-label={title}>
-            <strong>{title}</strong>
-            <div>
-              <button className="secretaryButton" type="button" onClick={() => toggleBlock(block.id, "hidden")}>
-                {block.hidden ? "Показать" : "Скрыть"}
-              </button>{" "}
-              <button className="secretaryButton" type="button" disabled={block.hidden} onClick={() => toggleBlock(block.id, "pinned")}>
-                {block.pinned ? "Открепить" : "Закрепить"}
-              </button>{" "}
-              <button className="secretaryButton" type="button" disabled={index <= 0} onClick={() => moveBlock(block.id, -1)}>
-                Выше
-              </button>{" "}
-              <button className="secretaryButton" type="button" disabled={index < 0 || index >= peers.length - 1} onClick={() => moveBlock(block.id, 1)}>
-                Ниже
-              </button>
-            </div>
-          </div>;
-        })}
-        <button className="secretaryButton" type="button" onClick={() => setLayout(readTodayLayout(null))}>Сбросить настройку</button>
-        {sections.length ? <label>Открывать Мастерскую на разделе <select value={start} onChange={event => { if (saveStartSection(event.target.value)) setStart(event.target.value); }}>
-          <option value="last">Где остановился</option>{sections.map(section => <option key={section.id} value={section.id}>{section.label}</option>)}</select></label> : null}
-      </div>
-    </details>
-  </div>;
+        </details>;
 }

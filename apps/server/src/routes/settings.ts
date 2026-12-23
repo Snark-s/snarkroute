@@ -3,7 +3,8 @@ import type { FastifyInstance } from "fastify";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { requireAdmin } from "../auth/adapters";
-import { appCapabilities, appMode, deleteEnvValue, isElevenLabsEnabled, isGeminiEnabled, isKieEnabled, isOpenAiEnabled, isOpenRouterEnabled, isPolzaEnabled, isSegmindEnabled, isReplicateEnabled, isTripoEnabled, isSeedanceEnabled, isWorldLabsEnabled, maskSecret, stringValue, writeEnvValue } from "../services/env";
+import { GEMINI_FREE_KEY_ENV, GEMINI_FREE_MODEL } from "../providers/gemini-free";
+import { appCapabilities, appMode, deleteEnvValue, isElevenLabsEnabled, isGeminiEnabled, isGeminiFreeEnabled, isKieEnabled, isOpenAiEnabled, isOpenRouterEnabled, isPolzaEnabled, isSegmindEnabled, isReplicateEnabled, isTripoEnabled, isSeedanceEnabled, isWorldLabsEnabled, maskSecret, stringValue, writeEnvValue } from "../services/env";
 import { errorMessage } from "../services/errors";
 import { openRouterSettingsStatus } from "../providers/openrouter";
 import { normalizeSeedanceBackend, seedanceSettingsStatus, SEEDANCE_BACKENDS } from "../providers/seedance";
@@ -24,6 +25,8 @@ app.get("/api/settings", async () => ({
   replicate: { configured: isReplicateEnabled() },
   tripo: { configured: isTripoEnabled(), maskedApiKey: isTripoEnabled() ? maskSecret(process.env.TRIPO_API_KEY || process.env.TRIPO_API_TOKEN) : "" },
   gemini: { configured: isGeminiEnabled() },
+  // Separate free channel (provider gemini_free): only whether its own key exists, never the key or a mask of it.
+  geminiFree: { configured: isGeminiFreeEnabled(), model: GEMINI_FREE_MODEL },
   polza: {
     configured: isPolzaEnabled(),
     maskedApiKey: isPolzaEnabled() ? maskSecret(process.env.POLZA_AI_API_KEY) : "",
@@ -220,6 +223,24 @@ app.post<{ Body: { geminiApiKey?: string } }>("/api/settings/gemini-token", asyn
     await writeEnvValue("GEMINI_API_KEY", token);
     process.env.GEMINI_API_KEY = token;
     return { ok: true, gemini: { configured: true } };
+  } catch (error) {
+    return reply.code(500).send({ error: errorMessage(error) });
+  }
+});
+
+/**
+ * The free Gemini channel's own key: a separate secret, written only to .env, never logged and never returned.
+ * It never replaces GEMINI_API_KEY, and the paid provider keeps working exactly as before.
+ */
+app.post<{ Body: { geminiFreeApiKey?: string } }>("/api/settings/gemini-free-token", async (request, reply) => {
+  const token = request.body?.geminiFreeApiKey?.trim();
+  if (!token) return reply.code(400).send({ error: `${GEMINI_FREE_KEY_ENV} cannot be empty.` });
+  try {
+    await writeEnvValue(GEMINI_FREE_KEY_ENV, token);
+    process.env[GEMINI_FREE_KEY_ENV] = token;
+    const { resetGeminiFreeCatalogCache } = await import("../providers/gemini-free-catalog");
+    resetGeminiFreeCatalogCache();
+    return { ok: true, geminiFree: { configured: true, model: GEMINI_FREE_MODEL } };
   } catch (error) {
     return reply.code(500).send({ error: errorMessage(error) });
   }

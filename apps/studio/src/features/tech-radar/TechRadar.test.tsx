@@ -1,7 +1,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AnalysisModelPanel, FeedsPanel, Fold, ProjectPreview, TechRadar } from "./TechRadar";
+import { AnalysisModelPanel, FeedsPanel, Fold, ProjectPreview, TechRadar, queueOrder } from "./TechRadar";
+import type { Job } from "../../../../server/src/services/tech-radar/types";
 
 describe("Tech Radar collapsible blocks", () => {
   it("renders every big block of the start screen as a foldable block, open by default", () => {
@@ -38,6 +39,18 @@ describe("Tech Radar initial screen", () => {
   });
 });
 
+
+describe("Research queue order", () => {
+  const job = (id: string, extra: Partial<Job> = {}): Job => ({ id, projectId: `p-${id}`, status: "queued", createdAt: `2026-12-2${id}T10:00:00Z`, updatedAt: `2026-12-2${id}T10:00:00Z`, ...extra });
+  it("puts prioritized research first and keeps arrival order for the rest", () => {
+    const order = queueOrder([job("1"), job("2", { priority: 5, priorityNote: "Экономия токенов" }), job("3", { priority: 9 })]);
+    expect(order.map(item => item.id)).toEqual(["3", "2", "1"]);
+  });
+  it("never moves finished research above waiting research", () => {
+    const order = queueOrder([job("1", { status: "completed" }), job("2"), job("3", { status: "failed" })]);
+    expect(order[0].id).toBe("2");
+  });
+});
 
 describe("Preliminary project card", () => {
   it("shows durable Russian intake assessment, source and waiting reason before analysis", () => {

@@ -64,6 +64,17 @@ describe("listApiReviewerModels (api_paid catalog, D-18's semantic selector): ow
       expect(offered.some(item => item.providerModelId === "deepseek/deepseek-chat:free")).toBe(false);
     }
   });
+
+  it("never makes a reviewer of a model that cannot hold a whole review, however cheap it is", async () => {
+    readModelExposurePolicy.mockResolvedValue({ version: 1, localOnly: false, selectedOnly: false, providers: [], models: [] });
+    options.mockReturnValue([
+      option("openrouter:microsoft/phi-4", "microsoft/phi-4", freshFree, { displayName: "Phi 4", metadata: { contextLength: 16384 } }),
+      option("openrouter:microsoft/phi-4-mini-instruct", "microsoft/phi-4-mini-instruct", freshFree, { displayName: "Phi 4 Mini", metadata: { contextLength: 128000 } }),
+      option("openrouter:deepseek/deepseek-chat:free", "deepseek/deepseek-chat:free", freshFree, { displayName: "DeepSeek Chat (free)", metadata: { contextLength: 163840 } })
+    ]);
+    const { listApiReviewerModels } = await import("./index");
+    expect((await listApiReviewerModels()).map(model => model.providerModelId)).toEqual(["deepseek/deepseek-chat:free"]);
+  });
 });
 
 /**

@@ -6,6 +6,7 @@
 import type { AdvancedModel, AdvancedTransport } from "./advanced-executors";
 import { AdvancedExecutors } from "./advanced-executors";
 import { freehandTransport } from "./freehand-executor";
+import { geminiFreeTransport } from "./gemini-free-executor";
 import type { ExecutorAdapter, ExecutorProbe } from "./executors";
 import type { QuotaLedger } from "./quota-ledger";
 import type { AgentOpsStore } from "./store";
@@ -45,7 +46,7 @@ export function claudeTransport(): AdvancedTransport {
 export class AdvancedDispatch {
   readonly executors: AdvancedExecutors;
   constructor(private readonly deps: { store: AgentOpsStore; ledger: QuotaLedger; adapters: ExecutorAdapter[]; tasks: AgentTaskService; transports?: AdvancedTransport[] }) {
-    this.executors = new AdvancedExecutors({ store: deps.store, ledger: deps.ledger, adapters: deps.adapters, transports: deps.transports ?? [codexTransport(), claudeTransport(), freehandTransport()],
+    this.executors = new AdvancedExecutors({ store: deps.store, ledger: deps.ledger, adapters: deps.adapters, transports: deps.transports ?? [codexTransport(), claudeTransport(), freehandTransport(), geminiFreeTransport()],
       probes: () => deps.tasks.probeSnapshot(), refreshProbes: () => deps.tasks.refreshExecutorProbes(true),
       runningTasks: () => deps.tasks.list({ states: ["running"], limit: 1000 }).map((task: AgentTask) => ({ id: task.id, executor: task.executor })) });
     deps.tasks.setManualDispatchValidator(request => this.validateSelection(request));

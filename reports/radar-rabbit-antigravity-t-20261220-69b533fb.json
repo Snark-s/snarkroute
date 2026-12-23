@@ -1,0 +1,43 @@
+{
+ "observedAt": "2026-12-23T06:36:45.249Z",
+ "rabbit": {
+  "pending": 0,
+  "lastAt": "2026-12-22T20:25:11.874Z",
+  "ok": true,
+  "model": "gpt-5.6-luna",
+  "messages": 3,
+  "tools": 2,
+  "opportunities": 0
+ },
+ "antigravityFindings": [
+  {
+   "url": "https://antigravity.google/docs/faq",
+   "name": "Google Antigravity Carbon Orchestrator",
+   "verdict": "watch",
+   "why": "Закрытый облачный инструмент без публичного репозитория; использование обёрток agy ограничено, а доступ из РФ не подтверждён.",
+   "source_url": "https://antigravity.google/docs/faq",
+   "at": "2026-12-22T20:25:11.848Z",
+   "researched": false
+  },
+  {
+   "url": "https://antigravity.google/docs/models",
+   "name": "Google Antigravity Carbon Orchestrator",
+   "verdict": "watch",
+   "why": "Закрытый облачный оркестратор с Astra как субагентом; может быть интересен для экономии токенов, но не подходит для локального запуска и имеет ограничения доступа.",
+   "source_url": "https://antigravity.google/docs/models",
+   "at": "2026-12-22T20:25:11.848Z",
+   "researched": false
+  },
+  {
+   "url": "https://antigravity.google/blog/antigravity-mobile/",
+   "name": "Google Antigravity Mobile",
+   "verdict": "watch",
+   "why": "Мобильное управление облачными и локальными AI-агентами, включая удалённые сессии, терминальные подтверждения и браузерных субагентов. Может пригодиться для управления Мастерской, но инструмент закрытый.",
+   "source_url": "https://t.me/cgevent/17903",
+   "at": "2026-12-22T15:09:23.659Z",
+   "researched": false
+  }
+ ],
+ "queued": 16,
+ "state": "waiting"
+}

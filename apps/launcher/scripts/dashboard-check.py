@@ -34,7 +34,7 @@ VERSION = "/workshop-version.json"
 HEADER = "x-snarkroute-owner-session"
 # Classic horizontal tabs. «Студия» and «Библиотеки» came from the owner's main on 16 December 2026.
 # The owner reordered them on 20 December 2026.
-TABS = ["Сегодня", "Секретарь", "Задачи", "Исследования", "Инструменты", "Агенты",
+TABS = ["Секретарь", "Задачи", "Исследования", "Инструменты", "Агенты",
         "Библиотеки", "Студия", "Проекты", "Система"]
 # No socket or external credentials. The same test login and status routes as the preview.
 SNAPSHOT = """
@@ -105,6 +105,10 @@ class Stand:
             DK_NEURO: dict(installed=False, imageReady=False, running=False, url="http://127.0.0.1:5187/", backend=False),
         }
         context.route("**/*", self.serve)
+        # The Workshop opens with the tasks: an empty queue is enough for the board.
+        ops = "/api/agent-ops/"
+        self.replies.update({ops + "goals": dict(goals=[]), ops + "tasks": dict(tasks=[], total=0, revision="a"), ops + "registry": dict(items=[], sources={}),
+                             ops + "schedules": dict(jobs=[]), ops + "secretary": dict(reports=[])})
 
     def serve(self, route):
         request = route.request
@@ -161,11 +165,25 @@ def display_check(page, stand):
             expect(button.locator("svg")).to_be_visible()
             expect(tabs).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), (width, label)
+            if expanded == "false":
+                line = page.locator(".workshopConsole.compact")
+                if width >= 1280:
+                    assert line.bounding_box()["height"] <= 48, (width, line.bounding_box())
+                for control in (".computerResourcesLine", ".opsModeSelect select", ".terminalsButton", ".parkButton", ".stopAllButton"):
+                    expect(line.locator(control)).to_be_visible()
+                expect(line.locator(".runtimeDeckItems")).to_be_hidden()
             button.click()
         expect(draft).to_have_value(text)
+    if os.environ.get("WORKSHOP_SHOTS"):
+        shots = Path(os.environ["WORKSHOP_SHOTS"])
+        page.set_viewport_size(dict(width=1868, height=900))
+        page.screenshot(path=str(shots / "ui-open.png"))
+        page.get_by_role("button", name="Свернуть табло", exact=True).click()
+        page.screenshot(path=str(shots / "ui-line.png"))
+        page.get_by_role("button", name="Развернуть табло", exact=True).click()
     tabs.get_by_role("tab", name="Проекты", exact=True).click()
     expect(draft).to_be_hidden()
-    tabs.get_by_role("tab", name="Сегодня", exact=True).click()
+    tabs.get_by_role("tab", name="Задачи", exact=True).click()
     expect(draft).to_have_value(text)
     page.reload()
     expect(draft).to_have_value(text)
@@ -180,9 +198,16 @@ def inactive_check(page, stand):
     page.set_viewport_size({"width": 1366, "height": 768})
     page.get_by_role("tab", name="Система", exact=True).click()
     expect(page.locator(".opsQuotaControls")).to_be_visible()
+    # Cards stand together: no wide block between them.
+    order = page.locator("#workshop-panel-system > *").evaluate_all("items => items.map(item => getComputedStyle(item).gridColumnEnd === '-1')")
+    assert order and order == sorted(order), order
+    if os.environ.get("WORKSHOP_SHOTS"):
+        page.set_viewport_size(dict(width=1868, height=1300))
+        page.screenshot(path=str(Path(os.environ["WORKSHOP_SHOTS"]) / "ui-system.png"))
+        page.set_viewport_size({"width": 1366, "height": 768})
     page.wait_for_timeout(700)
     assert stand.calls[POLICY] and not stand.errors, (stand.calls, stand.errors)
-    page.get_by_role("tab", name="Сегодня", exact=True).click()
+    page.get_by_role("tab", name="Задачи", exact=True).click()
     expect(page.locator(".opsQuotaControls")).to_be_hidden()
     page.wait_for_timeout(300)
     stand.calls.clear()
@@ -193,7 +218,7 @@ def inactive_check(page, stand):
     expect(page.locator(".opsQuotaControls")).to_be_visible()
     page.wait_for_timeout(700)
     assert stand.calls[POLICY] == 1, stand.calls
-    page.get_by_role("tab", name="Сегодня", exact=True).click()
+    page.get_by_role("tab", name="Задачи", exact=True).click()
     stand.failures.difference_update(SYSTEM_READS)
     print("Inactive System panel paused and resumed with a single policy read", flush=True)
 
@@ -376,7 +401,9 @@ def run(browser, dist, sample, minutes):
     page.get_by_role("button", name="Войти как владелец", exact=True).first.click()
     mode = page.get_by_role("combobox", name="Режим компьютера", exact=True)
     expect(mode).to_be_enabled()
-    expect(page.locator(".secretaryTabCount")).to_have_text("0")
+    # No questions: neither a zero nor a red circle.
+    expect(page.locator(".secretaryTabCount")).to_have_count(0)
+    expect(page.locator(".opsAttention")).to_have_count(0)
     expect(page.get_by_role("button", name="Свернуть табло")).to_have_attribute("aria-expanded", "true")
     print("Authenticated owner, startup", dict(stand.calls), stand.errors, flush=True)
     assert not stand.errors, stand.errors
@@ -384,7 +411,7 @@ def run(browser, dist, sample, minutes):
         total = measure(page, stand, "expanded")
         expect(mode).to_be_enabled()
         page.get_by_role("button", name="Свернуть табло").click()
-        expect(page.locator("#workshop-diagnostics")).to_be_hidden()
+        expect(page.locator(".workshopConsole.compact")).to_be_visible()
         collapsed = measure(page, stand, "collapsed")
         assert not stand.errors, stand.errors
         page.get_by_role("button", name="Развернуть табло").click()

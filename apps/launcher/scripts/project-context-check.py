@@ -196,9 +196,10 @@ def run(browser, dist, api):
     assert stand.canvas
     canvas.close()
     print("Boojum imported the route. Real library switched Canvas project, app launch intercepted", flush=True)
-    page.get_by_role("tab", name="Сегодня", exact=True).click()
-    quick = page.locator(".workshopDeskCard").filter(has=page.get_by_role("heading", name="Быстрый доступ"))
-    quick.get_by_role("button", name="Маяк", exact=True).click()
+    page.get_by_role("tab", name="Задачи", exact=True).click()
+    page.get_by_role("tab", name="Проекты", exact=True).click()
+    if not card.is_visible():
+        page.locator(".projectCardButton").filter(has_text=re.compile("^Маяк$")).click()
     expect(card).to_be_visible()
     card.get_by_role("button", name="Подготовить поручение").click()
     expect(draft).to_have_value(text)

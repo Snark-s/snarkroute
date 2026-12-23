@@ -39,6 +39,11 @@ def check(page, stand):
     category = catalog.get_by_role("combobox", name="Категория")
     button = lambda name: catalog.get_by_role("button", name=name, exact=True)
     inspector = catalog.locator(".workshopDiscoveryInspector")
+    # Folded by default: the launch cards come first, the reference opens on demand.
+    fold = catalog.get_by_role("button", name=re.compile("Справочник: всё, что умеет Мастерская"))
+    expect(fold).to_have_attribute("aria-expanded", "false", timeout=20000)
+    expect(cards).to_have_count(0)
+    fold.click()
     expect(cards).to_have_count(len(ENTRIES), timeout=20000)
 
     search.fill("Patchy")

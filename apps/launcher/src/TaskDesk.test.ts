@@ -1,12 +1,6 @@
 import { expect, it } from "vitest";
-import { confirmedCriteria, executorsNow } from "./WorkshopToday";
+import { executorsNow } from "./TaskDesk";
 import { daysLeft } from "./ProjectCard";
-
-it("counts only what the Acceptor confirmed and never invents a percentage", () => {
-  expect(confirmedCriteria({ criteria: [{}, {}], lastDecision: { criteria: [{ status: "confirmed" }, { status: "missing" }, { status: "confirmed" }] } })).toBe("Подтверждено условий: 2 из 3");
-  expect(confirmedCriteria({ criteria: [{}, {}] })).toBe("Условий приёмки: 2, проверка впереди");
-  expect(confirmedCriteria({})).toBeUndefined();
-});
 
 it("names who can take an order now, why not, and never turns an unknown quota into a full one", () => {
   const row = (id: string, label: string, usable: boolean, windows?: Array<{ usedPercent?: number }>, reason?: string) => ({ id, label, probe: { installed: true }, availability: { usable, reason }, ledger: { quota: { windows } } });

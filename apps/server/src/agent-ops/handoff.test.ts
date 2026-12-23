@@ -14,13 +14,15 @@ import type { ExecutorAdapter, ExecutorRunContext } from "./executors";
 import { quotaView } from "./advanced-executors";
 import { AdvancedDispatch } from "./advanced-transports";
 import { buildContinuationPrompt, handoffCardView, handoffStatus } from "./handoff";
+import { taskView } from "./task-view";
 import { preparedTaskSpec } from "../routes/advanced-dispatch";
 import { codexAgentExecArgs } from "../services/codex-cli";
 import { claudeAgentArgs, parseClaudeEffortLevels } from "../services/claude-code-cli";
 
-async function harness(options: { fail?: boolean; holdRun?: boolean } = {}) {
-  const dir = await mkdtemp(join(tmpdir(), "handoff-")), store = new AgentOpsStore(join(dir, "data")), work = join(dir, "work");
-  await mkdir(work);
+type Step = (n: number, ctx: ExecutorRunContext) => Promise<Partial<Awaited<ReturnType<ExecutorAdapter["run"]>>> | void>;
+async function harness(options: { fail?: boolean; holdRun?: boolean; step?: Step; dir?: string } = {}) {
+  const dir = options.dir ?? await mkdtemp(join(tmpdir(), "handoff-")), store = new AgentOpsStore(join(dir, "data")), work = join(dir, "work");
+  await mkdir(work, { recursive: true });
   const mode = async () => effectiveComputerMode({ ...defaultComputerModeState(), manual: { mode: "owner_busy", by: "test", setAt: new Date().toISOString() } });
   const registry = new AgentRegistry([dir], { secret: Buffer.alloc(32, 7) });
   let release: () => void = () => undefined;
@@ -34,6 +36,7 @@ async function harness(options: { fail?: boolean; holdRun?: boolean } = {}) {
       calls.push(ctx);
       ctx.onSession?.(`session-${id}-${calls.length}`, ctx.model);
       if (options.holdRun) await gate;
+      if (options.step) { const n = calls.length, result = await options.step(n, ctx); return { ok: true, message: "done", model: ctx.model, sessionId: `session-${id}-${n}`, externalEffects: "none" as const, ...result } as Awaited<ReturnType<ExecutorAdapter["run"]>>; }
       await writeFile(join(ctx.workdir!, "result.txt"), `${id}:${ctx.model}:${ctx.effort}`);
       return options.fail ? { ok: false, failureClass: "process" as const, message: "сбой процесса", externalEffects: "none" as const } : { ok: true, message: "done", model: ctx.model, sessionId: `session-${id}-${calls.length}` };
     }) });
@@ -50,8 +53,9 @@ async function harness(options: { fail?: boolean; holdRun?: boolean } = {}) {
   const advanced = new AdvancedDispatch({ store, ledger, adapters: [local, codex, claude], tasks: service,
     transports: (["codex_cli", "claude_code"] as const).map(id => ({ executorId: id, transport: "test", models: async () => models[id] })) });
   const owner = registry.owner("workshop"), agent = registry.mcpClient("chatgpt-test");
-  const close = async () => { release(); service.close(); await service.drain(); await store.flush(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); };
-  return { dir, work, store, service, advanced, dispatcher, ledger, owner, agent, codex, claude, local, calls, release: () => release(), close };
+  const stop = async () => { release(); service.close(); await service.drain(); await store.flush(); };
+  const close = async () => { await stop(); await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); };
+  return { dir, work, store, service, advanced, dispatcher, ledger, owner, agent, codex, claude, local, calls, release: () => release(), stop, close };
 }
 
 const spec = (work: string) => ({ ...preparedTaskSpec({ title: "Подключить X", summary: "Нужно подключить X", why: "чтобы было", prompt: "ПРОМПТ v1", doneCriteria: ["есть result.txt"] }), workspace: work,
@@ -73,8 +77,9 @@ describe("D-28 owner dispatch to advanced executors", () => {
       failed.state = "failed";
       await goals.close(goalId, h.owner, state);
       expect((await send()).deduplicated).toBe(true);
-      await expect(h.service.ownerReview(task.id, h.owner, { reviewId, decision: "rework", note: "Исправить" }))
-        .rejects.toMatchObject({ code: "GOAL_CLOSED" });
+      // The verdict is saved a moment before the check leaves the running list.
+      await vi.waitFor(() => expect(h.service.ownerReview(task.id, h.owner, { reviewId, decision: "rework", note: "Исправить" }))
+        .rejects.toMatchObject({ code: "GOAL_CLOSED" }), { timeout: 5000 });
       expect(task.state).toBe("verified");
       expect(task.ownerReviewHistory ?? []).toHaveLength(0);
       await h.service.ownerReview(task.id, h.owner, { reviewId, decision: "accept" });
@@ -287,17 +292,20 @@ describe("D-28 owner dispatch to advanced executors", () => {
     } finally { await h.close(); }
   });
 
-  it("a failed attempt returns to «Готова к передаче» with the reason: no retry, no other executor; continuation goes to another", async () => {
+  it("a failed attempt goes on with the same executor only; withdrawn by the owner, it may go to another", async () => {
     const h = await harness({ fail: true });
     try {
       const { task } = await h.service.submit(h.agent, spec(h.work));
       await h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "click-b001" });
-      await vi.waitFor(() => expect(task.state, task.reason).toBe("paused"), { timeout: 5000 });
+      await vi.waitFor(() => expect(task.handoff!.dispatches, task.reason).toHaveLength(2), { timeout: 5000 });
       await new Promise(resolve => setTimeout(resolve, 200));
+      // A technical break waits its pause before the next try; nobody else takes the task.
       expect(h.codex.run).toHaveBeenCalledTimes(1); expect(h.claude.run).not.toHaveBeenCalled(); expect(h.local.run).not.toHaveBeenCalled();
-      expect(task.reason).toMatch(/Готова к передаче.*сбой процесса/);
+      expect(task.reason).toMatch(/продолжу сама, исполнитель тот же \(codex_cli · gpt-x\).*сбой процесса/);
+      expect(task.handoff!.dispatches[1]).toMatchObject({ state: "scheduled", auto: true, executor: "codex_cli", model: "gpt-x" });
+      await h.service.withdrawDispatch(task.id, h.owner);
       expect(task.handoff!.dispatches[0]).toMatchObject({ state: "failed", changedFiles: ["result.txt"] });
-      expect(handoffStatus(task).label).toBe("Ошибка");
+      expect(task.reason).toMatch(/Готова к передаче.*отозвана владельцем/);
       await h.service.prepareContinuation(task.id, h.owner);
       const continuation = task.handoff!.prompts.at(-1)!;
       expect(continuation.source).toBe("continuation");
@@ -307,6 +315,100 @@ describe("D-28 owner dispatch to advanced executors", () => {
       expect(h.calls.at(-1)!.prompt).toContain("Продолжение работы");
     } finally { await h.close(); }
   });
+
+  const wants = (work: string) => ({ ...spec(work), checks: [{ type: "file_contains" as const, path: "result.txt", text: "готово" }] });
+  const write = (ctx: ExecutorRunContext, text: string) => writeFile(join(ctx.workdir!, "result.txt"), text);
+
+  it("D-31: remarks go back to the same model until the result is accepted; nobody else is asked", async () => {
+    const h = await harness({ step: async (n, ctx) => write(ctx, n < 3 ? `черновик ${n}` : "готово") });
+    try {
+      const { task } = await h.service.submit(h.agent, wants(h.work));
+      await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "opus", effort: "high", requestKey: "till-end-1" });
+      await vi.waitFor(() => expect(task.state, task.reason).toBe("verified"), { timeout: 9000 });
+      expect(h.claude.run).toHaveBeenCalledTimes(3); expect(h.codex.run).not.toHaveBeenCalled(); expect(h.local.run).not.toHaveBeenCalled();
+      expect(h.calls.map(call => [call.model, call.effort])).toEqual([["opus", "high"], ["opus", "high"], ["opus", "high"]]);
+      expect(h.calls[1]!.prompt).toContain("ПРОМПТ v1"); expect(h.calls[1]!.prompt).toContain("Продолжение работы"); expect(h.calls[1]!.prompt).toContain("file_contains");
+      expect(task.handoff!.dispatches.map(item => [Boolean(item.auto), item.state])).toEqual([[false, "finished"], [true, "finished"], [true, "finished"]]);
+    } finally { await h.close(); }
+  }, 15_000);
+
+  it("D-31: the same remark three times without any change of the result ends in the owner's decision, not in a loop", async () => {
+    const h = await harness({ step: async (_n, ctx) => write(ctx, "то же самое") });
+    try {
+      const { task } = await h.service.submit(h.agent, wants(h.work));
+      await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "opus", requestKey: "same-again-1" });
+      await vi.waitFor(() => expect(task.handoff!.dispatches.at(-1)!.stopped, task.reason).toMatch(/три раза подряд/), { timeout: 9000 });
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(h.claude.run).toHaveBeenCalledTimes(3); expect(task.state).toBe("paused"); expect(h.codex.run).not.toHaveBeenCalled();
+      expect(taskView(task)).toMatchObject({ needsOwner: true, next: expect.stringContaining("три раза подряд") });
+    } finally { await h.close(); }
+  }, 15_000);
+
+  it("tells an executor with its own branch, in every continuation too, that main is not his to change", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      const own = { ...task, worktree: { path: h.work, branch: "agent/x", repo: h.dir } } as typeof task;
+      const again = buildContinuationPrompt(own, "ПРОМПТ v1");
+      expect(again.match(/ничего в них не вливай/g)).toHaveLength(1);
+      expect(buildContinuationPrompt(own, again).match(/ничего в них не вливай/g)).toHaveLength(1);
+      expect(buildContinuationPrompt(task, "ПРОМПТ v1")).not.toContain("не вливай");
+    } finally { await h.close(); }
+  });
+
+  it("D-31: ever-changing but never accepted work stops after six tries", async () => {
+    const h = await harness({ step: async (n, ctx) => write(ctx, `версия ${n}`) });
+    try {
+      const { task } = await h.service.submit(h.agent, wants(h.work));
+      await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "opus", requestKey: "never-ends-1" });
+      await vi.waitFor(() => expect(task.handoff!.dispatches.at(-1)!.stopped, task.reason).toMatch(/сделано попыток: 6/), { timeout: 12_000 });
+      expect(h.claude.run).toHaveBeenCalledTimes(6);
+      // The owner's own press starts a new count.
+      await vi.waitFor(() => h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "sonnet", requestKey: "never-ends-2" }), { timeout: 5000 });
+      await vi.waitFor(() => expect(h.calls.at(-1)!.model).toBe("sonnet"), { timeout: 5000 });
+    } finally { await h.close(); }
+  }, 20_000);
+
+  it("D-31: a closed quota in the middle waits for its reset and goes on by itself with the same model", async () => {
+    const h = await harness({ step: async (n, ctx) => { await write(ctx, n === 1 ? "начато" : "готово"); return n === 1 ? { ok: false, failureClass: "quota_exhausted" as const, message: "Лимит подписки Claude исчерпан.", resetsAt: new Date(Date.now() + 3_600_000).toISOString() } : undefined; } });
+    try {
+      const { task } = await h.service.submit(h.agent, wants(h.work));
+      await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "opus", requestKey: "quota-mid-1" });
+      await vi.waitFor(() => expect(task.handoff!.dispatches, task.reason).toHaveLength(2), { timeout: 5000 });
+      await vi.waitFor(() => expect(task.reason).toMatch(/В очереди: .*(квота|лимит)/i), { timeout: 5000 });
+      expect(h.calls).toHaveLength(1); expect(handoffStatus(task).code).toBe("scheduled");
+      h.ledger.recordSuccess("claude_code"); h.ledger.recordQuotaReport("claude_code", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 0 }, { id: "week", label: "неделя", usedPercent: 10 }] });
+      h.service.kick();
+      await vi.waitFor(() => expect(task.state, task.reason).toBe("verified"), { timeout: 5000 });
+      expect(h.calls.map(call => call.model)).toEqual(["opus", "opus"]);
+    } finally { await h.close(); }
+  }, 15_000);
+
+  it("D-31: the owner's stop and pause are final; work left by the older rule is taken up after a restart", async () => {
+    const h = await harness({ holdRun: true, step: async (_n, ctx) => write(ctx, "рано") });
+    const { task } = await h.service.submit(h.agent, wants(h.work));
+    await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "opus", requestKey: "stop-mine-1" });
+    await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 5000 });
+    await h.service.stopDispatch(task.id, h.owner);
+    await vi.waitFor(() => expect(task.state, task.reason).toBe("paused"), { timeout: 5000 });
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(task.handoff!.dispatches).toHaveLength(1); expect(h.calls).toHaveLength(1);
+    // Exactly what lay in the store on 23.12.2026: Opus finished, the result was returned, nobody went on.
+    const { task: left } = await h.service.submit(h.agent, { ...wants(h.work), title: "Осталась", goal: "Другая работа" });
+    const at = new Date().toISOString();
+    left.handoff!.dispatches.push({ id: "d-old", requestKey: "old-press-1", by: "owner", requestedAt: at, executor: "claude_code", model: "opus", effort: "medium", promptVersion: 1, isolation: "shared", timeoutMinutes: 90, state: "finished", attemptN: 1, endedAt: at });
+    left.attempts.push({ n: 1, executor: "claude_code", startedAt: at, endedAt: at, dispatchId: "d-old", outcome: "succeeded", strategy: "manual-1", changedFiles: ["a.ts"] } as unknown as (typeof left.attempts)[number]);
+    left.reviews = [{ id: "r1", at, attempt: 1, revision: 1, decision: "continue", reason: "Нет проверки", nextStep: "Добавить проверку", criteria: [], evidenceIds: [] } as unknown as NonNullable<typeof left.reviews>[number]];
+    left.reason = "Готова к передаче. Приёмщик не подтвердил результат: Нет проверки"; left.spec.executor = "claude_code"; left.workdir = h.work;
+    await h.store.saveTask(left); await h.stop();
+    const again = await harness({ dir: h.dir, step: async (_n, ctx) => write(ctx, "готово") });
+    try {
+      const resumed = again.service.get(left.id)!;
+      await vi.waitFor(() => expect(resumed.state, resumed.reason).toBe("verified"), { timeout: 8000 });
+      expect(again.calls).toHaveLength(1); expect(again.calls[0]).toMatchObject({ model: "opus", effort: "medium" }); expect(again.calls[0]!.prompt).toContain("Добавить проверку");
+      expect(again.service.get(task.id)!.handoff!.dispatches).toHaveLength(1);
+    } finally { await again.close(); }
+  }, 25_000);
 
   it("refuses at once with the exact reason: exhausted quota, busy executor, disabled executor", async () => {
     const h = await harness({ holdRun: true });

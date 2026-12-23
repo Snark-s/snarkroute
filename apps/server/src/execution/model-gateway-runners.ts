@@ -49,7 +49,8 @@ type PricingCatalog = {
   warnings: string[];
 };
 import { openRouterCatalogCachePath, openRouterMappingsPath } from "../server-paths";
-import { isGeminiEnabled, isOpenRouterEnabled } from "../services/env";
+import { isGeminiEnabled, isGeminiFreeEnabled, isOpenRouterEnabled } from "../services/env";
+import { createGeminiFreeTextNodeRunner, geminiFreePricingQuote, GeminiFreeUnavailableError, GEMINI_FREE_MISSING_KEY_MESSAGE, GEMINI_FREE_MODEL, GEMINI_FREE_PROVIDER } from "../providers/gemini-free";
 import { assertModelInvocationPolicy, ModelRoutingPolicyError, modelRoutingPolicy, recordModelProviderFailure, SUBSCRIPTION_PROVIDERS } from "../services/model-routing-policy";
 
 export function guardProviderRunner(provider: string, runner: NodeRunner): NodeRunner {
@@ -74,6 +75,7 @@ export function createRemoteTextNodeRunner(modelResolver: ReturnType<typeof crea
   const openRouterRunner = guardProviderRunner("openrouter", createOpenRouterTextNodeRunner({ modelResolver }));
   const rawOpenRouterRunner = guardProviderRunner("openrouter", createOpenRouterTextNodeRunner());
   const geminiRunner = guardProviderRunner("gemini", createGeminiLlmNodeRunner());
+  const geminiFreeRunner = guardProviderRunner(GEMINI_FREE_PROVIDER, createGeminiFreeTextNodeRunner());
   const polzaRunner = guardProviderRunner("polza", createPolzaTextNodeRunner());
   const segmindRunner = guardProviderRunner("segmind", createSegmindNodeRunner("text"));
   const nvidiaRunner = guardProviderRunner("nvidia", createNvidiaNemotronTextNodeRunner());
@@ -121,6 +123,13 @@ export function createRemoteTextNodeRunner(modelResolver: ReturnType<typeof crea
     if (executionProvider === "polza" && providerModelId) return polzaRunner({ ...input, params: { ...params, model: providerModelId } });
     if (executionProvider === "segmind") return segmindRunner({ ...input, params: { ...params, model: providerModelId ?? params.model } });
     if (executionProvider === "nvidia") return nvidiaRunner({ ...input, params: { ...params, model: providerModelId ?? params.model } });
+    // Free channel first and on its own: a missing key or a spent free quota fails here, it never falls through to the
+    // paid Gemini branch below (fail-closed, D-17).
+    if (executionProvider === GEMINI_FREE_PROVIDER) {
+      if (!isGeminiFreeEnabled()) throw new GeminiFreeUnavailableError(GEMINI_FREE_MISSING_KEY_MESSAGE);
+      const freeModelId = providerModelId ?? GEMINI_FREE_MODEL;
+      return geminiFreeRunner({ ...input, params: { ...params, model: freeModelId, providerModelId: freeModelId } });
+    }
     if (executionProvider === "gemini" && providerModelId) return geminiRunner({ ...input, params: { ...params, model: providerModelId } });
     const providerMode = providerModeParam(params.providerMode);
     const requestedModel = stringValue(params.model);
@@ -333,6 +342,11 @@ export async function quoteModelExecutingNode(options: {
       const model = openRouterCatalog?.models.find((entry) => entry.id === providerModelId);
       const quote = openRouterQuote(stringValue(params.model) ?? providerModelId, providerModelId, "text.generate", params, pricingForModel(openRouterPricing, providerModelId) ?? model?.pricing, openRouterPricing);
       return { selected: withResolvedPricing(quote, options.nodeType, params, pricingState.providerCatalog), alternatives: [], warnings };
+    }
+    if (executionProvider === GEMINI_FREE_PROVIDER) {
+      // Zero with its provenance, not "unknown": the free channel keeps a cost object like every other provider.
+      const quote = geminiFreePricingQuote(providerModelId || GEMINI_FREE_MODEL, stringValue(params.model));
+      return { selected: withResolvedPricing(quote, options.nodeType, params, pricingState.providerCatalog), alternatives: [], warnings: quote.warnings ?? [] };
     }
     if (executionProvider === "gemini") {
       const quote = geminiQuote(stringValue(params.model) ?? providerModelId, providerModelId, "text.generate", params, geminiPricingConfig);

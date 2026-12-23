@@ -1,6 +1,7 @@
 """Exercise the real Tasks panel against synthetic responses. No server or owner account needed."""
 import json
 import os
+import re
 import subprocess
 import tempfile
 from collections import Counter
@@ -63,6 +64,9 @@ def exercise(page, dist):
         if route.request.method == "POST" and path.endswith(("/budget", "/owner-review", "/clarify", "/open-file")) and route.request.url.startswith(ORIGIN + "/"):
             writes.append((path.rsplit("/", 1)[1], route.request.post_data_json))
             return route.fulfill(json={"ok": True})
+        if route.request.method == "POST" and route.request.url == ORIGIN + "/api/agent-ops/secretary/telegram":
+            responses["secretary/telegram"].update(route.request.post_data_json)
+            return route.fulfill(json=dict(ok=True, telegram=responses["secretary/telegram"]))
         if not route.request.url.startswith(ORIGIN + "/") or route.request.method != "GET":
             errors.append("Unexpected request " + path)
             return route.abort()
@@ -129,6 +133,36 @@ def exercise(page, dist):
     page.locator("#tasks-mine small", has_text="0").wait_for()
     assert not errors, errors
     print("Independent updates, partial outage and recovery passed", dict(calls), flush=True)
+    # The owner chose Opus after Luna: the waiting choice comes first, and the bot can be told to keep silent.
+    task.update(state="paused", spec=dict(dispatch="manual"), attempts=[dict(n=1, executor="codex_cli", model="gpt-5.6-luna", outcome="succeeded")],
+                handoff=dict(dispatches=[dict(id="d", executor="claude_code", model="opus", state="scheduled", auto=True, requestedAt=AT)]),
+                view=dict(status="queued", label="В очереди", stage="Доработка ждёт запуска", reason="Ждёт лимита Claude", next="", needsOwner=False))
+    responses["secretary/telegram"] = dict(ok=True, telegram=dict(configured=True, paired=True, botName="fixture_bot", minIntervalMinutes=15, quiet=False), configured=True, paired=True, botName="fixture_bot", minIntervalMinutes=15, quiet=False)
+    page.reload()
+    evidence = page.locator("article", has_text=task["title"]).first
+    expect(evidence).to_contain_text("Claude · opus")
+    expect(evidence).not_to_contain_text(re.compile("luna", re.I))
+    page.locator("summary", has_text=re.compile("^Служебное")).click()
+    page.locator("summary", has_text=re.compile("^Бот Секретаря в Telegram")).first.click()
+    bot = page.locator("summary", has_text="@fixture_bot подключён")
+    bot.evaluate("""e => { for (; e; e = e.parentElement) if (e.tagName === 'DETAILS') e.open = true; }""")
+    silence = page.get_by_label("Не писать мне", exact=False)
+    expect(silence).not_to_be_checked()
+    silence.click()
+    expect(page.locator("summary", has_text="@fixture_bot молчит")).to_be_visible()
+    expect(silence).to_be_checked()
+    if os.environ.get("WORKSHOP_SHOTS"):
+        silence.scroll_into_view_if_needed()
+        page.screenshot(path=str(Path(os.environ["WORKSHOP_SHOTS"]) / "telegram-quiet.png"))
+        evidence.scroll_into_view_if_needed()
+        page.screenshot(path=str(Path(os.environ["WORKSHOP_SHOTS"]) / "task-chosen.png"))
+    assert not errors, errors
+    print("Queue names the chosen model, silent bot passed", flush=True)
+    for key in ("attempts", "handoff", "view"):
+        task.pop(key)
+    task.update(state="running", spec={})
+    responses["secretary/telegram"] = dict(configured=False)
+    refresh.click()
     widths = (390, 1280, 1366, 1440, 1920)
     for width in widths:
         page.set_viewport_size({"width": width, "height": 900})

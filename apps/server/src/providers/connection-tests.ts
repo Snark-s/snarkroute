@@ -6,6 +6,7 @@ import {
   type ProviderConnectionTest
 } from "@snarkroute/core";
 import { createGeminiProviderAdapter } from "@snarkroute/gemini";
+import { createGeminiFreeClient, GEMINI_FREE_MODELS } from "./gemini-free";
 import { createKieClient, listDocumentedKieModels } from "@snarkroute/kie";
 
 import { createOpenRouterProviderAdapter } from "@snarkroute/openrouter";
@@ -20,6 +21,14 @@ export async function testProviderConnection(provider: string): Promise<Provider
   switch (provider.trim().toLowerCase()) {
     case "gemini":
       return testAdapter(createGeminiProviderAdapter());
+    // The free channel is checked with its own key only: a missing key is a failure, never a paid-key check.
+    case "gemini_free":
+      return runLiveTest("Gemini (бесплатный канал)", async () => {
+        const models = await createGeminiFreeClient().listModels(AbortSignal.timeout(10_000));
+        const found = GEMINI_FREE_MODELS.filter(id => models.some(model => model.name.replace(/^models\//, "") === id));
+        if (!found.length) throw new Error(`Проект не видит модели ${GEMINI_FREE_MODELS.join(", ")}.`);
+        return verifiedProviderConnection(`Ключ бесплатного проекта Gemini принят; в списке видны: ${found.join(", ")}. Успешный вызов этим не подтверждён.`, { modelCount: models.length });
+      });
     case "tripo":
       return runLiveTest("Tripo", async () => {
         const { data } = await createTripoClient().testConnection();

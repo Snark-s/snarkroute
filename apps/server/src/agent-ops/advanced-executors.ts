@@ -62,6 +62,7 @@ export function genericTransport(adapter: ExecutorAdapter, probe: () => Executor
 
 export class AdvancedExecutors {
   private members?: AdvancedMember[];
+  private added: { freehandAdded?: boolean; geminiFreeAdded?: boolean } = {};
   private refreshAt = 0;
   constructor(private readonly deps: {
     store: Pick<AgentOpsStore, "readState" | "writeState">; ledger: QuotaLedger; adapters: ExecutorAdapter[];
@@ -73,12 +74,16 @@ export class AdvancedExecutors {
 
   async list(): Promise<AdvancedMember[]> {
     if (!this.members) {
-      const saved = await this.deps.store.readState<{ executors?: AdvancedMember[]; freehandAdded?: boolean }>(STATE, {});
+      const saved = await this.deps.store.readState<{ executors?: AdvancedMember[]; freehandAdded?: boolean; geminiFreeAdded?: boolean }>(STATE, {});
       this.members = Array.isArray(saved.executors) ? saved.executors.filter(member => typeof member?.id === "string") : DEFAULT_ADVANCED_EXECUTORS.map(id => ({ id, enabled: true, addedAt: new Date(this.now()).toISOString() }));
-      if (!saved.freehandAdded && this.deps.adapters.some(adapter => adapter.id === "freehand_cli")) {
-        if (!this.members.some(member => member.id === "freehand_cli")) this.members.push({ id: "freehand_cli", enabled: true, addedAt: new Date(this.now()).toISOString() });
-        await this.deps.store.writeState(STATE, { executors: this.members, freehandAdded: true });
+      // Added to the owner's list once; if he removes one later, it stays removed.
+      this.added = { freehandAdded: saved.freehandAdded, geminiFreeAdded: saved.geminiFreeAdded };
+      const fresh = ([["freehand_cli", "freehandAdded"], ["gemini_free", "geminiFreeAdded"]] as const).filter(([id, mark]) => !this.added[mark] && this.deps.adapters.some(adapter => adapter.id === id));
+      for (const [id, mark] of fresh) {
+        if (!this.members.some(member => member.id === id)) this.members.push({ id, enabled: true, addedAt: new Date(this.now()).toISOString() });
+        this.added[mark] = true;
       }
+      if (fresh.length) await this.deps.store.writeState(STATE, { executors: this.members, ...this.added });
     }
     return structuredClone(this.members);
   }
@@ -93,13 +98,13 @@ export class AdvancedExecutors {
     else if (action === "remove") members.splice(index, 1);
     else members[index].enabled = action === "enable";
     this.members = members;
-    await this.deps.store.writeState(STATE, { executors: members, freehandAdded: true });
+    await this.deps.store.writeState(STATE, { executors: members, ...this.added, freehandAdded: true });
     return structuredClone(members);
   }
 
   /** Catalog executors that may be added (the dispatch list itself never hard-codes them). */
   candidates(members: AdvancedMember[]): Array<{ id: string; label: string; hasModelList: boolean }> {
-    return this.deps.adapters.filter(adapter => !members.some(member => member.id === adapter.id) && adapter.profile.editsFiles && !adapter.profile.gatewayManaged)
+    return this.deps.adapters.filter(adapter => !members.some(member => member.id === adapter.id) && adapter.profile.editsFiles && (!adapter.profile.gatewayManaged || adapter.id === "gemini_free"))
       .map(adapter => ({ id: adapter.id, label: adapter.label, hasModelList: this.deps.transports.some(transport => transport.executorId === adapter.id) }));
   }
 

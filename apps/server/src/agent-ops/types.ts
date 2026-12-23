@@ -113,13 +113,13 @@ export type HandoffCard = { title?: string; summary?: string; why?: string; bene
 /** One saved version of the self-contained prompt for an advanced executor. */
 export type HandoffPromptVersion = { n: number; text: string; at: string; by: string; source: "submitted" | "generated" | "owner_edit" | "continuation" };
 export type HandoffDispatchState = "scheduled" | "sending" | "accepted" | "running" | "finished" | "failed" | "refused" | "withdrawn";
-/** One press of «Отправить исполнителю»: exactly one executor attempt, never an automatic fallback (D-28). */
+/** One attempt of the executor and model the owner chose, never of another one (D-28). `auto` — the queue itself went on with the same choice (D-31). */
 export type HandoffDispatch = {
   id: string; requestKey: string; by: string; requestedAt: string;
   executor: string; model: string; effort?: string; promptVersion: number;
   workspace?: string; isolation?: "shared" | "worktree"; permissions?: { shell?: "none" | "tests" | "workspace"; network?: boolean }; timeoutMinutes: number;
   state: HandoffDispatchState; /** D-28 clarification: a saved owner authorization, not a started attempt. */
-  deferred?: boolean; attemptN?: number; pid?: number; sessionId?: string; actualModel?: string;
+  deferred?: boolean; auto?: boolean; /** D-31: why the queue stopped going on by itself after this dispatch. */ stopped?: string; attemptN?: number; pid?: number; sessionId?: string; actualModel?: string;
   acceptedAt?: string; endedAt?: string; reason?: string; changedFiles?: string[];
 };
 export type HandoffState = { prompts: HandoffPromptVersion[]; dispatches: HandoffDispatch[]; promptCopiedAt?: string };

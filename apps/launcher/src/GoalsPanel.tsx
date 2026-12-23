@@ -11,7 +11,7 @@ import { AdvancedDispatchPanel } from "./AdvancedDispatch";
 import { SecretaryBotPanel } from "./SecretaryBotPanel";
 import type { AttentionRow } from "./attention";
 import { ProgressNote, TaskLinks } from "./TaskLinks";
-import { launchQueue, moveQueueRank, taskUrl, attemptChips, readBoardPages, closedGoal, goalBucket, needsOwnerReview, OWNER_JOB, regularJobOf, reviewerLabels, taskGroups, manualStatus, dispatchNeedsReconciliation, usageByBucket, ownerAccepted, modelLabel, type Bucket, type Job, type QueueTask } from "./tasksModel";
+import { launchQueue, moveQueueRank, taskUrl, attemptChips, readBoardPages, closedGoal, goalBucket, needsOwnerReview, OWNER_JOB, regularJobOf, reviewerLabels, taskGroups, manualStatus, dispatchNeedsReconciliation, usageByBucket, ownerAccepted, modelLabel, workerLabel, type Bucket, type Job, type QueueTask } from "./tasksModel";
 import "./GoalsPanel.css";
 
 type Stage = { id: string; title: string; state: string; reason: string; after: string[]; agentId: string; updatedAt: string };
@@ -448,7 +448,7 @@ function GoalRow({ goal, tasks, busy, onClose, service, onHandoff }: { goal: Goa
 
 function TaskEvidence({ task, brief }: { task: QueueTask; brief?: boolean }) {
   const view = viewOf(task), last = task.attempts?.at(-1), chosen = task.handoff?.dispatches?.at(-1), files = task.result?.changedFiles?.length ?? 0;
-  const actor = last?.executor ? modelLabel(last.executor, last.model) : chosen?.executor ? modelLabel(chosen.executor, chosen.model) : "";
+  const actor = workerLabel(last, chosen);
   return <div className="taskGuide" data-status={view.status}>
     <strong>{STATUS_ICON[view.status]} {view.label}{view.stage && view.stage !== view.label ? ` · ${view.stage}` : ""}</strong>
     <div>{view.reason}</div>

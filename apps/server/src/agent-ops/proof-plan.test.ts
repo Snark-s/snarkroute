@@ -9,7 +9,7 @@ import { evidenceText } from "./acceptor";
 import { defaultComputerModeState, effectiveComputerMode } from "./computer-mode";
 import type { ExecutorAdapter } from "./executors";
 import { LockManager } from "./locks";
-import { planProof, prepareEnvironment, PART_CHARS } from "./proof-plan";
+import { planProof, prepareEnvironment, resultFiles, PART_CHARS } from "./proof-plan";
 import { QuotaLedger } from "./quota-ledger";
 import { ResourceDispatcher } from "./resources";
 import { AgentOpsStore } from "./store";
@@ -70,15 +70,17 @@ describe("the Acceptor plans and runs the proof itself", () => {
     } finally { await h.close(); }
   }, 30_000);
 
-  it("reports a real defect from a failing check, does not ask the model and never reruns the executor", async () => {
+  it("reports a real defect from a failing check without asking the model; the same defect ends the retries and a recheck never starts the executor", async () => {
     const h = await harness(dir => put(dir, "app/extra.mjs", "export const value = ;\n"));
     try {
-      const task = await h.submit(); await h.send(task.id); await settled(task, "paused");
-      expect(task.proof?.obstacle?.code).toBe("defect");
-      expect(h.reviews).toHaveLength(0); expect(h.run).toHaveBeenCalledTimes(1);
+      const task = await h.submit(); await h.send(task.id);
+      // D-31: the executor gets the defect back; the third identical result stops it.
+      await vi.waitFor(() => expect(task.handoff!.dispatches.at(-1)!.stopped, task.reason).toMatch(/три раза подряд/), { timeout: 15_000 });
+      await settled(task, "paused"); expect(task.proof?.obstacle?.code).toBe("defect");
+      expect(h.reviews).toHaveLength(0); expect(h.run).toHaveBeenCalledTimes(3);
       await put(task.worktree!.path, "app/extra.mjs", "export const value = 2;\n");
       await whenFree(() => h.service.recheck(task.id, h.owner)); await settled(task, "verified");
-      expect(h.run).toHaveBeenCalledTimes(1);
+      expect(h.run).toHaveBeenCalledTimes(3);
     } finally { await h.close(); }
   }, 30_000);
 
@@ -113,13 +115,84 @@ describe("the Acceptor plans and runs the proof itself", () => {
   it("says that nothing was produced instead of calling it a defect", async () => {
     const h = await harness(async () => undefined);
     try {
-      const task = await h.submit(); await h.send(task.id); await settled(task, "paused");
-      expect(task.proof?.obstacle?.code).toBe("no_result"); expect(h.reviews).toHaveLength(0);
+      const task = await h.submit(); await h.send(task.id);
+      await vi.waitFor(() => expect(task.handoff!.dispatches.at(-1)!.stopped, task.reason).toMatch(/три раза подряд/), { timeout: 15_000 });
+      expect(h.reviews).toHaveLength(0);
+      await vi.waitFor(() => expect(task.proof?.obstacle?.code).toBe("no_result")); expect(h.run).toHaveBeenCalledTimes(3);
     } finally { await h.close(); }
   }, 30_000);
 
   it("keeps the submitter from forging the Acceptor's own observations", () => {
     for (const type of ["change", "change_list", "report", "service_state"]) expect(() => normalizeSpec({ goal: "x", checks: [{ type } as never] })).toThrow("Неизвестный тип");
+  });
+});
+
+/** A repository whose main branch moved on after the task's worktree was created. */
+async function movedMain() {
+  const dir = await mkdtemp(join(tmpdir(), "base-")), repo = join(dir, "repo"), tree = join(dir, "tree");
+  await put(repo, "app/package.json", JSON.stringify({ name: "app" }));
+  await put(repo, "app/value.js", "export const value = 1;\n");
+  git(repo, "init", "-q", "-b", "main"); git(repo, "add", "."); git(repo, "commit", "-qm", "база");
+  const recorded = git(repo, "rev-parse", "HEAD").trim();
+  git(repo, "worktree", "add", "-q", "-b", "agent/t", tree, "HEAD");
+  for (const name of ["one", "two", "three"]) await put(repo, `other/${name}.js`, `export const ${name} = 1;\n`);
+  git(repo, "add", "."); git(repo, "commit", "-qm", "главная ветка ушла вперёд");
+  const moved = git(repo, "rev-parse", "HEAD").trim();
+  const task = { workdir: tree, worktree: { path: tree, branch: "agent/t", repo }, spec: { goal: "x" },
+    attempts: [{ n: 1, baseline: { kind: "git", head: recorded, entries: {}, capturedAt: "" } }] } as never;
+  return { dir, repo, tree, recorded, moved, task };
+}
+
+describe("the base of the proof does not go stale when the main branch moves on", () => {
+  it("shows the task's own commit on top of the new main, not the commits it took in", async () => {
+    const { dir, tree, recorded, moved, task } = await movedMain();
+    try {
+      git(tree, "merge", "-q", "--ff-only", "main");
+      await put(tree, "app/value.js", "export const value = 2;\n");
+      git(tree, "commit", "-aqm", "своя работа");
+      expect(git(tree, "diff", "--name-only", recorded).trim().split("\n").sort()).toContain("other/one.js");
+      const result = await resultFiles(task);
+      expect(result.files).toEqual(["app/value.js"]);
+      expect(result.base).toBe(moved);
+    } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+  });
+
+  it("keeps every own commit when the branch merged the main branch in the middle of the work", async () => {
+    const { dir, tree, moved, task } = await movedMain();
+    try {
+      await put(tree, "app/first.js", "export const first = 1;\n");
+      git(tree, "add", "."); git(tree, "commit", "-qm", "первая часть");
+      git(tree, "merge", "-q", "--no-edit", "main");
+      await put(tree, "app/second.js", "export const second = 1;\n");
+      git(tree, "add", "."); git(tree, "commit", "-qm", "вторая часть");
+      const result = await resultFiles(task);
+      expect(result.files).toEqual(["app/first.js", "app/second.js"]);
+      expect(result.base).toBe(moved);
+    } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+  });
+
+  it("does not count files of the main branch brought over by a copy instead of a merge", async () => {
+    const { dir, repo, tree, task } = await movedMain();
+    try {
+      for (const name of ["one", "two", "three"]) await put(tree, `other/${name}.js`, `export const ${name} = 1;\n`);
+      git(tree, "add", "."); git(tree, "commit", "-qm", "перенёс main копией");
+      await put(tree, "app/value.js", "export const value = 2;\n"); await put(tree, "other/two.js", "export const two = 22;\n");
+      git(tree, "commit", "-aqm", "своя работа");
+      // The main branch goes on; the copied files keep an older version of it.
+      await put(repo, "other/one.js", "export const one = 11;\n"); git(repo, "commit", "-aqm", "main дальше");
+      expect((await resultFiles(task)).files).toEqual(["app/value.js", "other/two.js"]);
+      // An uncommitted edit of a copied file is the task's own again.
+      await put(tree, "other/three.js", "export const three = 33;\n");
+      expect((await resultFiles(task)).files).toContain("other/three.js");
+    } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+  });
+
+  it("shows work that is not committed yet and leaves a base that holds no result alone", async () => {
+    const { dir, tree, task } = await movedMain();
+    try {
+      await put(tree, "app/value.js", "export const value = 3;\n");
+      expect((await resultFiles(task)).files).toEqual(["app/value.js"]);
+    } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
   });
 });
 

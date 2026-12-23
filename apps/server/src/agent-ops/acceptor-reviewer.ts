@@ -15,6 +15,10 @@ export type ReviewInput = { task: AgentTask; evidence: TaskEvidence[]; verdicts:
 export type ReviewerResult = { status: "reviewed"; review: ModelReview; reviewer: { executor: string; model?: string; level: "local" | "strong" } } | { status: "waiting"; reason: string; resourceWait?: boolean } | { status: "error"; reason: string };
 export interface AcceptanceReviewer { review(input: ReviewInput): Promise<ReviewerResult> }
 class ReviewerResourceWait extends Error {}
+/** Room for the answer and the reasoning of an API reviewer. */
+const REPLY_TOKENS = 16_000;
+/** Reviews that count against the budget. A request refused before any model ran is not a review. */
+const reviewsSpent = (task: AgentTask) => (task.reviewRuns ?? []).filter(run => run.purpose !== "goldfish" && !(run.outcome === "failed" && /request failed \(4\d\d\)/.test(run.error ?? ""))).length;
 
 /** Same catalog adapters, quota ledger, dispatcher and ai.text path as execution.
  * No executor conversation, write tools, network or delegated tokens. Paid API only per D-20: when no subscription
@@ -27,7 +31,7 @@ export class CatalogAcceptanceReviewer implements AcceptanceReviewer {
     const subscriptionRunsLeft = () => input.subscriptionRunsLeft?.() ?? (task.spec.budget?.subscriptionRuns ?? this.deps.registry.policyForAgent(task.agentId).chainBudget.subscriptionRuns) -
       task.attempts.reduce((sum, attempt) => sum + (attempt.modelCalls ? attempt.modelCalls.filter(call => call.tier === "subscription").length : this.deps.adapters.find(a => a.id === attempt.executor)?.profile.costTier === "subscription" ? 1 : 0), 0) -
       (task.reviewRuns ?? []).filter(run => this.deps.adapters.find(a => a.id === run.executor)?.profile.costTier === "subscription").length;
-    if ((task.reviewRuns ?? []).filter(run => run.purpose !== "goldfish").length >= (task.spec.review?.maxRuns ?? 12)) return { status: "waiting", reason: "Бюджет запусков проверяющей модели исчерпан; требуется пересмотр бюджета поручителем." };
+    if (reviewsSpent(task) >= (task.spec.review?.maxRuns ?? 12)) return { status: "waiting", reason: "Бюджет запусков проверяющей модели исчерпан; требуется пересмотр бюджета поручителем." };
     const images=[...new Map(input.evidence.filter(e=>e.ok&&e.imageInput).map(e=>[e.imageInput!.path,e.imageInput!])).values()];
     if(images.length>8)return{status:"error",reason:"Для одной визуальной проверки разрешено до восьми изображений."};
     if(images.length&&level==="local")return{status:"error",reason:"Изображения требуют подключённого сильного мультимодального исполнителя."};
@@ -43,14 +47,16 @@ export class CatalogAcceptanceReviewer implements AcceptanceReviewer {
     const candidates = rankExecutors({ spec: readonlyTask.spec, policy, adapters, probes });
     // D-20 (owner, 14.11.2026): API reviewers come last, so they run only when every subscription reviewer was skipped.
     // They are not the task's executors, so the task's executor list does not restrict them; independence is by family.
-    const apiAdapters = level === "strong" && input.apiReviewers ? await input.apiReviewers().catch(() => [] as ExecutorAdapter[]) : [];
+    // The reviewer that already judged this task goes first: the order of the list follows prices and changes every day.
+    const judged = (id: string) => task.reviewRuns?.some(run => run.executor === id && run.outcome === "succeeded") ? 0 : 1;
+    const apiAdapters = level === "strong" && input.apiReviewers ? (await input.apiReviewers().catch(() => [] as ExecutorAdapter[])).sort((a, b) => judged(a.id) - judged(b.id)) : [];
     for (const adapter of apiAdapters) {
       adapters.push(adapter);
       probes.set(adapter.id, await adapter.probe());
       candidates.push({ executorId: adapter.id, label: adapter.label, suitable: true, reasons: [], tier: "subscription", installed: true, authenticated: true } as (typeof candidates)[number]);
     }
     const isApi = (id: string) => apiAdapters.some(adapter => adapter.id === id);
-    const notes: string[] = []; let resourceWait=false;
+    const notes: string[] = []; let resourceWait=false, refused: string | undefined;
     for (const candidate of candidates) {
       const probe = probes.get(candidate.executorId)!;
       if (!candidate.suitable || !probe.installed || probe.authenticated === false) { notes.push(`${candidate.label}: ${candidate.suitable ? probe.detail ?? "недоступен" : candidate.reasons.join("; ")}`); continue; }
@@ -60,6 +66,8 @@ export class CatalogAcceptanceReviewer implements AcceptanceReviewer {
         if(saved[key] && saved[key].complete!==false && !saved[key].passed) return {status:"error",reason:`Пригодность локальной модели ${probe.model??"?"} не подтверждена сохранёнными контрольными примерами; требуется сильная модель. Новая аренда и повторная калибровка не выполнялись (${key}).`};
       }
       const adapter = adapters.find(item => item.id === candidate.executorId)!;
+      const window = isApi(adapter.id) ? probe.maxContextTokens : undefined, needed = Math.ceil(prompt.length / 3) + REPLY_TOKENS;
+      if (window && needed > window) { notes.push(`${adapter.label}: проверке нужно ~${needed} токенов, модель вмещает ${window}`); continue; }
       if(images.length&&adapter.id!=="codex_cli"){notes.push(`${adapter.label}: входные изображения не подключены к этому проверяющему транспорту`);continue;}
       if (adapter.resourceRequest(readonlyTask, probe).class === "heavy" && !policy.canUseHeavyGpu) { notes.push(`${adapter.label}: политика поручителя не разрешает тяжёлую работу GPU`); continue; }
       const availability = isApi(adapter.id) ? { usable: true, reason: "" } : this.deps.ledger.availability(adapter.id, adapter.profile.costTier);
@@ -81,7 +89,7 @@ export class CatalogAcceptanceReviewer implements AcceptanceReviewer {
       try {
         const run = async (text: string) => {
           if (input.signal.aborted) throw new Error("Проверка приостановлена или отменена.");
-          if ((task.reviewRuns ?? []).filter(run => run.purpose !== "goldfish").length >= (task.spec.review?.maxRuns ?? 12)) throw new ReviewerResourceWait("Бюджет запусков проверяющей модели исчерпан; результат не принят.");
+          if (reviewsSpent(task) >= (task.spec.review?.maxRuns ?? 12)) throw new ReviewerResourceWait("Бюджет запусков проверяющей модели исчерпан; результат не принят.");
           if (adapter.profile.costTier === "subscription" && !isApi(adapter.id) && subscriptionRunsLeft() <= 0) throw new ReviewerResourceWait("Общий бюджет подписочных модельных шагов исчерпан; результат не принят.");
           if (!activeLease) {
             const next = await this.deps.dispatcher.acquire({ ...adapter.resourceRequest(readonlyTask, probe), holder: task.id, agentId: `acceptor:${task.id}`, origin: "agent", purpose: `Приёмщик · ${task.id} · ${level}`, ttlMs: 300000 });
@@ -142,9 +150,14 @@ export class CatalogAcceptanceReviewer implements AcceptanceReviewer {
         }
         const result = await run(prompt);
         return { status: "reviewed", review: result.parsed, reviewer: { executor: adapter.id, model: result.model, level } };
-      } catch (error) { return error instanceof ReviewerResourceWait ? { status:"waiting",reason:error.message,resourceWait:!(/Бюджет|бюджет/.test(error.message)) } : {status:"error",reason:String(error instanceof Error?error.message:error)}; }
+      } catch (error) {
+        // Refused by the provider before any answer: the next allowed API reviewer takes the same evidence.
+        const text = String(error instanceof Error ? error.message : error);
+        if (isApi(adapter.id) && !input.signal.aborted && !(error instanceof ReviewerResourceWait) && /request failed \(\d{3}\)|did not return text|not available through/i.test(text)) { refused = text; notes.push(`${adapter.label}: ${text.slice(0, 200)}`); continue; }
+        return error instanceof ReviewerResourceWait ? { status:"waiting",reason:error.message,resourceWait:!(/Бюджет|бюджет/.test(error.message)) } : {status:"error",reason:String(error instanceof Error?error.message:error)}; }
       finally { clearInterval(heartbeat); end(); if (activeLease) this.deps.dispatcher.release(activeLease.id); }
     }
+    if (refused) return { status: "error", reason: `Проверяющие модели отказали. ${notes.join("; ")}`.slice(0, 2000) };
     return { status: "waiting", reason: `Проверяющая модель (${level}) ожидается: ${notes.join("; ") || "нет разрешённых кандидатов"}.`,resourceWait };
   }
 }

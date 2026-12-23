@@ -5,7 +5,6 @@ import { ProjectContext } from "./ProjectContext";
 import { projectPreset } from "./projectLinks";
 import { PROJECT_PRIORITY, PROJECT_STATUS, day, daysLeft } from "./ProjectCard";
 import { useWorkshopResource } from "./workshopActivity";
-import { updateShortcuts, withProject } from "./shortcuts";
 import { dataFailure } from "./workshopResource";
 import { DiscoveryStatus, discoveryMatch, type DiscoveryData, type WorkshopRequest } from "./WorkshopToolsCatalog";
 
@@ -81,7 +80,6 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
   const projects = data.value ?? [];
   const selected = projects.find(project => project.id === selectedId);
   const openedId = active ? selected?.id : undefined, openedTitle = selected && projectTitle(selected);
-  useEffect(() => { if (openedId && openedTitle) updateShortcuts(state => withProject(state, { id: openedId, title: openedTitle })); }, [openedId, openedTitle]);
   const shown = projects.filter(project => discoveryMatch(query, projectTitle(project), project.path) && (!status || (cards[project.id]?.status ?? "none") === status));
   const editable = canEdit && request && (data.state === "empty" || data.state === "ready") ? request : undefined;
 

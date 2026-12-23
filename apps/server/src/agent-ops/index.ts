@@ -56,6 +56,7 @@ import { IntegrationService } from "./integration";
 import { launchSource } from "../services/workshop-version";
 import { AdvancedDispatch, codexTransport } from "./advanced-transports";
 import { FreehandExecutor } from "./freehand-executor";
+import { geminiFreeExecutor } from "./gemini-free-executor";
 import { CouncilService, estimateTextCostUsd, type AdvisorModel } from "./ladder";
 import { ProviderSpendService } from "./provider-spend";
 import { modelFamily } from "./goldfish";
@@ -262,6 +263,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     // Free routes are found by price first (listFreeApiModels); paid ones come from the reviewer selection with a price
     // and the owner's weekly limit. Each executor caches its list for 10 minutes.
     adapters.push(new ApiAgentExecutor("free", { models: () => listFreeApiModels(), runText: cloudText, spend: providerSpend }));
+    adapters.push(geminiFreeExecutor({ runText: cloudText, spend: providerSpend }));
     adapters.push(new ApiAgentExecutor("paid", { models: () => listApiReviewerModels(async provider => (await providerSpend.remainingUsd(provider)) > 0), runText: cloudText, spend: providerSpend }));
   }
   let toolCatalog: { list: CapabilityCatalog["list"] } | undefined;
@@ -880,6 +882,7 @@ async function listAdvisorModels(prompt: string, mode: "council" | "top"): Promi
  * D-18: Goldfish reviewers from the shared catalog when no subscription is usable. Same semantic selector as the
  * ladder's advisers, without subscriptions and local models, one family at a time; models the owner hid are left out.
  */
+const REVIEWER_CONTEXT = 100_000;
 export async function listApiReviewerModels(spendable: (provider: string) => Promise<boolean> = async () => true): Promise<ApiReviewerModel[]> {
   const [{ loadLiveModelCatalogV1 }, { modelOptionsForNodeV1 }, { selectSemanticModelOptionV1 }, { modelCostTier }, exposure] = await Promise.all([
     import("../routes/models"), import("../services/model-catalog-v1"), import("../services/semantic-model-selection"), import("../services/model-routing-policy"), import("../services/model-exposure")
@@ -889,6 +892,8 @@ export async function listApiReviewerModels(spendable: (provider: string) => Pro
     .filter(option => !exposure.modelExposureBlock(policy, { provider: option.provider, providerModelId: option.providerModelId, id: option.id, metadata: option.metadata as Record<string, unknown> | undefined }));
   const familyOf = (option: { id: string; displayName: string }) => modelFamily("", `${option.id} ${option.displayName}`);
   const out: ApiReviewerModel[] = [];
+  // Small windows are left out before the picks: they are many, and the number of picks is limited.
+  options = options.filter(option => { const known = Number(option.metadata?.contextLength ?? option.metadata?.context_length); return !(known > 0 && known < REVIEWER_CONTEXT); });
   for (let pick = 0, guard = 0; pick < 20 && options.length && guard < 80; guard += 1) {
     const result = await selectSemanticModelOptionV1(options, { nodeType: "ai.text", prompt: "Independent design and code review: find blockers, answer strict JSON.", preferences: { quality: "high", reasoning: "high" },
       routingPolicy: { allowPaid: true, localModels: "exclude", subscriptionModels: "exclude" } });
@@ -898,6 +903,8 @@ export async function listApiReviewerModels(spendable: (provider: string) => Pro
     const metadata = { ...(option.metadata ?? {}), ...(route?.metadata ?? {}) } as Record<string, unknown>, pricing = route?.pricing ?? option.pricing ?? await providerPrices.textPrice(result.selectedProvider, result.selectedProviderModelId);
     const tier = modelCostTier(result.selectedProvider, result.selectedProviderModelId, metadata, pricing, route?.outputTypes ?? option.outputTypes);
     const family = familyOf(option), context = Number(metadata.contextLength ?? metadata.context_length ?? 128_000);
+    // A small model must not use up the only place of its family.
+    if (context < REVIEWER_CONTEXT) { options = options.filter(item => item.id !== option.id); continue; }
     // A paid route without a fresh price or without the owner's weekly limit is dropped alone: the same model through
     // another provider (Polza, OpenRouter) may still be payable, so the family stays available.
     if (tier !== "free" && (tier !== "paid_or_unknown" || !pricing || !(await spendable(result.selectedProvider)))) { options = options.filter(item => item.id !== option.id); continue; }
@@ -911,7 +918,8 @@ export async function listApiReviewerModels(spendable: (provider: string) => Pro
   const fullReview = "x".repeat(150_000);
   const cost = (model: ApiReviewerModel) => model.tier === "free" ? 0 : reviewCostUsd(model, fullReview) ?? Number.POSITIVE_INFINITY;
   const small = (id: string) => { const size = /(?:^|[-_/:])(\d{1,3}(?:\.\d+)?)b(?:[-_:.]|$)/i.exec(id); return Boolean(size && Number(size[1]) < 30); };
-  return out.filter(model => !model.family.startsWith("other:") && !/(^|[-_/.])rp([-_.]|$)|roleplay/i.test(model.providerModelId) && !small(model.providerModelId) && cost(model) <= 0.3)
+  // 23.12.2026: a new price list put microsoft/phi-4 (16k tokens) first and every review failed. A reviewer must hold a whole review.
+  return out.filter(model => model.contextTokens >= REVIEWER_CONTEXT && !/(^|[-_/])phi-?\d/i.test(model.providerModelId) && !model.family.startsWith("other:") && !/(^|[-_/.])rp([-_.]|$)|roleplay/i.test(model.providerModelId) && !small(model.providerModelId) && cost(model) <= 0.3)
     .sort((a, b) => cost(a) - cost(b));
 }
 
