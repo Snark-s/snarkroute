@@ -2650,7 +2650,15 @@ export class AgentTaskService {
       if (task.state === "paused" && await this.closeInterruptedDispatch(task)) {
         await this.setState(task, "paused", task.handoff!.dispatches.at(-1)!.reason!, "dispatch_reconciled");
       }
-      const run = task.attempts.at(-1);
+      const run = task.attempts.at(-1), queued = task.handoff?.dispatches.at(-1), judged = task.reviews?.at(-1);
+      // D-34: the judge only asked to see files, but the task had already been queued for its executor. The unsent dispatch
+      // is dropped and the same result is shown to the judge first.
+      if (task.state === "paused" && !task.pauseRequestedAt && queued?.state === "scheduled" && queued.auto && !queued.attemptN && task.asked?.attempt === run?.n && task.asked?.rounds === 0 && judged?.attempt === run?.n
+        && judged!.criteria.some(item => item.needs === "show") && judged!.criteria.every(item => item.status === "confirmed" || item.needs === "show" || item.needs === "live" || !item.needs && item.status === "unverifiable")) {
+        task.handoff!.dispatches.pop(); task.asked!.rounds = 1; dropProofPlan(task); task.reviewPending = true; task.nextAttemptAt = undefined;
+        await this.setState(task, "awaiting_verification", "Судье нужно только показать файлы. Собираю их и проверяю снова, исполнитель не запускается.", "judge_asked", { files: task.asked!.files, tests: task.asked!.tests, round: 1 });
+        continue;
+      }
       if (this.interruptedManual(task) && !(run?.pid && await this.alive(run.pid, run.pidImage))) {
         task.nextStep = task.reviews?.at(-1)?.nextStep ?? task.nextStep;
         await this.continueManual(task, task.reason.replace(/^(Готова к передаче|В очереди)[.:]\s*/, "").slice(0, 1200));

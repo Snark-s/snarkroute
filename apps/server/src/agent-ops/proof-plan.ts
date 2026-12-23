@@ -127,7 +127,7 @@ export async function askedProof(task: AgentTask): Promise<{ checks: TaskCheck[]
     const at = /^(.*?):(\d{1,6})(?:-\d+)?$/.exec(name), path = find(at ? at[1]! : name);
     if (!path || PRIVATE.test(path) || IGNORED.test(path) || !TEXT.test(path) || !await exists(join(workdir, path))) { missing.push(name); continue; }
     if (at) checks.push({ type: "shown", path, line: Number(at[2]) });
-    else { const parts = Math.min(SHOWN_PARTS, Math.max(1, Math.ceil((await readFile(join(workdir, path), "utf8")).length / PART_CHARS))); for (let part = 1; part <= parts; part++) checks.push({ type: "shown", path, part, parts }); }
+    else { const parts = Math.min(task.asked.files.length > 5 ? 2 : SHOWN_PARTS, Math.max(1, Math.ceil((await readFile(join(workdir, path), "utf8")).length / PART_CHARS))); for (let part = 1; part <= parts; part++) checks.push({ type: "shown", path, part, parts }); }
   }
   const groups = new Map<string, string[]>();
   for (const name of task.asked.tests) {
@@ -183,7 +183,7 @@ export async function planProof(task: AgentTask, limit = 28): Promise<ProofPlan>
   if (workdir && files.includes("docs/WORKSHOP-PASSPORT.md") && await exists(join(workdir, "scripts/passport-check.mjs"))) {
     checks.push({ type: "command", command: "node", args: ["scripts/passport-check.mjs"], isolated: true }); labels.push("паспорт Мастерской");
   }
-  if (task.asked) { const asked = await askedProof(task); checks.push(...asked.checks.slice(0, 14)); labels.push(...asked.labels); task.asked.missing = asked.missing; for (const folder of asked.packages) packages.add(folder); }
+  if (task.asked) { const asked = await askedProof(task); checks.push(...asked.checks.slice(0, 22)); labels.push(...asked.labels); task.asked.missing = asked.missing; for (const folder of asked.packages) packages.add(folder); }
   for (const service of servicesNamed(task.spec)) { checks.push({ type: "service_state", service }); labels.push(service === "queue" ? "состояние очереди" : "состояние Технорадара"); }
   for (const probe of liveProbesFor(task.spec, files)) { checks.push({ type: "live", probe, files: probe === "launcher_page" || probe === "knowledge_graph" ? files : [] }); labels.push(LIVE_PROBE_LABELS[probe]); }
   if (workdir && repo && namedPlaces(task.result?.summary ?? "").length) { checks.push({ type: "named_code" }); labels.push("места кода, названные в отчёте"); }
