@@ -32,7 +32,7 @@ with sync_playwright() as pw:
     page.get_by_role("button",name="Войти как владелец").click()
     page.get_by_text("Мост ничего не ждёт от тебя.",exact=True).wait_for(timeout=15000)
     second.locator(".opsModeSelect select:enabled").wait_for(timeout=15000)
-    page.get_by_role("tab",name="Сегодня").click()
+    page.get_by_role("tab",name="Задачи").click()
     page.locator("#workshop-task-draft").fill("Тестовое поручение без запуска исполнителя.")
     page.reload()
     assert page.locator("#workshop-task-draft").input_value() == "Тестовое поручение без запуска исполнителя."
@@ -58,7 +58,7 @@ with sync_playwright() as pw:
     geometry = {}
     for width,height in [(1920,1080),(1440,900),(1366,768),(1280,800),(390,844)]:
         page.set_viewport_size({"width":width,"height":height})
-        for tab in ["Сегодня","Проекты","Задачи","Секретарь","Инструменты","Агенты","Исследования","Система"]:
+        for tab in ["Проекты","Задачи","Секретарь","Инструменты","Агенты","Исследования","Система"]:
             page.get_by_role("tab",name=tab).click()
             size = page.evaluate("({viewport: document.documentElement.clientWidth, content: document.documentElement.scrollWidth})")
             if size["content"] > size["viewport"]:

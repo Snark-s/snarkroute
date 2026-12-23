@@ -76,20 +76,6 @@ function SameAnswer({ apiBase, rows, onDone }: { apiBase: string; rows: Attentio
 
 const openLabel = (r: AttentionRow) => ["grant", "bridge"].includes(sourceOf(r.id)) ? "Проверить запрос" : "Обсудить";
 
-export function TodayAttention({ view, taskLink }: { view: AttentionView & { defer?: (rows: AttentionRow[], ms: number) => void }; taskLink: (id: string) => string }) {
-  return <div className="attentionToday">
-    <a href="#secretary">Открыть Секретаря ({view.count ?? "—"})</a>
-    {view.warnings.length > 0 && <p role="status">Данные неполные · {view.warnings.join(" · ")}</p>}
-    {view.deferred > 0 && <p>В том числе отложено на этом устройстве · {view.deferred}</p>}
-    {view.rows.filter(r => !r.until).slice(0, 3).map(row => <article key={row.id}>
-      <strong>{categories[row.category]}</strong>
-      <Context row={row} taskLink={taskLink} />
-      <a href={"#secretary?id=" + encodeURIComponent(row.id)}>{openLabel(row)}</a>
-      {row.canDefer && view.defer ? <button type="button" className="secretaryButton" onClick={() => view.defer!([row], 3600_000)}>Отложить на час</button> : null}
-    </article>)}
-  </div>;
-}
-
 type Props = { apiBase: string; view: ReturnType<typeof useAttention>; id?: string; select: (id?: string) => void;
   refresh: () => void; taskLink: (id: string) => string };
 export function AttentionBoard({ apiBase, view, id, select, refresh, taskLink }: Props) {

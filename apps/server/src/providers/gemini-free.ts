@@ -127,7 +127,6 @@ export function geminiFreePricingQuote(model: string, logicalModel?: string): Pr
     pricingStatus: Date.now() < Date.parse(GEMINI_FREE_PRICE_EXPIRES) ? "fresh" : "stale",
     pricingUpdatedAt: GEMINI_FREE_PRICE_CHECKED,
     pricingExpiresAt: GEMINI_FREE_PRICE_EXPIRES,
-    unit: "token",
     breakdown: { prompt: 0, completion: 0 },
     warnings: [`Бесплатность зависит от проекта Google ${GEMINI_FREE_PROJECT} с выключенным биллингом; проверено ${GEMINI_FREE_PRICE_CHECKED.slice(0, 10)}, перепроверить до ${GEMINI_FREE_PRICE_EXPIRES.slice(0, 10)}.`]
   };

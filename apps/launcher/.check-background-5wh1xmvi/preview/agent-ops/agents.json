@@ -1,0 +1,22 @@
+{
+  "records": [
+    {
+      "id": "owner",
+      "kind": "owner",
+      "label": "Владелец (Мастерская)",
+      "via": "workshop",
+      "policyId": "owner",
+      "firstSeenAt": "2026-12-23T06:57:47.926Z",
+      "lastSeenAt": "2026-12-23T06:57:47.926Z"
+    },
+    {
+      "id": "app:secretary",
+      "kind": "app",
+      "label": "Секретарь",
+      "via": "launcher",
+      "policyId": "agent",
+      "firstSeenAt": "2026-12-23T06:57:47.713Z",
+      "lastSeenAt": "2026-12-23T06:57:47.713Z"
+    }
+  ]
+}

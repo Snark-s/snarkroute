@@ -14,7 +14,7 @@ from playwright.sync_api import expect, sync_playwright
 
 command = runpy.run_path(str(Path(__file__).with_name("command-check.py")))
 project, TABS, LAUNCHER, ORIGIN, ROOT, HEADER, BUILD = (command[name] for name in ("project", "TABS", "LAUNCHER", "ORIGIN", "ROOT", "HEADER", "BUILD"))
-IDS = ["today", "secretary", "goals", "research", "tools", "agents", "libraries", "studio", "projects", "system"]
+IDS = ["secretary", "goals", "research", "tools", "agents", "libraries", "studio", "projects", "system"]
 # Every page of the launcher that has its own address. Bookmarks to them must keep working.
 PAGES = ["/dk-neuro", "/image-lab", "/snarksculpt", "/logs", "/unreal", "/snarkbrowser", "/desktop-memory", "/agent-ops", "/agent-ops#desktop-memory",
          "/buzha", "/white-rabbit", "/freehand", "/forma", "/unlimited-svg", "/designos", "/wvy", "/anymove", "/ember", "/persona"]
@@ -115,6 +115,8 @@ def objects(page, stand, api):
 def remembered(page, stand):
     page.goto(ORIGIN + "/#tools")
     find = page.get_by_label("Поиск инструмента", exact=True)
+    if not find.count():
+        page.get_by_role("button", name=re.compile("Справочник: всё, что умеет Мастерская")).click()
     find.fill("Синтезатор")
     local = page.locator("#workshop-panel-tools").get_by_role("checkbox").first
     was = local.is_checked()
@@ -138,16 +140,15 @@ def remembered(page, stand):
     page.get_by_label("Источник", exact=True).select_option("")
     print("Filters survive another section and a reload", flush=True)
 
-    page.get_by_role("tab", name="Сегодня", exact=True).click()
+    page.get_by_role("tab", name="Задачи", exact=True).click()
+    page.get_by_text("Новое поручение", exact=True).click()
     page.get_by_text("Условия поручения", exact=True).click()
-    page.get_by_text("Настроить блоки", exact=True).click()
     page.get_by_role("button", name="Свернуть табло", exact=True).click()
     page.reload()
     expect(page.get_by_role("button", name="Развернуть табло", exact=True)).to_be_visible()
     expect(page.get_by_label("Срок по местному времени")).to_be_visible()
-    expect(page.get_by_role("button", name="Сбросить настройку")).to_be_visible()
     page.get_by_role("tab", name="Система", exact=True).click()
-    page.get_by_role("tab", name="Сегодня", exact=True).click()
+    page.get_by_role("tab", name="Задачи", exact=True).click()
     expect(page.get_by_label("Срок по местному времени")).to_be_visible()
     page.get_by_role("button", name="Развернуть табло", exact=True).click()
     page.get_by_text("Условия поручения", exact=True).click()
@@ -156,7 +157,6 @@ def remembered(page, stand):
     page.reload()
     ready(page)
     expect(page.get_by_label("Срок по местному времени")).to_be_hidden()
-    expect(page.get_by_role("button", name="Сбросить настройку")).to_be_visible()
     print("The board and the blocks of a section stay as they were left, open and closed", flush=True)
 
     page.get_by_role("tab", name="Система", exact=True).click()
@@ -196,25 +196,14 @@ def arrows(page):
 
 
 def start_section(context, page):
-    page.get_by_role("tab", name="Сегодня", exact=True).click()
-    choice = page.get_by_label("Открывать Мастерскую на разделе")
-    choice.select_option("projects")
     page.get_by_role("tab", name="Студия", exact=True).click()
-    other = context.new_page()
-    other.goto(ORIGIN + "/")
-    selected(other, "Проекты")
-    other.goto("about:blank")
-    other.goto(ORIGIN + "/#system")
-    selected(other, "Система")
-    other.close()
-    page.get_by_role("tab", name="Сегодня", exact=True).click()
-    choice.select_option("last")
-    page.get_by_role("tab", name="Студия", exact=True).click()
-    other = context.new_page()
-    other.goto(ORIGIN + "/")
-    selected(other, "Студия")
-    other.close()
-    print("Start section: chosen, overridden by a link, back to «where I left off»", flush=True)
+    for address, name in (("/", "Задачи"), ("/#today", "Задачи"), ("/#system", "Система")):
+        other = context.new_page()
+        other.goto(ORIGIN + address)
+        selected(other, name)
+        expect(other.get_by_role("tab", name="Сегодня", exact=True)).to_have_count(0)
+        other.close()
+    print("The Workshop opens with the tasks; an old link to «Сегодня» leads there, a link to a section wins", flush=True)
 
 
 def today(page, stand, api):
@@ -223,20 +212,9 @@ def today(page, stand, api):
     page.goto("about:blank")
     page.goto(ORIGIN + "/#today")
     ready(page)
-    panel = page.locator("#workshop-panel-today")
-    card = lambda title: panel.locator(".todayActive").filter(has_text=title)
-    running = card("Собрать ролик маяка")
-    expect(running).to_contain_text("claude_code")
-    expect(running).to_contain_text(re.compile("Выполняется|В работе|Работает", re.I))
-    expect(running.get_by_role("link")).to_have_attribute("href", "/agent-ops?task=" + ids["running"])
+    panel = page.locator("#workshop-panel-goals")
     task = lambda key: api.send(method="GET", path=ROOT + "tasks/" + ids[key], owner=True)["body"]["task"]
-    card("Поставить на паузу").get_by_role("button", name="Пауза", exact=True).click()
-    expect(card("Поставить на паузу")).to_have_count(0)
-    card("Отменить ненужное").get_by_role("button", name="Отменить", exact=True).click()
-    expect(card("Отменить ненужное")).to_have_count(0)
-    assert (task("pause")["state"], task("cancel")["state"]) == ("paused", "cancelled")
-    print("Name, stage and executor of an order; Pause and Cancel reach the real queue", flush=True)
-
+    panel.locator("summary", has_text="Последние результаты · новых 2").click()
     result = panel.locator(".todayResult")
     expect(panel).to_contain_text("Только непросмотренные (2)")
     expect(result.locator(".todayFresh")).to_have_count(2)
@@ -291,22 +269,9 @@ def attention(page, stand, first):
              updatedAt="2026-12-22T10:00:00.000Z", nextStep="После ответа титры соберутся заново.")])
     page.reload()
     ready(page)
-    block = page.locator(".attentionToday article")
-    expect(block).to_contain_text("После ответа титры соберутся заново.", timeout=15000)
-    expect(block.get_by_role("link", name="Задача t-20261222-aaaaaaaa")).to_be_visible()
-    block.get_by_role("link", name=re.compile("^Проект ")).click()
-    selected(page, "Проекты")
-    expect(page.get_by_role("article", name="Маяк", exact=True)).to_contain_text("Поручения и результаты")
-    page.go_back()
-    block.get_by_role("link", name="Обсудить", exact=True).click()
-    selected(page, "Секретарь")
-    expect(page.locator(".attentionFocus")).to_contain_text("Цвет титров")
-    page.go_back()
-    block.get_by_role("button", name="Отложить на час", exact=True).click()
-    expect(block).to_have_count(0)
-    expect(page.locator(".attentionToday")).to_contain_text("отложено на этом устройстве · 1")
-    expect(page.locator(".secretaryTabCount")).to_have_text("1")
-    print("A decision: consequence, project, order, discussion and deferral from «Сегодня»; the count stays honest", flush=True)
+    expect(page.locator(".secretaryTabCount")).to_have_text(re.compile("^[1-9]"), timeout=15000)
+    stand.replies[ROOT + "owner-questions"] = dict(goalQuestions=[], grantRequests=[], activeGrants=[], questions=[])
+    print("The number on the Secretary's tab appears with a question", flush=True)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,8 @@ import {
 import { geminiFreeModelsForCatalogV1, resetGeminiFreeCatalogCache } from "../src/providers/gemini-free-catalog";
 import { modelCostTier } from "../src/services/model-routing-policy";
 import { ApiAgentExecutor } from "../src/agent-ops/api-executor";
+import { geminiFreeExecutor, geminiFreeTransport } from "../src/agent-ops/gemini-free-executor";
+import { AdvancedExecutors } from "../src/agent-ops/advanced-executors";
 import type { ApiReviewerModel } from "../src/agent-ops/api-reviewer";
 
 const FREE_KEY = "free-project-key-0001", PAID_KEY = "paid-gemini-key-0002";
@@ -89,7 +91,7 @@ describe("free Gemini channel (gemini_free)", () => {
 
     it("prices the free route at zero with its provenance, and the paid one stays priced per token", () => {
       const quote = geminiFreePricingQuote(GEMINI_FREE_MODEL);
-      expect(quote).toMatchObject({ provider: GEMINI_FREE_PROVIDER, estimatedCost: 0, currency: "USD", unit: "token" });
+      expect(quote).toMatchObject({ provider: GEMINI_FREE_PROVIDER, estimatedCost: 0, currency: "USD", breakdown: { prompt: 0, completion: 0 } });
       expect(quote.pricingSource).toContain("snarkradar-518211");
       expect(quote.warnings?.[0]).toContain("биллинг");
     });
@@ -226,6 +228,29 @@ describe("free Gemini channel (gemini_free)", () => {
       expect(probe.model).toBe(GEMINI_FREE_MODEL);
       expect(probe.detail).toContain("Gemini 4 Hydrogen");
       expect(executor.profile.costTier).toBe("free");
+    });
+
+    it("is on the owner's list with Helium and Hydrogen, explains a missing key and never swaps the chosen model", async () => {
+      vi.stubEnv(GEMINI_FREE_KEY_ENV, "");
+      const calls: string[] = [];
+      const executor = geminiFreeExecutor({ runText: async target => { calls.push(target.providerModelId); return { ok: false, error: "лимит (429)" }; }, spend: {} as never });
+      expect(executor.profile).toMatchObject({ explicitOnly: true, costTier: "free" });
+      expect(await executor.probe(true)).toMatchObject({ installed: false, detail: expect.stringContaining("API-ключи") });
+      expect((await geminiFreeTransport().models()).map(item => [item.id, item.available])).toEqual([["gemini-helium", false], ["gemini-4-hydrogen", false]]);
+      let state: unknown = { executors: [{ id: "codex_cli", enabled: true, addedAt: "" }], freehandAdded: true };
+      const list = () => new AdvancedExecutors({ store: { readState: async () => state, writeState: async (_key: string, value: unknown) => { state = value; } } as never, adapters: [executor], transports: [], ledger: {} as never, probes: () => new Map(), refreshProbes: async () => {}, runningTasks: () => [] });
+      expect((await list().list()).map(item => item.id)).toEqual(["codex_cli", "gemini_free"]);
+      await list().change("remove", "gemini_free");
+      expect((await list().list()).map(item => item.id)).toEqual(["codex_cli"]);
+      vi.stubEnv(GEMINI_FREE_KEY_ENV, FREE_KEY); resetGeminiFreeCatalogCache();
+      vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ models: ["gemini-helium", "gemini-4-hydrogen"].flatMap(id => modelsPage(`models/${id}`).models) })));
+      try {
+        expect((await geminiFreeTransport().models()).every(item => item.available)).toBe(true);
+        const task = { id: "t", agentId: "owner", spec: { goal: "x" }, attempts: [] } as never;
+        const outcome = await executor.run({ task, workdir: process.cwd(), prompt: "x", brief: "", signal: new AbortController().signal, maxTurns: 3, expectedModel: "gemini-4-hydrogen", log: () => {}, env: {}, timeoutMs: 1000 } as never);
+        expect(outcome).toMatchObject({ ok: false, failureClass: "rate_limited" });
+        expect(calls).toEqual(["gemini-4-hydrogen"]);
+      } finally { vi.unstubAllGlobals(); }
     });
 
     it("stays out of api_paid: a free model is never offered as a paid one", async () => {

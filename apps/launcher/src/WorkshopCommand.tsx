@@ -8,13 +8,12 @@ import { useOwnerSession, workshopRequest } from "./ownerSession";
 import { useWorkshopResource } from "./workshopActivity";
 export { toolSearchIntent } from "./commandIntent";
 
-export type WorkshopCommandSection = "today" | "projects" | "tasks" | "secretary" | "tools" | "agents" | "research" | "system" | "libraries" | "studio";
+export type WorkshopCommandSection = "projects" | "tasks" | "secretary" | "tools" | "agents" | "research" | "system" | "libraries" | "studio";
 type CommandItem = { id: string; title: string; description?: string; reason?: string; agentId?: string };
 type CommandApp = { id: string; name: string; description?: string };
 type CommandRow = CommandItem & { run: () => void };
 
 const SECTIONS: Array<{ id: WorkshopCommandSection; title: string; search: string }> = [
-  { id: "today", title: "Сегодня", search: "главная работа результаты" },
   { id: "projects", title: "Проекты", search: "папки библиотека материалы" },
   { id: "tasks", title: "Задачи", search: "поручения очередь ход работы продолжить вчерашнюю задачу" },
   { id: "secretary", title: "Секретарь", search: "вопросы обсуждения сводка" },

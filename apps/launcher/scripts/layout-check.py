@@ -165,7 +165,7 @@ def silent(browser, dist, api):
     page.on("pageerror", lambda error: stand.errors.append(str(error)))
     page.clock.install()
     page.goto(ORIGIN + "/#today&owner-code=test-workshop")
-    expect(page.get_by_role("tab", name="Сегодня", exact=True)).to_be_visible()
+    expect(page.get_by_role("tab", name="Задачи", exact=True)).to_be_visible()
     page.clock.run_for(3000)
     page.wait_for_timeout(500)
     stand.silent = True
@@ -207,7 +207,7 @@ if __name__ == "__main__":
                 page, errors = context.new_page(), []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(live + "/#today")
-                expect(page.get_by_role("tab", name="Сегодня", exact=True)).to_be_visible(timeout=20000)
+                expect(page.get_by_role("tab", name="Задачи", exact=True)).to_be_visible(timeout=20000)
                 page.wait_for_timeout(5000)
                 problems, steps = tour(page, None, True)
                 print("Live, as a guest. Tab stops:", steps, "script errors:", errors, flush=True)

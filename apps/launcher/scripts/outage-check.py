@@ -39,7 +39,7 @@ def outage(browser, dist, sample, mode):
     page.set_default_timeout(15000)
     page.on("pageerror", lambda error: stand.errors.append(str(error)))
     page.goto(base["ORIGIN"] + "/#owner-code=test-workshop")
-    expect(page.get_by_role("tab", name="Сегодня", exact=True)).to_be_visible()
+    expect(page.get_by_role("tab", name="Задачи", exact=True)).to_be_visible()
     page.wait_for_timeout(900)
     found = []
     for name in base["TABS"]:

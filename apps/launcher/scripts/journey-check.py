@@ -91,6 +91,7 @@ def journey(page, stand, api):
 
     page.goto(ORIGIN + "/#today")
     ready(page)
+    page.locator("summary", has_text="Последние результаты").click()
     card = page.locator(".todayResult").filter(has_text="Напиши сценарий ролика о маяке")
     expect(card.locator(".todayFresh")).to_be_visible(timeout=15000)
     card.locator("summary").first.click()
@@ -101,7 +102,7 @@ def journey(page, stand, api):
     card.get_by_role("button", name="Вернуть на доработку", exact=True).click()
     expect(card).to_have_count(0, timeout=15000)
     assert task()["state"] != "verified" and len(api.send(action="received")["received"]) == 1
-    print("Result seen in «Сегодня», opened, returned with a remark; nothing restarted by itself", flush=True)
+    print("Result seen in «Последние результаты», opened, returned with a remark; nothing restarted by itself", flush=True)
 
     api.send(action="restart")
     api.send(method="POST", path=ROOT + "owner-session", body={})

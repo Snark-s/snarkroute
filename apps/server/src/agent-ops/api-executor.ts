@@ -80,7 +80,8 @@ export class ApiAgentExecutor implements ExecutorAdapter {
   private now(): number { return this.deps.now?.() ?? Date.now(); }
 
   async models(force = false): Promise<ApiReviewerModel[]> {
-    if (!force && this.cache && this.now() - this.cache.at < MODEL_CACHE_MS) return this.cache.models;
+    // An own channel opens the moment its key is saved; its catalog has a short memory of its own.
+    if (!force && !this.own && this.cache && this.now() - this.cache.at < MODEL_CACHE_MS) return this.cache.models;
     const models = (await this.deps.models().catch(() => [] as ApiReviewerModel[])).filter(model => model.tier === this.tier && (this.tier === "free" || model.pricing));
     this.cache = { at: this.now(), models };
     return models;

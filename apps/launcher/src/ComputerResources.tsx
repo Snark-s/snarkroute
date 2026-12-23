@@ -14,7 +14,7 @@ function MemoryMeter({ label, memory }: { label: string; memory?: { usedMiB: num
 }
 
 /** Uses the existing shared status poller; the dial shows measured GPU load, not an inferred CPU load. */
-export function ComputerResources({ apiBase }: { apiBase: string }) {
+export function ComputerResources({ apiBase, compact = false }: { apiBase: string; compact?: boolean }) {
   const { status, error, data } = useAgentOpsStatus(apiBase);
   const resources = data.state === "ready" ? status?.resources : undefined;
   const load = validPercent(resources?.gpu?.utilizationPercent);
@@ -22,6 +22,11 @@ export function ComputerResources({ apiBase }: { apiBase: string }) {
   const state = data.state === "unauthorized" || data.state === "forbidden" ? "нет доступа"
     : error ? "нет связи" : !status ? "ожидание" : available === 0 ? "нет данных" : available < 3 ? "частично" : "онлайн";
   const point = (angle: number, radius: number) => ({ x: 80 + Math.sin(angle * Math.PI / 180) * radius, y: 80 - Math.cos(angle * Math.PI / 180) * radius });
+  if (compact) {
+    const gib = (memory?: { usedMiB: number; totalMiB: number }) => memoryPercent(memory) == null ? "—" : `${(memory!.usedMiB / 1024).toFixed(1)}/${Math.round(memory!.totalMiB / 1024)} ГБ`;
+    return <a href="/desktop-memory" className="computerResourcesLine" aria-label="Ресурсы компьютера — открыть подробности по процессам" title={error || `Ресурсы компьютера: ${state}`}>
+      <Cpu /><span>GPU {load == null ? "—" : `${Math.round(load)}%`}</span><span>RAM {gib(resources?.memory)}</span><span>VRAM {gib(resources?.gpu)}</span></a>;
+  }
   // Clickable: opens Computer memory, where it shows who holds the resources and why.
   return <a href="/desktop-memory" className={`computerResources${available < 3 ? " stale" : ""}`} aria-label="Ресурсы компьютера — открыть подробности по процессам" title={error ? `${error} · открыть подробности` : "Нажми, чтобы увидеть, кто и зачем занимает ресурсы"}>
     <div className="resourcesHeading"><span><Cpu /> Ресурсы компьютера</span><small>{state}</small></div>
