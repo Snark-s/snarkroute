@@ -39,7 +39,7 @@ export function modelRoutingPolicy(value: unknown): ModelRoutingPolicy {
 }
 
 export function modelCostTier(provider: string, modelId: string, metadata: Record<string, unknown>, pricing: ModelPricingInfoV1 | undefined, outputs: string[]): ModelCostTier {
-  if (provider === "local_openai" || provider === "local_upscale" || provider === "local_video_upscale" || provider === "stable_diffusion" || provider === "tela_local"
+  if (provider === "local_openai" || provider === "local_upscale" || provider === "local_video_upscale" || provider === "stable_diffusion" || provider === "tela_local" || provider === "wangp_local"
     || provider === "minimax-h3" && metadata.local === true && !["h3_max", "h3_max_turbo"].includes(modelId)) return "local";
   if (SUBSCRIPTION_PROVIDERS.has(provider)) return "subscription";
   // ZeroGPU models are strictly allowlisted, invoked anonymously, and have no billable API endpoint.
