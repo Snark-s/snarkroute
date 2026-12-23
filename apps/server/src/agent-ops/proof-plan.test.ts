@@ -9,7 +9,7 @@ import { evidenceText } from "./acceptor";
 import { defaultComputerModeState, effectiveComputerMode } from "./computer-mode";
 import type { ExecutorAdapter } from "./executors";
 import { LockManager } from "./locks";
-import { planProof, prepareEnvironment, PART_CHARS } from "./proof-plan";
+import { planProof, prepareEnvironment, resultFiles, PART_CHARS } from "./proof-plan";
 import { QuotaLedger } from "./quota-ledger";
 import { ResourceDispatcher } from "./resources";
 import { AgentOpsStore } from "./store";
@@ -124,6 +124,59 @@ describe("the Acceptor plans and runs the proof itself", () => {
 
   it("keeps the submitter from forging the Acceptor's own observations", () => {
     for (const type of ["change", "change_list", "report", "service_state"]) expect(() => normalizeSpec({ goal: "x", checks: [{ type } as never] })).toThrow("Неизвестный тип");
+  });
+});
+
+/** A repository whose main branch moved on after the task's worktree was created. */
+async function movedMain() {
+  const dir = await mkdtemp(join(tmpdir(), "base-")), repo = join(dir, "repo"), tree = join(dir, "tree");
+  await put(repo, "app/package.json", JSON.stringify({ name: "app" }));
+  await put(repo, "app/value.js", "export const value = 1;\n");
+  git(repo, "init", "-q", "-b", "main"); git(repo, "add", "."); git(repo, "commit", "-qm", "база");
+  const recorded = git(repo, "rev-parse", "HEAD").trim();
+  git(repo, "worktree", "add", "-q", "-b", "agent/t", tree, "HEAD");
+  for (const name of ["one", "two", "three"]) await put(repo, `other/${name}.js`, `export const ${name} = 1;\n`);
+  git(repo, "add", "."); git(repo, "commit", "-qm", "главная ветка ушла вперёд");
+  const moved = git(repo, "rev-parse", "HEAD").trim();
+  const task = { workdir: tree, worktree: { path: tree, branch: "agent/t", repo }, spec: { goal: "x" },
+    attempts: [{ n: 1, baseline: { kind: "git", head: recorded, entries: {}, capturedAt: "" } }] } as never;
+  return { dir, repo, tree, recorded, moved, task };
+}
+
+describe("the base of the proof does not go stale when the main branch moves on", () => {
+  it("shows the task's own commit on top of the new main, not the commits it took in", async () => {
+    const { dir, tree, recorded, moved, task } = await movedMain();
+    try {
+      git(tree, "merge", "-q", "--ff-only", "main");
+      await put(tree, "app/value.js", "export const value = 2;\n");
+      git(tree, "commit", "-aqm", "своя работа");
+      expect(git(tree, "diff", "--name-only", recorded).trim().split("\n").sort()).toContain("other/one.js");
+      const result = await resultFiles(task);
+      expect(result.files).toEqual(["app/value.js"]);
+      expect(result.base).toBe(moved);
+    } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+  });
+
+  it("keeps every own commit when the branch merged the main branch in the middle of the work", async () => {
+    const { dir, tree, moved, task } = await movedMain();
+    try {
+      await put(tree, "app/first.js", "export const first = 1;\n");
+      git(tree, "add", "."); git(tree, "commit", "-qm", "первая часть");
+      git(tree, "merge", "-q", "--no-edit", "main");
+      await put(tree, "app/second.js", "export const second = 1;\n");
+      git(tree, "add", "."); git(tree, "commit", "-qm", "вторая часть");
+      const result = await resultFiles(task);
+      expect(result.files).toEqual(["app/first.js", "app/second.js"]);
+      expect(result.base).toBe(moved);
+    } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+  });
+
+  it("shows work that is not committed yet and leaves a base that holds no result alone", async () => {
+    const { dir, tree, task } = await movedMain();
+    try {
+      await put(tree, "app/value.js", "export const value = 3;\n");
+      expect((await resultFiles(task)).files).toEqual(["app/value.js"]);
+    } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
   });
 });
 
