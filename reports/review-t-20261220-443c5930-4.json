@@ -1,0 +1,53 @@
+{
+  "task": "t-20261220-443c5930",
+  "attempt": 4,
+  "observedAt": "2026-12-23T09:55:00Z",
+  "scope": "Продолжение после решения Приёмщика «continue» по попытке 3. Единственной незакрытой претензией были семь командных проверок, падавших с exit 2. Эта попытка выясняет причину, устраняет её и подтверждает все семь проверок на свежем main. Реализация уточнения D-28 не переписывалась: она уже в main.",
+  "rootCauseOfRejection": {
+    "claim": "Падали не изменения задачи, а сборочные артефакты рабочих пакетов в этом воркдереве.",
+    "evidence": [
+      "apps/server/src/providers/gemini-catalog.ts:23 зовёт createGeminiClient(...).listModels(...); метод есть в исходнике packages/adapters/gemini/src/index.ts:94, но packages/adapters/gemini/dist/index.d.ts его не содержал (устаревшая сборка, dist не в git).",
+      "apps/studio/src/main.tsx:5 импортирует @snarkroute/media-viewers; junction apps/studio/node_modules/@snarkroute/media-viewers вёл на packages/media-viewers, где каталог dist отсутствовал целиком — отсюда TS2307 и каскад implicit any.",
+      "Исправление — сборка этих двух пакетов тем же tsc, без правки исходного кода: node node_modules/typescript/bin/tsc -p packages/adapters/gemini/tsconfig.json и -p packages/media-viewers/tsconfig.json. Тот же механизм уже заложен в apps/server/src/agent-ops/integration.ts:90 (pnpm --filter <name> run build)."
+    ],
+    "note": "Ни один файл в apps/ и packages/ src не менялся ради этих проверок; git diff по ним пуст."
+  },
+  "branch": {
+    "head": "b68eaa5b",
+    "base": "00bf0a0a (main, Исполнителю прямо сказано: main не менять…)",
+    "backupRef": "backup/t-20261220-443c5930-pre-rebase",
+    "historyFix": "Ветка попытки 3 ответвлялась от 44453e42 и была «выровнена по main» копированием, из-за чего слияние со свежим main давало 18 конфликтов (add/add в proof-plan.ts, task-view.ts и т. д.). Слияние отменено (git merge --abort), ветка пересобрана от текущего main, поверх перенесён только собственный вклад задачи — коммит с тремя тестовыми файлами. Чужие прямые правки не затронуты: diff ветки к main — ровно три тестовых файла.",
+    "diffVsMain": [
+      "apps/launcher/src/advancedDispatchModel.test.ts",
+      "apps/launcher/src/tasksModel.test.ts",
+      "apps/server/src/agent-ops/handoff.test.ts"
+    ]
+  },
+  "checks": [
+    { "id": "criterion-1", "command": "node node_modules/typescript/bin/tsc -p apps/launcher/tsconfig.json --noEmit", "cwd": ".", "exitCode": 0 },
+    { "id": "criterion-2", "command": "node node_modules/vitest/vitest.mjs run --silent --reporter=basic (12 файлов)", "cwd": "apps/launcher", "exitCode": 0, "result": "12 файлов, 48 тестов пройдено" },
+    { "id": "criterion-3", "command": "node node_modules/typescript/bin/tsc -p apps/server/tsconfig.json --noEmit", "cwd": ".", "exitCode": 0 },
+    { "id": "criterion-4", "command": "node node_modules/vitest/vitest.mjs run --silent --reporter=basic (12 файлов)", "cwd": "apps/server", "exitCode": 0, "result": "12 файлов, 180 тестов пройдено, включая handoff.test.ts (29)" },
+    { "id": "criterion-5", "command": "node node_modules/typescript/bin/tsc -p apps/studio/tsconfig.json --noEmit", "cwd": ".", "exitCode": 0 },
+    { "id": "criterion-6", "command": "node node_modules/vitest/vitest.mjs run --silent --reporter=basic src/features/h3/VideoUpscaleComposer.test.ts src/features/tech-radar/TechRadar.test.tsx", "cwd": "apps/studio", "exitCode": 0, "result": "2 файла, 11 тестов" },
+    { "id": "criterion-7", "command": "node scripts/passport-check.mjs", "cwd": ".", "exitCode": 0, "result": "паспорт 2026-12-23.1, решений 51, ПРОЙДЕНО" },
+    { "id": "extra-pilot", "command": "node node_modules/vitest/vitest.mjs run src/agent-ops/workshop-cycle.test.ts", "cwd": "apps/server", "exitCode": 0, "result": "Пилот на мок-исполнителях: смешанная очередь через рестарт, смену порядка, квоту, отсутствующую модель, невыполненные зависимости и неизвестный исход. Моделей не вызывали, кредиты не тратили." },
+    { "id": "extra-tasksModel", "command": "node node_modules/vitest/vitest.mjs run src/tasksModel.test.ts", "cwd": "apps/launcher", "exitCode": 0, "result": "21 тест; в списке проверок задачи этого файла нет, прогнан отдельно ради нового теста ярлыков очереди" },
+    { "id": "extra-mutation", "command": "node scripts/mutation-probe-443c5930.cjs", "cwd": ".", "exitCode": 1, "result": "dependencyReady() временно считал awaiting_verification готовой зависимостью → падает ровно новый тест очереди (28 прошло, 1 упал). Файл восстановлен побайтово, git diff по tasks.ts пуст. Тест действительно охраняет правило «после принятого, а не после ответа»." },
+    { "id": "graphify", "command": "graphify update .", "cwd": ".", "exitCode": 0, "result": "CLI 0.9.65 доступен (в попытке 3 его не было). Перестроено: 20139 узлов, 49258 рёбер, 908 сообществ; graph.json, graph.html, GRAPH_REPORT.md обновлены в graphify-out (каталог вне git)." }
+  ],
+  "dependencies": {
+    "t-20261220-bfd33a48": "интегрирована: голова ветки agent/t-20261220-bfd33a48 (44453e42) — предок main, коммитов вне main нет",
+    "t-20261220-66a21d23": "на момент проверки ещё не интегрирована целиком (2 коммита вне main: 9b490879, fe9be28e), затем её работа частично пришла в main вместе с d6818b2a/00bf0a0a. Конфликта с этой задачей нет: пробное слияние ветвей конфликтует только в proof-plan.test.ts и docs/agent-acceptor.md — файлах, которых эта задача не трогает; handoff.test.ts сливается автоматически.",
+    "readAccess": "API вернул 403 NOT_YOUR_TASK по обеим задачам — состояние определено по git, а не со слов исполнителя."
+  },
+  "implementation": {
+    "superseded": true,
+    "statement": "Сама функциональность уточнения D-28 («В очередь», рекомендация, зависимости, пауза, отмена, позиция и причина ожидания) уже в main и этой попыткой не трогалась. Проверено по файлам текущего main: recommend() в apps/server/src/agent-ops/advanced-transports.ts, mode \"now\"|\"queue\" и состояние scheduled в apps/server/src/agent-ops/tasks.ts, dependencyReady()/dependencyReason() в tasks.ts:563-572 (требуют verified И перенесённого результата, см. awaitsIntegration), queue {position,total,priority,reason,safeNow} в tasks.ts:361, вывод в apps/launcher/src/AdvancedDispatch.tsx:179, решение в docs/decisions/REGISTRY.md:252 и docs/designs/manual-advanced-executor-dispatch.md:25.",
+    "ownContribution": "Три сфокусированных теста, закрывающих непокрытые правила уточнения: очередь ждёт принятой зависимости, а не ответа исполнителя; при unknown_outcome новая авторизация в очередь не ставится; «Задачи» отличают сохранённую авторизацию от паузы владельца и от «Готова к передаче»."
+  },
+  "notDone": [
+    "Исходный код и документация уточнения не писались заново — они уже были приняты в main. Это осознанный отказ от дублирования, а не пропуск.",
+    "Живые подписочные CLI не запускались: отчёт не подтверждает их работоспособность и не является приёмкой."
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "task": "t-20261220-443c5930",
+  "attempt": 3,
+  "observedAt": "2026-12-22T20:43:00Z",
+  "scope": "Независимая локальная проверка этой попытки. Главный вывод: реализация уточнения D-28 («В очередь» + рекомендация) уже интегрирована в main более поздними прямыми правками владельца/Codex; эта попытка не переписывала её, а выровняла ветку по main и добавила недостающее покрытие. Не подтверждает работу живых подписочных CLI и не является приёмкой.",
+  "finding": {
+    "superseded": true,
+    "evidence": "main содержит recommend() в apps/server/src/agent-ops/advanced-transports.ts:90, mode \"now\"|\"queue\" в tasks.ts:186, состояние scheduled, activateScheduledDispatch, dependencyReady/dependencyReason, кнопки «Запустить сейчас»/«В очередь» в AdvancedDispatch.tsx, а также уточнение в docs/decisions/REGISTRY.md:251 и docs/designs/manual-advanced-executor-dispatch.md:25. Коммит main 72166805 «Checkpoint uncommitted Workshop work of 20-21 December: deferred dispatch queue, Codex model selection...».",
+    "action": "Локальная копия сохранена коммитом 9b806a26, затем ветка выровнена по main коммитом e4e0fe73. Новые правки main (tasks.ts +489, GoalsPanel +230, tasksModel +52, AdvancedDispatch +92) не затёрты: ветка отличается от main только тремя тестовыми файлами."
+  },
+  "commits": [
+    { "sha": "9b806a26", "subject": "WIP: local copy of the D-28 «В очередь» work, superseded by main" },
+    { "sha": "e4e0fe73", "subject": "Align with main: keep the integrated D-28 queue implementation" },
+    { "sha": "d4edb5d7", "subject": "Tests: queue dependency gate, unknown outcome and the queue labels in Tasks" }
+  ],
+  "diffVsMain": "apps/launcher/src/advancedDispatchModel.test.ts, apps/launcher/src/tasksModel.test.ts, apps/server/src/agent-ops/handoff.test.ts (+59 −1); исходный код и документация не менялись",
+  "checks": [
+    {
+      "name": "server focused tests",
+      "command": "node node_modules/vitest/vitest.mjs run -c apps/server/vitest.config.ts src/agent-ops/handoff.test.ts (cwd apps/server)",
+      "exitCode": 0,
+      "result": "1 файл, 23 теста пройдено (было 20 на main + 3 новых)"
+    },
+    {
+      "name": "launcher focused tests",
+      "command": "node node_modules/vitest/vitest.mjs run src/tasksModel.test.ts src/advancedDispatchModel.test.ts (cwd apps/launcher)",
+      "exitCode": 0,
+      "result": "2 файла, 29 тестов пройдено (21 + 8)"
+    },
+    {
+      "name": "mutation probe: dependency gate",
+      "command": "dependencyReady() временно возвращал true -> повторный запуск handoff.test.ts",
+      "exitCode": 1,
+      "result": "Новый тест зависимости падает при снятии проверки (handoff.test.ts:347) — тест действительно охраняет правило. Проба отменена; git diff по tasks.ts пуст."
+    },
+    {
+      "name": "passport-check",
+      "command": "node scripts/passport-check.mjs",
+      "exitCode": 0,
+      "result": "паспорт 2026-12-22.2, решений 50, ПРОЙДЕНО"
+    },
+    {
+      "name": "tsc apps/server",
+      "command": "node node_modules/typescript/lib/tsc.js -p apps/server/tsconfig.json --noEmit",
+      "exitCode": 2,
+      "result": "3 ошибки только в apps/server/src/providers/gemini-catalog.ts (listModels, implicit any). Существовали до этой попытки: файл пришёл из main (72166805), эта попытка его не трогала."
+    },
+    {
+      "name": "tsc apps/launcher",
+      "command": "node node_modules/typescript/lib/tsc.js -p apps/launcher/tsconfig.json --noEmit",
+      "exitCode": 2,
+      "result": "те же 3 ошибки gemini-catalog.ts через ссылку на проект сервера; собственных ошибок у launcher нет (до выравнивания по main тот же прогон давал EXIT=0)"
+    },
+    {
+      "name": "graphify update",
+      "command": "graphify update .",
+      "exitCode": 1,
+      "result": "НЕ ВЫПОЛНЕНО: CLI graphify не установлен в этом окружении (нет в PATH и в %APPDATA%/npm). graphify-out/ не изменялся. Правки только в тестах, граф кода по существу не затронут."
+    }
+  ],
+  "newTests": [
+    "handoff.test.ts: «a queued task starts only after the dependency is accepted, and shows its position and reason meanwhile» — отложенная авторизация ждёт verified-зависимость, ответ исполнителя (awaiting_verification) запуск не освобождает; проверяются position/total, dependencies и сохранённые executor/model/effort",
+    "handoff.test.ts: «does not queue a new authorization while the previous outcome is unknown» — при unknown_outcome постановка в очередь отклоняется с DISPATCH_BLOCKED, запись не создаётся",
+    "tasksModel.test.ts: «tells a saved queue authorization apart from an owner pause and from «Готова к передаче»»",
+    "advancedDispatchModel.test.ts: «names a saved queue authorization without calling it a started attempt»"
+  ],
+  "notRun": [
+    "Живые подписочные CLI (Codex, Claude Code) не вызывались: ни одной модели не запущено, кредиты не израсходованы. Все проверки очереди идут на мок-исполнителях harness().",
+    "API agent-ops отвечал 403 без токена в окружении, поэтому состояние задач t-20261220-66a21d23 и t-20261220-bfd33a48 не прочитано; конфликт с ними исключён иначе — ветка отличается от main только тестами."
+  ]
+}
