@@ -488,7 +488,8 @@ export class AgentTaskService {
     const availability = this.deps.ledger.ownerAvailability(adapter.id);
     if (!availability.usable) return `${adapter.label}: ${availability.reason}`;
     if (workdir) {
-      const key = workspaceLockKey(workdir);
+      // Held keys are stored normalized; on Windows an unnormalized path differs only in case and matched nothing.
+      const key = normalizeLockKey(workspaceLockKey(workdir));
       const held = this.deps.locks.list().find(lock => lock.ownerTaskId !== task.id && lockKeysOverlap(lock.key, key));
       if (held) return `Рабочая папка занята задачей ${held.ownerTaskId}: два исполнителя не меняют одни файлы одновременно.`;
     }
