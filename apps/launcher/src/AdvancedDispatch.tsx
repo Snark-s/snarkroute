@@ -9,7 +9,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { ChevronDown, ClipboardCopy, LoaderCircle, Send, Square, Undo2 } from "lucide-react";
 import { STATUS_ICON, type TaskView } from "./taskGuide";
 import {
-  DISPATCH_STATE_LABELS, dispatchAbility, executorBadge, executorTooltip, loadChoice, newRequestKey, quotaBars, resolveChoice, saveChoice,
+  DISPATCH_STATE_LABELS, availabilityLabel, dispatchAbility, executorBadge, executorTooltip, loadChoice, newRequestKey, quotaBars, resolveChoice, saveChoice,
   type AdvancedExecutorView, type Choice
 } from "./advancedDispatchModel";
 
@@ -249,6 +249,7 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged, onQue
       </details>
       {executor?.blocker ? <p className="dispatchMissing" role="status">{executor.label}: {executor.blocker.reason}</p> : null}
       {executor?.automationNote ? <small className="secretaryContext">{executor.automationNote}</small> : null}
+      <p className="dispatchMissing" role="status">Доступность: {availabilityLabel({ canSend, canQueue })}{ability.reason ? ` — ${ability.reason}` : canSend ? " — исполнитель свободен, можно запустить сейчас или сохранить в очередь." : ""}</p>
       <div className="opsActions">
         <button type="button" className="secretaryButton primary" disabled={!canSend} onClick={() => void send("now")}>{busy === "now" ? <LoaderCircle className="spin" /> : <Send />} Запустить сейчас</button>
         <button type="button" className="secretaryButton" disabled={!canQueue} onClick={() => void send("queue")}>{busy === "queue" ? <LoaderCircle className="spin" /> : <Send />} В очередь</button>

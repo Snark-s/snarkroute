@@ -1,0 +1,51 @@
+$ cd apps/launcher && node ../../node_modules/vitest/vitest.mjs run --reporter=verbose src/dispatchQueueView.test.ts src/advancedDispatchModel.test.ts src/tasksModel.test.ts
+exit code: 0
+duration: 2.9 s
+
+[7m[1m[36m RUN [39m[22m[27m [36mv1.6.1[39m [90mY:/Процесс/SnarkRoute/apps/server/data/agent-ops/worktrees/t-20261220-443c5930/apps/launcher[39m
+
+ [32m✓[39m src/advancedDispatchModel.test.ts[2m > [22mquota bars[2m > [22mcolours by what is left: >50 green, 20–50 yellow, <20 red
+ [32m✓[39m src/advancedDispatchModel.test.ts[2m > [22mquota bars[2m > [22mno data and stale data are grey, never a number
+ [32m✓[39m src/advancedDispatchModel.test.ts[2m > [22mquota bars[2m > [22mtwo bars, 5 hours first, width = remaining, tooltip says both left and used and the reset
+ [32m✓[39m src/advancedDispatchModel.test.ts[2m > [22mbadges keep busy, not connected and exhausted apart[2m > [22meach blocker has its own word
+ [32m✓[39m src/advancedDispatchModel.test.ts[2m > [22mremembered choice[2m > [22mkeeps the saved executor, model and effort while they exist
+ [32m✓[39m src/advancedDispatchModel.test.ts[2m > [22mremembered choice[2m > [22ma vanished model falls back to the first live one with its default effort; a disabled executor is skipped
+ [32m✓[39m src/advancedDispatchModel.test.ts[2m > [22mnames a saved queue authorization without calling it a started attempt
+ [32m✓[39m src/advancedDispatchModel.test.ts[2m > [22mrequest keys are unique and pass the server's pattern
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mvisible progress receipts[2m > [22mnames the actual receipt without treating a response or file change as acceptance
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mvisible progress receipts[2m > [22mignores heartbeats, unknown types and invalid times
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mTasks tab, 30.11.2026: mine first, then regular, then service[2m > [22ma goal is the owner's only when he put it in, never when an agent did through MCP
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mTasks tab, 30.11.2026: mine first, then regular, then service[2m > [22mtasks: owner's own, regular by their job, sub-tasks follow their parent, the rest is service
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mTasks tab, 30.11.2026: mine first, then regular, then service[2m > [22muses schedule identity, limits title fallback to legacy Buzha tasks and keeps owner lookalikes
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mTasks tab, 30.11.2026: mine first, then regular, then service[2m > [22mthe owner's regular jobs are the mailing, the digest, Buzha's inbox and his own night jobs
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mTasks tab: which models worked and how much was spent[2m > [22mnames models plainly and groups attempts per model
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mTasks tab: which models worked and how much was spent[2m > [22mdates usage by each real attempt and review even when its task is old
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mTasks tab: which models worked and how much was spent[2m > [22mcounts the week's smart and cheap attempts per bucket, older tasks left out
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mboard paging[2m > [22mrestarts on a reorder even if the pages contain no duplicate ids
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mboard paging[2m > [22mbounds retries when an old server repeats a row or the task count changes constantly
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mboard paging[2m > [22maccepts a partial first page and supports a legacy response without total
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mTasks board[2m > [22mkeeps linked and unlinked children, old failures and owner handoffs discoverable once
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mTasks board[2m > [22mkeeps closed stages in history without resurrecting them as personal actions
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mTasks board[2m > [22mseparates active agent work and unresolved dispatches from owner actions
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mTasks board[2m > [22mdoes not call a manual dispatch running until the executor confirms receipt
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mTasks board[2m > [22mtells a saved queue authorization apart from an owner pause and from «Готова к передаче»
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mowner delivery review[2m > [22mrequires personal review of a checked owner deliverable but not internal or regular work
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mowner delivery review[2m > [22macceptance belongs to a specific technical review and does not accept a later result
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mowner delivery review[2m > [22mcounts direct owner work and Freehand correctly
+ [32m✓[39m src/tasksModel.test.ts[2m > [22mowner launch queue[2m > [22mincludes only automatic pending launches and honors owner precedence, priority and FIFO
+ [32m✓[39m src/dispatchQueueView.test.ts[2m > [22mрекомендация в карточке передачи[2m > [22mпоказывает исполнителя, модель, уровень усилия, причину и следующего кандидата
+ [32m✓[39m src/dispatchQueueView.test.ts[2m > [22mрекомендация в карточке передачи[2m > [22mне выдумывает готовность, когда никто не доступен, и не предлагает кнопку выбора
+ [32m✓[39m src/dispatchQueueView.test.ts[2m > [22mрекомендация в карточке передачи[2m > [22mкнопка «Выбрать рекомендацию» только подставляет поля, а ручной выбор остаётся главным
+ [32m✓[39m src/dispatchQueueView.test.ts[2m > [22mожидание в очереди в карточке передачи[2m > [22mназывает позицию в порядке владельца, приоритет и точную причину ожидания
+ [32m✓[39m src/dispatchQueueView.test.ts[2m > [22mожидание в очереди в карточке передачи[2m > [22mотдельно объясняет режим компьютера и зависимости, а без очереди не говорит ничего
+ [32m✓[39m src/dispatchQueueView.test.ts[2m > [22mчто можно нажать: «Запустить сейчас» и «В очередь»[2m > [22mобычная готовность разрешает оба действия
+ [32m✓[39m src/dispatchQueueView.test.ts[2m > [22mчто можно нажать: «Запустить сейчас» и «В очередь»[2m > [22mзанятый исполнитель сохраняет прежний отказ немедленной отправки, но очередь принимает авторизацию
+ [32m✓[39m src/dispatchQueueView.test.ts[2m > [22mчто можно нажать: «Запустить сейчас» и «В очередь»[2m > [22mотключённый исполнитель, отсутствующая передача и недоступная модель не дают даже поставить в очередь
+ [32m✓[39m src/dispatchQueueView.test.ts[2m > [22mчто можно нажать: «Запустить сейчас» и «В очередь»[2m > [22mне владелец, занятая панель, заблокированная задача и неподтверждённое разрешение закрывают обе кнопки
+ [32m✓[39m src/dispatchQueueView.test.ts[2m > [22mчто можно нажать: «Запустить сейчас» и «В очередь»[2m > [22mназывает доступность одним словом: «Можно запустить», «Ожидает» или «Недоступно»
+
+[2m Test Files [22m [1m[32m3 passed[39m[22m[90m (3)[39m
+[2m      Tests [22m [1m[32m39 passed[39m[22m[90m (39)[39m
+[2m   Start at [22m 20:17:00
+[2m   Duration [22m 1.42s[2m (transform 358ms, setup 1ms, collect 666ms, tests 90ms, environment 1ms, prepare 1.42s)[22m
+

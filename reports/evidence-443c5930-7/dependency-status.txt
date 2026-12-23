@@ -1,0 +1,5 @@
+$ cd . && node scripts/dependency-status-443c5930.cjs
+exit code: 0
+duration: 0.5 s
+t-20261220-66a21d23: API 403 {"ok":false,"code":"NOT_YOUR_TASK","error":"Задача t-20261220-66a21d23 принадлежит другому агенту.","details":{}} | head 9b490879, предок main: нет
+t-20261220-bfd33a48: API 403 {"ok":false,"code":"NOT_YOUR_TASK","error":"Задача t-20261220-bfd33a48 принадлежит другому агенту.","details":{}} | head 44453e42, предок main: да

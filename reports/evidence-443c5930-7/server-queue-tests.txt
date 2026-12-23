@@ -1,0 +1,56 @@
+$ cd apps/server && node ../../node_modules/vitest/vitest.mjs run --reporter=verbose src/agent-ops/handoff.test.ts src/agent-ops/workshop-cycle.test.ts
+exit code: 0
+duration: 28.6 s
+
+[7m[1m[36m RUN [39m[22m[27m [36mv1.6.1[39m [90mY:/Процесс/SnarkRoute/apps/server/data/agent-ops/worktrees/t-20261220-443c5930/apps/server[39m
+
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mdoes not reopen a stage of a done goal, but preserves personal acceptance[33m 315[2mms[22m[39m
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mdoes not reopen a stage of a cancelled goal, but preserves personal acceptance
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mdoes not accept a manual dispatch for a ticket bound to its original client
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mdeduplicates simultaneous clicks while the requested workspace is being checked
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mclosing the goal during admission prevents execution and frees the workspace
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mwithdrawal while waiting for admission prevents execution and frees the workspace
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22msuggests an executor from the live list with its quota, names the reasons of the rest, and starts nobody
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22ma prepared task waits «Готова к передаче» and no executor runs it by itself
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22msaves one concrete deferred authorization, waits on quota, then starts exactly once at a safe moment[33m 387[2mms[22m[39m
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mrechecks the exact queued model and effort before starting
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22msends exactly the chosen executor, model, effort and prompt version once; the request key deduplicates
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mchanging the model changes what the executor receives; an unknown or unavailable model and a foreign effort never start[33m 306[2mms[22m[39m
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22ma failed attempt goes on with the same executor only; withdrawn by the owner, it may go to another[33m 710[2mms[22m[39m
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mstarts the owner's dispatch even when the tool catalog never answers
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mD-31: remarks go back to the same model until the result is accepted; nobody else is asked[33m 623[2mms[22m[39m
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mD-31: the same remark three times without any change of the result ends in the owner's decision, not in a loop[33m 841[2mms[22m[39m
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mtells an executor with its own branch, in every continuation too, that main is not his to change
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mD-31: ever-changing but never accepted work stops after six tries[33m 1339[2mms[22m[39m
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mD-31: a closed quota in the middle waits for its reset and goes on by itself with the same model[33m 606[2mms[22m[39m
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mD-31: the owner's stop and pause are final; work left by the older rule is taken up after a restart[33m 776[2mms[22m[39m
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mrefuses at once with the exact reason: exhausted quota, busy executor, disabled executor[33m 340[2mms[22m[39m
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22ma queued task starts only after the dependency is accepted, and shows its position and reason meanwhile[33m 360[2mms[22m[39m
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 owner dispatch to advanced executors[2m > [22mdoes not queue a new authorization while the previous outcome is unknown
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mquota bars come from the ledger: remaining, not used; unknown and stale are said[2m > [22mtwo windows, remaining = 100 − used, sorted 5 h then week
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mquota bars come from the ledger: remaining, not used; unknown and stale are said[2m > [22m0 % and 100 % remaining; exhausted with reset time
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mquota bars come from the ledger: remaining, not used; unknown and stale are said[2m > [22mno report: no numbers; an old report is stale
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mCLI arguments carry the chosen model and effort[2m > [22mcodex: -m and model_reasoning_effort
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mCLI arguments carry the chosen model and effort[2m > [22mclaude: --model and --effort; levels parsed from --help
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mcontinuation prompt[2m > [22mretains owner text and constraints, separates withdrawal from execution and records effect states
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mcontinuation prompt[2m > [22mkeeps the original assignment once and lists what was done and what is left
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 «В очередь»: сохранённая авторизация и безопасная граница запуска[2m > [22mрекомендация — бесплатное детерминированное чтение router/ladder и живого каталога, исполнителя не трогает
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 «В очередь»: сохранённая авторизация и безопасная граница запуска[2m > [22mрекомендация не выдумывает готовность: отключённый уходит из списка, исчерпанная квота — к следующему кандидату
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 «В очередь»: сохранённая авторизация и безопасная граница запуска[2m > [22mочередь хранит ровно выбранное: версию промпта, папку, изоляцию, права, модель и усилие — и доносит их до старта
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 «В очередь»: сохранённая авторизация и безопасная граница запуска[2m > [22mнемедленная отправка по-прежнему отказывает при занятом исполнителе, а «В очередь» ждёт и стартует сама
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 «В очередь»: сохранённая авторизация и безопасная граница запуска[2m > [22mтот же requestKey ставит в очередь один раз и не подменяет сохранённую модель[33m 390[2mms[22m[39m
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 «В очередь»: сохранённая авторизация и безопасная граница запуска[2m > [22mдве задачи в одной папке не идут параллельно: ждёт существующая блокировка рабочей копии[33m 384[2mms[22m[39m
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 «В очередь»: сохранённая авторизация и безопасная граница запуска[2m > [22mпорядок задаёт владелец: приоритет важнее времени ожидания, пауза держит очередь, отмена снимает её без запуска
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 «В очередь»: сохранённая авторизация и безопасная граница запуска[2m > [22mисчерпанная квота держит очередь с точной причиной и сама отпускает её, когда журнал сообщает остаток
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 «В очередь»: сохранённая авторизация и безопасная граница запуска[2m > [22mпостоянный отказ не ждут вечно: через два часа одного и того же препятствия решает владелец
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 «В очередь»: сохранённая авторизация и безопасная граница запуска[2m > [22mрежим «Компьютер свободен» держит очередь, пока компьютер нужен владельцу
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 «В очередь»: сохранённая авторизация и безопасная граница запуска[2m > [22mHTTP принимает оба режима одного тела запроса и не угадывает недостающее
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 «В очередь»: сохранённая авторизация и безопасная граница запуска[2m > [22mсостояния владельцу названы явно: можно запустить, в очереди, ожидает, недоступно — и ничего сверх доказанного
+ [32m✓[39m src/agent-ops/handoff.test.ts[2m > [22mD-28 «В очередь»: сохранённая авторизация и безопасная граница запуска[2m > [22mочередь не авторизует платный API и исполнителя вне списка продвинутых
+ [32m✓[39m src/agent-ops/workshop-cycle.test.ts[2m > [22mruns a mixed queue through restart, reordering, quota, a missing model, missing dependencies and an unknown outcome[33m 24326[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m2 passed[39m[22m[90m (2)[39m
+[2m      Tests [22m [1m[32m44 passed[39m[22m[90m (44)[39m
+[2m   Start at [22m 20:15:51
+[2m   Duration [22m 26.94s[2m (transform 1.61s, setup 135ms, collect 3.10s, tests 34.41s, environment 1ms, prepare 879ms)[22m
+

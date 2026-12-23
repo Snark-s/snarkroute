@@ -113,6 +113,12 @@ export function dispatchAbility(input: {
   return { canSend: true, canQueue: true };
 }
 
+/** The one word the owner reads above the two buttons: what is possible with this executor right now, and why. */
+export function availabilityLabel(ability: Pick<ReturnType<typeof dispatchAbility>, "canSend" | "canQueue">): "Можно запустить" | "Ожидает" | "Недоступно" {
+  if (ability.canSend) return "Можно запустить";
+  return ability.canQueue ? "Ожидает" : "Недоступно";
+}
+
 export const DISPATCH_STATE_LABELS: Record<string, string> = {
   scheduled: "в очереди", sending: "отправляется", accepted: "принята исполнителем", running: "выполняется", finished: "попытка завершена", failed: "ошибка", refused: "отказ", withdrawn: "отозвана"
 };

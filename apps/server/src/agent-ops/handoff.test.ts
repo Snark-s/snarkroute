@@ -731,6 +731,28 @@ describe("D-28 «В очередь»: сохранённая авторизац�
     } finally { await h.close(); }
   }, 45_000);
 
+  it("постоянный отказ не ждут вечно: через два часа одного и того же препятствия решает владелец", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      h.ledger.recordQuotaReport("codex_cli", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 100, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] });
+      await h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "escalate-1", mode: "queue" });
+      await vi.waitFor(() => expect(task.reason).toMatch(/В очереди: .*квота исчерпана/), { timeout: 20_000 });
+      // Two hours of the very same obstacle: the queue stops guessing and asks the owner instead of retrying forever.
+      task.handoff!.dispatches[0]!.waitingSince = new Date(Date.now() - 2 * 60 * 60_000 - 1_000).toISOString();
+      task.nextAttemptAt = undefined;
+      h.service.kick();
+      await vi.waitFor(() => expect(task.state).toBe("blocked"), { timeout: 20_000 });
+      expect(task.ownerReason).toBe("owner_decision");
+      expect(task.reason).toMatch(/codex_cli · gpt-x не может начаться уже 1[12][0-9] мин/);
+      expect(task.reason).toMatch(/квота исчерпана/);
+      expect(task.reason).toMatch(/Выберите другого исполнителя или модель, отложите или отмените/);
+      // Still exactly nothing sent: the saved choice is untouched and the executor was never called.
+      expect(h.calls).toHaveLength(0);
+      expect(task.handoff!.dispatches[0]).toMatchObject({ state: "scheduled", executor: "codex_cli", model: "gpt-x", deferred: true });
+    } finally { await h.close(); }
+  }, 45_000);
+
   it("режим «Компьютер свободен» держит очередь, пока компьютер нужен владельцу", async () => {
     const h = await harness();
     try {

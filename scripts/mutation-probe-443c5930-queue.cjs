@@ -26,6 +26,13 @@ const probes = [
     to: 'const mode = body.mode === "now" ? "now" : "queue";',
     cwd: 'apps/server', test: 'src/agent-ops/handoff.test.ts', filter: 'HTTP принимает'
   },
+  {
+    name: 'a lasting refusal keeps waiting instead of asking the owner',
+    file: 'apps/server/src/agent-ops/tasks.ts',
+    from: 'if (options.escalate !== false && waited >= QUEUE_ESCALATION_MS && task.state !== "blocked") {',
+    to: 'if (false && options.escalate !== false && waited >= QUEUE_ESCALATION_MS && task.state !== "blocked") {',
+    cwd: 'apps/server', test: 'src/agent-ops/handoff.test.ts', filter: 'постоянный отказ'
+  },
 ];
 
 for (const probe of probes) {
@@ -40,6 +47,10 @@ for (const probe of probes) {
     status = 'PASSED — the test does NOT guard this rule';
   } catch (err) {
     status = `FAILED as expected, exit ${err.status}`;
+    // Keep the lines that prove WHICH assertion caught the broken rule, not just the exit code.
+    const output = `${err.stdout ?? ''}${err.stderr ?? ''}`.split(/\r?\n/)
+      .filter(line => /AssertionError|FAIL |Tests  |expected|×/.test(line)).slice(0, 8);
+    status += output.length ? `\n    ` + output.map(line => line.trim()).join('\n    ') : '';
   } finally {
     fs.writeFileSync(probe.file, original);
   }

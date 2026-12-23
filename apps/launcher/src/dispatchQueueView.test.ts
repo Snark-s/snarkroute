@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { QueueNote, RecommendationNote, type Recommendation } from "./AdvancedDispatch";
-import { dispatchAbility, resolveChoice, type AdvancedExecutorView, type QuotaView } from "./advancedDispatchModel";
+import { availabilityLabel, dispatchAbility, resolveChoice, type AdvancedExecutorView, type QuotaView } from "./advancedDispatchModel";
 
 /**
  * D-28 clarification of 21.12.2026: what the owner actually sees next to «Запустить сейчас» and «В очередь» —
@@ -94,5 +94,13 @@ describe("что можно нажать: «Запустить сейчас» и
     expect(dispatchAbility({ owner: true, blocked: "Неизвестный результат прошлой попытки: сначала сверка.", executor: view("codex_cli"), model }))
       .toMatchObject({ canSend: false, canQueue: false, reason: "Неизвестный результат прошлой попытки: сначала сверка." });
     expect(dispatchAbility({ owner: true, grantMissing: true, executor: view("freehand_cli"), model })).toMatchObject({ canSend: false, canQueue: false });
+  });
+
+  it("называет доступность одним словом: «Можно запустить», «Ожидает» или «Недоступно»", () => {
+    expect(availabilityLabel(dispatchAbility({ owner: true, executor: view("codex_cli"), model }))).toBe("Можно запустить");
+    const busy = view("codex_cli", { available: false, blocker: { kind: "busy", reason: "занят другой задачей" } });
+    expect(availabilityLabel(dispatchAbility({ owner: true, executor: busy, model }))).toBe("Ожидает");
+    expect(availabilityLabel(dispatchAbility({ owner: true, executor: view("codex_cli", { enabled: false }), model }))).toBe("Недоступно");
+    expect(availabilityLabel(dispatchAbility({ owner: true, blocked: "Неизвестный результат прошлой попытки: сначала сверка.", executor: view("codex_cli"), model }))).toBe("Недоступно");
   });
 });
