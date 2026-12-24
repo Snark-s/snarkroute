@@ -656,7 +656,7 @@ function isModelStructurallyCompatibleWithNodeV1(nodeType: string, entry: ModelC
       && !isUpscaleOnlyModel(entry, "image");
   }
   if (nodeType === "ai.video.generate") {
-    return (entry.provider === "openrouter" || entry.provider === "polza" || entry.provider === "kie" || entry.provider === "segmind" || entry.provider === "minimax-h3")
+    return (entry.provider === "openrouter" || entry.provider === "polza" || entry.provider === "kie" || entry.provider === "segmind" || entry.provider === "minimax-h3" || entry.provider === "wangp_local")
       && hasOutputType(entry, "video")
       && !isUpscaleOnlyModel(entry, "video");
   }

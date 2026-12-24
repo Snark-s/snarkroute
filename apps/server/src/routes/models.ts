@@ -14,6 +14,7 @@ import { createLocalUpscaleWorkerClient } from "@snarkroute/local-upscale";
 import { localUpscaleModels } from "../services/local-upscale-local";
 import { videoUpscaleCatalog } from "../services/video-upscale";
 import { telaModelsForCatalogV1 } from "../providers/tela-local";
+import { wangpModelsForCatalogV1 } from "../providers/wangp-local";
 import { createH3WorkerClient } from "@snarkroute/h3";
 import type { ModelOptionForNodeV1, ModelOutputTypeV1, ModelProviderRouteV1, ModelRoleV1, SuppliedModelInputsV1 } from "@snarkroute/model-catalog/dist/v1/index.js";
 import { normalizeProviderModelToV1Input, providerParameterDefinitionsV1, providerParameterIOContractV1 } from "@snarkroute/model-catalog/dist/v1/index.js";
@@ -215,7 +216,7 @@ export async function loadLiveModelCatalogV1(nodeType?: string) {
   const geminiModels = await geminiModelsForCatalogV1();
   // Separate free channel with its own key and its own provider id: never merged with the paid Gemini routes.
   const geminiFreeModels = nodeType === undefined || nodeType === "ai.text" ? await geminiFreeModelsForCatalogV1() : [];
-  const [localOpenAiModels, experientialModels, openRouterModels, polzaModels, localUpscaleModels, localVideoUpscaleModels, h3Models, claudeSubscriptionModels, chatGptSubscriptionModels, stableDiffusionModels, segmindModels, telaModels] = await Promise.all([
+  const [localOpenAiModels, experientialModels, openRouterModels, polzaModels, localUpscaleModels, localVideoUpscaleModels, h3Models, claudeSubscriptionModels, chatGptSubscriptionModels, stableDiffusionModels, segmindModels, telaModels, wangpModels] = await Promise.all([
     nodeType === undefined || nodeType === "ai.text" ? discoverLocalOpenAiModels() : Promise.resolve([]),
     experientialConfigured() && (nodeType === undefined || nodeType === "ai.text") ? rememberedProviderModels({ id: "experiential", label: "Experiential", types: ["text"] }, () => createExperientialClient().getModels(), modelCatalogRequestTimeoutMs()) : Promise.resolve([]),
     nodeType?.startsWith("polza.") ? Promise.resolve([]) : loadOpenRouterModelsForCatalogV1(),
@@ -229,7 +230,8 @@ export async function loadLiveModelCatalogV1(nodeType?: string) {
     isSegmindEnabled() && (nodeType === undefined || ["ai.text", "ai.image.generate", "ai.video.generate", "ai.audio.generate"].includes(nodeType))
       ? rememberedProviderModels({ id: "segmind", label: "Segmind", types: ["text", "image", "video", "audio"] }, () => listSegmindModels(), modelCatalogRequestTimeoutMs()).then(models => models.map(m => ({ id: m.id, title: m.title, inputTypes: m.inputTypes, outputTypes: m.outputTypes, capabilities: m.capabilities, availability: { status: "available" as const, source: "live" as const, configured: true }, metadata: { source: "segmind_live_catalog", averageCostCredits: m.averageCostCredits } }))).catch(() => [])
       : Promise.resolve([]),
-    nodeType === undefined || nodeType === "ai.video.generate" ? telaModelsForCatalogV1().catch(() => []) : Promise.resolve([])
+    nodeType === undefined || nodeType === "ai.video.generate" ? telaModelsForCatalogV1().catch(() => []) : Promise.resolve([]),
+    nodeType === undefined || nodeType === "ai.video.generate" ? wangpModelsForCatalogV1().catch(() => []) : Promise.resolve([])
   ]);
   const kieModels = nodeType === undefined || nodeType === "ai.text" || nodeType === "ai.image.generate" || nodeType === "ai.video.generate"
     ? documentedKieModelsForCatalogV1()
@@ -244,7 +246,7 @@ export async function loadLiveModelCatalogV1(nodeType?: string) {
     localVideoUpscaleModels,
     kieModels,
     rutronixModels: nodeType === undefined || nodeType === "ai.text" ? documentedRuTronixModels() : [],
-    fallbackModels: [...geminiModels, ...geminiFreeModels, ...fallbackProviderModelsForCatalogV1().filter(model => model.provider !== "gemini" || model.providerModelId === "image.nano-banana"), ...h3Models, ...claudeSubscriptionModels, ...chatGptSubscriptionModels, ...stableDiffusionModels, ...telaModels]
+    fallbackModels: [...geminiModels, ...geminiFreeModels, ...fallbackProviderModelsForCatalogV1().filter(model => model.provider !== "gemini" || model.providerModelId === "image.nano-banana"), ...h3Models, ...claudeSubscriptionModels, ...chatGptSubscriptionModels, ...stableDiffusionModels, ...telaModels, ...wangpModels]
   });
   registerLocalRuntimesFromModels(catalog);
   return catalog;
