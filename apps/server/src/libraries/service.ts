@@ -2241,7 +2241,7 @@ export async function runCanvasNodeAction(input: RunCanvasNodeActionInput): Prom
   const canvas = await ensureCanvas(libraryPath);
   if (input.actionId.startsWith("image-lab.")) {
     if (input.phase) throw new Error("Image Lab actions do not require prepare/complete.");
-    const operation = IMAGE_LAB_OPERATIONS.find(op => op.available && "image-lab." + op.id === input.actionId);
+    const operation = IMAGE_LAB_OPERATIONS.find(op => op.available && !op.labOnly && "image-lab." + op.id === input.actionId);
     if (!operation) throw new Error("Image Lab operation unavailable.");
     const source = await canvasActionSourceInput(libraryPath, input.nodeId, "image");
     const sourcePath = (source.value as GenerationImageInput).localPath;

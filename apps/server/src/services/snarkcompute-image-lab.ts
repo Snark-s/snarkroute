@@ -17,7 +17,7 @@ export function validateStages(value:unknown):ImageLabStage[]{
   if(!o||typeof o!=="object"||Array.isArray(o)||Object.keys(o).some(k=>k!=="id"&&k!=="params"))throw Error("Invalid recipe stage");
   const def=IMAGE_LAB_OPERATIONS.find(d=>d.id===o.id&&d.available);
   if(!def)throw Error("Unsupported recipe stage");
-  if("localOnly" in def&&def.localOnly)throw Error("Эта операция выполняется только на этом компьютере.");
+  if(def.localOnly)throw Error("Эта операция выполняется только на этом компьютере.");
   const params=o.params??{};
   if(typeof params!=="object"||Array.isArray(params)||Object.keys(params).some(k=>!def.params.some(p=>p.id===k)))throw Error("Invalid recipe parameters");
   for(const [k,v] of Object.entries(params)){const p=def.params.find(x=>x.id===k)!;if(typeof v!=="number"||!Number.isFinite(v)||v<p.min||v>p.max)throw Error("Invalid recipe parameter "+k);}

@@ -17,7 +17,9 @@ async function owner(request:FastifyRequest){
 export function registerImageLabRoutes(app:FastifyInstance){
  app.get("/api/image-lab/catalog",async()=>({operations:IMAGE_LAB_OPERATIONS,provider:"cpu"}));
  app.post<{Body:ImageLabRunInput}>("/api/image-lab/run",{bodyLimit:36*1024*1024},async(request,reply)=>{
-  try{return await runImageLab(request.body);}catch(e){return reply.code(422).send({error:e instanceof Error?e.message:String(e)});}
+  const paid=Array.isArray(request.body?.operations)&&request.body.operations.some(o=>o?.id==="banana");
+  if(paid&&!await owner(request))return reply.code(403).send({error:"Платная операция: нужна сессия владельца Мастерской."});
+  try{return await runImageLab(request.body,{allowPaid:paid});}catch(e){return reply.code(422).send({error:e instanceof Error?e.message:String(e)});}
  });
  app.post<{Body:DispatchInput}>("/api/image-lab/dispatch",{bodyLimit:12*1024*1024},async(request,reply)=>{
   try{

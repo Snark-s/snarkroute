@@ -28,7 +28,7 @@ app.get<{ Querystring: { surface?: "livingCanvas" | "brandeshmyg" } }>("/api/nod
   ];
   const seen = new Set<string>();
   return {
-    actions: [...(request.query.surface === "brandeshmyg" ? [] : IMAGE_LAB_OPERATIONS.filter(op=>op.available).map(op=>({id:`image-lab.${op.id}`,title:op.title,description:op.description,inputType:"image",inputs:[{id:"image",type:"image",label:"Image",required:true}],outputs:[{id:"image",type:"image",label:"Result"}],params:op.params,dialog:op.params.length?{enabled:true,params:op.params.map(p=>p.id)}:undefined,icon:{kind:"preset",name:"image"},node:null}))), ...manifests
+    actions: [...(request.query.surface === "brandeshmyg" ? [] : IMAGE_LAB_OPERATIONS.filter(op=>op.available&&!op.labOnly).map(op=>({id:`image-lab.${op.id}`,title:op.title,description:op.description,inputType:"image",inputs:[{id:"image",type:"image",label:"Image",required:true}],outputs:[{id:"image",type:"image",label:"Result"}],params:op.params,dialog:op.params.length?{enabled:true,params:op.params.map(p=>p.id)}:undefined,icon:{kind:"preset",name:"image"},node:null}))), ...manifests
       .filter(isCanvasActionManifest)
       .filter((manifest) => supportsCanvasActionSurface(manifest, request.query.surface))
       .filter((manifest) => {

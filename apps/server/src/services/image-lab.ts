@@ -1,32 +1,55 @@
 import sharp from "sharp";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const numberParam = (id: string, label: string, value: number, min: number, max: number, step = 1) => ({id, label, type: "number" as const, default: value, min, max, step});
 const repoFile = (path: string) => fileURLToPath(new URL("../../../../" + path, import.meta.url));
-const DEPTH_WORKER = repoFile("workers/depth/depth_worker.py");
-const DEPTH_PYTHON = process.env.SNARKROUTE_DEPTH_PYTHON ?? repoFile("workers/local-upscale/.venv/Scripts/python.exe");
-const DEPTH_MODELS: Record<string, {encoder: string; weights: string}> = {
-  depth: { encoder: "vitb", weights: process.env.SNARKROUTE_DEPTH_VITB ?? "I:\\AI\\models\\depth_anything_v2\\depth_anything_v2_vitb.pth" },
-  depth_large: { encoder: "vitl", weights: process.env.SNARKROUTE_DEPTH_VITL ?? "I:\\AI\\models\\ControlNetPreprocessor\\depth_anything_v2\\depth_anything_v2_vitl.safetensors" },
+const VISION_WORKER = repoFile("workers/depth/vision_worker.py");
+const VISION_PYTHON = process.env.SNARKROUTE_DEPTH_PYTHON ?? repoFile("workers/local-upscale/.venv/Scripts/python.exe");
+const DEPTH_ROOT = process.env.SNARKROUTE_DEPTH_ROOT ?? "I:\\AI\\models";
+const DEPTH_WEIGHTS = {
+  vits: DEPTH_ROOT + "\\depth_anything_v2\\depth_anything_v2_vits.pth",
+  vitb: DEPTH_ROOT + "\\depth_anything_v2\\depth_anything_v2_vitb.pth",
+  vitl: DEPTH_ROOT + "\\ControlNetPreprocessor\\depth_anything_v2\\depth_anything_v2_vitl.safetensors",
 };
-function depthOperation(id: string, title: string) {
-  const available = [DEPTH_WORKER, DEPTH_PYTHON, DEPTH_MODELS[id].weights].every(path => existsSync(path));
-  return { id, title, description: "Depth Anything V2 локально, 16 бит, белое — ближе. Только некоммерческое (CC-BY-NC)", available, localOnly: true,
-    reason: available ? undefined : "Не найдены веса Depth Anything V2 или Python-окружение.",
-    params: [numberParam("size","Детализация",518,266,1036,14), numberParam("invert","Инвертировать (0/1)",0,0,1)] };
+const MASK_WEIGHTS = process.env.SNARKROUTE_U2NET ?? join(homedir(), ".u2net", "u2net.onnx");
+type Vision = { op: "depth"|"normals"|"segmentation"|"stereo"|"relight"|"psd"; encoder?: keyof typeof DEPTH_WEIGHTS; mask?: boolean };
+const VISION: Record<string, Vision> = {
+  depth_small: { op: "depth", encoder: "vits" }, depth: { op: "depth", encoder: "vitb" }, depth_large: { op: "depth", encoder: "vitl" },
+  normals: { op: "normals", encoder: "vits" }, segmentation: { op: "segmentation", mask: true },
+  stereo: { op: "stereo", encoder: "vits" }, relight: { op: "relight", encoder: "vits" }, psd: { op: "psd", encoder: "vits", mask: true },
+};
+type LabParam = { id: string; label: string; type: "number"|"text"; default: number|string; min: number; max: number; step: number };
+type LabOperation = { id: string; title: string; description?: string; reason?: string; available: boolean; localOnly?: boolean; labOnly?: boolean; params: LabParam[] };
+const size = () => numberParam("size", "Детализация", 518, 266, 1036, 14);
+function visionOperation(id: string, title: string, description: string, params: LabParam[], labOnly = false): LabOperation {
+  const v = VISION[id];
+  const files = [VISION_WORKER, VISION_PYTHON, ...(v.encoder ? [DEPTH_WEIGHTS[v.encoder]] : []), ...(v.mask ? [MASK_WEIGHTS] : [])];
+  const available = files.every(path => existsSync(path));
+  return { id, title, description, available, localOnly: true, labOnly, params,
+    reason: available ? undefined : "Не найдены веса модели или Python-окружение." };
 }
-export const IMAGE_LAB_OPERATIONS = [
+export const IMAGE_LAB_OPERATIONS: LabOperation[] = [
   { id: "sobel", title: "Контуры Sobel", description: "Градиент яркости", available: true, params: [] },
   { id: "canny", title: "Контуры Canny", description: "Сглаживание, подавление немаксимумов и двойной порог", available: true, params: [numberParam("low","Нижний порог",40,1,255),numberParam("high","Верхний порог",100,1,255)] },
   { id: "threshold", title: "Маска яркости", description: "Бинарная маска по яркости", available: true, params: [numberParam("threshold","Порог",128,0,255)] },
   { id: "invert", title: "Инверсия", description: "Инвертировать RGB, сохраняя альфу", available: true, params: [] },
   { id: "grayscale", title: "Оттенки серого", description: "Перевод в чёрно-белое изображение", available: true, params: [] },
   { id: "color", title: "Цветокоррекция", description: "Яркость, насыщенность, контраст", available: true, params: [numberParam("brightness","Яркость",1,0,3,.05),numberParam("saturation","Насыщенность",1.15,0,3,.05),numberParam("contrast","Контраст",1,0,3,.05),numberParam("hue","Тон",0,-180,180)] },
-  depthOperation("depth", "Карта глубины"),
-  depthOperation("depth_large", "Карта глубины · Large"),
-  ...[{id:"normals",title:"Карта нормалей",reason:"Нужен проверенный адаптер NormalBAE."},{id:"segmentation",title:"Сегментация",reason:"Нужен адаптер сегментации."},{id:"banana",title:"Nano Banana · редактирование",reason:"Специальные операции ещё не связаны с Model Gateway."},{id:"stereo",title:"Стереоскопия",reason:"Нужны отдельные входы RGB и глубины."},{id:"relight",title:"Переосвещение",reason:"Нужны отдельные входы RGB и нормалей."},{id:"psd",title:"PSD",reason:"Нужен проверенный многослойный экспорт."}].map(o=>({...o,description:o.reason,available:false,params:[]}))
+  visionOperation("depth_small", "Карта глубины · Small", "Быстрая, 16 бит. Можно в коммерцию (Apache 2.0)", [size(), numberParam("invert","Инвертировать (0/1)",0,0,1)]),
+  visionOperation("depth", "Карта глубины", "Base, 16 бит, белое — ближе. Только некоммерческое (CC-BY-NC)", [size(), numberParam("invert","Инвертировать (0/1)",0,0,1)]),
+  visionOperation("depth_large", "Карта глубины · Large", "16 бит. Только некоммерческое (CC-BY-NC)", [size(), numberParam("invert","Инвертировать (0/1)",0,0,1)]),
+  visionOperation("normals", "Карта нормалей", "Из глубины Depth Small (не NormalBAE)", [size(), numberParam("strength","Сила рельефа",1,0.1,5,0.1), numberParam("directx","DirectX (0/1)",0,0,1)]),
+  visionOperation("segmentation", "Сегментация", "Главный объект против фона (U²-Net)", [numberParam("cutout","0 — маска, 1 — вырезка",0,0,1)]),
+  visionOperation("stereo", "Стереоскопия", "Стереопара из одной картинки, глубина считается сама", [size(), numberParam("strength","Параллакс, % ширины",2.5,0.5,8,0.5), numberParam("mode","0 — пара рядом, 1 — анаглиф",0,0,1)]),
+  visionOperation("relight", "Переосвещение", "Новый направленный свет по рельефу", [size(), numberParam("azimuth","Откуда свет, ° (90 — сверху)",135,0,360,5), numberParam("elevation","Высота света, °",40,5,90,5), numberParam("intensity","Яркость света",1,0,3,0.1), numberParam("ambient","Заполняющий свет",0.45,0.05,2,0.05), numberParam("relief","Сила рельефа",1,0.1,5,0.1)]),
+  visionOperation("psd", "PSD", "Слои: оригинал, фон, передний план, глубина, нормали (до 6 Мп)", [size()], true),
+  { id: "banana", title: "Nano Banana · редактирование", description: "Платно: облачный Gemini через Model Gateway, только из этой лаборатории", available: true, localOnly: true, labOnly: true,
+    params: [{ id: "prompt", label: "Что изменить", type: "text", default: "", min: 0, max: 4000, step: 0 }] },
 ];
 export type ImageLabOperationId = string;
 export interface ImageLabRunInput { dataBase64: string; operations: Array<{id: string; params?: Record<string,unknown>}> }
@@ -60,39 +83,77 @@ function edges(gray:Buffer,w:number,h:number,canny:boolean,low:number,high:numbe
   }
   for(let i=0;i<n;i++)if(out[i]!==255)out[i]=0;return out;
 }
-function runDepthWorker(id: string, png: Buffer, size: number): Promise<Buffer> {
-  const model = DEPTH_MODELS[id];
+function runVisionWorker(id: string, png: Buffer, params: Record<string, number>): Promise<Buffer> {
+  const v = VISION[id];
+  const args = [VISION_WORKER, "--op", v.op, "--params", JSON.stringify(params)];
+  if (v.encoder) args.push("--encoder", v.encoder, "--weights", DEPTH_WEIGHTS[v.encoder]);
+  if (v.mask) args.push("--mask-weights", MASK_WEIGHTS);
   return new Promise((resolve, reject) => {
-    const child = spawn(DEPTH_PYTHON, [DEPTH_WORKER, "--encoder", model.encoder, "--weights", model.weights, "--size", String(Math.round(size))], { windowsHide: true });
+    const child = spawn(VISION_PYTHON, args, { windowsHide: true });
     const out: Buffer[] = []; let err = "";
     const timer = setTimeout(() => child.kill(), 600_000);
     child.stdout.on("data", chunk => out.push(chunk));
     child.stderr.on("data", chunk => { err = (err + chunk).slice(-2000); });
     child.on("error", e => { clearTimeout(timer); reject(e); });
-    child.on("close", code => { clearTimeout(timer); if (code === 0 && out.length) resolve(Buffer.concat(out)); else reject(new Error("Depth worker failed: " + (err.trim().split("\n").pop() || "timeout"))); });
+    child.on("close", code => { clearTimeout(timer); if (code === 0 && out.length) resolve(Buffer.concat(out)); else reject(new Error("Vision worker failed: " + (err.trim().split("\n").pop() || "timeout"))); });
     child.stdin.on("error", () => {});
     child.stdin.end(png);
   });
 }
-// One depth model in memory at a time.
-let depthQueue: Promise<unknown> = Promise.resolve();
-function queuedDepth(id: string, png: Buffer, size: number): Promise<Buffer> {
-  const job = depthQueue.then(() => runDepthWorker(id, png, size));
-  depthQueue = job.catch(() => {});
+// One model in memory at a time.
+let visionQueue: Promise<unknown> = Promise.resolve();
+function queuedVision(id: string, png: Buffer, params: Record<string, number>): Promise<Buffer> {
+  const job = visionQueue.then(() => runVisionWorker(id, png, params));
+  visionQueue = job.catch(() => {});
   return job;
 }
-export async function runImageLab(input:ImageLabRunInput){
+async function runBananaEdit(png: Buffer, prompt: string): Promise<Buffer> {
+  const { modelGatewayJobService } = await import("../model-gateway-jobs/service");
+  const dir = await mkdtemp(join(tmpdir(), "image-lab-banana-")), path = join(dir, "source.png");
+  await writeFile(path, png);
+  const created = await modelGatewayJobService.create({
+    capability: "image.edit", nodeType: "ai.image.generate", outputMediaType: "image",
+    modelId: "image.nano-banana", providerModelId: "image.nano-banana", provider: "auto", prompt, parameters: {},
+    inputs: [{ kind: "image", role: "reference", index: 0, assetId: "local:source.png", path }],
+    hostType: "api", sourceContext: { client: "image-lab" }, routingPolicy: { allowPaid: true },
+  });
+  const deadline = Date.now() + 600_000;
+  for (;;) {
+    const job = await modelGatewayJobService.get(created.id);
+    if (job?.status === "completed") {
+      const result = job.outputs?.[0]?.path ?? job.result?.path;
+      if (!result) throw new Error("Nano Banana не вернула изображение.");
+      return sharp(await readFile(result)).png().toBuffer();
+    }
+    if (!job || job.status === "failed" || job.status === "cancelled") throw new Error("Nano Banana: " + (job?.error ?? "задача не выполнена") + " (" + created.id + ")");
+    if (Date.now() > deadline) throw new Error("Nano Banana не ответила за 10 минут; задача " + created.id);
+    await new Promise(done => setTimeout(done, 1500));
+  }
+}
+export async function runImageLab(input:ImageLabRunInput,options:{allowPaid?:boolean}={}){
+  const attachments:Array<{name:string;mimeType:string;dataBase64:string}>=[];
   if(!Array.isArray(input.operations)||input.operations.length<1||input.operations.length>20)throw new Error("Select 1–20 operations.");
   const unavailable=input.operations.find(o=>!o||!IMAGE_LAB_OPERATIONS.some(c=>c.id===o.id&&c.available));
   if(unavailable!==undefined || input.operations.some(o=>!o))throw new Error("Image operation unavailable: "+(unavailable?.id??"invalid"));
   let buf=decodeDataUrl(input.dataBase64); const metadata=await sharp(buf,{limitInputPixels:MAX_PIXELS}).metadata();
   if(!metadata.width||!metadata.height||metadata.width*metadata.height>MAX_PIXELS)throw new Error("Maximum 16 megapixels.");
   for(const o of input.operations){
-    if(DEPTH_MODELS[o.id]){
-      const size=param(o.params,"size",518,266,1036), invert=param(o.params,"invert",0,0,1);
-      buf=await queuedDepth(o.id,await sharp(buf,{limitInputPixels:MAX_PIXELS}).png().toBuffer(),size);
-      // toColourspace("grey16") keeps all 16 bits through negate.
-      if(invert>=.5)buf=await sharp(buf).negate().toColourspace("grey16").png().toBuffer();
+    if(o.id==="banana"){
+      const prompt=typeof o.params?.prompt==="string"?o.params.prompt.trim():"";
+      if(!prompt||prompt.length>4000)throw new Error("Invalid parameter prompt: напиши, что изменить.");
+      if(!options.allowPaid)throw new Error("Nano Banana платная: запуск только владельцем из Лаборатории.");
+      buf=await runBananaEdit(await sharp(buf,{limitInputPixels:MAX_PIXELS}).png().toBuffer(),prompt);
+      continue;
+    }
+    const vision=VISION[o.id];
+    if(vision){
+      const definition=IMAGE_LAB_OPERATIONS.find(c=>c.id===o.id)!;
+      const params=Object.fromEntries(definition.params.map(p=>[p.id,param(o.params,p.id,p.default as number,p.min,p.max)]));
+      const source=await sharp(buf,{limitInputPixels:MAX_PIXELS}).png().toBuffer();
+      const output=await queuedVision(o.id,source,params);
+      // A PSD is a download; the chain keeps the picture itself.
+      if(vision.op==="psd")attachments.push({name:"image-lab.psd",mimeType:"image/vnd.adobe.photoshop",dataBase64:"data:image/vnd.adobe.photoshop;base64,"+output.toString("base64")});
+      else buf=output;
       continue;
     }
     let image=sharp(buf,{limitInputPixels:MAX_PIXELS});
@@ -110,5 +171,8 @@ export async function runImageLab(input:ImageLabRunInput){
     // Materialize each stage; libvips may otherwise reorder or coalesce operations.
     buf=await image.png().toBuffer();
   }
-  return {dataBase64:"data:image/png;base64,"+buf.toString("base64"),mimeType:"image/png",width:metadata.width,height:metadata.height,operations:input.operations,provenance:{provider:input.operations.some(o=>DEPTH_MODELS[o.id])?"local":"cpu",operations:input.operations.map(o=>o.id),depth:input.operations.map(o=>DEPTH_MODELS[o.id]?.encoder).find(Boolean)??"not-used"}};
+  const encoder=input.operations.map(o=>VISION[o.id]?.encoder).find(Boolean)??"not-used";
+  const provider=input.operations.some(o=>o.id==="banana")?"model-gateway":input.operations.some(o=>VISION[o.id])?"local":"cpu";
+  const result=await sharp(buf).metadata();
+  return {dataBase64:"data:image/png;base64,"+buf.toString("base64"),mimeType:"image/png",width:result.width,height:result.height,attachments,operations:input.operations,provenance:{provider,operations:input.operations.map(o=>o.id),depth:encoder}};
 }
