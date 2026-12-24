@@ -117,8 +117,10 @@ class UpscaleService:
         if asset_id not in self.assets:
             raise WorkerError("invalid_input", "input_asset does not reference an uploaded image.")
         scale = _integer(request.get("scale", model.scale_factor), "scale", 1, 8)
-        if scale != model.scale_factor:
-            raise WorkerError("invalid_parameters", f"{model.id} supports only {model.scale_factor}x output.", details={"supported_scales": [model.scale_factor]})
+        # A smaller factor is produced by running the native one and downsampling the result.
+        if scale > model.scale_factor:
+            supported = list(range(1, model.scale_factor + 1))
+            raise WorkerError("invalid_parameters", f"{model.id} supports up to {model.scale_factor}x output.", details={"supported_scales": supported})
         tile_size = _integer(request.get("tile_size", model.recommended_tile_size), "tile_size", 64, 2048)
         tile_overlap = _integer(request.get("tile_overlap", 32), "tile_overlap", 0, 256)
         if tile_overlap >= tile_size:
@@ -185,6 +187,7 @@ class UpscaleService:
                         self.settings.max_input_pixels,
                         update,
                         job.cancel_event.is_set,
+                        output_scale=job.scale,
                     ),
                     timeout=self.settings.job_timeout_seconds,
                 )

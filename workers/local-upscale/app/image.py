@@ -22,6 +22,7 @@ def process_image(
     max_input_pixels: int,
     progress: Callable[[float], None] | None = None,
     cancelled: Callable[[], bool] | None = None,
+    output_scale: int | None = None,
 ) -> dict[str, int | str]:
     try:
         with Image.open(input_path) as source:
@@ -49,6 +50,9 @@ def process_image(
         cancelled=cancelled,
     )
     rgb_out = Image.fromarray(np.clip(enhanced * 255.0 + 0.5, 0, 255).astype(np.uint8))
+    if output_scale is not None and output_scale < model.scale_factor:
+        size = (pixels.shape[1] * output_scale, pixels.shape[0] * output_scale)
+        rgb_out = rgb_out.resize(size, Image.Resampling.LANCZOS)
     if alpha is not None:
         alpha_out = alpha.resize(rgb_out.size, Image.Resampling.LANCZOS)
         result = rgb_out.convert("RGBA")
