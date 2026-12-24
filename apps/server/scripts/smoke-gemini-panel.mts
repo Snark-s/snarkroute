@@ -239,15 +239,31 @@ try {
   await page.locator(".geminiPrimary").waitFor({ timeout: 10_000 });
   await page.locator(".geminiComposer textarea").fill("Проверка интерфейса без запуска");
   // The estimate is a server round-trip of its own: the page must show a real sum, not an invented one.
-  const estimateLine = page.locator(".geminiConfirm");
+  const estimateLine = page.locator(".geminiPrice");
   await estimateLine.filter({ hasText: /\d+\.\d{4}\s*USD/ }).waitFor({ timeout: 20_000 }).catch(() => undefined);
   const estimateText = await estimateLine.innerText();
   check(/\d+\.\d{4}\s*USD/.test(estimateText), `интерфейс показал посчитанную сервером стоимость: ${estimateText.split("·")[0].trim()}`);
-  check(await page.locator(".geminiPrimary").isDisabled(), "кнопка запуска заблокирована, пока владелец не подтвердил платный запрос");
+  check(await page.locator(".geminiComposer input[type=checkbox]").count() === 0, "галочки перед платным запросом нет");
+  // A picture pasted from the clipboard or dropped on the page becomes an attachment.
+  for (const kind of ["paste", "drop"]) {
+    await page.evaluate(type => {
+      const data = new DataTransfer();
+      data.items.add(new File([new Uint8Array([137, 80, 78, 71])], type + ".png", { type: "image/png" }));
+      window.dispatchEvent(type === "paste"
+        ? new ClipboardEvent("paste", { clipboardData: data, cancelable: true })
+        : new DragEvent("drop", { dataTransfer: data, cancelable: true }));
+    }, kind);
+  }
+  await page.locator(".geminiThumbs figure").nth(1).waitFor({ timeout: 5_000 }).catch(() => undefined);
+  check(await page.locator(".geminiThumbs figure").count() === 2, "картинка добавляется вставкой и перетаскиванием");
+  await page.locator(".geminiFullButton").click();
+  check(await page.locator(".geminiPage--full").count() === 1 && !(await page.locator(".geminiChannels").isVisible()), "на весь экран остаётся только разговор");
+  await page.screenshot({ path: join(reportDirectory, "panel-full.png") });
+  await page.locator(".geminiFullButton").click();
+  check(await page.locator(".geminiChannels").isVisible(), "свернуть возвращает обычный вид");
   await page.screenshot({ path: join(reportDirectory, live ? "panel-live-chat.png" : "panel-stand-chat.png"), fullPage: true });
-  await page.locator(".geminiConfirm input").check();
   check(await page.locator(".geminiPrimary").isDisabled(),
-    `и с галочкой кнопка остаётся заблокированной: ${(await page.locator(".geminiBlocked").innerText().catch(() => "")) || "нет причины"}`);
+    `без недельного лимита кнопка заблокированной: ${(await page.locator(".geminiBlocked").innerText().catch(() => "")) || "нет причины"}`);
   const chatRequests = requests.filter(entry => /\/gemini\/(chat|image)$/.test(entry));
   check(chatRequests.length === 0, `за весь сеанс интерфейса не отправлено ни одного запроса на генерацию (${requests.length} запросов всего)`);
   check(generationAttempts === 0, "к generateContent панель не обращалась ни разу");

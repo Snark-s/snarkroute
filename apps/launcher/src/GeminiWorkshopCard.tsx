@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Download, LoaderCircle, Paperclip, RefreshCw, Send, Sparkles, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Download, LoaderCircle, Maximize2, Minimize2, Paperclip, RefreshCw, Send, Sparkles, Trash2 } from "lucide-react";
 import { OwnerLoginRequired, ownerHeaders, requestOwnerLogin } from "./AgentOpsPanel";
 import {
   geminiAttachmentError,
   geminiBudgetLine,
-  geminiConfirmLabel,
   geminiFreeModels,
   geminiHistory,
   geminiModelLabel,
   geminiModelName,
   geminiPriceLabel,
+  geminiPriceLine,
   geminiRateLabel,
   geminiRunnableModels,
   geminiSubmitBlock,
@@ -58,7 +58,8 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
   const [imageSize, setImageSize] = useState("1K");
   const [freeModel, setFreeModel] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [confirmed, setConfirmed] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [full, setFull] = useState(false);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -120,7 +121,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
 
   useEffect(() => { void refresh(true); }, [refresh]);
 
-  function addFiles(files: FileList | null) {
+  function addFiles(files: FileList | File[] | null) {
     if (!files?.length) return;
     setError("");
     for (const file of Array.from(files).slice(0, GEMINI_MAX_ATTACHMENTS)) {
@@ -131,6 +132,57 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
       reader.onerror = () => setError(`Не удалось прочитать ${file.name}.`);
       reader.readAsDataURL(file);
     }
+  }
+
+  /** Files dropped anywhere on the page or pasted from the clipboard become attachments. */
+  const accept = useRef<(files: File[]) => void>(() => {});
+  accept.current = files => {
+    if (mode === "catalog" || busy) return;
+    addFiles(files);
+    if (attachments.length + files.length > GEMINI_MAX_ATTACHMENTS) setNotice(`Приложить можно не больше ${GEMINI_MAX_ATTACHMENTS} картинок.`);
+  };
+  useEffect(() => {
+    const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes("Files");
+    const over = (event: DragEvent) => { if (hasFiles(event)) { event.preventDefault(); setDragging(true); } };
+    const leave = (event: DragEvent) => { if (!event.relatedTarget) setDragging(false); };
+    const drop = (event: DragEvent) => {
+      setDragging(false);
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      accept.current(Array.from(event.dataTransfer!.files));
+    };
+    const paste = (event: ClipboardEvent) => {
+      const files = Array.from(event.clipboardData?.files ?? []);
+      if (!files.length) return;
+      event.preventDefault();
+      accept.current(files);
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("dragleave", leave);
+    window.addEventListener("drop", drop);
+    window.addEventListener("paste", paste);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("dragleave", leave);
+      window.removeEventListener("drop", drop);
+      window.removeEventListener("paste", paste);
+    };
+  }, []);
+
+  /** Full screen: only the conversation stays. Esc leaves it, the browser's own way or ours. */
+  useEffect(() => {
+    const sync = () => { if (!document.fullscreenElement) setFull(false); };
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape") setFull(false); };
+    document.addEventListener("fullscreenchange", sync);
+    window.addEventListener("keydown", key);
+    return () => { document.removeEventListener("fullscreenchange", sync); window.removeEventListener("keydown", key); };
+  }, []);
+  function toggleFull() {
+    const next = !full;
+    setFull(next);
+    // A refused browser full screen still leaves the chat filling the window.
+    if (next) void document.documentElement.requestFullscreen?.().catch(() => undefined);
+    else if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
   }
 
   const free = channel === "free" && mode !== "image";
@@ -180,11 +232,8 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
     return () => { clearTimeout(timer); };
   }, [call, mode, channel, selectedId, prompt, maxTokens, aspectRatio, size, attachmentKey, attachments, busy, historyKey]);
 
-  /** A changed estimate invalidates the owner's confirmation: the checkbox always refers to the shown number. */
-  useEffect(() => { setConfirmed(false); }, [estimate?.estimatedUsd]);
-
   const block = geminiSubmitBlock({
-    channel, prompt, model: selected, confirmed, busy, status: status ?? undefined,
+    channel, prompt, model: selected, busy, status: status ?? undefined,
     attachments: attachments.length,
     requiresAttachment: false,
     image: mode === "image",
@@ -217,7 +266,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
         cost: result.estimatedUsd === 0 ? "бесплатный канал" : `оценка ${result.estimatedUsd.toFixed(4)} $${result.actualUsd !== null ? ` · факт ${result.actualUsd.toFixed(6)} $` : ""}`,
         ...(result.image ? { image: result.image } : {})
       }]);
-      setAttachments([]); setConfirmed(false);
+      setAttachments([]);
       if (status) setStatus({ ...status, budget: result.budget });
       void refresh(false);
     } catch (e) {
@@ -235,7 +284,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
     {notice && <div className="geminiNote" role="status">{notice}</div>}
   </>;
 
-  return <main className={"launcherPage geminiPage" + (mode === "catalog" ? "" : " geminiPage--chat")}>
+  return <main className={"launcherPage geminiPage" + (mode === "catalog" ? "" : " geminiPage--chat") + (full && mode !== "catalog" ? " geminiPage--full" : "")}>
     <header className="geminiHeader">
       <button type="button" className="geminiBack" onClick={() => { location.href = "/"; }}><ArrowLeft size={18} /> Мастерская</button>
       <div className="geminiIdentity">
@@ -250,13 +299,13 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
 
     <section className="geminiChannels">
       <div className={"geminiChannel" + (channel === "paid" ? " active" : "")}>
-        <label><input type="radio" name="gemini-channel" checked={channel === "paid"} onChange={() => { setChannel("paid"); setConfirmed(false); }} />
+        <label><input type="radio" name="gemini-channel" checked={channel === "paid"} onChange={() => { setChannel("paid"); }} />
           <strong>Платный канал</strong></label>
         <small>{geminiBudgetLine(status ?? undefined)}</small>
       </div>
       <div className={"geminiChannel" + (channel === "free" ? " active" : "")}>
         <label><input type="radio" name="gemini-channel" disabled={!status?.channels.free.selectable}
-          checked={channel === "free"} onChange={() => { setChannel("free"); setConfirmed(false); }} />
+          checked={channel === "free"} onChange={() => { setChannel("free"); }} />
           <strong>Бесплатный канал (Helium, Hydrogen)</strong></label>
         <small>{status?.channels.free.status ?? "состояние неизвестно"} · личное сюда не отправляй: Google может учиться на присланном</small>
       </div>
@@ -273,18 +322,20 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
 
     <div className="geminiTabs" role="tablist" aria-label="Режим Gemini">
       {([["chat", "Чат и вложения"], ["image", "Изображения"], ["catalog", "Живой список моделей"]] as const).map(([id, label]) =>
-        <button key={id} type="button" role="tab" aria-selected={mode === id} onClick={() => { setMode(id); setNotice(""); setConfirmed(false); }}>{label}</button>)}
+        <button key={id} type="button" role="tab" aria-selected={mode === id} onClick={() => { setMode(id); setNotice(""); }}>{label}</button>)}
     </div>
 
     {mode !== "catalog" && <section className="geminiPanel geminiChat">
       <label className="geminiField">Модель
         <select value={selectedId} disabled={busy || !runnable.length}
-          onChange={event => { setConfirmed(false); if (mode === "image") setImageModel(event.target.value); else if (free) setFreeModel(event.target.value); else setTextModel(event.target.value); }}>
+          onChange={event => { if (mode === "image") setImageModel(event.target.value); else if (free) setFreeModel(event.target.value); else setTextModel(event.target.value); }}>
           {!runnable.length && <option value="">{status?.channels.paid.configured ? "Нет поддержанных моделей" : "Нужен ключ Gemini"}</option>}
           {runnable.map(model => <option key={model.id} value={model.id}>{free ? model.displayName : geminiModelLabel(model)}</option>)}
         </select>
       </label>
-      {selected && !free && <small className="geminiHint">{selected.id} · {geminiRateLabel(selected.price)}</small>}
+      <button type="button" className="geminiRefresh geminiFullButton" onClick={toggleFull}>
+        {full ? <Minimize2 size={15} /> : <Maximize2 size={15} />} {full ? "Свернуть" : "На весь экран"}
+      </button>
       <div className="geminiHistory" ref={log}>
         {!turns.length && <p className="geminiEmpty">Диалог появится здесь.</p>}
         {turns.map((turn, index) => <article key={index} className={"geminiTurn geminiTurn--" + turn.role}>
@@ -302,7 +353,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
         {busy && <p className="geminiEmpty"><LoaderCircle className="spin" size={16} /> {selected ? geminiModelName(selected.id) : "Gemini"} отвечает…</p>}
       </div>
 
-      <div className="geminiComposer">
+      <div className={"geminiComposer" + (dragging ? " geminiComposer--drop" : "")}>
         {alerts}
         {attachments.length > 0 && <div className="geminiThumbs">
           {attachments.map((item, index) => <figure key={item.name + index}>
@@ -316,8 +367,8 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
 
         <textarea rows={3} maxLength={mode === "image" ? 4000 : 8000} value={prompt} disabled={busy}
           aria-label={mode === "image" ? "Что нарисовать или как изменить вложенное изображение" : "Запрос"}
-          placeholder={mode === "image" ? "Что нарисовать или как изменить вложенную картинку…" : "Напиши вопрос… Enter — отправить, Shift+Enter — новая строка"}
-          onChange={event => { setPrompt(event.target.value); setConfirmed(false); }}
+          placeholder={mode === "image" ? "Что нарисовать или как изменить картинку. Картинку можно перетащить сюда или вставить Ctrl+V" : "Напиши сюда: Enter — отправить, Shift+Enter — новая строка. Картинку можно перетащить или вставить Ctrl+V"}
+          onChange={event => { setPrompt(event.target.value); }}
           onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void run(); } }} />
 
         <div className="geminiToolbar">
@@ -332,13 +383,13 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
                 </select>
               </label>
               <label>Размер
-                <select value={size} disabled={busy} onChange={event => { setImageSize(event.target.value); setConfirmed(false); }}>
+                <select value={size} disabled={busy} onChange={event => { setImageSize(event.target.value); }}>
                   {sizes.map(value => <option key={value} value={value}>{value}</option>)}
                 </select>
               </label></>
             : <label>Токенов в ответе до
                 <input type="number" min={1} max={4096} value={maxTokens} disabled={busy}
-                  onChange={event => { setMaxTokens(Number(event.target.value)); setConfirmed(false); }} />
+                  onChange={event => { setMaxTokens(Number(event.target.value)); }} />
               </label>}
           <button type="button" className="geminiPrimary" disabled={Boolean(block)} onClick={() => void run()}>
             {busy ? <LoaderCircle className="spin" size={18} /> : <Send size={18} />}
@@ -346,17 +397,14 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
           </button>
         </div>
 
-        {channel === "paid" && prompt.trim() && <label className="geminiConfirm">
-          <input type="checkbox" checked={confirmed} disabled={busy} onChange={event => setConfirmed(event.target.checked)} />
-          <span>{geminiConfirmLabel(estimate, estimatePending)}{estimate?.reason ? ` ${estimate.reason}` : ""}</span>
-        </label>}
+        {channel === "paid" && prompt.trim() && <small className="geminiHint geminiPrice">{geminiPriceLine(estimate, estimatePending)}</small>}
         {block && prompt.trim() && <p className="geminiBlocked" role="status">{block}</p>}
         {mode === "chat"
           ? <div className="geminiMemory">
               <small className="geminiHint">{history.length
                 ? `Модель видит прошлых реплик: ${history.length}. Они входят в цену каждого нового вопроса; картинки из них повторно не отправляются.`
                 : "Начало разговора: прошлых реплик к вопросу не прикладывается."}</small>
-              {turns.length > 0 && <button type="button" className="geminiRefresh" disabled={busy} onClick={() => { setTurns([]); setConfirmed(false); }}>Новый разговор</button>}
+              {turns.length > 0 && <button type="button" className="geminiRefresh" disabled={busy} onClick={() => { setTurns([]); }}>Новый разговор</button>}
             </div>
           : <small className="geminiHint">Картинки рисуются по одному запросу, переписка к нему не прикладывается.</small>}
       </div>

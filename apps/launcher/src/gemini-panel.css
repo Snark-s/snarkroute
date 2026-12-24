@@ -32,8 +32,7 @@
 .geminiThumbs img{width:110px;height:82px;object-fit:cover;border-radius:9px;border:1px solid #3b4759}
 .geminiThumbs figcaption{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;color:#9fabbe;overflow-wrap:anywhere}
 .geminiThumbs figcaption button{background:transparent;border:0;color:#e08a8a;cursor:pointer}
-.geminiConfirm{display:flex;gap:12px;align-items:flex-start;line-height:1.55;color:#b9c3d1;font-size:14px}
-.geminiConfirm input{width:17px;height:17px;flex-shrink:0;margin-top:3px;accent-color:#8ab4f8}
+.geminiComposer--drop{outline:2px dashed #8ab4f8;outline-offset:4px;border-radius:11px}
 .geminiPrimary{background:linear-gradient(135deg,#8ab4f8,#5b7ff0);border:0;border-radius:11px;color:#0d1626;padding:14px 20px;font-weight:800;display:flex;justify-content:center;align-items:center;gap:12px;cursor:pointer;max-width:340px;font:inherit;font-weight:800}
 .geminiPrimary:disabled{background:#424752;color:#b9bac1;cursor:not-allowed}
 .geminiBlocked{margin:0;color:#e4c98f;line-height:1.5}
@@ -89,3 +88,9 @@
 .geminiComposer .geminiAlert,.geminiComposer .geminiNote{margin:0;padding:9px 12px}
 .geminiMemory{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .geminiMemory button{padding:6px 12px;font-size:13px;white-space:nowrap}
+.geminiFullButton{align-self:flex-end;flex-shrink:0}
+.geminiPage--chat .geminiHistory{min-height:220px}
+.geminiPage--chat{min-height:760px}
+.geminiPage.geminiPage--full{position:fixed;inset:0;z-index:50;width:auto;max-width:none;height:100dvh;min-height:0;margin:0;padding:8px;background:#0a0f18}
+.geminiPage--full .geminiHeader,.geminiPage--full .geminiChannels,.geminiPage--full .geminiAbout,.geminiPage--full .geminiTabs{display:none}
+.geminiPage--full .geminiHistory{min-height:0}
