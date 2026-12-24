@@ -24,7 +24,7 @@ class ToolsStand(command["CommandStand"]):
         path = urlsplit(route.request.url).path
         if route.request.method == "GET" and path.startswith(ROOT + "catalog/"):
             entry = next((item for item in ENTRIES if item["id"] == unquote(path[len(ROOT + "catalog/"):])), None)
-            details = {"projects": [], "spend": dict(calls=12, paidCalls=2, usd=0.25, unpriced=1)} if entry and entry["kind"] == "executor" else {"projects": []}
+            details = {"projects": [], "spend": dict(calls=12, paidCalls=2, usd=0.25, unpriced=1)} if entry and entry["kind"] == "executor" else {"projects": [], **({"models": [dict(id=f"up:{n}", name=f"Upscaler {n}", local=True, available=n > 0) for n in range(16)]} if entry and entry["id"] == "models:upscale" else {})}
             return route.fulfill(status=200 if entry else 404, json={"ok": True, "entry": {**entry, "details": details}} if entry else {"error": "Нет такой записи"})
         return super().serve(route)
 
@@ -88,6 +88,24 @@ def check(page, stand):
     catalog.locator(".workshopDiscoveryCardTitle", has_text="Модели: Аудио").click()
     expect(inspector).to_contain_text("озвучка текста")
     expect(inspector).to_contain_text("Установка не нужна")
+    button("Закрыть карточку").click()
+
+    # The owner, 24.12.2026: a tile far down the list was clicked and the card opened above it, out of sight.
+    title = catalog.locator(".workshopDiscoveryCardTitle", has_text="Модели: Апскейл")
+    for width in (390, 1366):
+        page.set_viewport_size({"width": width, "height": 844})
+        title.scroll_into_view_if_needed()
+        title.click()
+        expect(inspector).to_have_count(1)
+        expect(inspector.locator("h3")).to_be_in_viewport()
+        expect(inspector).to_contain_text("Какие модели · 16")
+        expect(inspector).to_contain_text("Upscaler 3 · на этом компьютере")
+        expect(inspector).to_contain_text("Upscaler 0 · сейчас недоступна")
+        assert inspector.bounding_box()["y"] > title.bounding_box()["y"], width
+        page.screenshot(path=str(BUILD / f"upscale-{width}.png"))
+        title.click()
+        expect(inspector).to_have_count(0)
+    catalog.locator(".workshopDiscoveryCardTitle", has_text="Модели: Аудио").click()
     button("Закрыть карточку").click()
 
     button("Недавно использованные").click()

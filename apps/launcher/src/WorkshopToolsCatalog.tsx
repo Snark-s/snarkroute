@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { History, Search, Star, X } from "lucide-react";
 import { dataFailure, dataMessages, type DataSnapshot } from "./workshopResource";
 import { useRemembered } from "./remembered";
@@ -31,7 +31,7 @@ export type CatalogEntry = {
   invoke: string;
 };
 type ResourceProfile = { samples: number; peakVramMiB: number; peakRamMiB: number; lastObservedAt: string };
-type CatalogDetail = CatalogEntry & { details?: { projects?: Array<{ id: string; title: string; tasks: number }>; tools?: string[]; spend?: { calls: number; paidCalls: number; usd: number; unpriced: number }; measuredProfiles?: ResourceProfile[] } };
+type CatalogDetail = CatalogEntry & { details?: { models?: Array<{ id: string; name: string; local: boolean; available: boolean }>; projects?: Array<{ id: string; title: string; tasks: number }>; tools?: string[]; spend?: { calls: number; paidCalls: number; usd: number; unpriced: number }; measuredProfiles?: ResourceProfile[] } };
 
 const CATEGORIES = [
   { label: "Изображения", terms: /изображ|картин|апскейл|фото|image|flux|diffusion|photoshop|\bpsd\b/ },
@@ -120,6 +120,13 @@ export function DiscoveryStatus({ data, onRefresh }: { data: DiscoveryData<unkno
   </div>;
 }
 
+/** Opened far down a long list, the card must come into view: otherwise a click looks like nothing happened. */
+export function useShown<T extends HTMLElement>(active = true) {
+  const ref = useRef<T>(null);
+  useEffect(() => { if (active) ref.current?.scrollIntoView({ block: "nearest" }); }, []);
+  return ref;
+}
+
 /** `recent` is kept for the browsers that already have it; «Недавно использованные» comes from recorded work. */
 type Preferences = { favorites: string[]; recent: string[] };
 const PREFERENCES_KEY = "workshop.tools.preferences.v1";
@@ -205,6 +212,9 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
 
   useEffect(() => { if (selectedId) setOpen(true); }, [selectedId]);
 
+  // Right under the clicked tile; above the list only when the filters hide that tile.
+  const inspector = selected && <CatalogInspector key={selected.id} entry={selected} active={active} request={active && data.state === "ready" ? request : undefined} onClose={() => onSelect(undefined)} />;
+
   return <section className="workshopDiscovery" aria-label="Каталог инструментов">
     <button type="button" className="workshopFoldToggle" aria-expanded={open} onClick={() => setOpen(value => !value)}><span aria-hidden="true">{open ? "▾" : "▸"}</span> Справочник: всё, что умеет Мастерская{data.value ? ` · ${data.value.length}` : ""}</button>
     <DiscoveryStatus data={data} onRefresh={onRefresh} />
@@ -230,7 +240,7 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
       <label><input type="checkbox" checked={freeOnly} onChange={event => setFreeOnly(event.target.checked)} /> Без оплаты</label>
       <label><input type="checkbox" checked={availableOnly} onChange={event => setAvailableOnly(event.target.checked)} /> Доступные</label>
     </div>
-    {selected && <CatalogInspector key={selected.id} entry={selected} request={active && data.state === "ready" ? request : undefined} onClose={() => onSelect(undefined)} />}
+    {!shown.some(entry => entry.id === selected?.id) && inspector}
     {selectedId && !selected && (data.state === "ready" || data.state === "empty") && <p role="status">Запись по этой ссылке отсутствует в каталоге.</p>}
     {(data.state === "ready" || data.state === "empty") && !shown.length && <p className="workshopDiscoveryMuted" role="status">
       {!data.value?.length ? "Каталог пока пуст." : view === "used" && !data.value.some(entry => entry.lastUsed) ? "Записанных запусков нет. Владельцу они видны после входа." : "По выбранным условиям ничего не найдено."}
@@ -242,8 +252,8 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
         Показать инструменты для изображений</button>
     </p>}
     <ul className="workshopDiscoveryGrid">
-      {shown.map(entry => <li className="workshopDiscoveryCard" key={entry.id}>
-        <button className="workshopDiscoveryCardTitle" type="button" aria-current={entry.id === selectedId || undefined} onClick={() => onSelect(entry.id)}>{entry.title}</button>
+      {shown.map(entry => <Fragment key={entry.id}><li className="workshopDiscoveryCard">
+        <button className="workshopDiscoveryCardTitle" type="button" aria-current={entry.id === selectedId || undefined} aria-expanded={entry.id === selectedId} onClick={() => onSelect(entry.id === selectedId ? undefined : entry.id)}>{entry.title}</button>
         <button className="workshopDiscoveryIcon" type="button" aria-label={preferences.favorites.includes(entry.id) ? "Убрать из избранного" : "В избранное"}
           aria-pressed={preferences.favorites.includes(entry.id)} title={preferences.favorites.includes(entry.id) ? "Убрать из избранного" : "В избранное"} onClick={() => toggleFavorite(entry.id)}>
           <Star size={17} aria-hidden="true" />
@@ -251,13 +261,14 @@ export function WorkshopToolsCatalog({ data, selectedId, onSelect, request, onRe
         <p>{entry.summary}</p>
         <div className="workshopDiscoveryMeta"><span>{catalogReadiness(entry)}</span><span>{COST_LABELS[entry.cost]}</span>
           {view === "used" && entry.lastUsed ? <span>{new Date(entry.lastUsed.at).toLocaleString("ru-RU")}</span> : null}</div>
-      </li>)}
+      </li>{entry.id === selected?.id && <li className="workshopDiscoveryOpen">{inspector}</li>}</Fragment>)}
     </ul>
     </> : null}
   </section>;
 }
 
-function CatalogInspector({ entry, request, onClose }: { entry: CatalogEntry; request?: WorkshopRequest; onClose: () => void }) {
+function CatalogInspector({ entry, active, request, onClose }: { entry: CatalogEntry; active: boolean; request?: WorkshopRequest; onClose: () => void }) {
+  const ref = useShown<HTMLElement>(active);
   const [data, setData] = useState<DiscoveryData<CatalogDetail>>({ state: "idle" });
   const [revision, setRevision] = useState(0);
 
@@ -275,7 +286,7 @@ function CatalogInspector({ entry, request, onClose }: { entry: CatalogEntry; re
   }, [entry.id, request, revision]);
 
   const detail = data.value?.details;
-  return <article className="workshopDiscoveryInspector" aria-label={entry.title}>
+  return <article ref={ref} className="workshopDiscoveryInspector" aria-label={entry.title}>
     <header className="workshopDiscoveryToolbar">
       <h3>{entry.title}</h3>
       <button type="button" className="workshopDiscoveryIcon" aria-label="Закрыть карточку" onClick={onClose}><X size={18} aria-hidden="true" /></button>
@@ -292,6 +303,10 @@ function CatalogInspector({ entry, request, onClose }: { entry: CatalogEntry; re
       {entry.lastUsed ? <div><dt>Последняя работа</dt><dd>{new Date(entry.lastUsed.at).toLocaleString("ru-RU")} · записано {entry.lastUsed.uses}</dd></div> : null}
     </dl>
     {entry.purposes?.length ? <ul>{entry.purposes.map(item => <li key={item.purpose}><strong>{item.purpose}</strong>: {item.models.join(", ")}</li>)}</ul> : null}
+    {detail?.models?.length ? <details className="workshopDiscoveryDetails" open={detail.models.length <= 40}>
+      <summary>Какие модели · {detail.models.length}</summary>
+      <ul>{detail.models.map(model => <li key={model.id}>{model.name}{model.available ? model.local ? " · на этом компьютере" : " · в облаке" : " · сейчас недоступна"}</li>)}</ul>
+    </details> : null}
     {detail?.spend?.calls ? <p>Вызовов моделей {detail.spend.calls}, из них платных {detail.spend.paidCalls}{detail.spend.paidCalls ? ` на ${detail.spend.usd.toLocaleString("ru-RU", { maximumFractionDigits: 4 })} USD` : ""}{detail.spend.unpriced ? `; цена не сообщена у ${detail.spend.unpriced}` : ""}.</p> : null}
     {entry.status.detail && <p>{entry.status.detail}</p>}
     {entry.status.verified && <p>Подтверждено {new Date(entry.status.verified.at).toLocaleString("ru-RU")} · {entry.status.verified.how}</p>}

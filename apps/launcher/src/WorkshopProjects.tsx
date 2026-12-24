@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useRemembered } from "./remembered";
 import { FolderOpen, Image, Plus, Search, X } from "lucide-react";
 import { ProjectContext } from "./ProjectContext";
@@ -81,6 +81,8 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
   const selected = projects.find(project => project.id === selectedId);
   const openedId = active ? selected?.id : undefined, openedTitle = selected && projectTitle(selected);
   const shown = projects.filter(project => discoveryMatch(query, projectTitle(project), project.path) && (!status || (cards[project.id]?.status ?? "none") === status));
+  const revealed = useRef<HTMLElement>(null);
+  useEffect(() => { if (openedId) revealed.current?.scrollIntoView({ block: "nearest" }); }, [openedId]);
   const editable = canEdit && request && (data.state === "empty" || data.state === "ready") ? request : undefined;
 
   async function perform(label: string, job: (send: WorkshopRequest) => Promise<void>) {
@@ -144,6 +146,36 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
     });
   }
 
+  // What an action answered stays next to its button.
+  const notices = <>
+    {actionError.state !== "idle" && <DiscoveryStatus data={actionError} />}
+    {busy && <p className="workshopDiscoveryMuted" role="status">Выполняется действие…</p>}
+    {coverNotice && <p role="status">{coverNotice}</p>}
+  </>;
+  // Right under the clicked tile; above the list only when the filters hide that tile.
+  const inspector = selected && <article key={selected.id} ref={revealed} className="workshopDiscoveryInspector" aria-label={projectTitle(selected)}>
+      <header className="workshopDiscoveryToolbar">
+        <h3>{projectTitle(selected)}</h3>
+        <button type="button" className="workshopDiscoveryIcon" onClick={() => onSelect()} aria-label="Закрыть проект"><X size={18} aria-hidden="true" /></button>
+      </header>
+      <p className="workshopDiscoveryPath">{selected.path}</p>
+      {selected.current && <p className="workshopDiscoveryMeta">Текущий проект Canvas</p>}
+      <div className="workshopDiscoveryToolbar">
+        {editable && <button type="button" disabled={Boolean(busy)} onClick={() => openFolder(selected)}>Открыть папку</button>}
+        {editable && <button type="button" disabled={Boolean(busy)} onClick={() => openCanvas(selected)}>{onOpenCanvas ? "Открыть в Canvas" : "Выбрать проект для Canvas"}</button>}
+        {editable && onDraftTask && <button type="button" disabled={Boolean(busy)} onClick={() => onDraftTask(selected)}>Подготовить поручение</button>}
+      </div>
+      {notices}
+      {active && editable && <ProjectContext key={selected.id + selected.path} apiBase={apiBase} link={projectPreset(selected)}
+        onOpenTask={onOpenTask} onOpenApp={onOpenApp} onOpenBoojum={onOpenBoojum ? file => void perform("boojum", () => onOpenBoojum(selected, file)) : undefined} />}
+      {request && <ProjectMaterials key={selected.id} apiBase={apiBase} project={selected} request={request} active={active}
+        onChooseCover={editable ? image => chooseCover(selected, image) : undefined} busy={Boolean(busy)} />}
+      {!request && tasks && <details className="workshopDiscoveryDetails">
+        <summary>Поручения в папке проекта</summary>
+        <RelatedTasks tasks={projectTasks(selected, tasks, projects)} onOpenTask={onOpenTask} />
+      </details>}
+    </article>;
+
   return <section className="workshopDiscovery" aria-label="Проекты">
     <h2>Проекты</h2>
     <div className="workshopDiscoveryToolbar">
@@ -161,43 +193,21 @@ export function WorkshopProjects({ apiBase, data, selectedId, onSelect, request,
       <button type="submit" disabled={!folder.trim() || Boolean(busy)}><Plus size={15} aria-hidden="true" /> Добавить</button>
     </form>}
     <DiscoveryStatus data={data} onRefresh={onRefresh} />
-    {actionError.state !== "idle" && <DiscoveryStatus data={actionError} />}
-    {busy && <p className="workshopDiscoveryMuted" role="status">Выполняется действие…</p>}
-    {coverNotice && <p role="status">{coverNotice}</p>}
-    {selected && <article className="workshopDiscoveryInspector" aria-label={projectTitle(selected)}>
-      <header className="workshopDiscoveryToolbar">
-        <h3>{projectTitle(selected)}</h3>
-        <button type="button" className="workshopDiscoveryIcon" onClick={() => onSelect()} aria-label="Закрыть проект"><X size={18} aria-hidden="true" /></button>
-      </header>
-      <p className="workshopDiscoveryPath">{selected.path}</p>
-      {selected.current && <p className="workshopDiscoveryMeta">Текущий проект Canvas</p>}
-      <div className="workshopDiscoveryToolbar">
-        {editable && <button type="button" disabled={Boolean(busy)} onClick={() => openFolder(selected)}>Открыть папку</button>}
-        {editable && <button type="button" disabled={Boolean(busy)} onClick={() => openCanvas(selected)}>{onOpenCanvas ? "Открыть в Canvas" : "Выбрать проект для Canvas"}</button>}
-        {editable && onDraftTask && <button type="button" disabled={Boolean(busy)} onClick={() => onDraftTask(selected)}>Подготовить поручение</button>}
-      </div>
-      {active && editable && <ProjectContext key={selected.id + selected.path} apiBase={apiBase} link={projectPreset(selected)}
-        onOpenTask={onOpenTask} onOpenApp={onOpenApp} onOpenBoojum={onOpenBoojum ? file => void perform("boojum", () => onOpenBoojum(selected, file)) : undefined} />}
-      {request && <ProjectMaterials key={selected.id} apiBase={apiBase} project={selected} request={request} active={active}
-        onChooseCover={editable ? image => chooseCover(selected, image) : undefined} busy={Boolean(busy)} />}
-      {!request && tasks && <details className="workshopDiscoveryDetails">
-        <summary>Поручения в папке проекта</summary>
-        <RelatedTasks tasks={projectTasks(selected, tasks, projects)} onOpenTask={onOpenTask} />
-      </details>}
-    </article>}
+    {!selected && notices}
+    {!shown.some(project => project.id === selected?.id) && inspector}
     {selectedId && !selected && (data.state === "ready" || data.state === "empty") && <p role="status">Проект по этой ссылке отсутствует в библиотеке.</p>}
     {(data.state === "ready" || data.state === "empty") && !shown.length && <p role="status">{projects.length ? "По запросу ничего не найдено." : "В библиотеке пока нет проектов."}</p>}
     <ul className="workshopDiscoveryGrid">
       {shown.map(project => {
         const cover = mediaUrl(apiBase, project.coverUrl);
-        return <li className="workshopDiscoveryCard" key={project.id}>
+        return <Fragment key={project.id}><li className="workshopDiscoveryCard">
           {cover && <img className="workshopDiscoveryCover" src={cover} alt="" loading="lazy" onError={event => { event.currentTarget.style.display = "none"; }} />}
           <button className="workshopDiscoveryCardTitle projectCardButton" type="button"
-            aria-current={project.id === selectedId || undefined} onClick={() => onSelect(project.id)}>{projectTitle(project)}</button>
+            aria-current={project.id === selectedId || undefined} aria-expanded={project.id === selectedId} onClick={() => onSelect(project.id === selectedId ? undefined : project.id)}>{projectTitle(project)}</button>
           <p>{project.path}</p>
           {project.current && <span className="workshopDiscoveryMeta">Текущий проект</span>}
           {cards[project.id] && <span className="workshopDiscoveryMeta">{[PROJECT_STATUS[cards[project.id]!.status ?? ""], cards[project.id]!.priority && `приоритет: ${PROJECT_PRIORITY[cards[project.id]!.priority!]!.toLowerCase()}`, cards[project.id]!.deadline && `срок ${day(cards[project.id]!.deadline!)}, ${daysLeft(cards[project.id]!.deadline!)}`].filter(Boolean).join(" · ")}</span>}
-        </li>;
+        </li>{project.id === selected?.id && <li className="workshopDiscoveryOpen">{inspector}</li>}</Fragment>;
       })}
     </ul>
   </section>;

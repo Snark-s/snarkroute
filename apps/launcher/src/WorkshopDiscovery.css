@@ -23,7 +23,9 @@
 .workshopDiscoveryFilters { row-gap: 5px; }
 .workshopDiscoveryFilters :is(button, label) { display: inline-flex; align-items: center; gap: 6px; }
 .workshopDiscoveryFilters label { min-height: 36px; padding: 0 4px; color: var(--discovery-muted); }
-.workshopDiscoveryGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr)); gap: 12px; padding: 0; list-style: none; }
+.workshopDiscoveryGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr)); gap: 12px; padding: 0; list-style: none; grid-auto-flow: row dense; }
+.workshopDiscoveryOpen { grid-column: 1 / -1; min-width: 0; }
+.workshopDiscoveryOpen > .workshopDiscoveryInspector { margin: 0; }
 .workshopDiscoveryCard { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: start; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--discovery-border); border-radius: 12px; background: #101522; overflow-wrap: anywhere; }
 .workshopDiscoveryCard > :is(p, img, .workshopDiscoveryMeta, a, .projectCardButton) { grid-column: 1 / -1; }
 .workshopDiscovery button.workshopDiscoveryCardTitle { text-align: start; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
@@ -31,7 +33,7 @@
 .workshopDiscoveryIcon[aria-pressed="true"] svg { fill: #ffc85d; color: #ffc85d; }
 .workshopDiscoveryCard p { margin: 0; color: var(--discovery-muted); }
 .workshopDiscoveryMeta { display: flex; gap: 8px 14px; flex-wrap: wrap; font-size: .84rem; color: #c8bfff; }
-.workshopDiscoveryInspector { min-width: 0; margin: 12px 0; padding: 14px; border-radius: 12px; border: 1px solid #5c5086; background: #111522; overflow-wrap: anywhere; }
+.workshopDiscoveryInspector { scroll-margin: 70px 0 16px; min-width: 0; margin: 12px 0; padding: 14px; border-radius: 12px; border: 1px solid #5c5086; background: #111522; overflow-wrap: anywhere; }
 .workshopDiscoveryInspector p { margin: 8px 0; }
 .workshopDiscoveryFacts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 8px 14px; }
 .workshopDiscoveryFacts dt, .workshopDiscoveryMuted { color: var(--discovery-muted); font-size: .9rem; }
