@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { repoRoot } from "../server-paths";
 import { registerLocalCommandRuntime, registerLocalRuntimeController } from "./local-runtime-registry";
 
 /**
@@ -57,9 +58,12 @@ export function wangpConfig(env: NodeJS.ProcessEnv = process.env): WangpConfig {
   };
 }
 
+/** Runs wgp.py with the command pipe moved off the standard input: otherwise its first generation hangs on Windows. */
+export const WANGP_LAUNCHER = join(repoRoot, "apps", "server", "scripts", "wangp-stdio.py");
+
 /** Offline stdio MCP: no port, no downloads, no ComfyUI, no arbitrary filesystem reads. */
 export function wangpLaunchArgs(): string[] {
-  return ["wgp.py", "--offline", "--mcp", "--mcp-transport", "stdio", "--mcp-api-version", WANGP_API_VERSION];
+  return [WANGP_LAUNCHER, "--offline", "--mcp", "--mcp-transport", "stdio", "--mcp-api-version", WANGP_API_VERSION];
 }
 
 export function missingWangpInstallation(config: WangpConfig): string | undefined {

@@ -39,7 +39,7 @@ afterEach(async () => {
 
 describe("WanGP launch contract", () => {
   it("starts offline over stdio on API 2.1, with no port and no output override", () => {
-    expect(wangpLaunchArgs()).toEqual(["wgp.py", "--offline", "--mcp", "--mcp-transport", "stdio", "--mcp-api-version", "2.1"]);
+    expect(wangpLaunchArgs()).toEqual([expect.stringMatching(/scripts[\\/]wangp-stdio\.py$/), "--offline", "--mcp", "--mcp-transport", "stdio", "--mcp-api-version", "2.1"]);
   });
 
   it("reports a missing installation instead of guessing", () => {

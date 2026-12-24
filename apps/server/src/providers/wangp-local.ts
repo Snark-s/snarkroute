@@ -179,7 +179,7 @@ export function createWangpVideoRunner(): NodeRunner {
 
       const result = job.result && typeof job.result === "object" ? job.result as Record<string, unknown> : undefined;
       if (job.status !== "done" || result?.success !== true) {
-        throw new Error(`WanGP не выдал видео: ${String(job.status ?? "состояние неизвестно")}${result?.error ? ` · ${String(result.error).slice(0, 800)}` : ""}`);
+        throw new Error(`WanGP не выдал видео: ${String(job.status ?? "состояние неизвестно")}${wangpFailure(result)}`);
       }
       const [source] = wangpResultMediaPaths(job, config);
       if (!source) throw new Error("WanGP отчитался об успехе, но файла видео в своих выходных папках не назвал.");
@@ -212,6 +212,13 @@ export function createWangpVideoRunner(): NodeRunner {
       };
     });
   };
+}
+
+/** WanGP v2.1 puts the reason into `errors[]`; without it the owner would see a bare "error". */
+export function wangpFailure(result?: Record<string, unknown>): string {
+  const errors = Array.isArray(result?.errors) ? result.errors as Array<{ message?: unknown }> : [];
+  const text = [result?.error, ...errors.map(item => item?.message)].filter(value => typeof value === "string" && value.trim()).join("; ");
+  return text ? ` · ${text.slice(0, 800)}` : "";
 }
 
 function optionalNumber(value: unknown): number | undefined {

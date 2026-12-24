@@ -130,3 +130,9 @@ describe("WanGP video runner", () => {
       .rejects.toThrow("файла видео");
   });
 });
+
+it("tells the owner WanGP's own reason instead of a bare error", async () => {
+  const { wangpFailure } = await import("./wangp-local");
+  expect(wangpFailure({ success: false, errors: [{ message: "Wan2.1_VAE_upscale2x.safetensors is missing" }] })).toBe(" · Wan2.1_VAE_upscale2x.safetensors is missing");
+  expect(wangpFailure({ error: "нет памяти" })).toBe(" · нет памяти"); expect(wangpFailure({ errors: [] })).toBe(""); expect(wangpFailure(undefined)).toBe("");
+});
