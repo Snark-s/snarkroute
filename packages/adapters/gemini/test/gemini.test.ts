@@ -369,4 +369,33 @@ describe("Gemini adapter", () => {
       })
     ).rejects.toThrow("Provider text response: I can describe the edit");
   });
+
+  it("serves image.edit and image.reference, which the catalog already advertises", async () => {
+    const adapter = createGeminiProviderAdapter({ token: "token", fetchImpl: vi.fn() });
+    expect(adapter.capabilities).toEqual(["text.generate", "image.generate", "image.edit", "image.reference"]);
+  });
+
+  it("edits a provided image through generateContent and refuses an edit without one", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(
+      jsonResponse({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: Buffer.from("edited").toString("base64") } }] } }] })
+    );
+    const outputDirectory = await mkdtemp(join(tmpdir(), "sr-gemini-edit-"));
+    const adapter = createGeminiProviderAdapter({ token: "token", fetchImpl });
+    const result = await adapter.invoke({
+      capability: "image.edit",
+      model: { id: "gemini-3.1-flash-image", providerId: "gemini", title: "Gemini image", capabilities: ["image.edit"] },
+      input: { prompt: "make it blue", images: ["data:image/png;base64," + Buffer.from("src").toString("base64")] },
+      parameters: {},
+      metadata: { outputDirectory, sourceNodeId: "gemini-panel" }
+    } as never);
+    expect(result.capability).toBe("image.edit");
+    expect((result.output as { image?: { sizeBytes: number } }).image?.sizeBytes).toBeGreaterThan(0);
+    await expect(adapter.invoke({
+      capability: "image.edit",
+      model: { id: "gemini-3.1-flash-image", providerId: "gemini", title: "Gemini image", capabilities: ["image.edit"] },
+      input: { prompt: "make it blue" },
+      parameters: {},
+      metadata: { outputDirectory }
+    } as never)).rejects.toThrow("needs at least one input image");
+  });
 });

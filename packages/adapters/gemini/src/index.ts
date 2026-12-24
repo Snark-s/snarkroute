@@ -302,7 +302,8 @@ export function createGeminiProviderAdapter(options: GeminiClientOptions = {}): 
   return {
     id: "gemini",
     title: "Gemini",
-    capabilities: ["text.generate", "image.generate"],
+    // The catalog advertises edit/reference for image models, and generateContent serves all three.
+    capabilities: ["text.generate", "image.generate", "image.edit", "image.reference"],
     async testConnection() {
       try {
         const result = await client.testConnection();
@@ -335,7 +336,10 @@ export function createGeminiProviderAdapter(options: GeminiClientOptions = {}): 
           raw: result
         };
       }
-      if (request.capability === "image.generate") {
+      if (request.capability === "image.generate" || request.capability === "image.edit" || request.capability === "image.reference") {
+        if (request.capability !== "image.generate" && images.length === 0) {
+          throw new Error(`Gemini ${request.capability} needs at least one input image.`);
+        }
         const effectivePrompt = buildImageGenerationPrompt(prompt, images.length > 0);
         const parts = await buildNanoBanana2Parts({ prompt: effectivePrompt, images, fetchImpl: options.fetchImpl });
         const result = await client.generateContent(request.model.id, parts, {

@@ -46,6 +46,7 @@ import { BackupCard } from "./BackupCard";
 import { DesignosCard, DesignosPage } from "./DesignosCard";
 import { UnlimitedSVGCard, UnlimitedSVGPage } from "./UnlimitedSVGCard";
 import { EmberWorkshopTile, EmberWorkshopPage } from "./EmberWorkshopCard";
+import { GeminiWorkshopTile, GeminiWorkshopPage } from "./GeminiWorkshopCard";
 import { ModelCatalogCard } from "./ModelCatalogCard";
 import { ProviderMoneyCard } from "./ProviderMoneyCard";
 import { ProviderKeysCard } from "./ProviderKeysCard";
@@ -183,6 +184,7 @@ function App() {
   if (location.pathname === "/wvy" || location.pathname.startsWith("/wvy/")) return page(<WvyPage apiBase={apiBase} />);
   if (location.pathname === "/anymove" || location.pathname.startsWith("/anymove/")) return page(<AnymovePage apiBase={apiBase} />);
   if (location.pathname === "/ember" || location.pathname.startsWith("/ember/")) return page(<EmberWorkshopPage apiBase={apiBase} />);
+  if (location.pathname === "/gemini" || location.pathname.startsWith("/gemini/")) return page(<GeminiWorkshopPage apiBase={apiBase} />);
   return location.pathname.startsWith("/persona") ? page(<PersonaAgent />) : <Launcher loginError={loginError} />;
 }
 
@@ -376,6 +378,7 @@ function Launcher({ loginError }: { loginError: string }) {
         </div>)}
       </> : null}
       {tab.id === "libraries" ? <OwnerLibraries apiBase={apiBase} active={activeTab === "libraries"} /> : null}
+      {tab.id === "tools" ? <GeminiWorkshopTile /> : null}
       {tab.id === "tools" ? <EmberWorkshopTile /> : null}
       {tab.id === "tools" ? <FreehandCard /> : null}
       {tab.id === "system" ? <DkNeuroCard apiBase={apiBase} /> : null}

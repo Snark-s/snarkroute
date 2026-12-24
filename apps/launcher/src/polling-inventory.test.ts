@@ -19,7 +19,7 @@ const REPEATING_TIMEOUTS: Record<string, string> = {
   "SnarkBrowserPage.tsx": "живая вкладка браузера; останавливается, когда страница скрыта",
   "ImageLabCard.tsx": "ожидание одной облачной обработки, начатой нажатием",
 };
-const NOT_POLLING = ["AnymoveCard.tsx", "FormaCard.tsx", "SnarkSculptPage.tsx", "GoalsPanel.tsx", "ProjectContext.tsx", "AutomationPolicyPanel.tsx", "boojumProject.ts", "projectPublisherClient.ts", "restartClient.ts", "useAttention.ts", "WorkshopCommand.tsx", "ComputerProfiles.tsx"];
+const NOT_POLLING = ["AnymoveCard.tsx", "FormaCard.tsx", "GeminiWorkshopCard.tsx", "SnarkSculptPage.tsx", "GoalsPanel.tsx", "ProjectContext.tsx", "AutomationPolicyPanel.tsx", "boojumProject.ts", "projectPublisherClient.ts", "restartClient.ts", "useAttention.ts", "WorkshopCommand.tsx", "ComputerProfiles.tsx"];
 const files = readdirSync(__dirname).filter(name => /\.tsx?$/.test(name) && !/\.test\./.test(name)).map(name => ({ name, text: readFileSync(join(__dirname, name), "utf8") }));
 const using = (pattern: RegExp) => files.filter(file => pattern.test(file.text)).map(file => file.name).sort();
 
