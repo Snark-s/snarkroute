@@ -1,6 +1,22 @@
 import sharp from "sharp";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const numberParam = (id: string, label: string, value: number, min: number, max: number, step = 1) => ({id, label, type: "number" as const, default: value, min, max, step});
+const repoFile = (path: string) => fileURLToPath(new URL("../../../../" + path, import.meta.url));
+const DEPTH_WORKER = repoFile("workers/depth/depth_worker.py");
+const DEPTH_PYTHON = process.env.SNARKROUTE_DEPTH_PYTHON ?? repoFile("workers/local-upscale/.venv/Scripts/python.exe");
+const DEPTH_MODELS: Record<string, {encoder: string; weights: string}> = {
+  depth: { encoder: "vitb", weights: process.env.SNARKROUTE_DEPTH_VITB ?? "I:\\AI\\models\\depth_anything_v2\\depth_anything_v2_vitb.pth" },
+  depth_large: { encoder: "vitl", weights: process.env.SNARKROUTE_DEPTH_VITL ?? "I:\\AI\\models\\ControlNetPreprocessor\\depth_anything_v2\\depth_anything_v2_vitl.safetensors" },
+};
+function depthOperation(id: string, title: string) {
+  const available = [DEPTH_WORKER, DEPTH_PYTHON, DEPTH_MODELS[id].weights].every(path => existsSync(path));
+  return { id, title, description: "Depth Anything V2 локально, 16 бит, белое — ближе. Только некоммерческое (CC-BY-NC)", available, localOnly: true,
+    reason: available ? undefined : "Не найдены веса Depth Anything V2 или Python-окружение.",
+    params: [numberParam("size","Детализация",518,266,1036,14), numberParam("invert","Инвертировать (0/1)",0,0,1)] };
+}
 export const IMAGE_LAB_OPERATIONS = [
   { id: "sobel", title: "Контуры Sobel", description: "Градиент яркости", available: true, params: [] },
   { id: "canny", title: "Контуры Canny", description: "Сглаживание, подавление немаксимумов и двойной порог", available: true, params: [numberParam("low","Нижний порог",40,1,255),numberParam("high","Верхний порог",100,1,255)] },
@@ -8,7 +24,9 @@ export const IMAGE_LAB_OPERATIONS = [
   { id: "invert", title: "Инверсия", description: "Инвертировать RGB, сохраняя альфу", available: true, params: [] },
   { id: "grayscale", title: "Оттенки серого", description: "Перевод в чёрно-белое изображение", available: true, params: [] },
   { id: "color", title: "Цветокоррекция", description: "Яркость, насыщенность, контраст", available: true, params: [numberParam("brightness","Яркость",1,0,3,.05),numberParam("saturation","Насыщенность",1.15,0,3,.05),numberParam("contrast","Контраст",1,0,3,.05),numberParam("hue","Тон",0,-180,180)] },
-  ...[{id:"depth",title:"Карта глубины",reason:"Нужен проверенный адаптер Depth Anything / MiDaS."},{id:"normals",title:"Карта нормалей",reason:"Нужен проверенный адаптер NormalBAE."},{id:"segmentation",title:"Сегментация",reason:"Нужен адаптер сегментации."},{id:"banana",title:"Nano Banana · редактирование",reason:"Специальные операции ещё не связаны с Model Gateway."},{id:"stereo",title:"Стереоскопия",reason:"Нужны отдельные входы RGB и глубины."},{id:"relight",title:"Переосвещение",reason:"Нужны отдельные входы RGB и нормалей."},{id:"psd",title:"PSD",reason:"Нужен проверенный многослойный экспорт."}].map(o=>({...o,description:o.reason,available:false,params:[]}))
+  depthOperation("depth", "Карта глубины"),
+  depthOperation("depth_large", "Карта глубины · Large"),
+  ...[{id:"normals",title:"Карта нормалей",reason:"Нужен проверенный адаптер NormalBAE."},{id:"segmentation",title:"Сегментация",reason:"Нужен адаптер сегментации."},{id:"banana",title:"Nano Banana · редактирование",reason:"Специальные операции ещё не связаны с Model Gateway."},{id:"stereo",title:"Стереоскопия",reason:"Нужны отдельные входы RGB и глубины."},{id:"relight",title:"Переосвещение",reason:"Нужны отдельные входы RGB и нормалей."},{id:"psd",title:"PSD",reason:"Нужен проверенный многослойный экспорт."}].map(o=>({...o,description:o.reason,available:false,params:[]}))
 ];
 export type ImageLabOperationId = string;
 export interface ImageLabRunInput { dataBase64: string; operations: Array<{id: string; params?: Record<string,unknown>}> }
@@ -42,6 +60,27 @@ function edges(gray:Buffer,w:number,h:number,canny:boolean,low:number,high:numbe
   }
   for(let i=0;i<n;i++)if(out[i]!==255)out[i]=0;return out;
 }
+function runDepthWorker(id: string, png: Buffer, size: number): Promise<Buffer> {
+  const model = DEPTH_MODELS[id];
+  return new Promise((resolve, reject) => {
+    const child = spawn(DEPTH_PYTHON, [DEPTH_WORKER, "--encoder", model.encoder, "--weights", model.weights, "--size", String(Math.round(size))], { windowsHide: true });
+    const out: Buffer[] = []; let err = "";
+    const timer = setTimeout(() => child.kill(), 600_000);
+    child.stdout.on("data", chunk => out.push(chunk));
+    child.stderr.on("data", chunk => { err = (err + chunk).slice(-2000); });
+    child.on("error", e => { clearTimeout(timer); reject(e); });
+    child.on("close", code => { clearTimeout(timer); if (code === 0 && out.length) resolve(Buffer.concat(out)); else reject(new Error("Depth worker failed: " + (err.trim().split("\n").pop() || "timeout"))); });
+    child.stdin.on("error", () => {});
+    child.stdin.end(png);
+  });
+}
+// One depth model in memory at a time.
+let depthQueue: Promise<unknown> = Promise.resolve();
+function queuedDepth(id: string, png: Buffer, size: number): Promise<Buffer> {
+  const job = depthQueue.then(() => runDepthWorker(id, png, size));
+  depthQueue = job.catch(() => {});
+  return job;
+}
 export async function runImageLab(input:ImageLabRunInput){
   if(!Array.isArray(input.operations)||input.operations.length<1||input.operations.length>20)throw new Error("Select 1–20 operations.");
   const unavailable=input.operations.find(o=>!o||!IMAGE_LAB_OPERATIONS.some(c=>c.id===o.id&&c.available));
@@ -49,6 +88,13 @@ export async function runImageLab(input:ImageLabRunInput){
   let buf=decodeDataUrl(input.dataBase64); const metadata=await sharp(buf,{limitInputPixels:MAX_PIXELS}).metadata();
   if(!metadata.width||!metadata.height||metadata.width*metadata.height>MAX_PIXELS)throw new Error("Maximum 16 megapixels.");
   for(const o of input.operations){
+    if(DEPTH_MODELS[o.id]){
+      const size=param(o.params,"size",518,266,1036), invert=param(o.params,"invert",0,0,1);
+      buf=await queuedDepth(o.id,await sharp(buf,{limitInputPixels:MAX_PIXELS}).png().toBuffer(),size);
+      // toColourspace("grey16") keeps all 16 bits through negate.
+      if(invert>=.5)buf=await sharp(buf).negate().toColourspace("grey16").png().toBuffer();
+      continue;
+    }
     let image=sharp(buf,{limitInputPixels:MAX_PIXELS});
     if(o.id==="grayscale")image=image.grayscale();
     else if(o.id==="invert")image=image.negate({alpha:false});
@@ -64,5 +110,5 @@ export async function runImageLab(input:ImageLabRunInput){
     // Materialize each stage; libvips may otherwise reorder or coalesce operations.
     buf=await image.png().toBuffer();
   }
-  return {dataBase64:"data:image/png;base64,"+buf.toString("base64"),mimeType:"image/png",width:metadata.width,height:metadata.height,operations:input.operations,provenance:{provider:"cpu",operations:input.operations.map(o=>o.id),depth:"not-used"}};
+  return {dataBase64:"data:image/png;base64,"+buf.toString("base64"),mimeType:"image/png",width:metadata.width,height:metadata.height,operations:input.operations,provenance:{provider:input.operations.some(o=>DEPTH_MODELS[o.id])?"local":"cpu",operations:input.operations.map(o=>o.id),depth:input.operations.map(o=>DEPTH_MODELS[o.id]?.encoder).find(Boolean)??"not-used"}};
 }
