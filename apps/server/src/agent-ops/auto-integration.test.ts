@@ -88,6 +88,25 @@ describe("D-36: checked results reach the running Workshop by themselves", () =>
     await pass(); expect(done.integration).toMatchObject({ state: "applied", running: "confirmed" }); expect(starts).toEqual([]);
   });
 
+  it("closes a merged result whose list still names a file the task has already removed", async () => {
+    await put(repo, "scripts/scaffold.cjs", "console.log('одноразовые леса');\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "scaffold");
+    const done = await add("gone", { "apps/server/src/g.mjs": "1;\n" });
+    git(done.worktree!.path, "rm", "-q", "scripts/scaffold.cjs"); git(done.worktree!.path, "add", "."); git(done.worktree!.path, "commit", "-qm", "g");
+    git(repo, "merge", "-q", "--ff-only", "gone"); launched = git(repo, "rev-parse", "HEAD");
+    await integration.start("gone", { kind: "owner", id: "owner" } as never); await integration.drain();
+    expect(done.integration, done.integration?.reason).toMatchObject({ state: "applied", running: "confirmed" });
+    expect(done.integration!.files).toContain("scripts/scaffold.cjs");
+  });
+
+  it("carries removals the task has not committed, staged or not", async () => {
+    await put(repo, "scripts/one.cjs", "one\n"); await put(repo, "scripts/two.cjs", "two\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "old");
+    const task = await add("removes", { "docs/r.md": "r\n" });
+    git(task.worktree!.path, "rm", "-q", "scripts/one.cjs"); await rm(join(task.worktree!.path, "scripts/two.cjs"));
+    await integration.start("removes", { kind: "owner", id: "owner" } as never); await integration.drain();
+    expect(task.integration, task.integration?.reason).toMatchObject({ state: "applied" });
+    expect(git(repo, "ls-files", "scripts", "docs/r.md")).toBe("docs/r.md");
+  });
+
   it("merges the passport entry by entry, keeps both new ones and leaves a real contradiction to the owner", async () => {
     const passport = (version: string, line: string) => `# Паспорт\nВерсия паспорта: ${version}\n${line}\n`, json = (version: string) => `{\n  "passportVersion": "${version}"\n}\n`;
     const write = async (root: string, version: string, line: string) => { await put(root, "docs/WORKSHOP-PASSPORT.md", passport(version, line)); await put(root, "docs/workshop-passport.json", json(version)); };

@@ -62,7 +62,10 @@ export class IntegrationService {
     if (!target) return stop("blocked", "В основной папке не выбрана ветка: сначала верни её на основную.", files);
     // Only the files of the result are committed. Reports and dependencies stay behind.
     if (files.length) {
-      await git(worktree, ["add", "-A", "--", ...files]);
+      // The list is counted from the base, so it also names files the task has already removed and committed.
+      // Git refuses the whole add for such a path; a removal not yet staged is still in the index and stays.
+      const present = (await git(worktree, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...files])).split("\0").filter(Boolean);
+      if (present.length) await git(worktree, ["add", "-A", "--", ...present]);
       if ((await git(worktree, ["diff", "--cached", "--name-only"])).trim()) await git(worktree, ["commit", "--no-verify", "-m", `${task.title}`, "-m", `Task ${task.id}. Independently accepted by the Workshop Acceptor.`], 60_000);
     }
     const commit = (await git(worktree, ["rev-parse", "HEAD"])).trim();
