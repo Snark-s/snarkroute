@@ -90,6 +90,9 @@ const OWNER_REASON_LABEL: Record<OwnerReason, string> = {
 /** How long a task without any usable executor waits before the catalog is checked again. */
 const EXECUTOR_RECHECK_MS = 30 * 60_000;
 const REVIEW_RECHECK_MAX_MS = 5 * 60_000;
+/** D-28 clarification: how often a saved «В очередь» authorization re-checks the real obstacle, and when a lasting one becomes the owner's decision. */
+const QUEUE_RECHECK_MS = 30_000;
+const QUEUE_ESCALATION_MS = 2 * 60 * 60_000;
 /** Same cap as normalizeSpec's budget.subscriptionRuns. */
 const SUBSCRIPTION_RUNS_MAX = 24;
 
@@ -489,7 +492,8 @@ export class AgentTaskService {
     const availability = this.deps.ledger.ownerAvailability(adapter.id);
     if (!availability.usable) return `${adapter.label}: ${availability.reason}`;
     if (workdir) {
-      const key = workspaceLockKey(workdir);
+      // Held keys are stored normalized; on Windows an unnormalized path differs only in case and matched nothing.
+      const key = normalizeLockKey(workspaceLockKey(workdir));
       const held = this.deps.locks.list().find(lock => lock.ownerTaskId !== task.id && lockKeysOverlap(lock.key, key));
       if (held) return `Рабочая папка занята задачей ${held.ownerTaskId}: два исполнителя не меняют одни файлы одновременно.`;
     }
@@ -581,19 +585,38 @@ export class AgentTaskService {
     return child?.state === "verified" ? `Ждёт, пока результат ${title} перенесут в Мастерскую.` : `Ждёт готового результата ${title}${child && ["failed", "cancelled"].includes(child.state) ? ": она закончилась без результата, нужна новая" : ""}.`;
   }
 
+  /**
+   * D-28 clarification: a queued authorization waits with the exact reason and the nearest re-check time, but an
+   * obstacle that never clears is the owner's decision, not an endless wait: after QUEUE_ESCALATION_MS of the same
+   * obstacle the task asks him to choose another executor, postpone or cancel. Dependencies and the computer mode
+   * are not escalated — their cause is already the owner's own plan.
+   */
+  private async queueWait(task: AgentTask, dispatch: HandoffDispatch, reason: string, eventType: string,
+    options: { escalate?: boolean; recheckMs?: number } = {}): Promise<void> {
+    const text = `В очереди: ${reason}`;
+    dispatch.waitingSince ??= this.iso();
+    const waited = this.now() - Date.parse(dispatch.waitingSince);
+    if (options.escalate !== false && waited >= QUEUE_ESCALATION_MS && task.state !== "blocked") {
+      await this.block(task, "owner_decision", `Сохранённая отправка ${dispatch.executor} · ${dispatch.model} не может начаться уже ${Math.round(waited / 60_000)} мин: ${reason} Выберите другого исполнителя или модель, отложите или отмените — очередь сама это не решит.`, "handoff_queue_escalated");
+      return;
+    }
+    // Only a refusal at the actual start boundary backs off; an observed obstacle is re-read on the next tick or kick,
+    // so a freed quota or a released lock starts the saved authorization without an extra half-minute of waiting.
+    if (options.recheckMs) task.nextAttemptAt = new Date(this.now() + options.recheckMs).toISOString();
+    if (task.reason !== text) await this.setState(task, "paused", text, eventType, { dispatchId: dispatch.id });
+  }
+
   /** A queued authorization waits here instead of becoming a failed manual dispatch when a slot is busy. */
   private async activateScheduledDispatch(task: AgentTask, dispatch: HandoffDispatch, awaited = new Set<string>()): Promise<void> {
     if (task.pauseRequestedAt || task.cancelRequestedAt || task.state === "verified" || task.state === "cancelled") return;
     if (task.nextAttemptAt && Date.parse(task.nextAttemptAt) > this.now()) return;
     const dependency = task.dependsOn?.find(id => !this.dependencyReady(task, id));
     if (dependency) {
-      const reason = `В очереди: ${this.dependencyReason(dependency)}`;
-      if (task.reason !== reason) await this.setState(task, "paused", reason, "handoff_wait_dependency");
+      await this.queueWait(task, dispatch, this.dependencyReason(dependency), "handoff_wait_dependency", { escalate: false });
       return;
     }
     if (task.spec.runWhen === "computer_free" && (await this.deps.mode()).mode !== "free") {
-      const reason = "В очереди: начнётся, когда включится режим «Компьютер свободен».";
-      if (task.reason !== reason) await this.setState(task, "paused", reason, "handoff_wait_mode");
+      await this.queueWait(task, dispatch, "начнётся, когда включится режим «Компьютер свободен».", "handoff_wait_mode", { escalate: false });
       return;
     }
     const adapter = this.adapter(dispatch.executor);
@@ -601,7 +624,7 @@ export class AgentTaskService {
       ? await this.deps.validateManualDispatch({ executor: dispatch.executor, model: dispatch.model, effort: dispatch.effort }).catch(error => "Не удалось повторно проверить модель: " + (error instanceof Error ? error.message : String(error)))
       : undefined;
     if (selectionProblem) {
-      if (task.reason !== "В очереди: " + selectionProblem) await this.setState(task, "paused", "В очереди: " + selectionProblem, "handoff_wait_model");
+      await this.queueWait(task, dispatch, selectionProblem, "handoff_wait_model");
       return;
     }
     // The slot counter sees only started attempts. Releasing two tasks at once made the second one lose the slot and
@@ -614,19 +637,17 @@ export class AgentTaskService {
         : this.dispatchPrecheck(task, dispatch.executor, task.workdir);
     if (starting || !availability.usable && availability.kind === "busy") awaited.add(dispatch.executor);
     if (blocked || !adapter) {
-      const reason = blocked ?? `Исполнитель ${dispatch.executor} больше недоступен в каталоге.`;
-      if (task.reason !== `В очереди: ${reason}`) await this.setState(task, "paused", `В очереди: ${reason}`, "handoff_wait_safe_moment");
+      await this.queueWait(task, dispatch, blocked ?? `Исполнитель ${dispatch.executor} больше недоступен в каталоге.`, "handoff_wait_safe_moment");
       return;
     }
     const preview = await this.deps.dispatcher.preview({ ...adapter.resourceRequest(task, this.probes.get(adapter.id)), holder: task.id, agentId: task.agentId,
       purpose: `${task.id} · отложенная ручная отправка`, origin: "owner", requiresExplicitRuntimeConfirmation: true }).catch(() => ({ granted: false, reason: "Ресурсный допуск не подтверждён." }));
     if (!preview.granted) {
-      const reason = ("reason" in preview ? preview.reason : undefined) ?? "Ресурсный допуск не подтверждён.";
-      if (task.reason !== `В очереди: ${reason}`) await this.setState(task, "paused", `В очереди: ${reason}`, "handoff_wait_resources");
+      await this.queueWait(task, dispatch, ("reason" in preview ? preview.reason : undefined) ?? "Ресурсный допуск не подтверждён.", "handoff_wait_resources");
       return;
     }
     if (activeDispatch(task) !== dispatch || dispatch.state !== "scheduled" || task.pauseRequestedAt || task.cancelRequestedAt || !["paused","queued"].includes(task.state)) return;
-    dispatch.state = "sending";
+    dispatch.state = "sending"; dispatch.waitingSince = undefined;
     await this.setState(task, "queued", `Безопасный момент найден: отправляется ${dispatch.executor} · ${dispatch.model}.`, "handoff_queue_release", { dispatchId: dispatch.id });
   }
 
@@ -666,8 +687,8 @@ export class AgentTaskService {
       : undefined;
     if (selectionProblem) {
       if (dispatch.deferred) {
-        dispatch.state = "scheduled"; dispatch.reason = selectionProblem.slice(0, 2000); task.nextAttemptAt = new Date(this.now() + 30_000).toISOString();
-        await this.setState(task, "paused", "В очереди: " + selectionProblem, "handoff_wait_model", { dispatchId: dispatch.id });
+        dispatch.state = "scheduled"; dispatch.reason = selectionProblem.slice(0, 2000);
+        await this.queueWait(task, dispatch, selectionProblem, "handoff_wait_model", { recheckMs: QUEUE_RECHECK_MS });
       } else {
         dispatch.state = "refused"; dispatch.endedAt = this.iso(); dispatch.reason = selectionProblem.slice(0, 2000);
         await this.holdManual(task, "Отправка не состоялась: " + selectionProblem);
@@ -680,8 +701,8 @@ export class AgentTaskService {
     const refuse = async (reason: string) => {
       if (!current()) return;
       if (dispatch.deferred) {
-        dispatch.state = "scheduled"; dispatch.reason = reason.slice(0, 2000); task.nextAttemptAt = new Date(this.now() + 30_000).toISOString();
-        await this.setState(task, "paused", `В очереди: ${reason}`, "handoff_wait_safe_moment", { dispatchId: dispatch.id });
+        dispatch.state = "scheduled"; dispatch.reason = reason.slice(0, 2000);
+        await this.queueWait(task, dispatch, reason, "handoff_wait_safe_moment", { recheckMs: QUEUE_RECHECK_MS });
         return;
       }
       dispatch.state = "refused"; dispatch.endedAt = this.iso(); dispatch.reason = reason.slice(0, 2000);

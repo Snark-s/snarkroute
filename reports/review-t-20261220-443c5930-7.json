@@ -1,0 +1,49 @@
+{
+  "task": "t-20261220-443c5930",
+  "attempt": 7,
+  "date": "2026-12-23",
+  "branch": "agent/t-20261220-443c5930",
+  "base": "main — предок HEAD (git merge-base --is-ancestor)",
+  "what_was_missing": "Решение Приёмщика (попытка 7, continue): содержимое тестов и продуктового кода не передавалось (notShown), пробы значились как node --check, в карточке не было дословных слов «Можно запустить/Ожидает/Недоступно», а постоянный отказ очереди не доходил до владельца. В этой попытке: (1) всё названное выведено в файлы доказательств буквальным текстом; (2) пробы, тесты и tsc прогнаны по-настоящему, их вывод приложен; (3) добавлены две недостающие части продукта — ярлык доступности и эскалация постоянного отказа к владельцу.",
+  "evidence_files": {
+    "reports/evidence-443c5930-7/quoted-code-and-tests.md": "Буквальные тела тестов (весь блок D-28 «В очередь» в handoff.test.ts 569-828, весь dispatchQueueView.test.ts, блок очереди в tasksModel.test.ts) и продуктовый код с номерами строк: queueWait/activateScheduledDispatch, dispatchPrecheck, dispatchBlocker (неоднозначный исход), порядок и приоритет в handoffView, отзыв/остановка, handoffStatus целиком, recommend(), applyRecommendation, доступность и две кнопки, разбор режима, availabilityLabel. Собран скриптом scripts/evidence-quote-443c5930-7.cjs из рабочего дерева.",
+    "reports/evidence-443c5930-7/server-queue-tests.txt": "Фактический прогон vitest --reporter=verbose: 2 файла, 44 теста зелёные, exit 0 (28.6 с). Видны все имена блока «В очередь», новый тест эскалации и пилот смешанной очереди на мок-исполнителях.",
+    "reports/evidence-443c5930-7/launcher-queue-tests.txt": "Фактический прогон: 3 файла, 39 тестов зелёные, exit 0. Видны имена dispatchQueueView, включая новый «называет доступность одним словом».",
+    "reports/evidence-443c5930-7/mutation-probe.txt": "Фактический запуск (56 с): 4 из 4 «FAILED as expected, exit 1» с текстом самих падений (AssertionError и имя теста), каждый файл восстановлен byte-for-byte, git status после прогона приложен.",
+    "reports/evidence-443c5930-7/baseline-probe.txt": "Фактический запуск: 3 failed | 21 passed — те же три чужих падения каталога моделей, файл восстановлен byte-for-byte.",
+    "reports/evidence-443c5930-7/dependency-status.txt": "Фактический вывод: t-20261220-66a21d23 — head 9b490879, предок main НЕТ, API 403 NOT_YOUR_TASK; t-20261220-bfd33a48 — head 44453e42, предок main ДА.",
+    "reports/evidence-443c5930-7/merge-probe-main.txt": "HEAD + main: конфликтов нет.",
+    "reports/evidence-443c5930-7/merge-probe-dep.txt": "main + неинтегрированная зависимость (без этой работы): конфликт в тех же 4 файлах (proof-plan.ts/.test.ts, WORKSHOP-PASSPORT.md, agent-acceptor.md) — эта работа новых конфликтов не добавляет и файлы зависимости не трогает.",
+    "reports/evidence-443c5930-7/tsc-server.txt": "tsc --noEmit apps/server: exit 0.",
+    "reports/evidence-443c5930-7/tsc-launcher.txt": "tsc --noEmit apps/launcher: exit 0.",
+    "reports/evidence-443c5930-7/passport-check.txt": "passport-check: паспорт 2026-12-23.4, решений 53 — ПРОЙДЕНО.",
+    "reports/evidence-443c5930-7/graphify.txt": "graphify update . — exit 0, граф обновлён после правок."
+  },
+  "product_changes_this_attempt": [
+    {
+      "what": "Доступность названа владельцу дословно: «Можно запустить», «Ожидает» или «Недоступно» с причиной",
+      "where": "apps/launcher/src/advancedDispatchModel.ts — availabilityLabel(); apps/launcher/src/AdvancedDispatch.tsx:252 — строка над двумя кнопками",
+      "why": "Критерий 6 требует именно этих слов; раньше карточка показывала только причину блокировки и неактивные кнопки",
+      "test": "dispatchQueueView.test.ts «называет доступность одним словом…» + мутационная проба 2 (canSend у занятого) ловит обе проверки"
+    },
+    {
+      "what": "Постоянный отказ очереди становится решением владельца, а не вечным ожиданием",
+      "where": "apps/server/src/agent-ops/tasks.ts — queueWait() (QUEUE_RECHECK_MS 30 с, QUEUE_ESCALATION_MS 2 ч, block(owner_decision)), все пять ветвей ожидания и обе ветви refuse() переведены на него; HandoffDispatch.waitingSince в types.ts",
+      "why": "Критерий 5 требует эскалации постоянного отказа; раньше задача бесконечно повторяла проверку каждые 30 с",
+      "test": "handoff.test.ts «постоянный отказ не ждут вечно…» (квота исчерпана, waitingSince отодвинут на 2 ч → blocked, ownerReason owner_decision, h.calls пуст, сохранённый выбор цел) + мутационная проба 4",
+      "limits": "Зависимости и режим «Компьютер свободен» не эскалируются: их причина принадлежит плану владельца. Ожидание наблюдаемого препятствия по-прежнему перечитывается на ближайшем тике/kick, иначе освободившаяся квота ждала бы лишние полминуты (это и показал провалившийся прогон до поправки — он тоже в истории этой попытки)."
+    }
+  ],
+  "criteria_evidence": {
+    "criterion-4": "quoted-code-and-tests.md, раздел «ожидание очереди, эскалация, зависимости, папки, busy, квота, RAM/VRAM, режим компьютера» (tasks.ts 586-652 целиком: dependencyReady, runWhen, validateManualDispatch, dispatchPrecheck, ledger.ownerAvailability, dispatcher.preview с requiresExplicitRuntimeConfirmation), «порядок и приоритет очереди во view владельца» (handoffView), «отзыв и остановка», плюс кнопки Пауза/Продолжить очередь/Отменить/Отозвать в AdvancedDispatch.tsx:253-262. Тесты: «порядок задаёт владелец…», «две задачи в одной папке…», «исчерпанная квота…», «режим «Компьютер свободен»…».",
+    "criterion-5": "queueWait() с точной причиной, ближайшей проверкой и эскалацией; dispatchBlocker (tasks.ts 423-443) — при unknown_outcome повтор запрещён; тесты «постоянный отказ не ждут вечно…» и блок «В очередь» целиком.",
+    "criterion-6": "availabilityLabel + строка карточки; handoffStatus целиком (handoff.ts 183-222): «Выполняется» только при last.acceptedAt, отдельное «Ожидает проверки», paused при противоречии; тест «состояния владельцу названы явно…».",
+    "criterion-7": "dependency-status.txt и merge-probe-dep.txt — фактическое состояние обеих зависимостей и доказательство, что конфликты неинтегрированной 66a21d23 существуют и без этой работы; passport-check.txt; graphify.txt."
+  },
+  "not_done": [
+    "Живая вкладка «Задачи» в Мастерской не наблюдалась: интерфейс отдаётся из dist главного чекаута, менять его этой задаче запрещено. Поведение карточек доказано тестами на настоящей разметке; перенос делает владелец кнопкой «Применить изменения».",
+    "Живые подписочные CLI не запускались — работоспособность исполнителей не подтверждена; платные API не авторизованы, кредиты не тратились.",
+    "Зависимость t-20261220-66a21d23 по-прежнему не интегрирована (в живой очереди paused). Её файлы (proof-plan.*) этой работой не затронуты, дублирования нет."
+  ],
+  "effects": []
+}

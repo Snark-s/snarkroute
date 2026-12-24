@@ -15,7 +15,7 @@ import { quotaView } from "./advanced-executors";
 import { AdvancedDispatch } from "./advanced-transports";
 import { buildContinuationPrompt, handoffCardView, handoffStatus } from "./handoff";
 import { taskView } from "./task-view";
-import { preparedTaskSpec } from "../routes/advanced-dispatch";
+import { parseDispatchRequest, preparedTaskSpec } from "../routes/advanced-dispatch";
 import { codexAgentExecArgs } from "../services/codex-cli";
 import { claudeAgentArgs, parseClaudeEffortLevels } from "../services/claude-code-cli";
 
@@ -476,6 +476,48 @@ describe("D-28 owner dispatch to advanced executors", () => {
       expect(task.handoff!.dispatches.at(-1)!.state).toBe("failed");
     } finally { await h.close(); }
   });
+
+  it("a queued task starts only after the dependency is accepted, and shows its position and reason meanwhile", async () => {
+    const h = await harness();
+    try {
+      const upstream = (await h.service.submit(h.agent, { ...spec(join(h.dir, "upstream")), workspace: undefined, title: "Сначала", handoff: { card: { title: "Сначала" }, prompt: "p" } })).task;
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      task.dependsOn = [upstream.id];
+      const queued = await h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", effort: "low", requestKey: "queue-dep-1", mode: "queue" });
+      // Taking the task over by hand keeps the owner's exact choice and does not drop the dependency.
+      expect(queued.dispatch).toMatchObject({ state: "scheduled", deferred: true, executor: "codex_cli", model: "gpt-x", effort: "low" });
+      expect(task.dependsOn).toEqual([upstream.id]);
+      await vi.waitFor(() => expect(task.reason).toMatch(/В очереди: Ждёт готового результата «Сначала»/), { timeout: 5000 });
+      expect(h.calls).toHaveLength(0);
+      const view = h.service.handoffView(task);
+      expect(view.status.label).toBe("В очереди");
+      expect(view.dependencies).toEqual([upstream.id]);
+      expect(view.queue).toMatchObject({ position: 1, total: 1 });
+      // The executor's own answer is not acceptance: only a verified dependency releases the queue.
+      upstream.state = "awaiting_verification";
+      h.service.kick();
+      await new Promise(resolve => setTimeout(resolve, 150));
+      expect(h.calls).toHaveLength(0);
+      expect(task.handoff!.dispatches[0]!.state).toBe("scheduled");
+      upstream.state = "verified";
+      h.service.kick();
+      await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 5000 });
+      expect(h.calls[0]).toMatchObject({ model: "gpt-x", effort: "low" });
+      expect(task.handoff!.dispatches).toHaveLength(1);
+    } finally { await h.close(); }
+  });
+
+  it("does not queue a new authorization while the previous outcome is unknown", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      task.state = "unknown_outcome";
+      await expect(h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "queue-unknown-1", mode: "queue" }))
+        .rejects.toMatchObject({ code: "DISPATCH_BLOCKED" });
+      expect(task.handoff?.dispatches ?? []).toHaveLength(0);
+      expect(h.calls).toHaveLength(0);
+    } finally { await h.close(); }
+  });
 });
 
 describe("quota bars come from the ledger: remaining, not used; unknown and stale are said", () => {
@@ -546,5 +588,248 @@ describe("continuation prompt", () => {
     const twice = buildContinuationPrompt(task, once);
     expect(twice.match(/## Продолжение работы/g)).toHaveLength(1);
     expect(twice).toContain("a.ts"); expect(twice).toContain("дописать тесты"); expect(twice.startsWith("БАЗА")).toBe(true);
+  });
+});
+
+/**
+ * D-28 clarification of 21.12.2026 («В очередь»): the saved authorization, the deterministic recommendation and the
+ * safe start boundary. Nothing here calls a live subscription CLI — the executors are the harness mocks.
+ */
+describe("D-28 «В очередь»: сохранённая авторизация и безопасная граница запуска", () => {
+  const second = (h: Awaited<ReturnType<typeof harness>>, title: string) =>
+    h.service.submit(h.agent, { ...spec(join(h.dir, title)), workspace: undefined, title, handoff: { card: { title }, prompt: "p" } }).then(result => result.task);
+
+  it("рекомендация — бесплатное детерминированное чтение router/ladder и живого каталога, исполнителя не трогает", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      const first = await h.advanced.recommend(task.id, h.owner);
+      const again = await h.advanced.recommend(task.id, h.owner);
+      // Same inputs, same advice: no model is asked, nothing is random.
+      expect(again).toEqual(first);
+      expect(first.candidates.map(item => item.executor)).toEqual(h.service.rank(task).map(route => route.executorId).filter(id => id !== "local_route"));
+      expect(first.recommended).toMatchObject({ executor: "codex_cli", available: true });
+      expect(first.recommended!.quota).toBeDefined();
+      expect(first.reason).toContain("журнала");
+      expect(first.nextCandidate?.executor).toBe("claude_code");
+      // Advice is not a dispatch: no executor call, no authorization, no state change.
+      expect(h.calls).toHaveLength(0);
+      expect(h.codex.run).not.toHaveBeenCalled();
+      expect(h.claude.run).not.toHaveBeenCalled();
+      expect(task.handoff?.dispatches ?? []).toHaveLength(0);
+      expect(task.state).toBe("paused");
+    } finally { await h.close(); }
+  });
+
+  it("рекомендация не выдумывает готовность: отключённый уходит из списка, исчерпанная квота — к следующему кандидату", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      await h.advanced.executors.change("disable", "codex_cli");
+      const withoutCodex = await h.advanced.recommend(task.id, h.owner, true);
+      expect(withoutCodex.candidates.some(item => item.executor === "codex_cli")).toBe(false);
+      expect(withoutCodex.recommended?.executor).toBe("claude_code");
+      h.ledger.recordQuotaReport("claude_code", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 100, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] });
+      const nobody = await h.advanced.recommend(task.id, h.owner, true);
+      expect(nobody.recommended).toBeUndefined();
+      expect(nobody.reason).toContain("сейчас никого");
+      expect(nobody.candidates.find(item => item.executor === "claude_code")).toMatchObject({ available: false });
+      expect(nobody.candidates.find(item => item.executor === "claude_code")!.quota!.exhausted).toBe(true);
+      expect(h.calls).toHaveLength(0);
+    } finally { await h.close(); }
+  });
+
+  it("очередь хранит ровно выбранное: версию промпта, папку, изоляцию, права, модель и усилие — и доносит их до старта", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      const workspace = join(h.dir, "queued-space");
+      await mkdir(workspace, { recursive: true });
+      const { dispatch } = await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "opus", effort: "medium", requestKey: "queue-keep-1", mode: "queue",
+        prompt: "ПРОМПТ ОЧЕРЕДИ v7", workspace, isolation: "shared", permissions: { shell: "tests" }, timeoutMinutes: 45 });
+      const version = task.handoff!.prompts.at(-1)!;
+      expect(version.text).toBe("ПРОМПТ ОЧЕРЕДИ v7");
+      expect(dispatch).toMatchObject({ state: "scheduled", deferred: true, executor: "claude_code", model: "opus", effort: "medium",
+        promptVersion: version.n, workspace, isolation: "shared", timeoutMinutes: 45, permissions: { shell: "tests" } });
+      // The saved authorization is what actually runs: no silent substitution between the click and the start.
+      await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 20_000 });
+      expect(h.calls[0]).toMatchObject({ model: "opus", effort: "medium", workdir: workspace });
+      expect(h.calls[0]!.prompt).toContain("ПРОМПТ ОЧЕРЕДИ v7");
+      expect(h.claude.run).toHaveBeenCalledTimes(1);
+      expect(h.codex.run).not.toHaveBeenCalled();
+      expect(task.handoff!.dispatches).toHaveLength(1);
+    } finally { await h.close(); }
+  }, 45_000);
+
+  it("немедленная отправка по-прежнему отказывает при занятом исполнителе, а «В очередь» ждёт и стартует сама", async () => {
+    const h = await harness({ holdRun: true });
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      const other = await second(h, "Вторая");
+      await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "sonnet", requestKey: "busy-now-1" });
+      await vi.waitFor(() => expect(h.claude.run).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+      // D-28 unchanged: the immediate button still refuses with the exact reason.
+      await expect(h.advanced.dispatch(other.id, h.owner, { executor: "claude_code", model: "opus", requestKey: "busy-now-2" })).rejects.toThrow(/занят/);
+      const queued = await h.advanced.dispatch(other.id, h.owner, { executor: "claude_code", model: "opus", requestKey: "busy-queue-1", mode: "queue" });
+      expect(queued.dispatch.state).toBe("scheduled");
+      await vi.waitFor(() => expect(h.service.handoffView(other).queue!.reason).toMatch(/занят|принимает задачу/), { timeout: 20_000 });
+      expect(h.service.handoffView(other).queue).toMatchObject({ position: 1, total: 1, safeNow: false });
+      expect(h.calls).toHaveLength(1);
+      // The precheck runs again at the safe boundary, and only then does the executor start.
+      h.release();
+      await vi.waitFor(() => expect(h.calls).toHaveLength(2), { timeout: 20_000 });
+      expect(h.calls[1]).toMatchObject({ model: "opus" });
+      // The refused immediate click authorized nothing; the queued one ran exactly one attempt of the chosen model.
+      expect(other.handoff!.dispatches.filter(item => item.requestKey === "busy-now-2")).toHaveLength(0);
+      expect(other.handoff!.dispatches.filter(item => item.requestKey === "busy-queue-1")).toHaveLength(1);
+      expect(other.handoff!.dispatches.filter(item => item.attemptN !== undefined)).toHaveLength(1);
+    } finally { await h.close(); }
+  }, 45_000);
+
+  it("тот же requestKey ставит в очередь один раз и не подменяет сохранённую модель", async () => {
+    const h = await harness({ holdRun: true });
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      const first = await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "opus", effort: "high", requestKey: "queue-once-1", mode: "queue" });
+      const repeat = await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "sonnet", effort: "low", requestKey: "queue-once-1", mode: "queue" });
+      expect(repeat.deduplicated).toBe(true);
+      expect(repeat.dispatch.id).toBe(first.dispatch.id);
+      expect(repeat.dispatch).toMatchObject({ model: "opus", effort: "high" });
+      expect(task.handoff!.dispatches).toHaveLength(1);
+      await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 20_000 });
+      expect(h.calls[0]).toMatchObject({ model: "opus", effort: "high" });
+      // One authorization is one attempt: the queue does not retry it by itself.
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(h.calls).toHaveLength(1);
+    } finally { await h.close(); }
+  }, 45_000);
+
+  it("две задачи в одной папке не идут параллельно: ждёт существующая блокировка рабочей копии", async () => {
+    const h = await harness({ holdRun: true });
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      const sameFolder = (await h.service.submit(h.agent, { ...spec(h.work), title: "Та же папка", allowDuplicate: true, handoff: { card: { title: "Та же папка" }, prompt: "p" } })).task;
+      await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "sonnet", requestKey: "lock-now-1" });
+      await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 20_000 });
+      await h.advanced.dispatch(sameFolder.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "lock-queue-1", mode: "queue" });
+      await vi.waitFor(() => expect(h.service.handoffView(sameFolder).queue!.reason).toMatch(/Рабочая папка занята задачей/), { timeout: 20_000 });
+      expect(h.service.handoffView(sameFolder).queue!.reason).toContain(task.id);
+      expect(h.calls).toHaveLength(1);
+      h.release();
+      await vi.waitFor(() => expect(h.calls).toHaveLength(2), { timeout: 20_000 });
+      expect(h.calls[1]).toMatchObject({ model: "gpt-x" });
+    } finally { await h.close(); }
+  }, 45_000);
+
+  it("порядок задаёт владелец: приоритет важнее времени ожидания, пауза держит очередь, отмена снимает её без запуска", async () => {
+    const h = await harness();
+    try {
+      h.ledger.recordQuotaReport("codex_cli", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 100, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] });
+      const early = (await h.service.submit(h.agent, { ...spec(join(h.dir, "early")), workspace: undefined, title: "Раньше", priority: 10, allowDuplicate: true, handoff: { card: { title: "Раньше" }, prompt: "p" } })).task;
+      const important = (await h.service.submit(h.agent, { ...spec(join(h.dir, "important")), workspace: undefined, title: "Важнее", priority: 70, allowDuplicate: true, handoff: { card: { title: "Важнее" }, prompt: "p" } })).task;
+      await h.advanced.dispatch(early.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "order-early-1", mode: "queue" });
+      await h.advanced.dispatch(important.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "order-important-1", mode: "queue" });
+      // The later but more important task is first in line: waiting time does not overtake the owner's order.
+      await vi.waitFor(() => expect(h.service.handoffView(important).queue).toMatchObject({ position: 1, total: 2, priority: 70 }), { timeout: 20_000 });
+      expect(h.service.handoffView(early).queue).toMatchObject({ position: 2, total: 2, priority: 10 });
+      expect(h.service.handoffView(early).queue!.reason).toMatch(/квота исчерпана/);
+      expect(h.calls).toHaveLength(0);
+      await h.service.pause(important.id, h.owner);
+      expect(h.service.handoffView(important).queue!.reason).toBe("Поставлена на паузу владельцем.");
+      await h.service.cancel(early.id, h.owner, "Больше не нужна");
+      expect(early.state).toBe("cancelled");
+      expect(early.handoff!.dispatches[0]!.attemptN).toBeUndefined();
+      expect(h.calls).toHaveLength(0);
+    } finally { await h.close(); }
+  });
+
+  it("исчерпанная квота держит очередь с точной причиной и сама отпускает её, когда журнал сообщает остаток", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      h.ledger.recordQuotaReport("codex_cli", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 100, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] });
+      await h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", effort: "low", requestKey: "quota-queue-1", mode: "queue" });
+      await vi.waitFor(() => expect(task.reason).toMatch(/В очереди: .*квота исчерпана \(5 часов\)/), { timeout: 20_000 });
+      expect(h.calls).toHaveLength(0);
+      expect(task.handoff!.dispatches[0]!.state).toBe("scheduled");
+      // The queue re-reads the same ledger instead of guessing: room appears, the authorization starts once.
+      h.ledger.recordQuotaReport("codex_cli", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 10 }] });
+      h.service.kick();
+      await vi.waitFor(() => expect(h.calls).toHaveLength(1), { timeout: 20_000 });
+      expect(h.calls[0]).toMatchObject({ model: "gpt-x", effort: "low" });
+    } finally { await h.close(); }
+  }, 45_000);
+
+  it("постоянный отказ не ждут вечно: через два часа одного и того же препятствия решает владелец", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      h.ledger.recordQuotaReport("codex_cli", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 100, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] });
+      await h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "escalate-1", mode: "queue" });
+      await vi.waitFor(() => expect(task.reason).toMatch(/В очереди: .*квота исчерпана/), { timeout: 20_000 });
+      // Two hours of the very same obstacle: the queue stops guessing and asks the owner instead of retrying forever.
+      task.handoff!.dispatches[0]!.waitingSince = new Date(Date.now() - 2 * 60 * 60_000 - 1_000).toISOString();
+      task.nextAttemptAt = undefined;
+      h.service.kick();
+      await vi.waitFor(() => expect(task.state).toBe("blocked"), { timeout: 20_000 });
+      expect(task.ownerReason).toBe("owner_decision");
+      expect(task.reason).toMatch(/codex_cli · gpt-x не может начаться уже 1[12][0-9] мин/);
+      expect(task.reason).toMatch(/квота исчерпана/);
+      expect(task.reason).toMatch(/Выберите другого исполнителя или модель, отложите или отмените/);
+      // Still exactly nothing sent: the saved choice is untouched and the executor was never called.
+      expect(h.calls).toHaveLength(0);
+      expect(task.handoff!.dispatches[0]).toMatchObject({ state: "scheduled", executor: "codex_cli", model: "gpt-x", deferred: true });
+    } finally { await h.close(); }
+  }, 45_000);
+
+  it("режим «Компьютер свободен» держит очередь, пока компьютер нужен владельцу", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, { ...spec(h.work), runWhen: "computer_free" });
+      await h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "mode-queue-1", mode: "queue" });
+      await vi.waitFor(() => expect(task.reason).toContain("включится режим «Компьютер свободен»"), { timeout: 20_000 });
+      expect(h.calls).toHaveLength(0);
+      expect(h.service.handoffView(task).runWhen).toBe("computer_free");
+    } finally { await h.close(); }
+  });
+
+  it("HTTP принимает оба режима одного тела запроса и не угадывает недостающее", () => {
+    const base = { executor: "claude_code", model: "opus", effort: "medium", requestKey: "owner:t-1:abc12345" };
+    // «Запустить сейчас» is the default: a body without mode is never silently queued.
+    expect(parseDispatchRequest({ ...base })).toMatchObject({ mode: "now", executor: "claude_code", model: "opus", effort: "medium" });
+    expect(parseDispatchRequest({ ...base, mode: "queue", isolation: "worktree", workspace: "Y:\\Процесс\\X", timeoutMinutes: 45, permissions: { shell: "tests", network: false } }))
+      .toMatchObject({ mode: "queue", isolation: "worktree", workspace: "Y:\\Процесс\\X", timeoutMinutes: 45, permissions: { shell: "tests", network: false } });
+    // An unknown mode is not a queue, and the model is a required explicit choice.
+    expect(parseDispatchRequest({ ...base, mode: "later" }).mode).toBe("now");
+    expect(() => parseDispatchRequest({ ...base, model: "" })).toThrow(/модель/);
+    expect(() => parseDispatchRequest({ executor: "claude_code", model: "opus" })).toThrow(/requestKey/);
+    expect(parseDispatchRequest({ ...base, mode: "queue", permissions: { shell: "root" } }).permissions).toEqual({});
+  });
+
+  it("состояния владельцу названы явно: можно запустить, в очереди, ожидает, недоступно — и ничего сверх доказанного", () => {
+    const manual = (patch: Record<string, unknown>) => handoffStatus({ state: "paused", spec: { dispatch: "manual", handoff: { prompt: "p" } }, handoff: { prompts: [], dispatches: [] }, ...patch } as never);
+    expect(manual({}).label).toBe("Готова к передаче");
+    expect(manual({ handoff: { prompts: [], dispatches: [{ state: "scheduled" }] } }).label).toBe("В очереди");
+    expect(manual({ handoff: { prompts: [], dispatches: [{ state: "scheduled" }] }, pauseRequestedAt: "2026-12-21T19:00:00Z" }).label).toBe("Приостановлена");
+    expect(manual({ state: "blocked" }).label).toBe("Нужно решение владельца");
+    expect(manual({ state: "unknown_outcome" }).label).toBe("Неизвестный результат");
+    expect(manual({ state: "awaiting_verification" }).label).toBe("Ожидает проверки");
+    // A started process without the executor's own receipt is «Отправляется», not «Принята исполнителем».
+    expect(manual({ state: "running", handoff: { prompts: [], dispatches: [{ state: "running" }] } }).label).toBe("Отправляется");
+    expect(manual({ state: "running", handoff: { prompts: [], dispatches: [{ state: "running", acceptedAt: "2026-12-21T19:00:00Z" }] } }).label).toBe("Выполняется");
+    expect(manual({ state: "verified" }).label).toBe("Выполнена");
+  });
+
+  it("очередь не авторизует платный API и исполнителя вне списка продвинутых", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      await expect(h.advanced.dispatch(task.id, h.owner, { executor: "local_route", model: "gpt-x", requestKey: "queue-local-1", mode: "queue" }))
+        .rejects.toMatchObject({ code: "NOT_ADVANCED" });
+      await expect(h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-off", requestKey: "queue-off-1", mode: "queue" }))
+        .rejects.toMatchObject({ code: "MODEL_UNAVAILABLE" });
+      expect(task.handoff?.dispatches ?? []).toHaveLength(0);
+      expect(h.calls).toHaveLength(0);
+    } finally { await h.close(); }
   });
 });

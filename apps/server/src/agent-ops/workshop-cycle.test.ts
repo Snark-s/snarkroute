@@ -113,6 +113,15 @@ it("runs a mixed queue through restart, reordering, quota, a missing model, miss
     expect(task(modelTask).attempts[0]).toMatchObject({ executor: "codex_cli", requestedModel: "model-b" });
 
     await vi.waitFor(() => expect(finished).toHaveLength(1), { timeout: 5000 });
+    // The owner changes their mind: the saved authorization is dropped and the executor is never called.
+    const dropped = await add("Dropped"); await queue(dropped);
+    expect(task(dropped).handoff!.dispatches).toHaveLength(1);
+    await live.service.cancel(dropped, owner, "Больше не нужна");
+    expect(task(dropped).state).toBe("cancelled");
+    expect(task(dropped).handoff!.dispatches[0]!.attemptN).toBeUndefined();
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(runs).not.toContain("Dropped");
+
     // «На ночь»: waits in the same queue for the computer to be free, then starts by itself.
     const night = await add("Night", { runWhen: "computer_free" }); await queue(night);
     await vi.waitFor(() => expect(task(night).reason).toContain("Компьютер свободен"), { timeout: 5000 });

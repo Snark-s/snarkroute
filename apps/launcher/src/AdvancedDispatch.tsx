@@ -9,15 +9,15 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { ChevronDown, ClipboardCopy, LoaderCircle, Send, Square, Undo2 } from "lucide-react";
 import { STATUS_ICON, type TaskView } from "./taskGuide";
 import {
-  DISPATCH_STATE_LABELS, executorBadge, executorTooltip, loadChoice, newRequestKey, quotaBars, resolveChoice, saveChoice,
+  DISPATCH_STATE_LABELS, availabilityLabel, dispatchAbility, executorBadge, executorTooltip, loadChoice, newRequestKey, quotaBars, resolveChoice, saveChoice,
   type AdvancedExecutorView, type Choice
 } from "./advancedDispatchModel";
 
 type Request = <T>(path: string, init?: RequestInit) => Promise<T>;
 type Dispatch = { id: string; executor: string; model: string; effort?: string; promptVersion: number; state: string; requestedAt: string; acceptedAt?: string; endedAt?: string;
   sessionId?: string; actualModel?: string; reason?: string; changedFiles?: string[]; attemptN?: number; by: string };
-type RecommendationCandidate = { executor: string; label: string; model?: string; effort?: string; available: boolean; reason: string; quota?: AdvancedExecutorView["quota"] };
-type Recommendation = { taskKind: string; reason: string; recommended?: RecommendationCandidate; nextCandidate?: RecommendationCandidate; candidates: RecommendationCandidate[] };
+export type RecommendationCandidate = { executor: string; label: string; model?: string; effort?: string; available: boolean; reason: string; quota?: AdvancedExecutorView["quota"] };
+export type Recommendation = { taskKind: string; reason: string; recommended?: RecommendationCandidate; nextCandidate?: RecommendationCandidate; candidates: RecommendationCandidate[] };
 const CLOSED = Symbol("the window is closed");
 export type HandoffView = {
   view: TaskView; integration?: { state: string; reason?: string; files: string[] } | null;
@@ -82,6 +82,29 @@ function ExecutorRow({ view }: { view: AdvancedExecutorView }) {
   </span>;
 }
 
+/**
+ * D-28 clarification of 21.12.2026: why a saved authorization is still waiting — its place in the owner's own order,
+ * its priority and the exact obstacle. Nothing is implied: a task without a queued authorization shows nothing here.
+ */
+export function QueueNote({ queue, runWhen, dependencies }: { queue: HandoffView["queue"]; runWhen: string | null; dependencies: string[] }) {
+  return <>
+    {queue ? <div className="secretaryContext" role="status"><strong>Позиция в очереди: {queue.position} из {queue.total}</strong> · приоритет {queue.priority}<br />{queue.reason}</div> : null}
+    {runWhen === "computer_free" ? <p className="secretaryContext">«В очередь» — начнётся в режиме «Компьютер свободен». «Запустить сейчас» — без ожидания.</p> : null}
+    {dependencies.length ? <p className="secretaryContext">Зависимости: {dependencies.join(", ")} · старт после принятого результата.</p> : null}
+  </>;
+}
+
+/** The deterministic advice: who, which model, which effort and why — plus the next candidate. Choosing it starts nothing. */
+export function RecommendationNote({ recommendation, onApply, disabled }: { recommendation?: Recommendation; onApply: () => void; disabled?: boolean }) {
+  if (!recommendation) return null;
+  const { recommended, nextCandidate } = recommendation;
+  return <div className="dispatchRecommendation" role="status"><strong>Рекомендую</strong>: {recommendation.reason}
+    {recommended ? <><br />{recommended.label} · {recommended.model}{recommended.effort ? ` · ${recommended.effort}` : ""} · {recommended.reason}
+      <button type="button" className="linkButton" disabled={disabled} onClick={onApply}>Выбрать рекомендацию</button></> : null}
+    {nextCandidate ? <small><br />Следующий кандидат: {nextCandidate.label} · {nextCandidate.model ?? "модель не доступна"} · {nextCandidate.reason}</small> : null}
+  </div>;
+}
+
 /** onQueued closes the window once the task is saved in the queue; a refusal leaves it open with the reason. */
 export function AdvancedDispatchPanel({ taskId, request, owner, onChanged, onQueued }: { taskId: string; request: Request; owner: boolean; onChanged: () => void; onQueued?: (notice: string) => void }) {
   const [view, setView] = useState<HandoffView>();
@@ -117,8 +140,9 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged, onQue
   const promptText = draft ?? view?.prompt.text ?? "";
   const changedPrompt = draft !== undefined && draft !== view?.prompt.text;
   const freehand = choice?.executor === "freehand_cli";
-  const canSend = owner && Boolean(view && executor && model && model.available && !view.blocked && !busy && !executor.blocker && (!freehand || freehandGrant));
-  const canQueue = owner && Boolean(view && executor && executor.enabled && model && model.available && !view.blocked && !busy && executor.blocker?.kind !== "disabled" && executor.blocker?.kind !== "no_transport" && (!freehand || freehandGrant));
+  const ability = dispatchAbility({ owner, blocked: view?.blocked, busy: Boolean(busy), grantMissing: freehand && !freehandGrant, executor, model });
+  const canSend = Boolean(view) && ability.canSend;
+  const canQueue = Boolean(view) && ability.canQueue;
 
   const update = (next: Choice) => { setChoice(next); saveChoice(next); };
   const pickExecutor = (id: string) => { const next = resolveChoice({ ...loadChoice(), executor: id, model: id === choice?.executor ? choice.model : undefined }, executors); if (next) update(next); };
@@ -177,14 +201,8 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged, onQue
     <details className="dispatchHistory"><summary>Как проверю результат</summary><ul>{view.proof.planned.map(line => <li key={line}>{line}</li>)}</ul>
       {view.proof.omitted.length ? <p>Не вошло в проверку: {view.proof.omitted.join(", ")}</p> : null}<small>План составляет система. Выбирать файлы не нужно.</small></details>
     {view.blocked ? <p className="secretaryContext">{view.blocked}</p> : null}
-    {view.queue ? <div className="secretaryContext" role="status"><strong>Позиция в очереди: {view.queue.position} из {view.queue.total}</strong> · приоритет {view.queue.priority}<br />{view.queue.reason}</div> : null}
-    {view.runWhen === "computer_free" ? <p className="secretaryContext">«В очередь» — начнётся в режиме «Компьютер свободен». «Запустить сейчас» — без ожидания.</p> : null}
-    {view.dependencies?.length ? <p className="secretaryContext">Зависимости: {view.dependencies.join(", ")} · старт после принятого результата.</p> : null}
-    {recommendation ? <div className="dispatchRecommendation" role="status"><strong>Рекомендую</strong>: {recommendation.reason}
-      {recommendation.recommended ? <><br />{recommendation.recommended.label} · {recommendation.recommended.model}{recommendation.recommended.effort ? ` · ${recommendation.recommended.effort}` : ""} · {recommendation.recommended.reason}
-        <button type="button" className="linkButton" disabled={Boolean(busy)} onClick={applyRecommendation}>Выбрать рекомендацию</button></> : null}
-      {recommendation.nextCandidate ? <small><br />Следующий кандидат: {recommendation.nextCandidate.label} · {recommendation.nextCandidate.model ?? "модель не доступна"} · {recommendation.nextCandidate.reason}</small> : null}
-    </div> : null}
+    <QueueNote queue={view.queue ?? null} runWhen={view.runWhen ?? null} dependencies={view.dependencies ?? []} />
+    <RecommendationNote recommendation={recommendation} onApply={applyRecommendation} disabled={Boolean(busy)} />
     {view.result && <details className="dispatchHistory"><summary>Отчёт исполнителя (не подтверждение приёмки)</summary><p style={{whiteSpace:"pre-wrap"}}>{view.result.summary}</p>{view.result.workdir && <p>Рабочая папка: {view.result.workdir}</p>}{view.result.branch && <p>Ветка: {view.result.branch}</p>}{view.result.changedFiles?.length ? <p>Изменены: {view.result.changedFiles.join(", ")}</p> : null}</details>}
     {view.verification && <div className="secretaryContext"><strong>Решение Приёмщика: {view.verification.decision === "accept" ? "Принято" : "Не принято"}</strong><p>{view.verification.reason}</p>{view.verification.nextStep && <p>Следующий шаг: {view.verification.nextStep}</p>}</div>}
     {card ? <dl className="dispatchCard">
@@ -231,6 +249,7 @@ export function AdvancedDispatchPanel({ taskId, request, owner, onChanged, onQue
       </details>
       {executor?.blocker ? <p className="dispatchMissing" role="status">{executor.label}: {executor.blocker.reason}</p> : null}
       {executor?.automationNote ? <small className="secretaryContext">{executor.automationNote}</small> : null}
+      <p className="dispatchMissing" role="status">Доступность: {availabilityLabel({ canSend, canQueue })}{ability.reason ? ` — ${ability.reason}` : canSend ? " — исполнитель свободен, можно запустить сейчас или сохранить в очередь." : ""}</p>
       <div className="opsActions">
         <button type="button" className="secretaryButton primary" disabled={!canSend} onClick={() => void send("now")}>{busy === "now" ? <LoaderCircle className="spin" /> : <Send />} Запустить сейчас</button>
         <button type="button" className="secretaryButton" disabled={!canQueue} onClick={() => void send("queue")}>{busy === "queue" ? <LoaderCircle className="spin" /> : <Send />} В очередь</button>

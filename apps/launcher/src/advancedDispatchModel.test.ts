@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { executorBadge, newRequestKey, quotaBand, quotaBars, resolveChoice, type AdvancedExecutorView, type QuotaView } from "./advancedDispatchModel";
+import { DISPATCH_STATE_LABELS, executorBadge, newRequestKey, quotaBand, quotaBars, resolveChoice, type AdvancedExecutorView, type QuotaView } from "./advancedDispatchModel";
 
 const quota = (windows: QuotaView["windows"]): QuotaView => ({ scope: windows.length ? "plan" : "none", state: "reported", windows, exhausted: windows.some(w => w.remainingPercent === 0), resetsAt: null, source: "test", observedAt: null, note: "" });
 const win = (id: string, remaining: number | null, stale = false) => ({ id, label: id, usedPercent: remaining === null ? null : 100 - remaining, remainingPercent: remaining, resetsAt: "2026-12-09T15:00:00Z", observedAt: "2026-12-09T12:00:00Z", stale });
@@ -48,6 +48,13 @@ describe("remembered choice", () => {
     expect(resolveChoice({ executor: "b", model: "m2" }, [view("a"), view("b", { enabled: false })])?.executor).toBe("a");
     expect(resolveChoice({ executor: "a", model: "m2", effort: "high" }, [view("a")])).toEqual({ executor: "a", model: "m2", effort: undefined });
   });
+});
+
+it("names a saved queue authorization without calling it a started attempt", () => {
+  expect(DISPATCH_STATE_LABELS.scheduled).toBe("в очереди");
+  expect(DISPATCH_STATE_LABELS.sending).toBe("отправляется");
+  // The saved choice stays exactly what the owner picked while it waits in the queue.
+  expect(resolveChoice({ executor: "a", model: "m1", effort: "low" }, [view("a")])).toEqual({ executor: "a", model: "m1", effort: "low" });
 });
 
 it("request keys are unique and pass the server's pattern", () => {

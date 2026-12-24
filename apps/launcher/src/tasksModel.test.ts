@@ -187,6 +187,15 @@ describe("Tasks board", () => {
     expect(manualStatus({ ...sending, handoffStatus: undefined })).toContain("не подтверждён");
     expect(manualStatus({ ...sending, state: "paused", handoffStatus: { code: "rework", label: "Требуется доработка" } })).toBe("Требуется доработка");
   });
+
+  it("tells a saved queue authorization apart from an owner pause and from «Готова к передаче»", () => {
+    const queued = task("queued", { state: "paused", spec: { dispatch: "manual" }, handoff: { dispatches: [{ state: "scheduled" }] } });
+    expect(manualStatus(queued)).toBe("В очереди");
+    expect(manualStatus({ ...queued, pauseRequestedAt: "2026-12-21T19:00:00Z" })).toBe("На паузе");
+    // A saved authorization is not a started attempt: without it the task is only ready to hand over.
+    expect(manualStatus({ ...queued, handoff: undefined })).toBe("Готова к передаче");
+    expect(manualStatus({ ...queued, handoffStatus: { code: "scheduled", label: "В очереди" } })).toBe("В очереди");
+  });
 });
 
 describe("owner delivery review", () => {

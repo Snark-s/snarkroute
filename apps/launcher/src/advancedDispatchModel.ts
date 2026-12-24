@@ -88,6 +88,37 @@ export function newRequestKey(taskId: string): string {
   return `owner:${taskId}:${random}`.replace(/[^A-Za-z0-9:_.-]/g, "").slice(0, 120);
 }
 
+/**
+ * D-28 clarification of 21.12.2026: what the two buttons may do right now. «Запустить сейчас» keeps its old
+ * conditions, so a busy or unauthenticated executor still refuses it; «В очередь» saves one future authorization and
+ * therefore tolerates a blocker the dispatcher can re-check later — but never a disabled executor, a missing transport
+ * or a model the executor does not offer.
+ */
+export function dispatchAbility(input: {
+  owner: boolean; blocked?: string | null; busy?: boolean; grantMissing?: boolean;
+  executor?: Pick<AdvancedExecutorView, "enabled" | "blocker"> | undefined; model?: Pick<AdvancedModel, "available" | "reason"> | undefined;
+}): { canSend: boolean; canQueue: boolean; reason?: string } {
+  const { owner, blocked, busy, grantMissing, executor, model } = input;
+  if (!owner) return { canSend: false, canQueue: false, reason: "Отправлять исполнителю может только владелец." };
+  if (busy) return { canSend: false, canQueue: false, reason: "Предыдущее действие ещё выполняется." };
+  if (blocked) return { canSend: false, canQueue: false, reason: blocked };
+  if (!executor) return { canSend: false, canQueue: false, reason: "Исполнитель не выбран." };
+  if (!executor.enabled) return { canSend: false, canQueue: false, reason: "Исполнитель отключён владельцем." };
+  if (!model) return { canSend: false, canQueue: false, reason: "Модель не выбрана." };
+  if (!model.available) return { canSend: false, canQueue: false, reason: `Модель недоступна: ${model.reason ?? "без причины от исполнителя"}.` };
+  if (grantMissing) return { canSend: false, canQueue: false, reason: "Нужно явное разрешение на Bash и сеть для этой отправки." };
+  const kind = executor.blocker?.kind;
+  if (kind === "disabled" || kind === "no_transport") return { canSend: false, canQueue: false, reason: executor.blocker!.reason };
+  if (kind) return { canSend: false, canQueue: true, reason: executor.blocker!.reason };
+  return { canSend: true, canQueue: true };
+}
+
+/** The one word the owner reads above the two buttons: what is possible with this executor right now, and why. */
+export function availabilityLabel(ability: Pick<ReturnType<typeof dispatchAbility>, "canSend" | "canQueue">): "Можно запустить" | "Ожидает" | "Недоступно" {
+  if (ability.canSend) return "Можно запустить";
+  return ability.canQueue ? "Ожидает" : "Недоступно";
+}
+
 export const DISPATCH_STATE_LABELS: Record<string, string> = {
   scheduled: "в очереди", sending: "отправляется", accepted: "принята исполнителем", running: "выполняется", finished: "попытка завершена", failed: "ошибка", refused: "отказ", withdrawn: "отозвана"
 };

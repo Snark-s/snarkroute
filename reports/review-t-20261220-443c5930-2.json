@@ -1,0 +1,48 @@
+{
+  "task": "t-20261220-443c5930",
+  "attempt": 2,
+  "observedAt": "2026-12-21T19:08:53.624Z",
+  "scope": "Независимая локальная проверка. Частичный результат. Не подтверждает остальные требования, интеграцию, экономию или готовность всей задачи.",
+  "command": "vitest run --dir apps/server/src/agent-ops/ handoff.test.ts",
+  "testSha256": "0b4e0e7c4dda94b0d3c893e22d0b323357e9484d3e127b5568210758c859e9ab",
+  "exitCode": 0,
+  "output": "\n RUN  v1.6.1 Y:/Процесс/SnarkRoute\n\n ✓ apps/server/data/agent-ops/worktrees/t-20261220-443c5930/apps/server/src/agent-ops/handoff.test.ts  (20 tests) 2844ms\n\n Test Files  1 passed (1)\n      Tests  20 passed (20)\n   Start at  22:08:54\n   Duration  4.60s (transform 723ms, setup 0ms, collect 997ms, tests 2.84s, environment 0ms, prepare 307ms)\n\n",
+  "cases": [
+    "it(\"does not accept a manual dispatch for a ticket bound to its original client\", async () ",
+    "it(\"deduplicates simultaneous clicks while the requested workspace is being checked\", async () ",
+    "it(\"closing the goal during admission prevents execution and frees the workspace\", async () ",
+    "it(\"withdrawal while waiting for admission prevents execution and frees the workspace\", async () ",
+    "it(\"a prepared task waits «Готова к передаче» and no executor runs it by itself\", async () ",
+    "it(\"saves one concrete deferred authorization, waits on quota, then starts exactly once at a safe moment\", async ()",
+    "it(\"rechecks the exact queued model and effort before starting\", async () ",
+    "it(\"sends exactly the chosen executor, model, effort and prompt version once; the request key deduplicates\", async ",
+    "it(\"changing the model changes what the executor receives; an unknown or unavailable model and a foreign effort nev",
+    "it(\"a failed attempt returns to «Готова к передаче» with the reason: no retry, no other executor; continuation goes",
+    "it(\"refuses at once with the exact reason: exhausted quota, busy executor, disabled executor\", async () ",
+    "it(\"two windows, remaining = 100 − used, sorted 5 h then week\", () ",
+    "it(\"0 % and 100 % remaining; exhausted with reset time\", () ",
+    "it(\"no report: no numbers; an old report is stale\", () ",
+    "it(\"codex: -m and model_reasoning_effort\", () ",
+    "it(\"claude: --model and --effort; levels parsed from --help\", () ",
+    "it(\"retains owner text and constraints, separates withdrawal from execution and records effect states\", () ",
+    "it(\"keeps the original assignment once and lists what was done and what is left\", () "
+  ],
+  "files": [
+    {
+      "path": "apps/launcher/src/AdvancedDispatch.tsx",
+      "sha256": "d40737406110d4eee86e6971ec5a0af2ad1749213eab3019cb66e35a9f2e37dd"
+    },
+    {
+      "path": "apps/server/src/agent-ops/advanced-transports.ts",
+      "sha256": "ac7d3d8b7f6cdeb6137c409795eb747057ad2846af84cf90bb44d5b7e45c97ac"
+    },
+    {
+      "path": "apps/server/src/agent-ops/handoff.test.ts",
+      "sha256": "0b4e0e7c4dda94b0d3c893e22d0b323357e9484d3e127b5568210758c859e9ab"
+    },
+    {
+      "path": "apps/server/src/agent-ops/tasks.ts",
+      "sha256": "a4bd7cbfee4c0443cc2171fb97ac0566a6eaf57c06f823df4e985c83a264acb5"
+    }
+  ]
+}

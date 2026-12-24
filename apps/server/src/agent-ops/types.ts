@@ -123,7 +123,8 @@ export type HandoffDispatch = {
   executor: string; model: string; effort?: string; promptVersion: number;
   workspace?: string; isolation?: "shared" | "worktree"; permissions?: { shell?: "none" | "tests" | "workspace"; network?: boolean }; timeoutMinutes: number;
   state: HandoffDispatchState; /** D-28 clarification: a saved owner authorization, not a started attempt. */
-  deferred?: boolean; auto?: boolean; /** D-31: why the queue stopped going on by itself after this dispatch. */ stopped?: string; attemptN?: number; pid?: number; sessionId?: string; actualModel?: string;
+  deferred?: boolean; auto?: boolean; /** D-28 clarification: since when this saved authorization has been waiting for the same obstacle; a lasting refusal goes to the owner. */ waitingSince?: string;
+  /** D-31: why the queue stopped going on by itself after this dispatch. */ stopped?: string; attemptN?: number; pid?: number; sessionId?: string; actualModel?: string;
   acceptedAt?: string; endedAt?: string; reason?: string; changedFiles?: string[];
 };
 export type HandoffState = { prompts: HandoffPromptVersion[]; dispatches: HandoffDispatch[]; promptCopiedAt?: string };
