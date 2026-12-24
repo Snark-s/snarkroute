@@ -19,6 +19,9 @@ export type RestartEntry = { at: string; service: RestartService; agentId: strin
 /** The 30-minute SnarkBridge check on the Workshop clock (owner, 02.12.2026). Its restarts are paced by that clock. */
 export const BRIDGE_WATCH_ID = "system:snarkbridge-watch";
 
+/** D-36: automatic restarts after merging. Inside the same daily ceiling as the agents. */
+export const AUTO_INTEGRATION_ID = "system:auto-integration";
+
 const MIN_INTERVAL_MS = 5 * 60_000, DAILY_LIMIT = 8, RAISED_LIMIT_MAX = 24;
 
 function raisedLimit(value: unknown): RaisedLimit | undefined {
@@ -65,6 +68,15 @@ export class ServiceRestart {
    * agents' daily budget; the journal, the 5-minute interval and the in-flight guard are the same.
    */
   async watchRestart(reason: string) { return this.perform(BRIDGE_WATCH_ID, "snarkbridge", reason, false); }
+
+  /** D-36: the owner's standing permission for the Workshop itself; every guard of an agent's restart applies. */
+  async autoRestart(reason: string) { return this.perform(AUTO_INTEGRATION_ID, "snarkroute", reason, true); }
+  /** The same pace limits, asked beforehand and without a line in the journal. */
+  async autoRefusal(): Promise<string | undefined> {
+    const now = this.now(), started = (await this.journal(500)).filter(entry => entry.outcome === "started"), last = started.filter(entry => entry.service === "snarkroute").at(-1);
+    if (last && now - Date.parse(last.at) < MIN_INTERVAL_MS) return "после прошлого перезапуска должно пройти 5 минут";
+    return started.filter(entry => entry.agentId !== BRIDGE_WATCH_ID && entry.agentId !== "owner" && now - Date.parse(entry.at) < 24 * 3600_000).length >= await this.dailyLimit(AUTO_INTEGRATION_ID) ? "суточный предел перезапусков исчерпан" : undefined;
+  }
 
   private async perform(agentId: string, service: RestartService, reason: string, limited: boolean) {
     const why = String(reason ?? "").trim();

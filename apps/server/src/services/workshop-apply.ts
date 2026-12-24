@@ -12,7 +12,7 @@ import type { launchSource, versionDiagnostics } from "./workshop-version";
  */
 export type ApplyStep = { id: string; label: string; state: "pending" | "running" | "done" | "failed"; detail?: string; startedAt?: string; endedAt?: string };
 export type ApplyRun = {
-  id: string; state: "running" | "waiting_work" | "restarting" | "done" | "failed" | "cancelled"; startedAt: string; finishedAt?: string; reason?: string; steps: ApplyStep[];
+  id: string; /** D-36: started by the Workshop itself. */ by?: "auto"; state: "running" | "waiting_work" | "restarting" | "done" | "failed" | "cancelled"; startedAt: string; finishedAt?: string; reason?: string; steps: ApplyStep[];
   before: { revision?: string; frontendBuild?: string; tasks: string[] };
   expected?: { sourceHash?: string; revision?: string; frontendBuild?: string };
 };
@@ -30,7 +30,7 @@ export type ApplyDeps = {
   build: (step: "packages" | "typecheck" | "interface") => Promise<void>;
   /** Applications this Workshop knows how to restart. Anything else is only named to the owner. */
   restart: Record<string, () => Promise<unknown>>;
-  restartServer: () => Promise<unknown>;
+  restartServer: (run: ApplyRun) => Promise<unknown>;
   backup?: () => Promise<{ state: string; verifiedAt?: string }>;
   now?: () => number; wait?: (ms: number) => Promise<void>;
 };
@@ -106,15 +106,17 @@ export class WorkshopApply {
     return { steps: order.map(id => steps.find(step => step.id === id)!), manual, working: this.deps.tasks().working, notes };
   }
 
-  async start(): Promise<ApplyRun> {
+  /** `only` leaves the other programs alone: an automatic run may touch SnarkRoute and nothing else. */
+  async start({ only, by }: { only?: string[]; by?: "auto" } = {}): Promise<ApplyRun> {
     await this.load();
     if (this.run && ACTIVE.has(this.run.state)) throw new ApplyError("APPLY_RUNNING", "Изменения уже применяются.");
     const plan = await this.plan();
+    if (only) plan.steps = plan.steps.filter(step => only.includes(step.id));
     if (!plan.steps.length) throw new ApplyError("NOTHING_TO_APPLY", "Применять нечего: всё запущенное соответствует коду.");
     if (this.run && ACTIVE.has(this.run.state)) throw new ApplyError("APPLY_RUNNING", "Изменения уже применяются.");
     const own = await this.deps.own();
     this.cancelled = false;
-    this.run = { id: randomUUID().slice(0, 8), state: "running", startedAt: this.iso(), steps: plan.steps.map(({ id, label }) => ({ id, label, state: "pending" })),
+    this.run = { id: randomUUID().slice(0, 8), ...(by ? { by } : {}), state: "running", startedAt: this.iso(), steps: plan.steps.map(({ id, label }) => ({ id, label, state: "pending" })),
       before: { revision: this.deps.launched()?.revision, frontendBuild: own.frontend.build, tasks: this.deps.tasks().all } };
     await this.save("started", plan.steps.map(step => step.id).join(" → "));
     this.working = this.execute(this.run);
@@ -177,7 +179,7 @@ export class WorkshopApply {
       run.expected = { sourceHash: source.sourceHash, revision: source.revision, frontendBuild: own.frontend.build };
       run.state = "restarting";
       await this.save("restarting", source.revision.slice(0, 12));
-      await this.deps.restartServer();
+      await this.deps.restartServer(run);
       // Normally this process is gone by now. Still being here means that the launcher did not replace it.
       await this.wait(RESTART_LIMIT_MS);
       throw new Error("Лаунчер не перезапустил сервер за три минуты. Работает прежняя версия.");

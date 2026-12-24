@@ -127,6 +127,19 @@ describe("the Acceptor plans and runs the proof itself", () => {
     } finally { await h.close(); }
   }, 120_000);
 
+  it("D-36: the system accepts a result with only a live look left, says honestly what was confirmed, and nothing else", async () => {
+    const h = await harness(dir => put(dir, "app/value.js", "export const value = 2;\n"), { review: () => "live" });
+    try {
+      const task = await h.submit(); await expect(h.service.acceptLiveLeft(task.id)).rejects.toMatchObject({ code: "BAD_STATE" });
+      await h.send(task.id); await vi.waitFor(() => expect(task.proof?.obstacle?.code, task.reason).toBe("needs_live"), { timeout: 60_000 }); await settled(task, "paused");
+      await whenFree(() => h.service.acceptLiveLeft(task.id));
+      expect(task.state).toBe("verified"); expect(task.reason).toMatch(/^Принято системой\. Подтверждено \d+ из \d+\. Остальное посмотри, когда удобно:/);
+      // No owner's signature is put under it.
+      expect(task.ownerReviewHistory ?? []).toEqual([]); expect(task.reviews!.at(-1)!.decision).toBe("owner_action"); expect(h.run).toHaveBeenCalledTimes(1);
+      await h.service.holdAutoMove(task.id, "Меняет правила"); expect(taskView(task)).toMatchObject({ reason: "Меняет правила", action: { kind: "integrate" } });
+    } finally { await h.close(); }
+  }, 120_000);
+
   it("D-33: when only a live look is left the executor is not started again; the owner gets the list and accepts", async () => {
     const h = await harness(dir => put(dir, "app/value.js", "export const value = 2;\n"), { review: () => "live" });
     try {

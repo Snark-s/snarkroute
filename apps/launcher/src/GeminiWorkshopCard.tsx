@@ -6,6 +6,7 @@ import {
   geminiBudgetLine,
   geminiConfirmLabel,
   geminiEstimateLabel,
+  geminiFreeModels,
   geminiModelLabel,
   geminiPriceLabel,
   geminiRateLabel,
@@ -51,8 +52,10 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
   const [textModel, setTextModel] = useState("");
   const [imageModel, setImageModel] = useState("");
   const [prompt, setPrompt] = useState("");
-  const [maxTokens, setMaxTokens] = useState(1024);
+  const [maxTokens, setMaxTokens] = useState(4096);
   const [aspectRatio, setAspectRatio] = useState("1:1");
+  const [imageSize, setImageSize] = useState("1K");
+  const [freeModel, setFreeModel] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [confirmed, setConfirmed] = useState(false);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
@@ -126,8 +129,11 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
     }
   }
 
-  const runnable = geminiRunnableModels(models, mode === "image" ? "image" : "text");
-  const selected = runnable.find(model => model.id === (mode === "image" ? imageModel : textModel));
+  const free = channel === "free" && mode !== "image";
+  const runnable = free ? geminiFreeModels(status ?? undefined) : geminiRunnableModels(models, mode === "image" ? "image" : "text");
+  const selected = free ? runnable.find(model => model.id === freeModel) ?? runnable[0] : runnable.find(model => model.id === (mode === "image" ? imageModel : textModel));
+  const sizes = mode === "image" && selected?.price.rate?.kind === "image" ? Object.keys(selected.price.rate.sizes ?? { "1K": 0 }) : [];
+  const size = sizes.includes(imageSize) ? imageSize : sizes[0] ?? "1K";
   const selectedId = selected?.id ?? "";
   const attachmentKey = attachments.map(item => item.dataUri.length).join(",");
 
@@ -145,7 +151,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
           const result = await call(mode === "image" ? "image/estimate" : "chat/estimate", {
             channel, model: selectedId, prompt,
             ...(attachments.length ? { attachments: attachments.map(item => item.dataUri) } : {}),
-            ...(mode === "image" ? { aspectRatio } : { maxTokens })
+            ...(mode === "image" ? { aspectRatio, imageSize: size } : { maxTokens })
           }) as { estimatedUsd: number | null; price: { currency: string }; allowed: boolean; reason?: string };
           if (ticket !== estimateRequest.current) return;
           setEstimate({
@@ -164,7 +170,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
       })();
     }, 400);
     return () => { clearTimeout(timer); };
-  }, [call, mode, channel, selectedId, prompt, maxTokens, aspectRatio, attachmentKey, attachments, busy]);
+  }, [call, mode, channel, selectedId, prompt, maxTokens, aspectRatio, size, attachmentKey, attachments, busy]);
 
   /** A changed estimate invalidates the owner's confirmation: the checkbox always refers to the shown number. */
   useEffect(() => { setConfirmed(false); }, [estimate?.estimatedUsd]);
@@ -173,6 +179,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
     channel, prompt, model: selected, confirmed, busy, status: status ?? undefined,
     attachments: attachments.length,
     requiresAttachment: false,
+    image: mode === "image",
     estimate,
     estimatePending
   });
@@ -186,7 +193,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
         channel, model: selected!.id, prompt: question,
         ...(attachments.length ? { attachments: attachments.map(item => item.dataUri) } : {}),
         ...(channel === "paid" ? { confirm: GEMINI_PAID_CONFIRM } : {}),
-        ...(mode === "image" ? { aspectRatio } : { maxTokens })
+        ...(mode === "image" ? { aspectRatio, imageSize: size } : { maxTokens })
       };
       const result = await call(mode === "image" ? "image" : "chat", payload) as {
         text?: string; image?: { dataBase64: string; filename: string; savedAs: string };
@@ -196,7 +203,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
         role: "gemini",
         text: result.text || (result.image ? "Изображение готово." : "Пустой ответ."),
         model: result.model,
-        cost: `оценка ${result.estimatedUsd.toFixed(4)} $${result.actualUsd !== null ? ` · факт ${result.actualUsd.toFixed(6)} $` : ""}`,
+        cost: result.estimatedUsd === 0 ? "бесплатно" : `оценка ${result.estimatedUsd.toFixed(4)} $${result.actualUsd !== null ? ` · факт ${result.actualUsd.toFixed(6)} $` : ""}`,
         ...(result.image ? { image: result.image } : {})
       }]);
       setPrompt(""); setAttachments([]); setConfirmed(false);
@@ -234,8 +241,8 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
       <div className={"geminiChannel" + (channel === "free" ? " active" : "")}>
         <label><input type="radio" name="gemini-channel" disabled={!status?.channels.free.selectable}
           checked={channel === "free"} onChange={() => { setChannel("free"); setConfirmed(false); }} />
-          <strong>Бесплатный канал (Hydrogen)</strong></label>
-        <small>{status?.channels.free.status ?? "подключение не завершено"}</small>
+          <strong>Бесплатный канал (Helium, Hydrogen)</strong></label>
+        <small>{status?.channels.free.status ?? "состояние неизвестно"}</small>
         <small>{status?.channels.free.note}</small>
         <small>Отдельный ключ проекта без billing: {status?.channels.free.keyEnv}</small>
       </div>
@@ -249,13 +256,13 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
 
     {mode !== "catalog" && <section className="geminiPanel">
       <label className="geminiField">Модель
-        <select value={mode === "image" ? imageModel : textModel} disabled={busy || !runnable.length}
-          onChange={event => { setConfirmed(false); if (mode === "image") setImageModel(event.target.value); else setTextModel(event.target.value); }}>
+        <select value={selectedId} disabled={busy || !runnable.length}
+          onChange={event => { setConfirmed(false); if (mode === "image") setImageModel(event.target.value); else if (free) setFreeModel(event.target.value); else setTextModel(event.target.value); }}>
           {!runnable.length && <option value="">{status?.channels.paid.configured ? "Нет поддержанных моделей" : "Нужен ключ Gemini"}</option>}
-          {runnable.map(model => <option key={model.id} value={model.id}>{geminiModelLabel(model)}</option>)}
+          {runnable.map(model => <option key={model.id} value={model.id}>{free ? model.displayName : geminiModelLabel(model)}</option>)}
         </select>
       </label>
-      {selected && <p className="geminiHint">{selected.availabilityNote} Тариф: {geminiRateLabel(selected.price)}. {selected.price.note}</p>}
+      {selected && !free && <p className="geminiHint">{selected.availabilityNote} Тариф: {geminiRateLabel(selected.price)}. {selected.price.note}</p>}
       {channel === "paid" && selected && <p className="geminiHint">
         Оценка этого запроса: <strong>{geminiEstimateLabel(estimate, estimatePending)}</strong>
         {estimate?.reason ? ` · ${estimate.reason}` : " · считается сервером по промпту, вложениям и потолку ответа, до любых трат."}
@@ -268,11 +275,16 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
       </label>
 
       {mode === "image"
-        ? <label className="geminiField">Соотношение сторон
+        ? <><label className="geminiField">Соотношение сторон
             <select value={aspectRatio} disabled={busy} onChange={event => setAspectRatio(event.target.value)}>
               {["1:1", "3:4", "4:3", "9:16", "16:9"].map(value => <option key={value} value={value}>{value}</option>)}
             </select>
           </label>
+          <label className="geminiField">Размер
+            <select value={size} disabled={busy} onChange={event => { setImageSize(event.target.value); setConfirmed(false); }}>
+              {sizes.map(value => <option key={value} value={value}>{value}</option>)}
+            </select>
+          </label></>
         : <label className="geminiField">Максимум токенов ответа
             <input type="number" min={1} max={4096} value={maxTokens} disabled={busy}
               onChange={event => { setMaxTokens(Number(event.target.value)); setConfirmed(false); }} />

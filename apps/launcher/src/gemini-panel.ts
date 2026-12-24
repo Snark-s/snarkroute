@@ -7,7 +7,7 @@ export const GEMINI_MAX_ATTACHMENTS = 4;
 
 export type GeminiPanelRate =
   | { kind: "tokens"; promptUsdPerMTok: number; completionUsdPerMTok: number }
-  | { kind: "image"; perImageUsd: number };
+  | { kind: "image"; perImageUsd: number; sizes?: Record<string, number> };
 export type GeminiPanelPrice = {
   status: "confirmed_official" | "owner_confirmed" | "unknown";
   /** Confirmed tariff of the model; present in the list even though no request has been priced yet. */
@@ -41,7 +41,7 @@ export type GeminiPanelModel = {
 export type GeminiPanelStatus = {
   channels: {
     paid: { configured: boolean; status: string; note: string };
-    free: { selectable: boolean; status: string; note: string; dependencyTask: string; dependencyState: string };
+    free: { selectable: boolean; status: string; note: string; models?: Array<{ id: string; displayName: string }> };
   };
   /** `available: false` means the weekly envelope could not be read at all: unknown, not zero and not unlimited. */
   budget: { limitSet: boolean; limitUsd: number; spentUsd: number; reservedUsd: number; remainingUsd: number; weekStart: string | null; available?: boolean; note?: string };
@@ -99,7 +99,15 @@ export function geminiModelLabel(model: GeminiPanelModel): string {
 /** Only models our adapter drives can be chosen for a run; the rest stay visible in the list as read-only facts. */
 export function geminiRunnableModels(models: GeminiPanelModel[], kind: "text" | "image"): GeminiPanelModel[] {
   return models.filter(model => model.availability !== "discovered"
-    && (kind === "image" ? model.outputModalities.includes("image") : model.outputModalities.includes("text")));
+    && (kind === "image" ? model.outputModalities.includes("image") : model.outputModalities.includes("text")))
+    // A model that cannot run for want of a price never comes first.
+    .sort((a, b) => Number(geminiPriceConfirmed(b.price)) - Number(geminiPriceConfirmed(a.price)));
+}
+
+/** The free project's models in the same shape: nothing to price and nothing to confirm. */
+export function geminiFreeModels(status: GeminiPanelStatus | undefined): GeminiPanelModel[] {
+  return (status?.channels.free.models ?? []).map(model => ({ ...model, methods: ["generateContent"], inputModalities: ["text", "image"], outputModalities: ["text"], availability: "adapter_supported", availabilityNote: "", verifiedAt: null,
+    price: { status: "confirmed_official", rate: { kind: "tokens", promptUsdPerMTok: 0, completionUsdPerMTok: 0 }, estimatedUsd: 0, currency: "USD", note: "Бесплатный проект Google без оплаты.", source: null, checkedAt: null, expiresAt: null } }));
 }
 
 export type GeminiSubmitState = {
@@ -111,6 +119,7 @@ export type GeminiSubmitState = {
   status?: GeminiPanelStatus;
   attachments: number;
   requiresAttachment?: boolean;
+  image?: boolean;
   /** Estimate of this very request from the server; a paid run without it stays blocked. */
   estimate?: GeminiPanelEstimate | null;
   estimatePending?: boolean;
@@ -127,6 +136,7 @@ export function geminiSubmitBlock(state: GeminiSubmitState): string | null {
   if (state.attachments > GEMINI_MAX_ATTACHMENTS) return `Не больше ${GEMINI_MAX_ATTACHMENTS} вложений.`;
   if (state.requiresAttachment && state.attachments === 0) return "Для правки приложите исходное изображение.";
   if (state.channel === "free") {
+    if (state.image) return "Бесплатные модели картинки не рисуют. Выбери платный канал.";
     return state.status?.channels.free.selectable ? null : (state.status?.channels.free.note ?? "Бесплатный канал: подключение не завершено.");
   }
   if (!state.status?.channels.paid.configured) return "Платный ключ Gemini не настроен.";

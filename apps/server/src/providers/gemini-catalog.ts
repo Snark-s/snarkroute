@@ -10,6 +10,16 @@ const TEXT: Record<string, { prompt: number; completion: number }> = {
   "gemini-3.1-pro-preview": { prompt: 4 / 1e6, completion: 18 / 1e6 },
 };
 const IMAGE = new Set(["gemini-3.1-flash-lite-image", "gemini-3.1-flash-image", "gemini-3.1-flash-image-preview", "gemini-3-pro-image", "gemini-3-pro-image-preview"]);
+export type GeminiImagePrice = { input: number; output: number; inputImageTokens: number; perImage: Partial<Record<"1K" | "2K" | "4K", number>> };
+/** Paid Standard, read on Google's own price page. The preview aliases are no longer on it, so they stay unpriced. */
+const IMAGE_PRICE: Record<string, GeminiImagePrice> = {
+  "gemini-3.1-flash-lite-image": { input: 0.25 / 1e6, output: 1.5 / 1e6, inputImageTokens: 1120, perImage: { "1K": 0.0336 } },
+  "gemini-3.1-flash-image": { input: 0.5 / 1e6, output: 3 / 1e6, inputImageTokens: 1120, perImage: { "1K": 0.067, "2K": 0.101, "4K": 0.151 } },
+  "gemini-3-pro-image": { input: 2 / 1e6, output: 12 / 1e6, inputImageTokens: 1120, perImage: { "1K": 0.134, "2K": 0.134, "4K": 0.24 } },
+};
+const IMAGE_PRICE_CHECKED = "2026-12-24T00:00:00.000Z";
+const IMAGE_PRICE_EXPIRES = "2027-01-24T00:00:00.000Z";
+export function geminiImagePrices() { return { models: IMAGE_PRICE, checkedAt: IMAGE_PRICE_CHECKED, expiresAt: IMAGE_PRICE_EXPIRES, source: PRICE_SOURCE }; }
 const PRICE_CHECKED = "2026-12-16T00:00:00.000Z";
 const PRICE_EXPIRES = "2027-01-01T00:00:00.000Z";
 const PRICE_SOURCE = "https://aistudio.google.com/docs/pricing";

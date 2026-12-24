@@ -99,11 +99,12 @@ function watchLiveCalls() {
 const stand = await mkdtemp(join(tmpdir(), "gemini-panel-stand-"));
 const uiDirectory = join(stand, "ui");
 process.env.SNARKROUTE_SERVER_DATA_DIR = join(stand, "data");
-process.env.GEMINI_FREE_API_KEY = "";
 const paidKey = live ? (await repoEnvValue(GEMINI_PAID_KEY_ENV))?.trim() : `AIza${"S".repeat(16)}stand-in`;
 if (live && !paidKey) throw new Error(`--live требует ${GEMINI_PAID_KEY_ENV} в .env репозитория.`);
 process.env[GEMINI_PAID_KEY_ENV] = paidKey;
-const secrets = [paidKey!].filter(Boolean);
+const freeKey = live ? (await repoEnvValue("GEMINI_FREE_API_KEY"))?.trim() ?? "" : "";
+process.env.GEMINI_FREE_API_KEY = freeKey;
+const secrets = [paidKey!, freeKey].filter(Boolean);
 const port = await freePort();
 const origin = `http://127.0.0.1:${port}`;
 
@@ -160,8 +161,8 @@ try {
   const status = await call("GET", "status");
   check(status.status === 200 && status.body.ok === true, `владелец видит статус (HTTP ${status.status})`);
   check(status.body.channels?.paid?.configured === true, "платный канал: ключ настроен и так и подписан");
-  check(status.body.channels?.free?.selectable === false && status.body.channels?.free?.status === "подключение не завершено",
-    `бесплатный канал выключен: ${status.body.channels?.free?.note ?? "нет ответа"}`);
+  const freeModels: string[] = (status.body.channels?.free?.models ?? []).map((item: any) => item.id);
+  check(status.body.channels?.free?.selectable === Boolean(freeKey) && freeModels.length > 0 === Boolean(freeKey), `бесплатный канал: ${status.body.channels?.free?.status}, ${freeModels.join(", ") || status.body.channels?.free?.note}`);
   check(status.body.budget?.limitSet === false, "недельный лимит на стенде не задан — платный вызов обязан быть заблокирован");
   const unsupported = (status.body.modalities ?? []).filter((item: any) => item.status === "unsupported").map((item: any) => item.id);
   check(unsupported.join(",") === "pdf,audio,video,tts", `невозможные модальности помечены честно: ${unsupported.join(", ")}`);
@@ -187,11 +188,13 @@ try {
   check(estimate.status === 200 && estimate.body.estimatedUsd > 0, `оценка запроса: ${estimate.body.estimatedUsd} ${estimate.body.price?.currency}`);
   check(estimate.body.allowed === false, `платный запуск заблокирован: ${estimate.body.reason}`);
   const unpriced = await call("POST", "image/estimate", { channel: "paid", model: "gemini-3-pro-image", prompt: "кот" });
-  check(unpriced.body.allowed === false, `изображение без подтверждённой цены заблокировано: ${unpriced.body.reason}`);
+  check(unpriced.body.allowed === false && unpriced.body.estimatedUsd > 0.1, `картинка посчитана (${unpriced.body.estimatedUsd} USD), но без лимита заблокирована: ${unpriced.body.reason}`);
+  const noPage = await call("POST", "image/estimate", { channel: "paid", model: "gemini-3-pro-image-preview", prompt: "кот" });
+  check(noPage.body.allowed === false && noPage.body.price?.status === "unknown", `модель не со страницы цен заблокирована: ${noPage.body.reason}`);
   const chat = await call("POST", "chat", { channel: "paid", model: "gemini-3.8-flash", prompt: "Привет", maxTokens: 64, confirm: GEMINI_PAID_CONFIRM });
   check(chat.status === 402, `даже с подтверждающей фразой платный чат отклонён (HTTP ${chat.status}): ${chat.body.error}`);
   const freeRun = await call("POST", "chat", { channel: "free", model: "gemini-3.8-flash", prompt: "Привет", maxTokens: 64 });
-  check(freeRun.status >= 400 && /ключ|подключение/i.test(String(freeRun.body.error)), `бесплатный канал не падает на платный ключ: ${freeRun.body.error}`);
+  check(freeRun.status >= 400 && /ключ|недоступен|Бесплатно доступны/i.test(String(freeRun.body.error)), `бесплатный канал не падает на платный ключ: ${freeRun.body.error}`);
 
   // 5b. A weekly envelope that cannot be read at all: the panel must stay open and honest, not blank.
   const realSpendStatus = ops.providerSpend.status.bind(ops.providerSpend);

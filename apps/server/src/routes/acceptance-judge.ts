@@ -17,6 +17,13 @@ export function registerAcceptanceJudgeRoutes(app: FastifyInstance, handle: Hand
     const [settings, options] = await Promise.all([ops.judge.settings(), ops.judge.options()]);
     return { ok: true, settings, options };
   }));
+  // D-36: the owner's switch for moving checked results by the system itself.
+  app.put("/api/agent-ops/auto-integration", { bodyLimit: 256 }, handle(async (ops, identity, request, reply) => {
+    if (identity.kind !== "owner") throw new AgentOpsError("OWNER_ONLY", "Автоперенос включает и выключает только владелец.", {}, 403);
+    const parsed = z.object({ enabled: z.boolean() }).strict().safeParse(request.body);
+    if (!parsed.success) throw new AgentOpsError("BAD_REQUEST", "Нужно enabled: true или false.", {}, 400);
+    reply.header("Cache-Control", "no-store"); return { ok: true, autoIntegration: await ops.autoIntegration.set(parsed.data.enabled) };
+  }));
   app.put("/api/agent-ops/acceptance-judge", { bodyLimit: 4096 }, handle(async (ops, identity, request, reply) => {
     owner(identity);
     const parsed = schema.safeParse(request.body);

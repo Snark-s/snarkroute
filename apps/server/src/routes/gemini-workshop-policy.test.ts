@@ -7,7 +7,6 @@ import {
   geminiFreeChannelState,
   geminiKeySeparation,
   geminiPriceConfirmed,
-  GEMINI_FREE_DEPENDENCY_TASK,
   GEMINI_FREE_KEY_ENV,
   GEMINI_MODALITIES,
   GEMINI_PAID_CONFIRM,
@@ -59,22 +58,17 @@ describe("Gemini panel: key separation", () => {
   });
 });
 
-describe("Gemini panel: dependent free route is not declared finished", () => {
-  const env = { [GEMINI_PAID_KEY_ENV]: PAID_KEY, [GEMINI_FREE_KEY_ENV]: FREE_KEY };
-  it("stays «подключение не завершено» until the integration task is accepted", () => {
-    for (const state of [undefined, "running", "waiting", "failed", "needs_owner", "review"]) {
-      const view = geminiFreeChannelState(state ? { id: GEMINI_FREE_DEPENDENCY_TASK, state } : undefined, env);
-      expect(view.selectable).toBe(false);
-      expect(view.status).toBe("подключение не завершено");
-      expect(view.note).toContain(GEMINI_FREE_DEPENDENCY_TASK);
-      expect(view.note).toContain("Платного запасного пути");
-    }
+describe("Gemini panel: the free channel", () => {
+  const env = { [GEMINI_PAID_KEY_ENV]: PAID_KEY, [GEMINI_FREE_KEY_ENV]: FREE_KEY }, models = [{ id: "gemini-helium", displayName: "Gemini Helium" }];
+  it("is offered with a separate key and models the free project sees", () => {
+    expect(geminiFreeChannelState(models, env)).toMatchObject({ selectable: true, models, note: expect.stringContaining("для обучения") });
   });
-  it("becomes selectable only with an accepted task and a separate key", () => {
-    const accepted = { id: GEMINI_FREE_DEPENDENCY_TASK, state: "verified" };
-    expect(geminiFreeChannelState(accepted, env).selectable).toBe(true);
-    expect(geminiFreeChannelState(accepted, { [GEMINI_PAID_KEY_ENV]: PAID_KEY }).selectable).toBe(false);
-    expect(geminiFreeChannelState(accepted, { [GEMINI_PAID_KEY_ENV]: PAID_KEY, [GEMINI_FREE_KEY_ENV]: PAID_KEY }).selectable).toBe(false);
+  it("stays off without them, names the reason and never offers a paid way round", () => {
+    for (const [list, keys, why] of [[models, { [GEMINI_PAID_KEY_ENV]: PAID_KEY }, "нет отдельного ключа"], [models, { [GEMINI_PAID_KEY_ENV]: PAID_KEY, [GEMINI_FREE_KEY_ENV]: PAID_KEY }, "совпадает с платным"], [[], env, "не показал бесплатных моделей"]] as const) {
+      const view = geminiFreeChannelState([...list], keys);
+      expect(view).toMatchObject({ selectable: false, models: [], status: "недоступен" });
+      expect(view.note).toContain(why); expect(view.note).toContain("Платного запасного пути"); expect(JSON.stringify(view)).not.toContain("AIza");
+    }
   });
 });
 

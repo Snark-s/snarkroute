@@ -26,6 +26,15 @@ describe("agents restart SnarkRoute and SnarkBridge (D-19)", () => {
     expect((await service.journal()).map(entry => [entry.agentId, entry.outcome])).toEqual([["mcp:claude-code", "started"]]);
   });
 
+  it("D-36: the Workshop's own restart keeps the pace of an agent and can ask beforehand", async () => {
+    const { service } = await setup();
+    expect(await service.autoRefusal()).toBeUndefined();
+    await service.autoRestart("Автоперенос проверенных задач (D-36)");
+    expect((await service.journal()).at(-1)).toMatchObject({ agentId: "system:auto-integration", outcome: "started" });
+    expect(await service.autoRefusal()).toContain("5 минут"); expect(await service.journal()).toHaveLength(1);
+    await expect(service.autoRestart("ещё раз подряд")).rejects.toMatchObject({ code: "RESTART_TOO_SOON" });
+  });
+
   it("the owner needs no grant", async () => {
     const { service } = await setup();
     await expect(service.restart(who("owner", "owner"), "snarkbridge", "owner asked")).resolves.toMatchObject({ ok: true });

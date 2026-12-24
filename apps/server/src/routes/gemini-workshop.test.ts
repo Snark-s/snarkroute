@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildServer } from "../app";
 import { geminiAdapterSupport } from "../providers/gemini-catalog";
-import { chatQuote, freeChannelFrom, geminiBudgetFrom, runGeminiImageRoute, runGeminiTextRoute, textPriceView } from "./gemini-workshop";
+import { chatQuote, freeChannelFrom, geminiBudgetFrom, imagePriceView, runGeminiFreeChat, runGeminiImageRoute, runGeminiTextRoute, textPriceView } from "./gemini-workshop";
 import { AgentOpsError } from "../agent-ops/tasks";
 import { geminiPriceConfirmed, geminiSpendDecision, GEMINI_PAID_CONFIRM, validateGeminiAttachments, validateGeminiChat } from "./gemini-workshop-policy";
 
@@ -118,15 +118,41 @@ describe("Gemini Workshop panel routes", () => {
     expect(ready).toMatchObject({ available: true, limitSet: true, limitUsd: 2, remainingUsd: 2 });
   });
 
-  it("keeps the free channel switched off when the dependent task cannot be read", async () => {
+  it("offers the free channel by the models its own project sees and switches it off when they cannot be read", async () => {
     vi.stubEnv("GEMINI_API_KEY", KEY);
     vi.stubEnv("GEMINI_FREE_API_KEY", "AIzaFreeProjectKeyOnlyForTest");
-    const broken = await freeChannelFrom(async () => { throw new AgentOpsError("SERVICE_CLOSED", "Служба задач останавливается.", {}, 503); });
+    const broken = await freeChannelFrom(async () => { throw new Error("нет сети"); });
     expect(broken.selectable).toBe(false);
-    expect(broken.note).toContain("t-20261219-bd229c80");
     expect(JSON.stringify(broken)).not.toContain(KEY);
-    const accepted = await freeChannelFrom(async () => ({ tasks: { get: () => ({ id: "t-20261219-bd229c80", state: "verified", title: "Hydrogen" }) } }));
-    expect(accepted.selectable).toBe(true);
+    expect(await freeChannelFrom(async () => [{ providerModelId: "gemini-helium", displayName: "Helium" }])).toMatchObject({ selectable: true, models: [{ id: "gemini-helium", displayName: "Helium" }] });
+  });
+
+  it("runs the free chat on the free key only, with the attached image, and refuses when that key is the paid one", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "Море." }] } }] }), { status: 200 }));
+    const input = { model: "gemini-helium", prompt: "Что тут?", maxTokens: 512, attachments: validateGeminiAttachments(["data:image/png;base64," + Buffer.from("png").toString("base64")]) };
+    vi.stubEnv("GEMINI_API_KEY", KEY); vi.stubEnv("GEMINI_FREE_API_KEY", "AIzaFreeProjectKeyOnlyForTest");
+    expect((await runGeminiFreeChat(input, { fetchImpl: fetchImpl as unknown as typeof fetch })).text).toBe("Море.");
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("gemini-helium:generateContent"); expect((init.headers as Record<string, string>)["x-goog-api-key"]).toBe("AIzaFreeProjectKeyOnlyForTest");
+    expect(JSON.parse(String(init.body)).contents[0].parts[1].inlineData.mimeType).toBe("image/png");
+    vi.stubEnv("GEMINI_FREE_API_KEY", KEY);
+    await expect(runGeminiFreeChat(input, { fetchImpl: fetchImpl as unknown as typeof fetch })).rejects.toThrow("платном ключе");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("prices a picture by its size with room for the text, and never for a size or a model Google does not list", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-25T00:00:00Z"), toFake: ["Date"] });
+    try {
+      const listed = await imagePriceView("gemini-3-pro-image", {});
+      expect(listed).toMatchObject({ status: "confirmed_official", estimatedUsd: null, rate: { kind: "image", perImageUsd: 0.134, sizes: { "4K": 0.24 } } });
+      const big = await imagePriceView("gemini-3-pro-image", {}, { prompt: "рассвет", attachments: [1, 2], imageSize: "4K" });
+      expect(big.estimatedUsd).toBeGreaterThan(0.24); expect(big.estimatedUsd).toBeLessThan(0.3);
+      expect(geminiSpendDecision({ channel: "paid", price: big, remainingUsd: 2, limitSet: true, confirm: GEMINI_PAID_CONFIRM }).allowed).toBe(true);
+      expect((await imagePriceView("gemini-3.1-flash-lite-image", {}, { prompt: "к", attachments: [], imageSize: "2K" })).status).toBe("unknown");
+      expect((await imagePriceView("gemini-3-pro-image-preview", {})).status).toBe("unknown");
+      vi.setSystemTime(new Date("2027-02-01T00:00:00Z"));
+      expect((await imagePriceView("gemini-3-pro-image", {})).status).toBe("unknown");
+    } finally { vi.useRealTimers(); }
   });
 
   it("saves a generated image through the existing image runner", async () => {

@@ -3040,6 +3040,25 @@ export class AgentTaskService {
     await this.setState(task, state, reason, eventType);
   }
 
+  /**
+   * D-36: the judge has confirmed everything that can be confirmed without the running Workshop, so the result is accepted
+   * and moved; the live remainder is told to the owner. Called by auto-integration.ts only, no route leads here.
+   */
+  async acceptLiveLeft(id: string): Promise<AgentTask> {
+    const task = this.require(id), obstacle = task.proof?.obstacle;
+    if (task.state !== "paused" || task.pauseRequestedAt || obstacle?.code !== "needs_live" || this.watching.has(id) || this.verifying.has(id)) throw new AgentOpsError("BAD_STATE", "Эту задачу система сама не принимает.");
+    task.proof!.obstacle = undefined; task.reviewPending = false;
+    await this.finish(task, "verified", `Принято системой. ${obstacle.text.replace("Остальное видно только вживую:", "Остальное посмотри, когда удобно:")}`, "auto_accepted");
+    return task;
+  }
+
+  async holdAutoMove(id: string, reason: string): Promise<void> {
+    const task = this.require(id);
+    task.autoHold = { attempt: task.attempts.at(-1)?.n ?? 0, reason };
+    await this.persist(task, "auto_move_held", reason);
+    await this.notice(task);
+  }
+
   /** The only writer of the integration state besides the store itself. */
   async recordIntegration(task: AgentTask, state: import("./types").IntegrationState, message: string): Promise<void> {
     task.integration = state;

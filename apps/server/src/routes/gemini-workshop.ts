@@ -4,7 +4,10 @@ import { createGeminiClient, createGeminiLlmNodeRunner, createNanoBanana2NodeRun
 import { agentOpsInstance } from "../agent-ops";
 import { AgentOpsError } from "../agent-ops/tasks";
 import { guardProviderRunner } from "../execution/model-gateway-runners";
-import { geminiAdapterSupport, geminiModelsForCatalogV1 } from "../providers/gemini-catalog";
+import { geminiAdapterSupport, geminiImagePrices, geminiModelsForCatalogV1 } from "../providers/gemini-catalog";
+import { geminiFreeGenerateText, GEMINI_FREE_PROVIDER } from "../providers/gemini-free";
+import { geminiFreeModelsForCatalogV1 } from "../providers/gemini-free-catalog";
+import { recordModelProviderFailure } from "../services/model-routing-policy";
 import { serverDataPath } from "../server-paths";
 import { resolveHttpIdentity } from "./agent-ops";
 import { isLoopbackAddress, isLoopbackHost } from "./after-effects";
@@ -16,7 +19,6 @@ import {
   geminiFreeChannelState,
   geminiKeySeparation,
   geminiSpendDecision,
-  GEMINI_FREE_DEPENDENCY_TASK,
   GEMINI_FREE_KEY_ENV,
   GEMINI_MODALITIES,
   GEMINI_PAID_CONFIRM,
@@ -67,7 +69,6 @@ function safeError(error: unknown): string {
 }
 
 type BudgetSource = { providerSpend: { status(providers: string[]): Promise<{ weekStart: string; providers: readonly { provider: string; limit: unknown; limitUsd: number; spentUsd: number; reservedUsd: number; remainingUsd: number }[] }> } };
-type FreeSource = { tasks: { get(id: string): { id: string; state: string; title: string } | undefined } };
 
 /**
  * The weekly envelope of the existing provider ledger. When agent-ops is still starting or closing the
@@ -88,17 +89,13 @@ async function geminiBudget(): Promise<GeminiBudgetView> {
   return geminiBudgetFrom(agentOpsInstance as () => Promise<BudgetSource | null>);
 }
 
-/** Same rule for the free channel: when the dependent task cannot be read, the choice stays switched off. */
-export async function freeChannelFrom(load: () => Promise<FreeSource | null>) {
-  let task: { id: string; state: string; title: string } | undefined;
-  try { task = (await load())?.tasks.get(GEMINI_FREE_DEPENDENCY_TASK); }
-  catch { task = undefined; }
-  return geminiFreeChannelState(task ? { id: task.id, state: task.state, title: task.title } : undefined, process.env);
+/** The models the free project sees right now. A listing that cannot be read switches the choice off. */
+export async function freeChannelFrom(load: () => Promise<Array<{ providerModelId: string; displayName?: string }>>) {
+  const models = await load().catch(() => []);
+  return geminiFreeChannelState(models.map(model => ({ id: model.providerModelId, displayName: model.displayName ?? model.providerModelId })), process.env);
 }
 
-async function freeChannel() {
-  return freeChannelFrom(agentOpsInstance as () => Promise<FreeSource | null>);
-}
+async function freeChannel() { return freeChannelFrom(geminiFreeModelsForCatalogV1); }
 
 /**
  * Text price: the normalized catalog carries the Standard tier verified against Google's own price page.
@@ -121,11 +118,24 @@ export function textPriceView(pricing: { prompt: number; completion: number } | 
   };
 }
 
+/** Room for the words and thinking a drawing model adds to the picture; reserved, never hidden. */
+const IMAGE_TEXT_TOKENS = 2000;
 /**
- * Image price: only the owner's local manual override (the file the adapter already reads) can give a number,
- * and it is labelled as a local, not officially re-verified price. Nothing is invented.
+ * Image price: Google's own page by picture size; without it only the owner's local manual price, labelled as such.
+ * With a request the estimate covers the picture, the prompt, the attached images and the model's own text.
  */
-async function imagePriceView(model: string, config?: Awaited<ReturnType<typeof readLocalGeminiPricingConfig>>): Promise<GeminiPriceView> {
+export async function imagePriceView(model: string, config?: Awaited<ReturnType<typeof readLocalGeminiPricingConfig>>, request?: { prompt: string; attachments: unknown[]; imageSize?: string }): Promise<GeminiPriceView> {
+  const official = geminiImagePrices(), price = official.models[model];
+  if (price && Date.now() < Date.parse(official.expiresAt)) {
+    const size = (request?.imageSize ?? "1K") as "1K" | "2K" | "4K", perImage = price.perImage[size];
+    if (perImage === undefined) return unknownGeminiPrice(`Модель ${model} не делает картинки ${size}: доступно ${Object.keys(price.perImage).join(", ")}.`);
+    const estimate = request ? perImage + estimateGeminiTextUsd({ prompt: price.input, completion: price.output }, { promptChars: request.prompt.length, imageCount: 0, maxOutputTokens: IMAGE_TEXT_TOKENS }) + request.attachments.length * price.inputImageTokens * price.input : null;
+    return {
+      status: "confirmed_official", rate: { kind: "image", perImageUsd: price.perImage["1K"]!, sizes: price.perImage }, estimatedUsd: estimate === null ? null : Number(estimate.toFixed(6)), currency: "USD",
+      note: `Paid Standard за картинку: ${Object.entries(price.perImage).map(([name, usd]) => `${name} ${usd} $`).join(", ")}; сверено ${official.checkedAt.slice(0, 10)}, действительно до ${official.expiresAt.slice(0, 10)}. Оценка с запасом на текст запроса и рассуждения модели.`,
+      source: official.source, checkedAt: official.checkedAt, expiresAt: official.expiresAt
+    };
+  }
   const localPricingConfig = config ?? await readLocalGeminiPricingConfig();
   const quote = estimateGeminiPricingQuote({
     provider: PROVIDER,
@@ -135,7 +145,7 @@ async function imagePriceView(model: string, config?: Awaited<ReturnType<typeof 
     inputMetadata: {}
   });
   if (quote.confidence === "unknown" || quote.estimatedCost === null) {
-    return unknownGeminiPrice("Официально подтверждённой цены изображения нет; локальная ручная цена не задана или устарела (data/model-pricing/gemini.json).");
+    return unknownGeminiPrice("На странице цен Google этой модели нет или сверка устарела; ручная цена не задана (data/model-pricing/gemini.json).");
   }
   return {
     status: "owner_confirmed",
@@ -222,11 +232,14 @@ export async function runGeminiImageRoute(options: RunOptions & { aspectRatio?: 
 }
 
 async function channelToken(channel: GeminiChannel): Promise<{ token: string }> {
-  if (channel === "free") {
-    const state = await freeChannel();
-    if (!state.selectable) throw new Error(state.note);
-  }
   return { token: resolveGeminiChannelKey(channel, process.env).token };
+}
+
+/** The free chat: the Workshop's own free provider, one attempt with its bounded retries, never the paid key. */
+export async function runGeminiFreeChat(input: { model: string; prompt: string; maxTokens: number; attachments: GeminiAttachment[] }, options: { signal?: AbortSignal; fetchImpl?: typeof fetch } = {}) {
+  resolveGeminiChannelKey("free", process.env);
+  try { return await geminiFreeGenerateText({ model: input.model, prompt: input.prompt, maxOutputTokens: input.maxTokens, images: input.attachments, ...options }); }
+  catch (error) { recordModelProviderFailure(GEMINI_FREE_PROVIDER, error); throw error; }
 }
 
 export async function registerGeminiWorkshopRoutes(app: FastifyInstance) {
@@ -333,7 +346,7 @@ export async function registerGeminiWorkshopRoutes(app: FastifyInstance) {
     if (!support.image.includes(input.model)) {
       return reply.code(409).send({ ok: false, error: `Модель ${input.model} не поддержана маршрутом изображений. Поддержаны: ${support.image.join(", ")}.` });
     }
-    const price = await imagePriceView(input.model);
+    const price = await imagePriceView(input.model, undefined, input);
     const budget = await geminiBudget();
     const decision = geminiSpendDecision({
       channel: input.channel, price, remainingUsd: budget.remainingUsd, limitSet: budget.limitSet, budgetAvailable: budget.available, confirm: GEMINI_PAID_CONFIRM
@@ -348,7 +361,7 @@ export async function registerGeminiWorkshopRoutes(app: FastifyInstance) {
       requiresOwnerConfirm: input.channel === "paid",
       ...(decision.reason ? { reason: decision.reason } : {}),
       budget,
-      note: "Цена одного изображения по локальному ручному прайсу владельца. Это только расчёт: ни запроса к Gemini, ни резерва, ни генерации.",
+      note: "Оценка с запасом. Это только расчёт: ни запроса к Gemini, ни резерва, ни генерации.",
       snapshotAt: new Date().toISOString()
     };
   });
@@ -357,6 +370,19 @@ export async function registerGeminiWorkshopRoutes(app: FastifyInstance) {
     let input: ReturnType<typeof validateGeminiChat>;
     try { input = validateGeminiChat(request.body); }
     catch (error) { return reply.code(400).send({ ok: false, error: safeError(error) }); }
+    if (input.channel === "free") {
+      const free = await freeChannel();
+      if (!free.selectable) return reply.code(409).send({ ok: false, error: free.note });
+      if (!free.models.some(model => model.id === input.model)) return reply.code(409).send({ ok: false, error: `Бесплатно доступны только: ${free.models.map(model => model.id).join(", ")}.` });
+      if (busy) return reply.code(409).send({ ok: false, error: "Панель Gemini уже выполняет запрос." });
+      busy = true;
+      try {
+        const result = await runGeminiFreeChat(input, { signal: AbortSignal.timeout(180_000) });
+        return { ok: true, channel: "free", model: input.model, text: redactGeminiSecrets(result.text, secrets()), usage: (result.output as { usageMetadata?: unknown } | undefined)?.usageMetadata ?? null, estimatedUsd: 0, actualUsd: 0,
+          provenance: { provider: GEMINI_FREE_PROVIDER, model: input.model, capability: "text.generate", attachments: input.attachments.length }, budget: await geminiBudget(), snapshotAt: new Date().toISOString() };
+      } catch (error) { return reply.code(502).send({ ok: false, error: safeError(error) }); }
+      finally { busy = false; }
+    }
     const quote = chatQuote(input);
     if (!quote.ok) return reply.code(409).send({ ok: false, error: quote.error });
     const { pricing, price } = quote;
@@ -414,11 +440,12 @@ export async function registerGeminiWorkshopRoutes(app: FastifyInstance) {
     let input: ReturnType<typeof validateGeminiImage>;
     try { input = validateGeminiImage(request.body); }
     catch (error) { return reply.code(400).send({ ok: false, error: safeError(error) }); }
+    if (input.channel === "free") return reply.code(409).send({ ok: false, error: "Бесплатные модели картинки не рисуют. Выбери платный канал." });
     const support = geminiAdapterSupport();
     if (!support.image.includes(input.model)) {
       return reply.code(409).send({ ok: false, error: `Модель ${input.model} не поддержана маршрутом изображений. Поддержаны: ${support.image.join(", ")}.` });
     }
-    const price = await imagePriceView(input.model);
+    const price = await imagePriceView(input.model, undefined, input);
     const budget = await geminiBudget();
     const decision = geminiSpendDecision({ channel: input.channel, price, remainingUsd: budget.remainingUsd, limitSet: budget.limitSet, budgetAvailable: budget.available, confirm: input.confirm });
     if (!decision.allowed) return reply.code(402).send({ ok: false, error: decision.reason, price, budget });

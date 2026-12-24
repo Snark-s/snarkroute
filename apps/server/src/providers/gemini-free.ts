@@ -96,6 +96,8 @@ export async function geminiFreeGenerateText(input: {
   maxOutputTokens?: number;
   signal?: AbortSignal;
   model?: string;
+  /** Images the caller attached himself, already read. */
+  images?: Array<{ mimeType: string; dataBase64: string }>;
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
 }): Promise<{ text: string; output: unknown; model: string }> {
@@ -104,7 +106,7 @@ export async function geminiFreeGenerateText(input: {
   const sleep = input.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
   for (let attempt = 0; ; attempt += 1) {
     try {
-      const result = await client.generateText(model, [{ text: input.prompt }], input.systemPrompt, input.signal, input.maxOutputTokens);
+      const result = await client.generateText(model, [{ text: input.prompt }, ...(input.images ?? []).map(image => ({ inlineData: { mimeType: image.mimeType, data: image.dataBase64 } }))], input.systemPrompt, input.signal, input.maxOutputTokens);
       const text = result.text?.trim();
       if (!text) throw new GeminiFreeUnavailableError(`Бесплатный Gemini (${model}) не вернул текст.`);
       return { text, output: result.output, model };

@@ -219,7 +219,10 @@ export type Attempt = {
 export type WorkspaceSnapshot = { kind: "git" | "files" | "none"; head?: string; entries: Record<string, string>; capturedAt: string; truncated?: boolean };
 
 /** How an accepted result travels from the agent's worktree into the working Workshop (integration.ts). */
-export type IntegrationState = { state: "checking" | "conflict" | "blocked" | "failed" | "applied"; at: string; files: string[]; reason?: string; commit?: string; merged?: string; server?: boolean; ui?: boolean; running?: "restart_required" | "confirmed" };
+export type IntegrationState = { state: "checking" | "conflict" | "blocked" | "failed" | "applied"; at: string; files: string[]; reason?: string; commit?: string; merged?: string; server?: boolean; ui?: boolean; running?: "restart_required" | "confirmed";
+  /** D-36: moved by the system, which also restarts the server for it. */ auto?: boolean;
+  /** Nothing is wrong with the result itself: main moved on or the check was interrupted. */ retry?: boolean;
+  /** The merge commit whose code was taken back after the new server did not start. */ rolledBack?: string };
 
 export type TaskChain = {
   rootTaskId: string;
@@ -286,6 +289,8 @@ export type AgentTask = {
   result?: TaskResult;
   contract?: TaskContract;
   integration?: IntegrationState;
+  /** D-36: why the system leaves the move of this attempt to the owner. */
+  autoHold?: { attempt: number; reason: string };
   /** Belongs to the queue that is being worked off now; kept in the task so a restart does not lose the summary. */
   inQueueRun?: boolean;
   /** Key of the last message to the owner: one episode, one message. */

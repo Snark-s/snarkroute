@@ -53,6 +53,7 @@ import { GRANT_SCOPE_LABELS, OwnerGrantService, parseOwnerReply, type OwnerGrant
 const moscowTime = (iso: string) => new Date(iso).toLocaleString("ru-RU", { timeZone: "Europe/Moscow", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 import { AgentTaskService } from "./tasks";
 import { IntegrationService } from "./integration";
+import { AutoIntegration } from "./auto-integration";
 import { launchSource } from "../services/workshop-version";
 import { AdvancedDispatch, codexTransport } from "./advanced-transports";
 import { FreehandExecutor } from "./freehand-executor";
@@ -344,7 +345,24 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       local: new LocalRouteExecutor({ pickModel: prompt => options.adapters ? Promise.resolve(undefined) : pickLocalTextModel(prompt, process.env.AGENT_OPS_REVIEW_MODEL ?? "qwen"), runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }) }) });
   await tasks.init();
   const taskService = tasks;
-  const integration = new IntegrationService({ folder: join(directory, "integration"), get: id => { const task = taskService.get(id); if (!task) throw new Error("Задача не найдена."); return task; }, record: (task, state, message) => taskService.recordIntegration(task, state, message), launchedRevision: () => launchSource()?.revision });
+  const integration = new IntegrationService({ folder: join(directory, "integration"), get: id => { const task = taskService.get(id); if (!task) throw new Error("Задача не найдена."); return task; }, record: (task, state, message) => taskService.recordIntegration(task, state, message), launchedRevision: () => launchSource()?.revision,
+    rolledBack: options.adapters ? undefined : async () => (JSON.parse(await import("node:fs/promises").then(fs => fs.readFile(join(repoRoot, "data", "sentinel", "auto-rollback.json"), "utf8"))) as { tasks: Array<{ id: string; merged: string }> }).tasks });
+  // D-36: checked results reach main and the running server by themselves.
+  let self: unknown;
+  const apply = async (): Promise<import("../services/workshop-apply").WorkshopApply> => (await import("../services/workshop-apply-runtime")).workshopApply(self as never);
+  const autoIntegration = new AutoIntegration({ root: repoRoot, store, integration,
+    tasks: { list: () => taskService.list({ limit: Infinity }), workingTasks: () => taskService.workingTasks(), acceptLiveLeft: id => taskService.acceptLiveLeft(id), holdAutoMove: (id, reason) => taskService.holdAutoMove(id, reason) },
+    busy: async () => {
+      const { runtimes } = await supervisor.readLocalRuntimeStatusSnapshot(), owner = await ownerActivity({ heavyLeaseActive: dispatcher.list().length > 0 }).catch(() => undefined);
+      return [...runtimes.filter(item => item.busy).map(item => item.id), ...dispatcher.list().map(lease => lease.holder), ...(owner?.busy ? ["твоя работа на компьютере"] : [])];
+    },
+    code: async () => {
+      const [{ versionDiagnostics }, { serverLaunchSource }] = await Promise.all([import("../services/workshop-version"), import("../../../../scripts/workshop-source.mjs")]);
+      const [own, source] = await Promise.all([versionDiagnostics(repoRoot), serverLaunchSource(repoRoot)]);
+      return { head: source?.revision, branch: own.server.branch, dirty: own.server.dirty, stale: own.server.state !== "ok" || own.packages.state !== "ok" };
+    },
+    apply: { latest: async () => (await apply()).latest(), start: async input => (await apply()).start(input) },
+    restartRefusal: async () => (await import("./service-restart")).serviceRestart(() => taskService.list({ limit: 10_000 })).autoRefusal() });
   if (options.automaticTaskProcessing !== false) void integration.reconcile(taskService.list({ limit: Infinity })).catch(() => undefined);
   // D-28: the owner sends a task to an advanced executor himself (registry over the catalog, live models, shared quota ledger).
   const advanced = new AdvancedDispatch({ store, ledger, adapters, tasks: taskService, transports: options.transports });
@@ -575,6 +593,12 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       await mail.send(registry.app("secretary", "Секретарь"), { to: "owner", subject, body });
       telegram.notify(`${subject}\n${body}`);
     }, async () => (await mode()).mode);
+    // Only a server the launcher owns can be restarted by it.
+    if (process.env.SNARKROUTE_LAUNCHER_TOKEN) {
+      await autoIntegration.init();
+      scheduler.register({ id: "tasks.auto-integration", title: "Готовые задачи: перенос в main и перезапуск SnarkRoute", owner: "system", cadence: { everyMs: 60_000 }, class: "light", firstDelayMs: 2 * 60_000,
+        note: "D-36. За проход одно действие; деньги, правила и пересечения правок остаются владельцу. Выключатель в «Диспетчере задач агентов».", run: () => autoIntegration.tick() });
+    }
     scheduler.start();
   }
   const apiUrl = options.apiUrl ?? "http://127.0.0.1:4317";
@@ -671,7 +695,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
         ledger: ledger.view(adapter.id), coverage: ledger.coverage(adapter.id, adapter.profile.costTier), availability: ledger.availability(adapter.id, adapter.profile.costTier) })),
       ledgerLimits: ledger.limits,
       automationPolicy: ledger.automationPolicy(),
-      judge: await judge.settings()
+      judge: await judge.settings(),
+      ...(process.env.SNARKROUTE_LAUNCHER_TOKEN && !options.adapters ? { autoIntegration: await autoIntegration.view() } : {})
     };
   }
 
@@ -755,8 +780,10 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   function close(): void { scheduler.close(); clearInterval(sampler); clearInterval(appPidTimer); activityMonitor.stop(); secretary.close(); telegram.stop(); taskService.close(); buzha.close(); void buzhaTools.close(); }
 
   toolCatalog = catalog;
-  return { apiUrl, callers, scheduler, ownerGrants, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, integration, advanced, judge, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setWatchedApps, previewComputerProfile, idleModelReleases: () => idleModels?.releases() ?? releasedModels, setComputerProfile, applyComputerProfile, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
-    modeState: () => modeState };
+  const instance = { apiUrl, callers, scheduler, ownerGrants, money, providerSpend, knowledge, store, registry, ledger, locks, dispatcher, tasks: taskService, integration, advanced, judge, goals, secretary, telegram, mail, work, catalog, adapters, buzha, mode, status, setManualMode, setWatchedApps, previewComputerProfile, idleModelReleases: () => idleModels?.releases() ?? releasedModels, setComputerProfile, applyComputerProfile, setSchedule, setLimits, acquireAgentLease, releaseAgentLease, withRuntimeLease, close,
+    modeState: () => modeState, autoIntegration };
+  self = instance;
+  return instance;
 }
 
 export class ResourceLeaseDeniedError extends Error {

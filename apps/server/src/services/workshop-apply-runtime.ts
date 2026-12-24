@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { startGuard } from "../../../../scripts/auto-integration-guard.mjs";
 import { serverLaunchSource } from "../../../../scripts/workshop-source.mjs";
 import type { AgentOps } from "../agent-ops";
 import { runCheck } from "../agent-ops/workspace";
@@ -43,8 +44,16 @@ export function workshopApply(ops: AgentOps): WorkshopApply {
       if (!result.ok) throw new Error(result.detail.slice(-1200));
     },
     restart: { snarkbridge: restartSnarkBridge, ...Object.fromEntries((Object.keys(autonomousApps) as AutonomousAppId[]).map(id => [id, () => restartApp(id)])) },
-    restartServer: async () => (await import("../agent-ops/service-restart")).serviceRestart(() => ops.tasks.list({ limit: 10_000 }))
-      .restart(ops.registry.owner("workshop"), "snarkroute", "Кнопка «Применить изменения»"),
+    restartServer: async run => {
+      const service = (await import("../agent-ops/service-restart")).serviceRestart(() => ops.tasks.list({ limit: 10_000 }));
+      if (run.by !== "auto") return service.restart(ops.registry.owner("workshop"), "snarkroute", "Кнопка «Применить изменения»");
+      const before = launchSource();
+      // Without a clean known version there is nothing to return to, and an unattended restart is not allowed.
+      if (!before || before.dirty) throw new Error("Не записано, какая версия работает сейчас, поэтому вернуться к ней не получится. Перезапусти кнопкой.");
+      startGuard(repoRoot, { before: before.revision, startedAt: (await (await fetch(`${ops.apiUrl}/api/health`, { signal: AbortSignal.timeout(5000) })).json() as { startedAt: string }).startedAt,
+        tasks: ops.tasks.list({ limit: Infinity }).flatMap(task => task.integration?.state === "applied" && task.integration.running === "restart_required" && task.integration.merged ? [{ id: task.id, merged: task.integration.merged }] : []) });
+      return service.autoRestart("Автоперенос проверенных задач (D-36)");
+    },
     backup: async () => (await workshopDiagnostics()).backup,
   });
 }

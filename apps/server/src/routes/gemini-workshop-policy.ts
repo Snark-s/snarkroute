@@ -10,8 +10,6 @@ export const GEMINI_PROVIDER = "gemini";
 export const GEMINI_PAID_KEY_ENV = "GEMINI_API_KEY";
 /** Separate project key without billing. The paid key is never reused for the free channel. */
 export const GEMINI_FREE_KEY_ENV = "GEMINI_FREE_API_KEY";
-/** The free (Hydrogen) route is integrated by this existing task; the panel only reads its state. */
-export const GEMINI_FREE_DEPENDENCY_TASK = "t-20261219-bd229c80";
 /** A paid call happens only when the owner repeats this phrase in the request body. */
 export const GEMINI_PAID_CONFIRM = "ПОДТВЕРЖДАЮ ПЛАТНЫЙ ЗАПРОС GEMINI";
 
@@ -38,38 +36,21 @@ export function resolveGeminiChannelKey(channel: GeminiChannel, env: GeminiEnv):
   return { envVar: GEMINI_FREE_KEY_ENV, token: free };
 }
 
-export type GeminiDependencyTask = { id: string; state?: string; title?: string } | undefined;
-
 /**
- * The free channel is selectable only when the dependent integration task is accepted (`verified`)
- * AND a separate key exists. Anything else is honestly «подключение не завершено».
+ * The free channel is the Workshop's own `gemini_free` provider (Helium, Hydrogen). It is offered only with a separate
+ * key of the no-billing project and with models that project really sees now; there is no paid fallback behind it.
  */
-export function geminiFreeChannelState(dependency: GeminiDependencyTask, env: GeminiEnv): {
-  selectable: boolean;
-  status: string;
-  dependencyTask: string;
-  dependencyState: string;
-  keySeparate: boolean;
-  note: string;
+export function geminiFreeChannelState(models: Array<{ id: string; displayName: string }>, env: GeminiEnv): {
+  selectable: boolean; status: string; keySeparate: boolean; models: Array<{ id: string; displayName: string }>; note: string;
 } {
-  const keys = geminiKeySeparation(env);
-  const state = dependency?.state ?? "unknown";
-  const accepted = state === "verified";
-  const selectable = accepted && keys.separate;
-  const reasons: string[] = [];
-  if (state === "cancelled") reasons.push("отдельная задача на это отменена; бесплатные Gemini Helium и Hydrogen доступны в обычном выборе моделей Мастерской, в эту панель они не подключены");
-  else if (!accepted) reasons.push(`задача интеграции ${GEMINI_FREE_DEPENDENCY_TASK} не принята (состояние: ${state})`);
-  if (!keys.freeConfigured) reasons.push(`нет отдельного ключа ${GEMINI_FREE_KEY_ENV}`);
-  else if (!keys.separate) reasons.push("отдельный ключ совпадает с платным");
+  const keys = geminiKeySeparation(env), selectable = keys.separate && models.length > 0;
+  const reason = !keys.freeConfigured ? `нет отдельного ключа ${GEMINI_FREE_KEY_ENV} (Мастерская → Система → «API-ключи»)`
+    : !keys.separate ? "отдельный ключ совпадает с платным" : "Google сейчас не показал бесплатных моделей этому проекту или срок проверки бесплатности истёк";
   return {
-    selectable,
-    status: selectable ? "доступен" : "подключение не завершено",
-    dependencyTask: GEMINI_FREE_DEPENDENCY_TASK,
-    dependencyState: state,
-    keySeparate: keys.separate,
+    selectable, status: selectable ? "доступен, 0 $" : "недоступен", keySeparate: keys.separate, models: selectable ? models : [],
     note: selectable
-      ? "Бесплатный маршрут подтверждён отдельной задачей; billing не используется."
-      : `Подключение не завершено: ${reasons.join("; ")}. Платного запасного пути у бесплатного выбора нет.`
+      ? "Бесплатный проект Google без оплаты: чат и разбор картинок. Google может использовать присланное для обучения, личное сюда не отправляй. Рисовать картинки бесплатные модели не умеют."
+      : `Бесплатный канал недоступен: ${reason}. Платного запасного пути у него нет.`
   };
 }
 
@@ -88,7 +69,7 @@ export type GeminiPriceStatus = "confirmed_official" | "owner_confirmed" | "unkn
 /** The tariff of the model itself. Exists without any request, so a model list can show it honestly. */
 export type GeminiPriceRate =
   | { kind: "tokens"; promptUsdPerMTok: number; completionUsdPerMTok: number }
-  | { kind: "image"; perImageUsd: number };
+  | { kind: "image"; perImageUsd: number; sizes?: Record<string, number> };
 export type GeminiPriceView = {
   status: GeminiPriceStatus;
   /** Confirmed tariff; null only when there is no confirmed price at all. */

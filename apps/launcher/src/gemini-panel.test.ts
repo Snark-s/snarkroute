@@ -5,6 +5,7 @@ import {
   geminiBudgetLine,
   geminiConfirmLabel,
   geminiEstimateLabel,
+  geminiFreeModels,
   geminiModelLabel,
   geminiPriceConfirmed,
   geminiPriceLabel,
@@ -45,7 +46,7 @@ const discovered: GeminiPanelModel = {
 const status: GeminiPanelStatus = {
   channels: {
     paid: { configured: true, status: "ключ настроен", note: "" },
-    free: { selectable: false, status: "подключение не завершено", note: "Подключение не завершено: задача t-20261219-bd229c80 не принята", dependencyTask: "t-20261219-bd229c80", dependencyState: "running" }
+    free: { selectable: false, status: "недоступен", note: "Бесплатный канал недоступен: нет отдельного ключа" }
   },
   budget: { limitSet: true, limitUsd: 2, spentUsd: 0.1, reservedUsd: 0, remainingUsd: 1.9, weekStart: "2026-12-21T21:00:00.000Z" },
   adapter: { text: { "gemini-3.8-flash": {} }, image: ["gemini-3-pro-image"] }
@@ -124,9 +125,12 @@ describe("Gemini panel view: a paid run never starts by itself", () => {
     expect(geminiSubmitBlock({ ...ready, status: { ...unreadable, budget: { ...unreadable.budget, limitSet: true, remainingUsd: 2 } } })).toBe(unreadable.budget.note);
     expect(geminiBudgetLine(unreadable)).toBe(unreadable.budget.note);
   });
-  it("keeps the free channel unavailable until its own task is accepted", () => {
-    expect(geminiSubmitBlock({ ...ready, channel: "free" })).toContain("t-20261219-bd229c80");
-    const accepted = { ...status, channels: { ...status.channels, free: { ...status.channels.free, selectable: true, note: "" } } };
+  it("runs the free channel without a price or a checkbox, for text only", () => {
+    expect(geminiSubmitBlock({ ...ready, channel: "free" })).toContain("нет отдельного ключа");
+    const accepted = { ...status, channels: { ...status.channels, free: { ...status.channels.free, selectable: true, note: "", models: [{ id: "gemini-helium", displayName: "Helium" }] } } };
+    const [model] = geminiFreeModels(accepted); expect(model).toMatchObject({ id: "gemini-helium", outputModalities: ["text"] });
+    expect(geminiSubmitBlock({ ...ready, channel: "free", image: true, status: accepted })).toContain("не рисуют");
+    expect(geminiSubmitBlock({ ...ready, channel: "free", confirmed: false, estimate: null, model, status: accepted })).toBeNull();
     expect(geminiSubmitBlock({ ...ready, channel: "free", confirmed: false, status: accepted })).toBeNull();
   });
   it("requires an input image for an edit and limits attachments", () => {

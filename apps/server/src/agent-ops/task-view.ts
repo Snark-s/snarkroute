@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { activeDispatch, handoffStatus } from "./handoff";
 import { PROOF_OBSTACLE_LABELS } from "./proof-plan";
 import type { AgentTask } from "./types";
@@ -25,6 +26,15 @@ export function awaitsIntegration(task: AgentTask): boolean {
   return Boolean(task.integration || task.result?.changedFiles.length || task.proof?.labels.some(label => label.startsWith("изменения")));
 }
 
+/** D-36: set by auto-integration.ts while the owner's switch is on; the repository whose results the system moves itself. */
+export const autoMove: { root?: string } = {};
+const samePath = (a: string, b: string) => resolve(a).toLowerCase() === resolve(b).toLowerCase();
+export function movesByItself(task: AgentTask): boolean {
+  if (!autoMove.root || !task.worktree || task.chain.parentTaskId || task.integration || task.pauseRequestedAt || !samePath(task.worktree.repo, autoMove.root)) return false;
+  if (task.autoHold && task.autoHold.attempt === (task.attempts.at(-1)?.n ?? 0)) return false;
+  return awaitsIntegration(task) || task.state === "paused" && task.proof?.obstacle?.code === "needs_live";
+}
+
 export function taskView(task: AgentTask): TaskView {
   const attempt = task.attempts.at(-1), review = task.reviews?.at(-1), dispatch = activeDispatch(task), manual = task.spec.dispatch === "manual", obstacle = task.proof?.obstacle;
   const view = (status: TaskViewStatus, stage: string, reason: string, next: string, extra: Partial<Pick<TaskView, "needsOwner" | "automatic" | "action" | "label">> = {}): TaskView =>
@@ -32,6 +42,8 @@ export function taskView(task: AgentTask): TaskView {
   const why = task.handoff?.dispatches.at(-1)?.stopped, stopped = why ? `Дальше сама не продолжаю: ${why}.` : "Сама не продолжится.";
   const ask = (stage: string, reason: string, next: string, kind: TaskViewAction, label: string) => view("decision", stage, reason, next, { needsOwner: true, action: { kind, label } });
 
+  if (movesByItself(task)) return view("checking", "Перенос в Мастерскую", task.state === "paused" ? task.proof!.obstacle!.text : "Проверка пройдена.", "Перенесу сама, кнопок нажимать не нужно.", { automatic: true });
+  const held = task.autoHold && task.autoHold.attempt === (task.attempts.at(-1)?.n ?? 0) ? task.autoHold.reason : undefined;
   if (task.state === "cancelled") return view("cancelled", "Закрыта", task.reason, "Запусков больше не будет.");
   if (task.state === "unknown_outcome" || task.effects?.some(effect => effect.state === "unknown") || manual && task.state === "paused" && handoffStatus(task).code === "unknown")
     return ask("Сверка исхода", "Неизвестно, чем закончился прошлый запуск или внешнее действие.", "Система не повторит его сама, чтобы не сделать одно и то же дважды.", "journal", "Проверить последнюю попытку");
@@ -40,10 +52,12 @@ export function taskView(task: AgentTask): TaskView {
   if (task.state === "verified") {
     const move = task.integration;
     if (awaitsIntegration(task) || move) {
-      if (!move) return ask("Результат проверен", "Проверка пройдена, но изменения пока лежат в отдельной копии. В Мастерской их ещё нет.", "По кнопке система сверит их с основной веткой, проверит вместе и перенесёт.", "integrate", "Перенести в Мастерскую");
+      if (!move) return ask("Результат проверен", held ?? "Проверка пройдена, но изменения пока лежат в отдельной копии. В Мастерской их ещё нет.", "По кнопке система сверит их с основной веткой, проверит вместе и перенесёт.", "integrate", "Перенести в Мастерскую");
       if (move.state === "checking") return view("checking", "Перенос в Мастерскую", "Проверяю изменения вместе с текущей основной веткой.", "Перенесу, если всё сойдётся.", { automatic: true });
+      if (move.rolledBack) return view("failed", "Возвращена прежняя версия", move.reason ?? "С этим результатом сервер не запустился.", "В Мастерской работает прежний код. Сама не продолжится.", { needsOwner: true, action: { kind: "dispatch", label: "Вернуть в работу" } });
       if (move.state === "conflict") return ask("Перенос остановлен", move.reason ?? "Правки пересеклись.", "Основная ветка не изменена. Исполнитель может согласовать правки.", "dispatch", "Отдать на согласование");
       if (move.state === "blocked" || move.state === "failed") return ask("Перенос остановлен", move.reason ?? "Перенос не выполнен.", "Основная ветка не изменена.", "integrate", "Повторить перенос");
+      if (move.state === "applied" && move.running === "restart_required" && move.auto && !move.reason && autoMove.root) return view("checking", "Ждёт перезапуска", "Изменения уже в основной ветке.", "Перезапущу SnarkRoute сама, когда никто не работает.", { automatic: true });
       if (move.state === "applied" && move.running === "restart_required") return ask("Ждёт перезапуска", move.reason ?? "Изменения уже в основной ветке, но работающий SnarkRoute запущен раньше.", "После перезапуска система сама проверит, что работает новая версия.", "restart", "Перезапустить SnarkRoute");
     }
     return view("done", task.integration?.state === "applied" ? "Работает в Мастерской" : "Результат принят", task.reason, "Больше ничего не требуется.");

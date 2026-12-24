@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Returns the Workshop code to a version that was proven to work (data/sentinel/known-good.json, written by the Sentinel).
  *   node scripts/workshop-rollback.mjs            shows the plan and changes nothing
@@ -85,7 +84,7 @@ function step(root, command, args) {
     child.once("exit", code => code === 0 ? done() : fail(new Error(`${args.join(" ")}: код ${code}`)));
   });
 }
-async function rebuild(root) {
+export async function rebuild(root) {
   await step(root, "corepack", ["pnpm", "install", "--offline", "--frozen-lockfile"]);
   await step(root, "corepack", ["pnpm", "--filter", "\"@snarkroute/server^...\"", "run", "build"]);
   await step(root, process.execPath, ["scripts/start-launcher.mjs", "--frontend-only"]);

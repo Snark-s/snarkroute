@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DRAIN_LIMIT_MS, orderSteps, WorkshopApply, workshopJournal, type ApplyDeps } from "./workshop-apply";
 import type { ComponentVersion } from "./workshop-components";
 
@@ -54,6 +54,14 @@ describe("the plan of «Применить изменения»", () => {
     expect(await apply.latest()).toMatchObject({ state: "done" });
     expect(log.filter(item => item !== "release")).toEqual(["interface"]);
     await expect(apply.start()).rejects.toMatchObject({ code: "NOTHING_TO_APPLY" });
+  });
+
+  it("D-36: an automatic run touches SnarkRoute only and tells the restart who asked", async () => {
+    const restartServer = vi.fn(async () => { log.push("server"); }), { apply, log } = stand({ restartServer });
+    expect((await apply.plan()).steps.map(step => step.id)).toContain("snarkbridge");
+    await apply.start({ only: ["packages", "typecheck", "drain", "interface", "server"], by: "auto" });
+    await vi.waitFor(() => expect(restartServer).toHaveBeenCalledWith(expect.objectContaining({ by: "auto" })));
+    expect(log).not.toContain("snarkbridge"); await apply.settle();
   });
 
   it("says when something could not be read, when edits are uncommitted and when the backup is old", async () => {
