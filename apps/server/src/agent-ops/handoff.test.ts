@@ -319,6 +319,35 @@ describe("D-28 owner dispatch to advanced executors", () => {
   const wants = (work: string) => ({ ...spec(work), checks: [{ type: "file_contains" as const, path: "result.txt", text: "готово" }] });
   const write = (ctx: ExecutorRunContext, text: string) => writeFile(join(ctx.workdir!, "result.txt"), text);
 
+  it("goes on by itself after one expired login and calls the owner after the second", async () => {
+    let fail = 1;
+    const h = await harness({ step: async (_n, ctx) => { if (fail-- > 0) return { ok: false, failureClass: "auth" as const, message: "401 OAuth access token has expired" }; await writeFile(join(ctx.workdir!, "result.txt"), "готово"); } });
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "opus", effort: "high", requestKey: "auth-expired-1" });
+      await vi.waitFor(() => expect(task.handoff!.dispatches.at(-1)).toMatchObject({ state: "scheduled", auto: true }), { timeout: 9000 });
+      expect(task.reason).not.toContain("нужен вход владельца");
+      const entry = h.ledger.entry("claude_code"); entry.auth = { state: "ok" }; entry.nextAttemptAt = undefined;
+      await vi.waitFor(() => expect(task.state, task.reason).toBe("verified"), { timeout: 9000 });
+    } finally { await h.close(); }
+  }, 25_000);
+
+  it("the owner's answer to a blocked task reaches the executor he chose, even if a restart left the old dispatch open", async () => {
+    const h = await harness({ step: async (n, ctx) => write(ctx, n < 2 ? "черновик" : "готово") });
+    try {
+      const { task } = await h.service.submit(h.agent, wants(h.work));
+      await h.advanced.dispatch(task.id, h.owner, { executor: "claude_code", model: "opus", effort: "high", requestKey: "answer-1" });
+      await vi.waitFor(() => expect(h.claude.run).toHaveBeenCalledTimes(1), { timeout: 9000 });
+      await vi.waitFor(() => expect(task.attempts.at(-1)?.endedAt).toBeTruthy(), { timeout: 9000 });
+      await vi.waitFor(() => expect(task.state, task.reason).toBe("verified"), { timeout: 9000 });
+      // The state of WanGP on 24.12.2026: blocked with a question, the finished attempt's dispatch still «running».
+      task.handoff!.dispatches.at(-1)!.state = "running"; task.state = "blocked"; task.ownerReason = "owner_decision";
+      await h.service.resolve(task.id, h.owner, "continue", "сделай пункт 2");
+      expect(task.reason).not.toContain("уже состоялась"); expect(task.handoff!.dispatches.at(-1)).toMatchObject({ auto: true, executor: "claude_code", model: "opus" });
+      await vi.waitFor(() => expect(h.calls.at(-1)!.prompt).toContain("сделай пункт 2"), { timeout: 9000 });
+    } finally { await h.close(); }
+  }, 40_000);
+
   it("starts the owner's dispatch even when the tool catalog never answers", async () => {
     const h = await harness();
     try {

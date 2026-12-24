@@ -218,7 +218,8 @@ const MANUAL_TRIES = 6;
 const MANUAL_DISPATCHES = 20;
 /** A task stopped by a restart or by the older rule is taken up again while the owner's choice is this fresh. */
 const MANUAL_PICKUP_MS = 72 * 3600_000;
-const NOT_A_TRY = new Set<FailureClass>(["quota_exhausted", "rate_limited", "network"]);
+// A login that ran out in the night usually renews itself; the queue waits for it, and only a second refusal calls the owner.
+const NOT_A_TRY = new Set<FailureClass>(["quota_exhausted", "rate_limited", "network", "auth"]);
 export class AgentTaskService {
   private decisionWrites = new Map<string, Promise<AgentTask>>();
   private pendingSubmissions = new Map<string, Promise<SubmissionReceipt>>();
@@ -740,7 +741,7 @@ export class AgentTaskService {
     const series = dispatches.slice(dispatches.map(item => Boolean(item.auto)).lastIndexOf(false));
     const tries = series.filter(item => { const run = task.attempts.find(a => a.dispatchId === item.id); return run && run.outcome !== "unknown" && !(run.failureClass && NOT_A_TRY.has(run.failureClass)); }).length;
     const stop = task.effects?.some(effect => effect.state === "started" || effect.state === "unknown") ? "сначала нужно сверить исход внешнего действия"
-      : attempt.failureClass === "auth" ? "исполнителю нужен вход владельца"
+      : attempt.failureClass === "auth" && series.filter(item => task.attempts.find(a => a.dispatchId === item.id)?.failureClass === "auth").length > 1 ? "исполнителю нужен вход владельца"
       : attempt.failureClass === "model_unavailable" ? "выбранная модель недоступна"
         : (options.sameDefect ?? 0) >= 2 ? "три раза подряд одно и то же замечание без изменения результата"
           : tries >= MANUAL_TRIES || series.length >= MANUAL_DISPATCHES ? `сделано попыток: ${tries}, а результат всё ещё не принят` : undefined;
@@ -1304,7 +1305,7 @@ export class AgentTaskService {
     this.assertGoalOpen(task);
     dropProofPlan(task);
     task.proof = options.allowNetwork ? { attempt: 0, at: this.iso(), from: task.spec.checks?.length ?? 0, criteria: [], labels: [], omitted: [], packages: [], prepAttempts: 0, allowNetwork: true } : undefined;
-    task.pauseRequestedAt = undefined; task.nextAttemptAt = undefined; task.finishedAt = undefined; task.ownerReason = undefined; task.reviewPending = true; task.reviewsFrom = this.iso();
+    task.pauseRequestedAt = undefined; task.nextAttemptAt = undefined; task.finishedAt = undefined; task.ownerReason = undefined; task.reviewPending = true; task.reviewsFrom = this.iso(); if (task.asked) task.asked.rounds = 0;
     await this.setState(task, "awaiting_verification", "Проверяю сохранённый результат заново. Исполнитель не запускается.", "recheck", { by: identity.id, allowNetwork: options.allowNetwork === true });
     this.kick(); return task;
   }
@@ -1331,6 +1332,12 @@ export class AgentTaskService {
     if (!files.length && !tests.length) return false;
     // The newest requests stay: an old one was either shown already or no longer matters.
     task.asked = { files: [...old.files, ...files].slice(-10), tests: [...old.tests, ...tests].slice(-10), missing: old.missing, attempt, rounds };
+    const onlyShow = unconfirmed.some(item => item.needs === "show") && unconfirmed.every(item => item.needs === "show" || item.needs === "live" || !item.needs && item.status === "unverifiable");
+    if (rounds >= 2 && onlyShow) {
+      task.reviewPending = true;
+      await this.holdProof(task, "insufficient_evidence", `Судья дважды посмотрел показанное и просит ещё: ${[...files, ...tests].join(", ")}. Ошибок он не назвал, поэтому исполнителя не запускаю. Повторная проверка покажет и это.`, "recheck");
+      return true;
+    }
     if (rounds >= 2 || !unconfirmed.some(item => item.needs === "show") || !unconfirmed.every(item => item.needs === "show" || item.needs === "live" || !item.needs && item.status === "unverifiable")) return false; // No mark: the judge confirmed it with a wrong citation, and the next round settles that.
     task.asked.rounds = rounds + 1;
     dropProofPlan(task); task.reviewPending = true; task.nextAttemptAt = undefined;
@@ -1557,6 +1564,15 @@ export class AgentTaskService {
       if(note?.trim())task.nextStep=`Уточнение поручителя (${identity.id}): ${note.trim()}${task.nextStep?`\nПредыдущий следующий шаг и незавершённые требования: ${task.nextStep}`:""}`;
       if (action === "requeue") task.excludedExecutors = {};
       this.deps.locks.releaseOwner(task.id);
+      const chosen = task.handoff?.dispatches.at(-1);
+      if (task.spec.dispatch === "manual" && action === "continue" && chosen && chosen.attemptN !== undefined) {
+        // The answer goes to the executor the owner had chosen. The old dispatch is over, even if a restart left it open.
+        if (activeDispatch(task)) { chosen.state = "finished"; chosen.endedAt ??= task.attempts.at(-1)?.endedAt ?? this.iso(); }
+        chosen.stopped = undefined; task.ownerReason = undefined; task.reviewPending = false;
+        const stop = await this.continueManual(task, `Ответ владельца: ${note?.trim() ?? "продолжай"}`.slice(0, 1200));
+        if (stop) await this.holdManual(task, `Ответ владельца записан. Сама не продолжаю: ${stop}.`);
+        return task;
+      }
       await this.setState(task, "queued", `Возвращена в очередь (${identity.id})${note ? `: ${note}` : ""}.`, "resolved");
       this.kick();
     }
@@ -2427,7 +2443,7 @@ export class AgentTaskService {
         task.proof.obstacle = { code, text: (failed.length ? failed.map(result => `${describeCheck(result.check)}: ${result.detail.slice(-400)}`).join("\n") : unconfirmed.map(v => `${task.contract!.criteria.find(c => c.id === v.criterionId)?.description.slice(0, 160)}: ${v.reason}`).join("\n")).slice(0, 1500), action: "recheck", at: this.iso() };
       }
       // D-33: the work is done and what is left can be seen only live. Another run of the executor cannot show it.
-      if (reviewer?.level === "strong" && !modelStops && onlyLiveLeft(task, unconfirmed) && await this.reconcileEffects(task)) {
+      if (reviewer?.level === "strong" && (!modelStops || !modelOwnerReason || modelOwnerReason === "owner_decision" || modelOwnerReason === "unobtainable_info") && onlyLiveLeft(task, unconfirmed) && await this.reconcileEffects(task)) {
         review.decision = "owner_action"; task.reviewPending = false; task.nextStep = nextStep;
         const left = `Подтверждено ${verdicts.length - unconfirmed.length} из ${verdicts.length}. Остальное видно только вживую:\n${nextStep}`.slice(0, 1500);
         task.proof ??= { attempt: task.attempts.at(-1)?.n ?? 0, at: this.iso(), from: task.spec.checks?.length ?? 0, criteria: [], labels: [], omitted: [], packages: [], prepAttempts: 0 };

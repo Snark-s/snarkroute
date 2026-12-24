@@ -88,8 +88,11 @@ describe("the Acceptor plans and runs the proof itself", () => {
       return "accept";
     } });
     try {
-      const task = await h.submit(); await h.send(task.id); await vi.waitFor(() => expect(task.state, task.reason).toBe("verified"), { timeout: 100_000 });
-      expect(n).toBe(5); expect(h.run).toHaveBeenCalledTimes(3);
+      const task = await h.submit(); await h.send(task.id); await vi.waitFor(() => expect(task.proof?.obstacle?.code, task.reason).toBe("insufficient_evidence"), { timeout: 100_000 });
+      await vi.waitFor(() => expect([n, task.state]).toEqual([4, "paused"]), { timeout: 60_000 });
+      expect(h.run).toHaveBeenCalledTimes(2); expect(taskView(task)).toMatchObject({ action: { kind: "recheck" }, needsOwner: true });
+      await whenFree(() => h.service.recheck(task.id, h.owner)); await vi.waitFor(() => expect(task.state, task.reason).toBe("verified"), { timeout: 60_000 });
+      expect(n).toBe(5); expect(h.run).toHaveBeenCalledTimes(2);
     } finally { await h.close(); }
   }, 120_000);
 

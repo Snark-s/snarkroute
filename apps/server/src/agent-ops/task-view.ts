@@ -66,6 +66,7 @@ export function taskView(task: AgentTask): TaskView {
     const stage = PROOF_OBSTACLE_LABELS[obstacle.code];
     if (obstacle.action === "allow_network") return ask(stage, obstacle.text, "Готовый результат сохранён и ждёт только проверки.", "allow_network", "Разрешить загрузку пакетов");
     if (obstacle.code === "needs_live") return { ...ask(stage, obstacle.text, "Прими, перенеси в Мастерскую и посмотри. Не понравится, вернёшь на доработку.", "accept", "Принять"), reason: obstacle.text.slice(0, 1500) };
+    if (obstacle.code === "insufficient_evidence" && (task.asked?.rounds ?? 0) >= 2) return ask(stage, obstacle.text, "Результат сохранён. Повторная проверка не запускает исполнителя.", "recheck", "Проверить ещё раз");
     if (obstacle.code === "insufficient_evidence") return ask(stage, obstacle.text, "Это не ошибка в работе: по доступным данным нельзя судить о части требований.", "dispatch", "Уточнить или вернуть в работу");
     const redo = obstacle.code === "defect" || obstacle.code === "no_result";
     // Only a real defect or an empty attempt is a failure of the work; everything else is a failure to check it.
