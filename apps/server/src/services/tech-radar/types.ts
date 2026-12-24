@@ -44,7 +44,7 @@ export type Project = {
   /** The test task the owner's «Испытать» put into the shared queue (prepared, the owner dispatches it). */
   testHandoff?: { taskId: string; researchId: string; at: string };
 };
-export type RadarChoice = { provider: "codex-subscription" | "claude-subscription"; model: string; effort?: string; updatedAt: string };
+export type RadarChoice = { provider: "codex-subscription" | "claude-subscription" | "gemini-free"; model: string; effort?: string; updatedAt: string };
 export type Catalog = { schemaVersion: 1; review?: CatalogReview; projects: Project[]; jobs: Job[]; inventory: InventoryTool[]; telegram?: import("./telegram").TelegramSource[]; groupMigrationV1?: boolean;
   /** Messages waiting for White Rabbit, his last run and the tools he picked (owner, 09.12.2026). */
   rabbitPending?: import("./rabbit").RabbitMessage[];

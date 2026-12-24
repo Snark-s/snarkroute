@@ -52,7 +52,7 @@ export function validateAnalysis(value: unknown, snapshot: Snapshot): Analysis {
 }
 
 /** Uses the existing radar provider adapter. No paid fallback, tools, files or local configuration in the prompt. */
-export type RadarProvider = "codex-subscription" | "claude-subscription";
+export type RadarProvider = "codex-subscription" | "claude-subscription" | "gemini-free";
 /** The subscription that analyses by default (owner setting SNARKROUTE_TECH_RADAR_PROVIDER); the other is the spare. */
 export function preferredRadarProvider(): RadarProvider { return process.env.SNARKROUTE_TECH_RADAR_PROVIDER === "claude-subscription" ? "claude-subscription" : "codex-subscription"; }
 

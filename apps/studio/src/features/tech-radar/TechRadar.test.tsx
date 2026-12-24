@@ -25,7 +25,7 @@ describe("Tech Radar initial screen", () => {
     const markup = renderToStaticMarkup(createElement(AnalysisModelPanel, { busy: false, onSave: () => undefined, view: {
       choice: { provider: "codex-subscription", model: "gpt-5.6-luna", effort: "high", updatedAt: "2026-12-09T18:00:00Z" },
       options: { "codex-subscription": { models: [{ id: "default", label: "По умолчанию Codex CLI", efforts: ["low", "high"], available: true, resolvedModel: "gpt-5.6-luna" }, { id: "gpt-5.6-luna", label: "GPT-5.6 Luna", efforts: ["low", "high"], available: true }] },
-        "claude-subscription": { models: [{ id: "sonnet", label: "Sonnet", efforts: ["low"], available: false, reason: "квота" }] } }
+        "claude-subscription": { models: [{ id: "sonnet", label: "Sonnet", efforts: ["low"], available: false, reason: "квота" }] }, "gemini-free": { models: [] } }
     } }));
     expect(markup).toContain("Сейчас: Codex (подписка ChatGPT) · GPT-5.6 Luna · high"); expect(markup).toContain("По умолчанию Codex CLI (gpt-5.6-luna)"); expect(markup).toContain("Sonnet — недоступна: квота");
   });

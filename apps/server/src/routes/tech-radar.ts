@@ -100,7 +100,7 @@ export function registerTechRadarRoutes(app: FastifyInstance, service: TechRadar
   // The owner's analysis model for Tech Radar, from the live Codex/Claude lists.
   app.get("/api/tech-radar/analysis-model", async (_request, reply) => handle(reply, () => service.analysisModel()));
   app.put("/api/tech-radar/analysis-model", { bodyLimit: 4096 }, async (request, reply) => {
-    const parsed = z.object({ choice: z.object({ provider: z.enum(["codex-subscription", "claude-subscription"]), model: z.string().min(1).max(80), effort: z.string().regex(/^[a-z]{2,16}$/).optional() }).strict().nullable() }).strict().safeParse(request.body);
+    const parsed = z.object({ choice: z.object({ provider: z.enum(["codex-subscription", "claude-subscription", "gemini-free"]), model: z.string().min(1).max(80), effort: z.string().regex(/^[a-z]{2,16}$/).optional() }).strict().nullable() }).strict().safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "Нужен choice {provider, model, effort?} или null." });
     return handle(reply, async () => ({ choice: await service.setAnalysisModel(parsed.data.choice) }));
   });

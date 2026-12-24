@@ -1,3 +1,4 @@
+import { GEMINI_FREE_MODELS, geminiFreeGenerateText } from "../providers/gemini-free";
 import { spawn, type ChildProcess } from "node:child_process";
 import { readCodexSession } from "./codex-cli";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -53,6 +54,7 @@ export type RadarPolzaInvoker = (body: Record<string, unknown>, signal?: AbortSi
 export type RadarClaudeCli = (request: RadarModelRequest) => Promise<RadarClaudeCliResult>;
 export type RadarClaudeCliResult = { text: string; model: string; webSearch: boolean };
 export type RadarInvokerOptions = {
+  geminiFree?: typeof geminiFreeGenerateText;
   claudeCli?: RadarClaudeCli;
   polzaInvoker?: RadarPolzaInvoker;
   polzaTimeoutMs?: number;
@@ -178,7 +180,22 @@ export function createDefaultRadarModelInvoker(options: RadarInvokerOptions = {}
   const polzaTimeoutMs = options.polzaTimeoutMs ?? configuredPolzaTimeoutMs();
 
   return async request => {
-    if (request.readOnlyJson && !["claude-subscription", "codex-subscription"].includes(request.provider)) throw new Error("Source-only analysis requires a subscription provider; paid fallback is disabled.");
+    if (request.readOnlyJson && !["claude-subscription", "codex-subscription", "gemini-free"].includes(request.provider)) throw new Error("Source-only analysis requires a subscription or the free Gemini channel; paid fallback is disabled.");
+    if (request.provider === "gemini-free") {
+      // The free channel has its own no-billing key and never falls back to the paid one. It takes no schema argument,
+      // so the schema travels in the system prompt and the caller validates the answer.
+      const schema = request.outputSchema ? `\n\nОтветь только JSON по этой схеме: ${JSON.stringify(request.outputSchema)}` : "";
+      // An automatic run names no Gemini model: the channel's own list then goes best first, the next one on a refusal.
+      const models: readonly string[] = request.model.startsWith("gemini-") ? [request.model] : GEMINI_FREE_MODELS;
+      let refusal: unknown;
+      for (const model of models) {
+        try {
+          const result = await (options.geminiFree ?? geminiFreeGenerateText)({ prompt: request.prompt, systemPrompt: request.systemPrompt + schema, model, signal: AbortSignal.timeout(300_000) });
+          return { text: result.text, provider: request.provider, model: result.model, webSearch: false };
+        } catch (error) { refusal = error; }
+      }
+      throw refusal;
+    }
     if (request.provider === "codex-subscription") return runCodexRadarCli(request);
     if (request.provider === "gemini") {
       const result = await createGeminiClient().generateText(request.model, [{ text: request.prompt }], request.systemPrompt);
