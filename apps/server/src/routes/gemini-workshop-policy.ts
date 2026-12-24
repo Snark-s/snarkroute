@@ -301,6 +301,7 @@ function requirePrompt(value: unknown, limit: number): string {
 }
 
 export type GeminiChatRequest = {
+  history?: GeminiHistoryTurn[];
   channel: GeminiChannel;
   model: string;
   prompt: string;
@@ -309,8 +310,33 @@ export type GeminiChatRequest = {
   confirm?: string;
 };
 
+export type GeminiHistoryTurn = { role: "user" | "model"; text: string };
+export const GEMINI_HISTORY_MAX_CHARS = 32_000;
+export const GEMINI_HISTORY_MAX_TURNS = 40;
+
+/** Earlier turns of the same conversation; bounded, because every one of them is paid for again. */
+export function validateGeminiHistory(value: unknown): GeminiHistoryTurn[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > GEMINI_HISTORY_MAX_TURNS) throw new Error(`history — не больше ${GEMINI_HISTORY_MAX_TURNS} реплик.`);
+  let total = 0;
+  return value.map(item => {
+    const turn = item as { role?: unknown; text?: unknown } | null;
+    if (!turn || (turn.role !== "user" && turn.role !== "model") || typeof turn.text !== "string") throw new Error("Реплика history: role user или model и text.");
+    total += turn.text.length;
+    if (total > GEMINI_HISTORY_MAX_CHARS) throw new Error(`История разговора длиннее ${GEMINI_HISTORY_MAX_CHARS} знаков.`);
+    return { role: turn.role, text: turn.text };
+  });
+}
+
+/** What the model actually receives: the adapter takes one text, so earlier turns travel as a transcript. */
+export function geminiChatPrompt(input: { prompt: string; history?: GeminiHistoryTurn[] }): string {
+  if (!input.history?.length) return input.prompt;
+  const transcript = input.history.map(turn => `${turn.role === "user" ? "[Пользователь]" : "[Ты]"}: ${turn.text}`).join("\n\n");
+  return `Продолжение разговора. Сначала прежние реплики, затем новое сообщение — ответь на него.\n\n${transcript}\n\n[Новое сообщение пользователя]: ${input.prompt}`;
+}
+
 export function validateGeminiChat(data: unknown): GeminiChatRequest {
-  const value = requireObject(data, ["channel", "model", "prompt", "maxTokens", "attachments", "confirm"]);
+  const value = requireObject(data, ["channel", "model", "prompt", "maxTokens", "attachments", "confirm", "history"]);
   const model = typeof value.model === "string" ? value.model.trim() : "";
   if (!GEMINI_MODEL_ID.test(model)) throw new Error("Некорректный идентификатор модели Gemini.");
   if (typeof value.maxTokens !== "number" || !Number.isInteger(value.maxTokens) || value.maxTokens < 1 || value.maxTokens > 4096) {
@@ -320,6 +346,7 @@ export function validateGeminiChat(data: unknown): GeminiChatRequest {
     channel: requireChannel(value.channel),
     model,
     prompt: requirePrompt(value.prompt, 8000),
+    history: validateGeminiHistory(value.history),
     maxTokens: value.maxTokens,
     attachments: validateGeminiAttachments(value.attachments),
     ...(typeof value.confirm === "string" ? { confirm: value.confirm } : {})

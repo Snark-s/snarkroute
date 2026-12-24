@@ -8,6 +8,7 @@ import {
   geminiFreeModels,
   geminiModelLabel,
   geminiModelName,
+  geminiHistory,
   geminiPriceConfirmed,
   geminiPriceLabel,
   geminiRateLabel,
@@ -157,5 +158,19 @@ describe("Gemini panel view: attachments and budget line", () => {
     expect(geminiBudgetLine(status)).toBe("Неделя: лимит 2.00 $ · потрачено 0.1000 $ · в резерве 0.0000 $ · осталось 1.9000 $");
     expect(geminiBudgetLine({ ...status, budget: { ...status.budget, limitSet: false } })).toContain("не задан");
     expect(geminiBudgetLine(undefined)).toContain("неизвестен");
+  });
+});
+
+describe("Gemini panel conversation memory", () => {
+  const turn = (role: "owner" | "gemini", text: string, channel: "paid" | "free", chat = true) => ({ role, text, channel, chat });
+  const turns = [turn("owner", "платный вопрос", "paid"), turn("gemini", "ответ", "paid"), turn("owner", "нарисуй", "paid", false), turn("gemini", "готово", "paid", false),
+    turn("owner", "бесплатный", "free"), turn("gemini", "да", "free")];
+  it("never carries paid turns to the free channel and skips pictures", () => {
+    expect(geminiHistory(turns, "free").map(item => item.text)).toEqual(["бесплатный", "да"]);
+    expect(geminiHistory(turns, "paid").map(item => item.text)).toEqual(["платный вопрос", "ответ", "бесплатный", "да"]);
+  });
+  it("drops the oldest pairs when the conversation grows too long", () => {
+    const long = [turn("owner", "a".repeat(20_000), "paid"), turn("gemini", "b", "paid"), turn("owner", "c".repeat(20_000), "paid"), turn("gemini", "d", "paid")];
+    expect(geminiHistory(long, "paid").map(item => item.text[0])).toEqual(["c", "d"]);
   });
 });

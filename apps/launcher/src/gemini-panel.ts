@@ -191,3 +191,25 @@ export function geminiBudgetLine(status: GeminiPanelStatus | undefined): string 
   if (!limitSet) return "Недельный лимит gemini не задан — платные запросы заблокированы.";
   return `Неделя: лимит ${limitUsd.toFixed(2)} $ · потрачено ${spentUsd.toFixed(4)} $ · в резерве ${reservedUsd.toFixed(4)} $ · осталось ${remainingUsd.toFixed(4)} $`;
 }
+
+export type GeminiHistorySource = { role: "owner" | "gemini"; text: string; channel: "paid" | "free"; chat: boolean; pending?: boolean };
+/** Must stay within the server's bound. */
+const HISTORY_MAX_CHARS = 32_000;
+const HISTORY_MAX_PAIRS = 20;
+
+/**
+ * The newest question-answer pairs that fit. On the free channel only turns already made there are sent:
+ * Google may train on them, so nothing said on the paid channel may leak into it.
+ */
+export function geminiHistory(turns: GeminiHistorySource[], channel: "paid" | "free"): Array<{ role: "user" | "model"; text: string }> {
+  const usable = turns.filter(turn => turn.chat && !turn.pending && (channel === "paid" || turn.channel === "free"));
+  const history: Array<{ role: "user" | "model"; text: string }> = [];
+  let total = 0;
+  for (let index = usable.length - 2; index >= 0 && history.length < HISTORY_MAX_PAIRS * 2; index -= 2) {
+    const question = usable[index]!, answer = usable[index + 1]!;
+    total += question.text.length + answer.text.length;
+    if (total > HISTORY_MAX_CHARS) break;
+    history.unshift({ role: "user", text: question.text }, { role: "model", text: answer.text });
+  }
+  return history;
+}

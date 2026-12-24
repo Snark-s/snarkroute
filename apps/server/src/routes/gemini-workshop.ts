@@ -14,6 +14,7 @@ import { isLoopbackAddress, isLoopbackHost } from "./after-effects";
 import {
   classifyGeminiModels,
   estimateGeminiTextUsd,
+  geminiChatPrompt,
   geminiBudgetUnavailable,
   geminiBudgetView,
   geminiFreeChannelState,
@@ -171,7 +172,7 @@ export function chatQuote(input: ReturnType<typeof validateGeminiChat>):
   if (!pricing) {
     return { ok: false, error: `Модель ${input.model} не поддержана текстовым маршрутом адаптера. Поддержаны: ${Object.keys(support.text).join(", ")}.` };
   }
-  const estimate = estimateGeminiTextUsd(pricing, { promptChars: input.prompt.length, imageCount: input.attachments.length, maxOutputTokens: input.maxTokens });
+  const estimate = estimateGeminiTextUsd(pricing, { promptChars: geminiChatPrompt(input).length, imageCount: input.attachments.length, maxOutputTokens: input.maxTokens });
   return { ok: true, pricing, price: textPriceView(pricing, support, estimate) };
 }
 
@@ -236,9 +237,9 @@ async function channelToken(channel: GeminiChannel): Promise<{ token: string }> 
 }
 
 /** The free chat: the Workshop's own free provider, one attempt with its bounded retries, never the paid key. */
-export async function runGeminiFreeChat(input: { model: string; prompt: string; maxTokens: number; attachments: GeminiAttachment[] }, options: { signal?: AbortSignal; fetchImpl?: typeof fetch } = {}) {
+export async function runGeminiFreeChat(input: { model: string; prompt: string; history?: Array<{ role: "user" | "model"; text: string }>; maxTokens: number; attachments: GeminiAttachment[] }, options: { signal?: AbortSignal; fetchImpl?: typeof fetch } = {}) {
   resolveGeminiChannelKey("free", process.env);
-  try { return await geminiFreeGenerateText({ model: input.model, prompt: input.prompt, maxOutputTokens: input.maxTokens, images: input.attachments, ...options }); }
+  try { return await geminiFreeGenerateText({ model: input.model, prompt: geminiChatPrompt(input), maxOutputTokens: input.maxTokens, images: input.attachments, ...options }); }
   catch (error) { recordModelProviderFailure(GEMINI_FREE_PROVIDER, error); throw error; }
 }
 
@@ -410,7 +411,7 @@ export async function registerGeminiWorkshopRoutes(app: FastifyInstance) {
       const result = await runGeminiTextRoute({
         token,
         model: input.model,
-        prompt: input.prompt,
+        prompt: geminiChatPrompt(input),
         maxTokens: input.maxTokens,
         attachments: input.attachments,
         allowPaid: input.channel === "paid",

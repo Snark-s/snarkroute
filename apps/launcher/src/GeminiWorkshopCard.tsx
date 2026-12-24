@@ -6,6 +6,7 @@ import {
   geminiBudgetLine,
   geminiConfirmLabel,
   geminiFreeModels,
+  geminiHistory,
   geminiModelLabel,
   geminiModelName,
   geminiPriceLabel,
@@ -28,7 +29,7 @@ type StatusResponse = GeminiPanelStatus & {
   channels: GeminiPanelStatus["channels"] & { paid: { keyEnv: string }; free: { keyEnv: string } };
 };
 type Attachment = { name: string; dataUri: string };
-type ChatTurn = { role: "owner" | "gemini"; text: string; pending?: boolean; model?: string; cost?: string; image?: { dataBase64: string; filename: string; savedAs: string } };
+type ChatTurn = { role: "owner" | "gemini"; text: string; channel: "paid" | "free"; chat: boolean; pending?: boolean; model?: string; cost?: string; image?: { dataBase64: string; filename: string; savedAs: string } };
 
 export function GeminiWorkshopTile() {
   return <div className="appCard">
@@ -140,6 +141,10 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
   const selectedId = selected?.id ?? "";
   const attachmentKey = attachments.map(item => item.dataUri.length).join(",");
 
+  /** Earlier turns that go along with the next question, and so are part of its price. */
+  const history = mode === "chat" ? geminiHistory(turns, free ? "free" : "paid") : [];
+  const historyKey = history.map(turn => turn.text.length).join(",");
+
   /** Price of exactly this request, asked of the server before anything can be spent. Nothing is generated here. */
   useEffect(() => {
     if (mode === "catalog" || channel !== "paid" || !selectedId || !prompt.trim() || busy) {
@@ -154,7 +159,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
           const result = await call(mode === "image" ? "image/estimate" : "chat/estimate", {
             channel, model: selectedId, prompt,
             ...(attachments.length ? { attachments: attachments.map(item => item.dataUri) } : {}),
-            ...(mode === "image" ? { aspectRatio, imageSize: size } : { maxTokens })
+            ...(mode === "image" ? { aspectRatio, imageSize: size } : { maxTokens, history })
           }) as { estimatedUsd: number | null; price: { currency: string }; allowed: boolean; reason?: string };
           if (ticket !== estimateRequest.current) return;
           setEstimate({
@@ -173,7 +178,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
       })();
     }, 400);
     return () => { clearTimeout(timer); };
-  }, [call, mode, channel, selectedId, prompt, maxTokens, aspectRatio, size, attachmentKey, attachments, busy]);
+  }, [call, mode, channel, selectedId, prompt, maxTokens, aspectRatio, size, attachmentKey, attachments, busy, historyKey]);
 
   /** A changed estimate invalidates the owner's confirmation: the checkbox always refers to the shown number. */
   useEffect(() => { setConfirmed(false); }, [estimate?.estimatedUsd]);
@@ -191,7 +196,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
     if (block) { setNotice(block); return; }
     setBusy(true); setError(""); setNotice("");
     const question = prompt;
-    const asked: ChatTurn = { role: "owner", text: question + (attachments.length ? ` · вложений: ${attachments.length}` : "") };
+    const asked: ChatTurn = { role: "owner", channel: free ? "free" : "paid", chat: mode === "chat", text: question + (attachments.length ? ` · вложений: ${attachments.length}` : "") };
     setTurns(previous => [...previous, { ...asked, pending: true }]);
     setPrompt("");
     try {
@@ -199,14 +204,14 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
         channel, model: selected!.id, prompt: question,
         ...(attachments.length ? { attachments: attachments.map(item => item.dataUri) } : {}),
         ...(channel === "paid" ? { confirm: GEMINI_PAID_CONFIRM } : {}),
-        ...(mode === "image" ? { aspectRatio, imageSize: size } : { maxTokens })
+        ...(mode === "image" ? { aspectRatio, imageSize: size } : { maxTokens, history })
       };
       const result = await call(mode === "image" ? "image" : "chat", payload) as {
         text?: string; image?: { dataBase64: string; filename: string; savedAs: string };
         actualUsd: number | null; estimatedUsd: number; model: string; budget: GeminiPanelStatus["budget"];
       };
       setTurns(previous => [...previous.filter(turn => !turn.pending), asked, {
-        role: "gemini",
+        role: "gemini", channel: asked.channel, chat: asked.chat,
         text: result.text || (result.image ? "Изображение готово." : "Пустой ответ."),
         model: result.model,
         cost: result.estimatedUsd === 0 ? "бесплатный канал" : `оценка ${result.estimatedUsd.toFixed(4)} $${result.actualUsd !== null ? ` · факт ${result.actualUsd.toFixed(6)} $` : ""}`,
@@ -346,7 +351,14 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
           <span>{geminiConfirmLabel(estimate, estimatePending)}{estimate?.reason ? ` ${estimate.reason}` : ""}</span>
         </label>}
         {block && prompt.trim() && <p className="geminiBlocked" role="status">{block}</p>}
-        <small className="geminiHint">Каждый вопрос уходит отдельно: прошлых реплик модель не видит.</small>
+        {mode === "chat"
+          ? <div className="geminiMemory">
+              <small className="geminiHint">{history.length
+                ? `Модель видит прошлых реплик: ${history.length}. Они входят в цену каждого нового вопроса; картинки из них повторно не отправляются.`
+                : "Начало разговора: прошлых реплик к вопросу не прикладывается."}</small>
+              {turns.length > 0 && <button type="button" className="geminiRefresh" disabled={busy} onClick={() => { setTurns([]); setConfirmed(false); }}>Новый разговор</button>}
+            </div>
+          : <small className="geminiHint">Картинки рисуются по одному запросу, переписка к нему не прикладывается.</small>}
       </div>
     </section>}
 

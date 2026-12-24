@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
+import { geminiChatPrompt, validateGeminiHistory,
   classifyGeminiModels,
   estimateGeminiTextUsd,
   geminiBudgetUnavailable,
@@ -213,7 +213,7 @@ describe("Gemini panel: attachments only from an explicit choice", () => {
 describe("Gemini panel: request validation", () => {
   it("accepts a well-formed chat request", () => {
     expect(validateGeminiChat({ channel: "paid", model: "gemini-3.8-flash", prompt: "Привет", maxTokens: 512, confirm: GEMINI_PAID_CONFIRM }))
-      .toEqual({ channel: "paid", model: "gemini-3.8-flash", prompt: "Привет", maxTokens: 512, attachments: [], confirm: GEMINI_PAID_CONFIRM });
+      .toEqual({ channel: "paid", model: "gemini-3.8-flash", prompt: "Привет", history: [], maxTokens: 512, attachments: [], confirm: GEMINI_PAID_CONFIRM });
   });
   it("rejects unknown fields, bad models, empty prompts and token limits", () => {
     for (const bad of [
@@ -255,5 +255,19 @@ describe("Gemini panel: no secret ever leaves the server", () => {
     expect(redactGeminiSecrets("key=AIzaSyUnknownKeyValue12345 failed", [])).not.toContain("AIzaSyUnknownKeyValue12345");
     expect(redactGeminiSecrets("x".repeat(5000), []).length).toBe(2000);
     expect(redactGeminiSecrets(undefined, [PAID_KEY])).toBe("");
+  });
+});
+
+describe("Gemini conversation memory", () => {
+  it("sends the question alone at the start and a transcript afterwards", () => {
+    expect(geminiChatPrompt({ prompt: "Привет" })).toBe("Привет");
+    const text = geminiChatPrompt({ prompt: "а теперь?", history: [{ role: "user", text: "раз" }, { role: "model", text: "два" }] });
+    expect(text).toContain("[Пользователь]: раз");
+    expect(text).toContain("[Ты]: два");
+    expect(text.endsWith("а теперь?")).toBe(true);
+  });
+  it("refuses an oversized or malformed history", () => {
+    expect(() => validateGeminiHistory([{ role: "system", text: "x" }])).toThrow();
+    expect(() => validateGeminiHistory([{ role: "user", text: "x".repeat(32_001) }])).toThrow();
   });
 });
