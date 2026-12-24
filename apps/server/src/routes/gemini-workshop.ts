@@ -11,6 +11,8 @@ import { isLoopbackAddress, isLoopbackHost } from "./after-effects";
 import {
   classifyGeminiModels,
   estimateGeminiTextUsd,
+  geminiBudgetUnavailable,
+  geminiBudgetView,
   geminiFreeChannelState,
   geminiKeySeparation,
   geminiSpendDecision,
@@ -25,6 +27,7 @@ import {
   validateGeminiChat,
   validateGeminiImage,
   type GeminiAttachment,
+  type GeminiBudgetView,
   type GeminiChannel,
   type GeminiPriceView
 } from "./gemini-workshop-policy";
@@ -63,24 +66,38 @@ function safeError(error: unknown): string {
   return redactGeminiSecrets(error instanceof Error ? error.message : String(error), secrets());
 }
 
-async function geminiBudget() {
-  const ops = await agentOpsInstance();
-  const status = await ops?.providerSpend.status([PROVIDER]);
-  const week = status?.providers.find(entry => entry.provider === PROVIDER);
-  return {
-    weekStart: status?.weekStart ?? null,
-    limitSet: Boolean(week?.limit),
-    limitUsd: week?.limitUsd ?? 0,
-    spentUsd: week?.spentUsd ?? 0,
-    reservedUsd: week?.reservedUsd ?? 0,
-    remainingUsd: week?.remainingUsd ?? 0
-  };
+type BudgetSource = { providerSpend: { status(providers: string[]): Promise<{ weekStart: string; providers: readonly { provider: string; limit: unknown; limitUsd: number; spentUsd: number; reservedUsd: number; remainingUsd: number }[] }> } };
+type FreeSource = { tasks: { get(id: string): { id: string; state: string; title: string } | undefined } };
+
+/**
+ * The weekly envelope of the existing provider ledger. When agent-ops is still starting or closing the
+ * panel must still answer: an unreadable envelope is reported as unknown and keeps paid calls blocked,
+ * instead of failing the whole status route and leaving the owner with a blank page.
+ */
+export async function geminiBudgetFrom(load: () => Promise<BudgetSource | null>): Promise<GeminiBudgetView> {
+  try {
+    const ops = await load();
+    if (!ops) return geminiBudgetUnavailable("служба задач Мастерской ещё не подключена");
+    return geminiBudgetView(await ops.providerSpend.status([PROVIDER]));
+  } catch (error) {
+    return geminiBudgetUnavailable(safeError(error));
+  }
+}
+
+async function geminiBudget(): Promise<GeminiBudgetView> {
+  return geminiBudgetFrom(agentOpsInstance as () => Promise<BudgetSource | null>);
+}
+
+/** Same rule for the free channel: when the dependent task cannot be read, the choice stays switched off. */
+export async function freeChannelFrom(load: () => Promise<FreeSource | null>) {
+  let task: { id: string; state: string; title: string } | undefined;
+  try { task = (await load())?.tasks.get(GEMINI_FREE_DEPENDENCY_TASK); }
+  catch { task = undefined; }
+  return geminiFreeChannelState(task ? { id: task.id, state: task.state, title: task.title } : undefined, process.env);
 }
 
 async function freeChannel() {
-  const ops = await agentOpsInstance();
-  const task = ops?.tasks.get(GEMINI_FREE_DEPENDENCY_TASK);
-  return geminiFreeChannelState(task ? { id: task.id, state: task.state, title: task.title } : undefined, process.env);
+  return freeChannelFrom(agentOpsInstance as () => Promise<FreeSource | null>);
 }
 
 /**
@@ -291,7 +308,7 @@ export async function registerGeminiWorkshopRoutes(app: FastifyInstance) {
     if (!quote.ok) return reply.code(409).send({ ok: false, error: quote.error });
     const budget = await geminiBudget();
     const decision = geminiSpendDecision({
-      channel: input.channel, price: quote.price, remainingUsd: budget.remainingUsd, limitSet: budget.limitSet, confirm: GEMINI_PAID_CONFIRM
+      channel: input.channel, price: quote.price, remainingUsd: budget.remainingUsd, limitSet: budget.limitSet, budgetAvailable: budget.available, confirm: GEMINI_PAID_CONFIRM
     });
     return {
       ok: true,
@@ -319,7 +336,7 @@ export async function registerGeminiWorkshopRoutes(app: FastifyInstance) {
     const price = await imagePriceView(input.model);
     const budget = await geminiBudget();
     const decision = geminiSpendDecision({
-      channel: input.channel, price, remainingUsd: budget.remainingUsd, limitSet: budget.limitSet, confirm: GEMINI_PAID_CONFIRM
+      channel: input.channel, price, remainingUsd: budget.remainingUsd, limitSet: budget.limitSet, budgetAvailable: budget.available, confirm: GEMINI_PAID_CONFIRM
     });
     return {
       ok: true,
@@ -344,7 +361,7 @@ export async function registerGeminiWorkshopRoutes(app: FastifyInstance) {
     if (!quote.ok) return reply.code(409).send({ ok: false, error: quote.error });
     const { pricing, price } = quote;
     const budget = await geminiBudget();
-    const decision = geminiSpendDecision({ channel: input.channel, price, remainingUsd: budget.remainingUsd, limitSet: budget.limitSet, confirm: input.confirm });
+    const decision = geminiSpendDecision({ channel: input.channel, price, remainingUsd: budget.remainingUsd, limitSet: budget.limitSet, budgetAvailable: budget.available, confirm: input.confirm });
     if (!decision.allowed) return reply.code(402).send({ ok: false, error: decision.reason, price, budget });
     if (busy) return reply.code(409).send({ ok: false, error: "Панель Gemini уже выполняет запрос." });
     let token: string;
@@ -403,7 +420,7 @@ export async function registerGeminiWorkshopRoutes(app: FastifyInstance) {
     }
     const price = await imagePriceView(input.model);
     const budget = await geminiBudget();
-    const decision = geminiSpendDecision({ channel: input.channel, price, remainingUsd: budget.remainingUsd, limitSet: budget.limitSet, confirm: input.confirm });
+    const decision = geminiSpendDecision({ channel: input.channel, price, remainingUsd: budget.remainingUsd, limitSet: budget.limitSet, budgetAvailable: budget.available, confirm: input.confirm });
     if (!decision.allowed) return reply.code(402).send({ ok: false, error: decision.reason, price, budget });
     if (busy) return reply.code(409).send({ ok: false, error: "Панель Gemini уже выполняет запрос." });
     let token: string;

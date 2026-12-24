@@ -117,6 +117,13 @@ describe("Gemini panel view: a paid run never starts by itself", () => {
     expect(geminiSubmitBlock({ ...ready, status: { ...status, channels: { ...status.channels, paid: { configured: false, status: "", note: "" } } } }))
       .toContain("ключ Gemini не настроен");
   });
+  it("blocks the paid run while the weekly envelope cannot be read, with the server's own reason", () => {
+    const unreadable = { ...status, budget: { ...status.budget, available: false, note: "Недельный конверт провайдера gemini сейчас не читается (служба задач останавливается)." } };
+    expect(geminiSubmitBlock({ ...ready, status: unreadable })).toBe(unreadable.budget.note);
+    // An unreadable envelope must not be read as a full one even when the numbers look spendable.
+    expect(geminiSubmitBlock({ ...ready, status: { ...unreadable, budget: { ...unreadable.budget, limitSet: true, remainingUsd: 2 } } })).toBe(unreadable.budget.note);
+    expect(geminiBudgetLine(unreadable)).toBe(unreadable.budget.note);
+  });
   it("keeps the free channel unavailable until its own task is accepted", () => {
     expect(geminiSubmitBlock({ ...ready, channel: "free" })).toContain("t-20261219-bd229c80");
     const accepted = { ...status, channels: { ...status.channels, free: { ...status.channels.free, selectable: true, note: "" } } };

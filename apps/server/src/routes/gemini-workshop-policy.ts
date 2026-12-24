@@ -5,6 +5,8 @@
  * no automatic generation) is testable in isolation.
  */
 
+/** The existing provider id of the weekly money envelope; the panel never opens a second account. */
+export const GEMINI_PROVIDER = "gemini";
 export const GEMINI_PAID_KEY_ENV = "GEMINI_API_KEY";
 /** Separate project key without billing. The paid key is never reused for the free channel. */
 export const GEMINI_FREE_KEY_ENV = "GEMINI_FREE_API_KEY";
@@ -121,6 +123,42 @@ export function estimateGeminiTextUsd(
   return Number(usd.toFixed(8));
 }
 
+/** The weekly provider envelope as the panel shows it. `available: false` means unknown, never zero or unlimited. */
+export type GeminiBudgetView = {
+  weekStart: string | null;
+  limitSet: boolean;
+  limitUsd: number;
+  spentUsd: number;
+  reservedUsd: number;
+  remainingUsd: number;
+  available: boolean;
+  note: string;
+};
+type GeminiProviderWeekLike = { provider: string; limit?: unknown; limitUsd?: number; spentUsd?: number; reservedUsd?: number; remainingUsd?: number };
+
+/** Reads the existing provider envelope; a missing row is «limit not set», not free money. */
+export function geminiBudgetView(status: { weekStart?: string | null; providers?: readonly GeminiProviderWeekLike[] } | null | undefined): GeminiBudgetView {
+  const week = status?.providers?.find(entry => entry.provider === GEMINI_PROVIDER);
+  return {
+    weekStart: status?.weekStart ?? null,
+    limitSet: Boolean(week?.limit),
+    limitUsd: week?.limitUsd ?? 0,
+    spentUsd: week?.spentUsd ?? 0,
+    reservedUsd: week?.reservedUsd ?? 0,
+    remainingUsd: week?.remainingUsd ?? 0,
+    available: true,
+    note: ""
+  };
+}
+
+/** The envelope could not be read (service starting, closing, storage busy): say so instead of inventing a remainder. */
+export function geminiBudgetUnavailable(detail: string): GeminiBudgetView {
+  return {
+    weekStart: null, limitSet: false, limitUsd: 0, spentUsd: 0, reservedUsd: 0, remainingUsd: 0, available: false,
+    note: `Недельный конверт провайдера ${GEMINI_PROVIDER} сейчас не читается (${detail}). Платные запросы заблокированы, остаток не выдумывается.`
+  };
+}
+
 /**
  * The only place that may permit a paid Gemini call. Unknown price, missing confirmation or an exhausted
  * weekly envelope all refuse; nothing here can run by itself.
@@ -130,6 +168,8 @@ export function geminiSpendDecision(input: {
   price: GeminiPriceView;
   remainingUsd: number;
   limitSet: boolean;
+  /** False when the weekly envelope could not be read at all; an unknown envelope may not be spent against. */
+  budgetAvailable?: boolean;
   confirm?: unknown;
 }): { allowed: boolean; reserveUsd: number; reason?: string } {
   if (input.channel === "free") return { allowed: true, reserveUsd: 0 };
@@ -141,6 +181,9 @@ export function geminiSpendDecision(input: {
   }
   if (input.price.estimatedUsd === null || !(input.price.estimatedUsd > 0)) {
     return { allowed: false, reserveUsd: 0, reason: "Стоимость этого запроса не рассчитана: платный вызов без подтверждённой оценки не выполняется." };
+  }
+  if (input.budgetAvailable === false) {
+    return { allowed: false, reserveUsd: 0, reason: `Недельный конверт провайдера ${GEMINI_PROVIDER} сейчас не читается: платный вызов заблокирован до того, как конверт ответит.` };
   }
   if (!input.limitSet) {
     return { allowed: false, reserveUsd: 0, reason: "Недельный лимит провайдера gemini не задан: Мастерская → Система → «Деньги провайдеров»." };

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildServer } from "../app";
 import { geminiAdapterSupport } from "../providers/gemini-catalog";
-import { chatQuote, runGeminiImageRoute, runGeminiTextRoute, textPriceView } from "./gemini-workshop";
+import { chatQuote, freeChannelFrom, geminiBudgetFrom, runGeminiImageRoute, runGeminiTextRoute, textPriceView } from "./gemini-workshop";
+import { AgentOpsError } from "../agent-ops/tasks";
 import { geminiPriceConfirmed, geminiSpendDecision, GEMINI_PAID_CONFIRM, validateGeminiAttachments, validateGeminiChat } from "./gemini-workshop-policy";
 
 const KEY = "AIzaTestOnlyKeyValue00000000";
@@ -102,6 +103,30 @@ describe("Gemini Workshop panel routes", () => {
     const body = JSON.parse(String(init.body));
     expect(body.generationConfig.maxOutputTokens).toBe(256);
     expect(body.contents[0].parts.at(-1).inlineData.mimeType).toBe("image/png");
+  });
+
+  it("answers an honest unknown envelope instead of failing the status route when agent-ops is not ready", async () => {
+    // Exactly what a starting or closing Workshop throws from the existing provider ledger.
+    const closing = await geminiBudgetFrom(async () => { throw new AgentOpsError("SERVICE_CLOSED", "Служба задач останавливается.", {}, 503); });
+    expect(closing).toMatchObject({ available: false, limitSet: false, remainingUsd: 0 });
+    expect(closing.note).toContain("Служба задач останавливается.");
+    const missing = await geminiBudgetFrom(async () => null);
+    expect(missing).toMatchObject({ available: false, limitSet: false });
+    const ready = await geminiBudgetFrom(async () => ({
+      providerSpend: { status: async () => ({ weekStart: "2026-12-21T21:00:00.000Z", providers: [{ provider: "gemini", limit: { amount: 2, currency: "USD" }, limitUsd: 2, spentUsd: 0, reservedUsd: 0, remainingUsd: 2 }] }) }
+    }));
+    expect(ready).toMatchObject({ available: true, limitSet: true, limitUsd: 2, remainingUsd: 2 });
+  });
+
+  it("keeps the free channel switched off when the dependent task cannot be read", async () => {
+    vi.stubEnv("GEMINI_API_KEY", KEY);
+    vi.stubEnv("GEMINI_FREE_API_KEY", "AIzaFreeProjectKeyOnlyForTest");
+    const broken = await freeChannelFrom(async () => { throw new AgentOpsError("SERVICE_CLOSED", "Служба задач останавливается.", {}, 503); });
+    expect(broken.selectable).toBe(false);
+    expect(broken.note).toContain("t-20261219-bd229c80");
+    expect(JSON.stringify(broken)).not.toContain(KEY);
+    const accepted = await freeChannelFrom(async () => ({ tasks: { get: () => ({ id: "t-20261219-bd229c80", state: "verified", title: "Hydrogen" }) } }));
+    expect(accepted.selectable).toBe(true);
   });
 
   it("saves a generated image through the existing image runner", async () => {

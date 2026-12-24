@@ -193,6 +193,18 @@ try {
   const freeRun = await call("POST", "chat", { channel: "free", model: "gemini-3.8-flash", prompt: "Привет", maxTokens: 64 });
   check(freeRun.status >= 400 && /ключ|подключение/i.test(String(freeRun.body.error)), `бесплатный канал не падает на платный ключ: ${freeRun.body.error}`);
 
+  // 5b. A weekly envelope that cannot be read at all: the panel must stay open and honest, not blank.
+  const realSpendStatus = ops.providerSpend.status.bind(ops.providerSpend);
+  ops.providerSpend.status = (async () => { throw new Error("Служба задач останавливается."); }) as typeof ops.providerSpend.status;
+  const blind = await call("GET", "status");
+  check(blind.status === 200 && blind.body.ok === true, `статус отвечает и с нечитаемым конвертом (HTTP ${blind.status}), а не роняет всю страницу`);
+  check(blind.body.budget?.available === false && /не читается/.test(String(blind.body.budget?.note)),
+    `конверт честно помечен неизвестным: ${blind.body.budget?.note}`);
+  const blindRun = await call("POST", "chat", { channel: "paid", model: "gemini-3.8-flash", prompt: "Привет", maxTokens: 64, confirm: GEMINI_PAID_CONFIRM });
+  check(blindRun.status === 402 && /конверт/.test(String(blindRun.body.error)), `платный запуск при нечитаемом конверте отклонён: ${blindRun.body.error}`);
+  ops.providerSpend.status = realSpendStatus;
+  check((await call("GET", "status")).body.budget?.available === true, "как только конверт снова читается, статус перестаёт быть неизвестным");
+
   // 6. The real page in real Chrome.
   const page = await browser.newPage({ viewport: { width: 1480, height: 1200 } });
   const pageErrors: string[] = [];

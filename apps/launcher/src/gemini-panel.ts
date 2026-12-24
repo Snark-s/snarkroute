@@ -43,7 +43,8 @@ export type GeminiPanelStatus = {
     paid: { configured: boolean; status: string; note: string };
     free: { selectable: boolean; status: string; note: string; dependencyTask: string; dependencyState: string };
   };
-  budget: { limitSet: boolean; limitUsd: number; spentUsd: number; reservedUsd: number; remainingUsd: number; weekStart: string | null };
+  /** `available: false` means the weekly envelope could not be read at all: unknown, not zero and not unlimited. */
+  budget: { limitSet: boolean; limitUsd: number; spentUsd: number; reservedUsd: number; remainingUsd: number; weekStart: string | null; available?: boolean; note?: string };
   adapter: { text: Record<string, unknown>; image: string[] };
 };
 
@@ -129,6 +130,7 @@ export function geminiSubmitBlock(state: GeminiSubmitState): string | null {
     return state.status?.channels.free.selectable ? null : (state.status?.channels.free.note ?? "Бесплатный канал: подключение не завершено.");
   }
   if (!state.status?.channels.paid.configured) return "Платный ключ Gemini не настроен.";
+  if (state.status.budget.available === false) return state.status.budget.note || "Недельный конверт gemini не читается — платный запуск заблокирован.";
   if (!geminiPriceConfirmed(state.model.price)) return "Цена этой модели не подтверждена — платный запуск заблокирован.";
   if (!state.status.budget.limitSet) return "Недельный лимит gemini не задан: Система → «Деньги провайдеров».";
   if (state.status.budget.remainingUsd <= 0) return "Недельный бюджет gemini исчерпан.";
@@ -153,6 +155,7 @@ export function geminiAttachmentError(file: { type: string; size: number; name: 
 export function geminiBudgetLine(status: GeminiPanelStatus | undefined): string {
   if (!status) return "Бюджет провайдера неизвестен.";
   const { limitSet, limitUsd, spentUsd, reservedUsd, remainingUsd } = status.budget;
+  if (status.budget.available === false) return status.budget.note || "Недельный конверт gemini сейчас не читается — платные запросы заблокированы.";
   if (!limitSet) return "Недельный лимит gemini не задан — платные запросы заблокированы.";
   return `Неделя: лимит ${limitUsd.toFixed(2)} $ · потрачено ${spentUsd.toFixed(4)} $ · в резерве ${reservedUsd.toFixed(4)} $ · осталось ${remainingUsd.toFixed(4)} $`;
 }

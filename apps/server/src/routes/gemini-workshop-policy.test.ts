@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   classifyGeminiModels,
   estimateGeminiTextUsd,
+  geminiBudgetUnavailable,
+  geminiBudgetView,
   geminiFreeChannelState,
   geminiKeySeparation,
   geminiPriceConfirmed,
@@ -111,6 +113,36 @@ describe("Gemini panel: unknown pricing blocks a paid call", () => {
     const usd = estimateGeminiTextUsd({ prompt: 1 / 1e6, completion: 10 / 1e6 }, { promptChars: 400, imageCount: 1, maxOutputTokens: 1000 });
     expect(usd).toBeCloseTo((100 + 1600) / 1e6 + (1000 * 10) / 1e6, 10);
     expect(estimateGeminiTextUsd({ prompt: 1 / 1e6, completion: 1 / 1e6 }, { promptChars: 0, imageCount: 0, maxOutputTokens: 1 })).toBeGreaterThan(0);
+  });
+});
+
+describe("Gemini panel: an unreadable weekly envelope blocks spending but not the page", () => {
+  it("reports the envelope as unknown instead of pretending it is zero or unlimited", () => {
+    const view = geminiBudgetUnavailable("Служба задач останавливается.");
+    expect(view).toMatchObject({ available: false, limitSet: false, limitUsd: 0, spentUsd: 0, reservedUsd: 0, remainingUsd: 0, weekStart: null });
+    expect(view.note).toContain("Служба задач останавливается.");
+    expect(view.note).toContain("не читается");
+  });
+  it("keeps the real numbers when the envelope answers", () => {
+    const view = geminiBudgetView({ weekStart: "2026-12-21", providers: [{ provider: "gemini", limit: 2, limitUsd: 2, spentUsd: 0.5, reservedUsd: 0.1, remainingUsd: 1.4 }] });
+    expect(view).toMatchObject({ available: true, limitSet: true, limitUsd: 2, spentUsd: 0.5, reservedUsd: 0.1, remainingUsd: 1.4, weekStart: "2026-12-21" });
+    expect(view.note).toBe("");
+  });
+  it("treats a missing provider row as a limit that is not set, not as free money", () => {
+    const view = geminiBudgetView({ weekStart: "2026-12-21", providers: [] });
+    expect(view).toMatchObject({ available: true, limitSet: false, remainingUsd: 0 });
+  });
+  it("refuses a paid request while the envelope cannot be read, even with a confirmed price and a limit", () => {
+    const decision = geminiSpendDecision({
+      channel: "paid", price: officialPrice, remainingUsd: 2, limitSet: true, budgetAvailable: false, confirm: GEMINI_PAID_CONFIRM
+    });
+    expect(decision.allowed).toBe(false);
+    expect(decision.reserveUsd).toBe(0);
+    expect(decision.reason).toContain("конверт");
+  });
+  it("still allows a paid request when the envelope is readable", () => {
+    expect(geminiSpendDecision({ channel: "paid", price: officialPrice, remainingUsd: 2, limitSet: true, budgetAvailable: true, confirm: GEMINI_PAID_CONFIRM }))
+      .toMatchObject({ allowed: true, reserveUsd: officialPrice.estimatedUsd });
   });
 });
 
