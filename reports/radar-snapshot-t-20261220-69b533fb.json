@@ -1,0 +1,1960 @@
+{
+ "observedAt": "2026-12-23T13:15:52.454Z",
+ "status": 200,
+ "projectCount": 56,
+ "projects": [
+  {
+   "id": "tech_297fabae9db01ca7eaa8514f",
+   "name": "Maestro",
+   "url": "https://github.com/blizaine/maestro",
+   "createdAt": "2026-10-25T10:39:53.202Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Рекомендуется ограниченный локальный тест, а не внедрение. Director предлагает практически полезную режиссёру связку музыкального анализа, редактируемого плана и повторного рендера отдельных клипов, но приложение ограничено некоммерческой лицензией, условия весов неоднородны, имеются свежие сообщения об ошибках Director, а локальная работоспособность не подтверждена. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [
+    {
+     "status": "test",
+     "at": "2026-10-25T20:03:06.486Z",
+     "note": ""
+    },
+    {
+     "status": "test",
+     "at": "2026-12-16T11:37:26.867Z",
+     "note": ""
+    },
+    {
+     "status": "test",
+     "at": "2026-12-16T11:37:38.962Z",
+     "note": ""
+    }
+   ],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-10-25T10:53:51.521Z"
+   },
+   "mentions": []
+  },
+  {
+   "id": "tech_2748a72c6bfccb2a016d0f42",
+   "name": "OpenKatana",
+   "url": "https://github.com/rk0neki/openkatana",
+   "createdAt": "2026-10-25T19:55:20.969Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Рекомендуется изолированный тест, а не внедрение: агентное планирование кадров, монтаж, общий проект и CLI/MCP релевантны мастерской, но версия ранняя, hosted-режим не развёрнут, внешние модели имеют отдельные лицензии, интеграция со SnarkRoute не проверена, а fulldome, mapping, Unreal и TouchDesigner не подтверждены. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [
+    {
+     "status": "test",
+     "at": "2026-10-25T20:03:29.966Z",
+     "note": ""
+    }
+   ],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-10-25T19:55:20.969Z"
+   },
+   "mentions": []
+  },
+  {
+   "id": "tech_7db08e00a2475efc21c908da",
+   "name": "MemT-1.0",
+   "url": "https://github.com/memtensor/memt-1.0",
+   "createdAt": "2026-10-25T20:20:11.668Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Ограниченный тест оправдан для проверки persistent memory в агентном режиссёрском ассистенте, но внедрение преждевременно: коммерческие права кода ограничены, условия весов не подтверждены, а локальная совместимость и превосходство не установлены. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [
+    {
+     "status": "watch",
+     "at": "2026-10-26T11:32:29.018Z",
+     "note": ""
+    }
+   ],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-10T12:26:02.153Z"
+   },
+   "mentions": []
+  },
+  {
+   "id": "tech_8eee80f2267c86f089c695ee",
+   "name": "WeVisOne-VL",
+   "url": "https://github.com/tencent/wevisone-vl",
+   "createdAt": "2026-10-26T11:32:14.282Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Рекомендуется ограниченный изолированный тест после отдельного разрешения на установку и скачивание весов. Сочетание текстовой локализации, сегментации и alpha matting потенциально полезно для композитинга, а Python API допускает проектирование адаптера SnarkRoute. При этом лицензия весов, потребление ресурсов, временная стабильность видео и локальная совместимость неизвестны, fine-tuning ещё не опубликован. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-10-26T11:32:14.282Z"
+   },
+   "mentions": []
+  },
+  {
+   "id": "tech_833d26f8ddd417b295f83dc4",
+   "name": "StableGen",
+   "url": "https://github.com/sakalond/stablegen",
+   "createdAt": "2026-10-28T15:33:15.201Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "test",
+    "reason": "Рекомендуется изолированный тест основного процесса многовидового текстурирования и запекания. Потенциальная ценность подтверждается заявленным связным Blender–ComfyUI workflow, однако внедрение блокируют непроверенная локальная работоспособность, сложная цепочка зависимостей, различающиеся лицензии моделей и открытые ошибки совместимости. Новизна оценена относительно текущего, неполного каталога мастерской."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-10-28T15:33:15.201Z"
+   },
+   "mentions": []
+  },
+  {
+   "id": "tech_69b730ce124fbc5e2a6e235b",
+   "name": "diffused-texture-addon",
+   "url": "https://github.com/frederikhasecke/diffused-texture-addon",
+   "createdAt": "2026-10-28T15:33:34.280Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Рекомендуется ограниченный изолированный тест после отдельного разрешения на установку и загрузку весов: инструмент адресует конкретную производственную задачу Blender и демонстрирует геометрически согласованное многовидовое UV-текстурирование, но версия остаётся 0.x, локальная работоспособность не проверена, интеграционного API не найдено, требования SDXL высоки, а лицензии весов и коммерческие условия сторонних моделей требуют отдельной проверки. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-10-28T15:33:34.280Z"
+   },
+   "mentions": []
+  },
+  {
+   "id": "tech_3fab04532f3674c244ee86bc",
+   "name": "Normalized-Attention-Guidance",
+   "url": "https://github.com/chendaryen/normalized-attention-guidance",
+   "createdAt": "2026-10-30T11:17:33.121Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Статус test оправдан: метод релевантен для управляемого image-превиза и заявлен для нескольких image- и video-пайплайнов, но локальная совместимость, лицензии весов, стоимость ресурсов и превосходство над baseline не подтверждены. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-10T12:25:58.931Z"
+   },
+   "mentions": []
+  },
+  {
+   "id": "tech_bf9a54de1baa660221744be9",
+   "name": "Hy-Nomas",
+   "url": "https://github.com/tencent-hunyuan/hy-nomas",
+   "createdAt": "2026-11-04T10:20:20.684Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Рекомендуется ограниченный тест, поскольку Hy-Nomas заявляет редкий для мастерской сценарий многоходового исследования видеомира с управлением камерой и режимом одной RTX 4090. Внедрение пока преждевременно из-за отсутствия локальной проверки, аппаратных рисков, nightly-зависимости SGLang и расхождения лицензионных метаданных с LICENSE. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-10T12:25:55.085Z"
+   },
+   "mentions": []
+  },
+  {
+   "id": "tech_9ad3527389467654dff453c5",
+   "name": "Agentic-3D-Studio",
+   "url": "https://github.com/benderblender/agentic-3d-studio",
+   "createdAt": "2026-11-14T15:41:11.085Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Неизвестно: этот вывод модели не удалось подтвердить точной цитатой из полученных первоисточников. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [
+    {
+     "status": "test",
+     "at": "2026-11-14T15:41:26.336Z",
+     "note": "Кандидат на выборочное заимствование, НЕ устанавливать всю студию. Приоритеты для SnarkRoute/Blender: (1) SculptForge MCP (171 инструмент: ремеш, кисти, UV, bak"
+    }
+   ],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-10T12:25:50.512Z"
+   },
+   "mentions": []
+  },
+  {
+   "id": "tech_9926b3ed106011aeb042a179",
+   "name": "playbanana3",
+   "url": "https://github.com/xikhar/playbanana3",
+   "createdAt": "2026-12-09T11:46:23.235Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Проект стоит проверить как лёгкий инструмент режиссёрского планирования: у него заявлены браузерная работа, интерактивный просмотр и GLB-экспорт, но локальная пригодность и совместимость со SnarkRoute пока не доказаны. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-09T11:46:23.235Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-11T10:45:32.321Z",
+     "note": "Белый Кролик: Репозиторий из подборки инструментов для работы с Nano Banana 3 и реконструкцией 2D в 3D. Стоит изучить для прототипирования визуальных сцен. · ht"
+    }
+   ]
+  },
+  {
+   "id": "tech_1150c6bdfa7bf296a9a85f55",
+   "name": "universal-brain",
+   "url": "https://github.com/facebookresearch/universal-brain",
+   "createdAt": "2026-12-09T11:46:23.308Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "skip",
+    "reason": "Неизвестно: этот вывод модели не удалось подтвердить точной цитатой из полученных первоисточников. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-09T11:46:23.308Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-09T11:46:23.433Z",
+     "note": "https://t.me/cgevent/17701"
+    }
+   ]
+  },
+  {
+   "id": "tech_7fdfcbc8649c50fa436a22e6",
+   "name": "magenta-realtime",
+   "url": "https://github.com/magenta/magenta-realtime",
+   "createdAt": "2026-12-09T17:47:16.352Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Стоит провести изолированный локальный тест: есть документированный Python API и подходящий сценарий музыкального скетчинга, но Beta-статус, требования к аппаратуре и проблемы совместимости не позволяют рекомендовать внедрение до проверки. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-09T17:47:16.352Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-09T17:47:16.371Z",
+     "note": "Белый Кролик: Открытый код и MLX/C++-движок для realtime-музыки; потенциально удобен для локального прототипирования аудиовизуальных систем. · https://t.me/cgev"
+    }
+   ]
+  },
+  {
+   "id": "tech_64b7436131f0373d53968e44",
+   "name": "ComfyUI-Ideogram46",
+   "url": "https://github.com/silmas-labs/comfyui-ideogram46",
+   "createdAt": "2026-12-10T11:28:04.562Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "skip",
+    "reason": "Отдельный пакет следует пропустить для новой установки: README заявляет встроенную поддержку Ideogram 4.6 в ComfyUI 0.48.0+, а сам пакет там не загружается. Если multi-reference изображения нужны мастерской, тестировать следует нативный ComfyUI-путь через разрешённый SnarkRoute-адаптер. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-10T11:28:04.562Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-10T11:28:04.577Z",
+     "note": "Белый Кролик: Ноды ComfyUI для локальной работы с Ideogram 4.6, последовательными правками и режимом Turbo; полезно для интеграции в Мастерскую. · https://t.me/"
+    }
+   ]
+  },
+  {
+   "id": "tech_884b70bd6552c5a6ac6fe50b",
+   "name": "dk-neuro",
+   "url": "https://github.com/deekey1/dk-neuro",
+   "createdAt": "2026-12-10T11:28:48.803Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Неизвестно: этот вывод модели не удалось подтвердить точной цитатой из полученных первоисточников. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-10T11:28:48.803Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-11T21:27:44.550Z",
+     "note": "Восстановлено из решения Белого Кролика: Открытый визуальный интерфейс для изучения работы LLM, агентов, памяти, анализа изображений и кодинга; может быть полез"
+    }
+   ]
+  },
+  {
+   "id": "tech_c1b4d1bc40bd22e9d4637797",
+   "name": "cookbook",
+   "url": "https://github.com/google-gemini/cookbook",
+   "createdAt": "2026-12-10T15:30:25.119Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-10T15:30:25.119Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-10T15:30:25.141Z",
+     "note": "Белый Кролик: Репозиторий с готовыми NumPy-декодерами глубины, нормалей и сегментации. Может пригодиться для извлечения 3D-данных и масок из изображений в задач"
+    }
+   ]
+  },
+  {
+   "id": "tech_57104b77b53c676475d4f504",
+   "name": "worldrender",
+   "url": "https://github.com/tencentarc/worldrender",
+   "createdAt": "2026-12-10T16:31:23.131Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-10T16:31:23.131Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-10T16:31:23.154Z",
+     "note": "Белый Кролик: Открытый пайплайн видеогенерации с геометрически направляемой памятью для сохранения консистентности локаций при возврате камеры. Для одной видеок"
+    }
+   ]
+  },
+  {
+   "id": "tech_3098034647903842091c6c2d",
+   "name": "pixel-studio",
+   "url": "https://github.com/alanfrigo/pixel-studio",
+   "createdAt": "2026-12-10T16:31:23.197Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-10T16:31:23.197Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-10T16:31:23.237Z",
+     "note": "Белый Кролик: Локальная MIT-студия для генерации, редактирования и анимации пиксельных ассетов с точным сохранением RGBA вне маски, тайлингом и экспортом для иг"
+    }
+   ]
+  },
+  {
+   "id": "tech_8674971e743b65240463e800",
+   "name": "qwen-svg",
+   "url": "https://github.com/qwenlm/qwen-svg",
+   "createdAt": "2026-12-10T16:31:23.280Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-10T16:31:23.280Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-10T16:31:23.326Z",
+     "note": "Белый Кролик: Открытый фреймворк, представляющий изображения, видео, текст и звук редактируемым SVG-кодом. Потенциально полезен для процедурной графики, анимаци"
+    }
+   ]
+  },
+  {
+   "id": "tech_4d5e339b2ac76d3596357d89",
+   "name": "demolab",
+   "url": "https://github.com/google-gemini/demolab",
+   "createdAt": "2026-12-11T10:45:32.116Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Статус test оправдан для ограниченного dry-run режиссёрского исследования и web-прототипирования. Источники подтверждают полезные workflow-инструкции, но не подтверждают локальную работоспособность, модельные лицензии, готовые API или пригодность для сценических форматов. До локального теста статус implement преждевременен. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-11T10:45:32.116Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-11T10:45:32.139Z",
+     "note": "Белый Кролик: Инструмент Google для создания иммерсивных сайтов с кинематографическими переходами, 2.5D-слоями и генерацией материалов. Полезен для интерактивны"
+    }
+   ]
+  },
+  {
+   "id": "tech_5b6a8a1da5bdde282069416f",
+   "name": "banana3-25d-parallax",
+   "url": "https://github.com/maobao-ai/banana3-25d-parallax",
+   "createdAt": "2026-12-11T10:45:32.195Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Решение стоит проверить как изолированный workflow для превиза: заявлены полезные операции над слоями и камерой, но отсутствуют подтверждённый API для Model Gateway, локальная валидация, лицензии модели и сравнительный бенчмарк. Установка приложения и скачивание весов требуют отдельного разрешения. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-11T10:45:32.195Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-11T10:45:32.221Z",
+     "note": "Белый Кролик: Автоматически анализирует фотографию, выделяет глубину, создаёт прозрачные слои и параллакс-видео с дорисовкой фона. Может заменить часть ручной р"
+    }
+   ]
+  },
+  {
+   "id": "tech_35e34f3b84eb176ac1aa4f15",
+   "name": "terrabanana",
+   "url": "https://github.com/xikhar/terrabanana",
+   "createdAt": "2026-12-11T10:45:32.242Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Рекомендуется ограниченный test: функция быстрого блокинга и экспортные артефакты потенциально полезны, но приложение имеет версию 0.1.0, лицензия репозитория не указана, локальная работоспособность не проверена, а прямой интеграции со SnarkRoute нет. Установку и использование fal следует начинать только после отдельного разрешения. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-11T10:45:32.242Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-11T10:45:32.269Z",
+     "note": "Белый Кролик: Репозиторий из подборки инструментов для реконструкции 2D в 3D; по описанию предназначен для генерации трёхмерных ландшафтов из схематичной карты."
+    }
+   ]
+  },
+  {
+   "id": "tech_47d197867ad69d3a89d29c83",
+   "name": "langcore-live2d-studio",
+   "url": "https://github.com/misakago/langcore-live2d-studio",
+   "createdAt": "2026-12-11T10:45:32.346Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Неизвестно: этот вывод модели не удалось подтвердить точной цитатой из полученных первоисточников. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-11T10:45:32.346Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-11T10:45:32.375Z",
+     "note": "Белый Кролик: Репозиторий инструмента для Live2D. Может пригодиться для создания интерактивных персонажей и анимированных элементов в медиаинсталляциях. · https"
+    }
+   ]
+  },
+  {
+   "id": "tech_369817ab544b90540a0e3df3",
+   "name": "visual-skills",
+   "url": "https://github.com/smixs/visual-skills",
+   "createdAt": "2026-12-11T10:45:32.403Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Неизвестно: этот вывод модели не удалось подтвердить точной цитатой из полученных первоисточников. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-11T10:45:32.403Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-11T10:45:32.439Z",
+     "note": "Белый Кролик: Репозиторий визуальных навыков из той же подборки. Стоит исследовать как возможный набор инструментов или рабочих приёмов для Мастерской. · https:"
+    }
+   ]
+  },
+  {
+   "id": "tech_a2eb8c0277446fd39193a515",
+   "name": "gflow-cli",
+   "url": "https://github.com/ffroliva/gflow-cli",
+   "createdAt": "2026-12-11T10:45:32.460Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Неизвестно: этот вывод модели не удалось подтвердить точной цитатой из полученных первоисточников. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-11T10:45:32.460Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-11T10:45:32.486Z",
+     "note": "Белый Кролик: CLI-репозиторий из подборки инструментов для генеративного визуального пайплайна. Может быть полезен для автоматизации повторяющихся операций в ло"
+    }
+   ]
+  },
+  {
+   "id": "tech_8ad8f3d0bc35bc7482adfc0f",
+   "name": "nano-banana-3-layer-explode",
+   "url": "https://github.com/paolotosolini/nano-banana-3-layer-explode",
+   "createdAt": "2026-12-11T10:45:32.508Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Неизвестно: этот вывод модели не удалось подтвердить точной цитатой из полученных первоисточников. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-11T10:45:32.508Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-11T10:45:32.531Z",
+     "note": "Белый Кролик: Репозиторий для работы со слоями Nano Banana 3. Потенциально полезен для разбиения изображений на планы и подготовки 2.5D-анимации. · https://t.me"
+    }
+   ]
+  },
+  {
+   "id": "tech_134722d014d7cc8c7ba464d4",
+   "name": "grog3d",
+   "url": "https://github.com/facebookresearch/grog3d",
+   "createdAt": "2026-12-11T11:46:28.388Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Рекомендуется test: реконструкция сцен и экспорт GLB потенциально полезны для препродакшена и пространственного кино, но до implement необходимы локальный тест, проверка лицензий и адаптер через SnarkRoute Model Gateway. Новизна оценена относительно текущего, неполного каталога мастерской."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-11T11:46:28.388Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-11T11:46:28.413Z",
+     "note": "Белый Кролик: Открытая модель реконструкции 3D-сцен по нескольким фотографиям. Может пригодиться для создания сцен и ассетов для Blender и инсталляций; репозито"
+    }
+   ]
+  },
+  {
+   "id": "tech_68213a1f0f6ac2d5a8a01903",
+   "name": "cpp-3d-styles",
+   "url": "https://github.com/petergpt/cpp-3d-styles",
+   "createdAt": "2026-12-12T13:06:44.329Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Решение стоит тестировать как инструмент режиссёрского планирования и кодового прототипирования сцен: источник подтверждает библиотеку стилей, агентский цикл и редактируемый C++, но не подтверждает локальную совместимость, лицензирование всего репозитория или превосходство над существующим стеком. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-12T13:06:44.329Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-12T13:06:44.358Z",
+     "note": "Белый Кролик: Открытая библиотека из 630 процедурных визуальных стилей с C++-исходниками, примерами видео, рецептами и инструкциями для AI-агентов. Может пригод"
+    }
+   ]
+  },
+  {
+   "id": "tech_7872c54bfadd64d4b7ecfc7e",
+   "name": "ACE-Music-V1-Flash",
+   "url": "https://github.com/ace-music/ace-music-v1-flash",
+   "createdAt": "2026-12-12T17:07:16.402Z",
+   "researchCount": 2,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Рекомендуется test: функция генерации музыки уже присутствует в инвентаре мастерской, поэтому установка не оправдана одной новизной. Локальная потоковая генерация и HTTP API потенциально полезны для музыкальных эскизов, но качество, лицензии, безопасность и фактическая интеграция с Model Gateway ещё не проверены. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": true,
+    "intervalDays": 1,
+    "lastQueuedAt": "2026-12-21T14:01:47.358Z"
+   },
+   "mentions": [
+    {
+     "source": "owner:chatgpt",
+     "at": "2026-12-12T17:07:16.431Z",
+     "note": "Check Flash support in existing YuE2 Studio before separate integration."
+    },
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-13T08:19:39.861Z",
+     "note": "Белый Кролик: Открытый код музыкального генератора; подходит для локального запуска и интеграции в агентную Мастерскую. · https://t.me/cgevent/17790"
+    }
+   ]
+  },
+  {
+   "id": "tech_0c6db7e2f442f9a8b42ab7a2",
+   "name": "YuE2-Studio",
+   "url": "https://github.com/timoncool/yue2-studio",
+   "createdAt": "2026-12-12T17:07:16.492Z",
+   "researchCount": 4,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Проект имеет потенциальную ценность как локальный генератор музыкальных эскизов и MCP-источник для агентского режиссёрского workflow. Для AI image/video, fulldome, mapping, Blender, Unreal и TouchDesigner новая подтверждённая возможность отсутствует. Следующий шаг — ограниченный тест после отдельного разрешения на приложение и веса, без автоматической установки. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": true,
+    "intervalDays": 1,
+    "lastQueuedAt": "2026-12-21T14:05:47.375Z"
+   },
+   "mentions": [
+    {
+     "source": "owner:chatgpt",
+     "at": "2026-12-12T17:07:16.541Z",
+     "note": "Check Flash support in existing YuE2 Studio before separate integration."
+    }
+   ]
+  },
+  {
+   "id": "tech_f1baa8307463bd2b98dea787",
+   "name": "stable-diffusion-webui",
+   "url": "https://github.com/automatic1111/stable-diffusion-webui",
+   "createdAt": "2026-12-12T17:39:24.338Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Рекомендуется ограниченный локальный тест как возможного image-generation/image-editing/upscale-провайдера через API. Новизна не подтверждена: Stable Diffusion 3 в changelog является поддержкой модели в существующем WebUI, а не самостоятельным новым генератором. Внедрение не рекомендуется до проверки API, безопасности, лицензий весов и сравнения с уже установленными инструментами; отдельная интеграция нужна только если существующий интерфейс мастерской не предоставляет подходящий API. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": true,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-19T17:39:49.545Z"
+   },
+   "mentions": []
+  },
+  {
+   "id": "tech_dbca120e55c07a4671285557",
+   "name": "workflow_templates",
+   "url": "https://github.com/comfy-org/workflow_templates",
+   "createdAt": "2026-12-13T08:19:39.909Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-13T08:19:39.909Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-13T08:19:39.955Z",
+     "note": "Белый Кролик: Готовые воркфлоу для запуска ACE Music в ComfyUI, что удобно для сборки воспроизводимых локальных пайплайнов. · https://t.me/cgevent/17790"
+    }
+   ]
+  },
+  {
+   "id": "tech_47b0c1ef5019f530b5855585",
+   "name": "os-studio",
+   "url": "https://github.com/theawaken1/os-studio",
+   "createdAt": "2026-12-13T08:19:40.048Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-13T08:19:40.048Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-13T08:19:40.096Z",
+     "note": "Белый Кролик: Локальная студия для генерации песен, написания текстов и zero-shot клонирования голоса; ACE Music работает от 8 ГБ VRAM. · https://t.me/cgevent/1"
+    }
+   ]
+  },
+  {
+   "id": "tech_105f435bd09eea1f4ac1fd7e",
+   "name": "phosphene",
+   "url": "https://github.com/mrbizarro/phosphene",
+   "createdAt": "2026-12-13T08:19:40.140Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-13T08:19:40.140Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-13T08:19:40.185Z",
+     "note": "Белый Кролик: Открытая локальная студия для видео, изображений и музыки с интеграцией ACE Music; полезна как ориентир для мультимедийного интерфейса, но требует"
+    }
+   ]
+  },
+  {
+   "id": "tech_6350aa0468b61a62cb5d6610",
+   "name": "sculta",
+   "url": "https://github.com/wrong-nebula/sculta",
+   "createdAt": "2026-12-14T08:49:37.714Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Кандидат стоит проверить в узком сценарии агентного hard-surface/previs-моделирования: заявлены MCP, малый footprint, GLB/CAD-экспорт и zero-GPU preview. До локального теста и проверки GPL не следует считать его готовым к внедрению или распространению. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-14T08:49:37.714Z"
+   },
+   "mentions": [
+    {
+     "source": "владелец",
+     "at": "2026-12-14T08:49:37.759Z",
+     "note": "Прямое поручение Сергея: исследовать экосистему агентного 3D, сравнить с существующими инструментами, без установки."
+    }
+   ]
+  },
+  {
+   "id": "tech_e300bf23763097a68020317a",
+   "name": "hullyeah",
+   "url": "https://github.com/wrong-nebula/hullyeah",
+   "createdAt": "2026-12-14T08:49:37.864Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "test",
+    "reason": "Рекомендуется test: Hullyeah потенциально полезен как лёгкий provider для подготовки 3D-ассетов и имеет Node.js, WASM и MCP-поверхности. Установка, скачивание пакетов и подключение к production должны выполняться только после отдельного разрешения; implement преждевременный до локального теста и проверки лицензий материалов. Новизна оценена относительно текущего, неполного каталога мастерской."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-14T08:49:37.864Z"
+   },
+   "mentions": [
+    {
+     "source": "владелец",
+     "at": "2026-12-14T08:49:37.913Z",
+     "note": "Прямое поручение Сергея: исследовать экосистему агентного 3D, сравнить с существующими инструментами, без установки."
+    }
+   ]
+  },
+  {
+   "id": "tech_cc91637fbaf013290e30b54d",
+   "name": "bonedry",
+   "url": "https://github.com/wrong-nebula/bonedry",
+   "createdAt": "2026-12-14T08:49:37.959Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "BoneDry стоит тестировать как узкий headless-инструмент для агентского риггинга, процедурного превиза и экспорта. Установка не оправдана только новизной: остаются неподтверждённая локальная работоспособность, ранний релиз и известная проблема loop closure. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-14T08:49:37.959Z"
+   },
+   "mentions": [
+    {
+     "source": "владелец",
+     "at": "2026-12-14T08:49:38.019Z",
+     "note": "Прямое поручение Сергея: исследовать экосистему агентного 3D, сравнить с существующими инструментами, без установки."
+    }
+   ]
+  },
+  {
+   "id": "tech_1cb7893263de5b521cc2c69a",
+   "name": "jolteon",
+   "url": "https://github.com/wrong-nebula/jolteon",
+   "createdAt": "2026-12-14T08:49:38.075Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Рекомендуется test: подтверждены интересный агентский headless-render workflow, импорт Blender-сцен и машинная проверка кадров, но локальная работоспособность не проверена, есть существенные открытые проблемы и неясность лицензий весов. implement преждевремителен. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-14T08:49:38.075Z"
+   },
+   "mentions": [
+    {
+     "source": "владелец",
+     "at": "2026-12-14T08:49:38.121Z",
+     "note": "Прямое поручение Сергея: исследовать экосистему агентного 3D, сравнить с существующими инструментами, без установки."
+    }
+   ]
+  },
+  {
+   "id": "tech_89e983665590199fddeb57bd",
+   "name": "rootcause",
+   "url": "https://github.com/wrong-nebula/rootcause",
+   "createdAt": "2026-12-14T08:49:38.185Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-14T08:49:38.185Z"
+   },
+   "mentions": [
+    {
+     "source": "владелец",
+     "at": "2026-12-14T08:49:38.230Z",
+     "note": "Прямое поручение Сергея: исследовать экосистему агентного 3D, сравнить с существующими инструментами, без установки."
+    }
+   ]
+  },
+  {
+   "id": "tech_86418c1aef78e99d8ce6c190",
+   "name": "Claude-Code-Foreman",
+   "url": "https://github.com/benderblender/claude-code-foreman",
+   "createdAt": "2026-12-14T09:09:19.462Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Неизвестно: этот вывод модели не удалось подтвердить точной цитатой из полученных первоисточников. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-14T09:09:19.462Z"
+   },
+   "mentions": [
+    {
+     "source": "владелец",
+     "at": "2026-12-14T09:09:19.546Z",
+     "note": ""
+    }
+   ]
+  },
+  {
+   "id": "tech_1e7e78b0c84c31ec98952723",
+   "name": "freefall",
+   "url": "https://github.com/walidboulanouar/freefall",
+   "createdAt": "2026-12-15T19:45:21.643Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Следует провести ограниченный тест только как desktop/MCP-агента и потенциальный шлюз к существующим интерфейсам. Новых генеративных возможностей источник не подтверждает; установка и скачивание весов требуют отдельного разрешения. До локальной проверки статус implement недопустим. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-15T19:45:21.643Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-15T19:45:21.711Z",
+     "note": "Белый Кролик: Открытый MIT-инструмент для непрерывного наблюдения за экраном, голосового управления и фонового управления приложениями через MCP. Может пригодит"
+    }
+   ]
+  },
+  {
+   "id": "tech_644f1e0d8f6f270b790b1baf",
+   "name": "WanGP",
+   "url": "https://github.com/deepbeepmeep/wangp",
+   "createdAt": "2026-12-16T07:51:02.785Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Неизвестно: этот вывод модели не удалось подтвердить точной цитатой из полученных первоисточников. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": true,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-23T07:51:05.110Z"
+   },
+   "mentions": [
+    {
+     "source": "владелец",
+     "at": "2026-12-16T07:51:02.867Z",
+     "note": "Высокий приоритет: WanGP, локальная мультимодальная генерация, MCP/API и RAM/VRAM оптимизация; RTX 3080 16 ГБ / RAM 32 ГБ. Исходники скачаны, отдельное окружени"
+    }
+   ]
+  },
+  {
+   "id": "tech_b105eb3b98479b502845903c",
+   "name": "comfyui-dust",
+   "url": "https://github.com/sandflow-ai/comfyui-dust",
+   "createdAt": "2026-12-16T14:26:57.057Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-16T14:26:57.057Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-16T14:26:57.108Z",
+     "note": "Белый Кролик: Открытый пакет нод ComfyUI для запуска Dust и Sand3D Execute, генерации 3D-сцен и экспорта GLB в локальном пайплайне Мастерской. · https://t.me/cg"
+    }
+   ]
+  },
+  {
+   "id": "tech_0d81103dc3de98f70e4430de",
+   "name": "carl-3d-ppt",
+   "url": "https://github.com/learnprompt/carl-3d-ppt",
+   "createdAt": "2026-12-16T14:26:57.226Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Ограниченный тест оправдан для режиссёрского превиза: заявлены интерактивные Three.js/Blender-сцены, аудиотайминг и контрольная запись, но локальная работоспособность и превосходство над установленными инструментами не доказаны. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-16T14:26:57.226Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-16T14:26:57.286Z",
+     "note": "Белый Кролик: Навык для Claude Code, Codex и Cursor, который собирает автономные интерактивные 3D-презентации в одном HTML-файле на Three.js и Blender. Полезен "
+    }
+   ]
+  },
+  {
+   "id": "tech_42a711765b492752c7378501",
+   "name": "H3-Agentic-Studio",
+   "url": "https://github.com/benderblender/h3-agentic-studio",
+   "createdAt": "2026-12-16T15:33:07.023Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Рекомендуется изолированный локальный тест: проект предлагает полезный API/MCP-слой и заявленный Flow для превиза, но его работоспособность не проверялась, а лицензии кода и весов требуют отдельной проверки. Установка и загрузка весов требуют отдельного разрешения. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": true,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-16T15:33:07.023Z"
+   },
+   "mentions": [
+    {
+     "source": "владелец",
+     "at": "2026-12-21T09:57:45.072Z",
+     "note": ""
+    }
+   ]
+  },
+  {
+   "id": "tech_dc881c443bcbea6b665b5e9a",
+   "name": "HumanOrbit",
+   "url": "https://github.com/otiek/humanorbit",
+   "createdAt": "2026-12-17T10:36:01.931Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Рекомендуется test как исследовательский прототип: связка image-to-video и последующей реконструкции 3D-меша релевантна экспериментальному кино и режиссёрскому планированию. implement преждевременен из-за требования A100-класса, неизвестных лицензий весов и отсутствия сравнительных измерений. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-17T10:36:01.931Z"
+   },
+   "mentions": [
+    {
+     "source": "владелец",
+     "at": "2026-12-17T10:36:01.984Z",
+     "note": "Astra_3D_Model от @alexfredo87 — https://pastebin.com/LkfckCFN. Проверить реконструкцию бюста из готового кругового видео без генерации ракурсов на RTX 3080 Lap"
+    },
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-17T10:49:40.520Z",
+     "note": "Белый Кролик: Репозиторий для автоматизированного пайплайна реконструкции 3D-модели человека или объекта по видео, с использованием COLMAP, VGGT, Blender и карт"
+    }
+   ]
+  },
+  {
+   "id": "tech_740a942b661f819c0d8f0d24",
+   "name": "humanoit",
+   "url": "https://github.com/azakhary/humanoit",
+   "createdAt": "2026-12-18T11:06:38.436Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-18T11:06:38.436Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-18T11:06:38.487Z",
+     "note": "Белый Кролик: Открытый браузерный 3D-редактор персонажей с локальным компаньоном, симуляцией тканей, грумингом и MCP-интеграцией. Может пригодиться для создания"
+    },
+    {
+     "source": "владелец",
+     "at": "2026-12-19T17:29:25.317Z",
+     "note": "Humanoit — браузерный 3D-редактор персонажей. Three.js, React, WebAssembly; локальный Companion на Node.js 22.12+. Скульптинг тела и лица, груминг волос, крой и"
+    }
+   ]
+  },
+  {
+   "id": "tech_95cd369ad25e33201f75adc4",
+   "name": "gnm",
+   "url": "https://github.com/google/gnm",
+   "createdAt": "2026-12-18T12:07:37.872Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-18T12:07:37.872Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-18T12:07:37.922Z",
+     "note": "Белый Кролик: Репозиторий с кодом и поддержкой NumPy, JAX, PyTorch и TensorFlow для генерации плотной 3D-сетки головы, лица и шеи. Стоит изучить для локального "
+    }
+   ]
+  },
+  {
+   "id": "tech_d1778a0d05396b7acefd0ac8",
+   "name": "rattle",
+   "url": "https://github.com/anthropics/rattle",
+   "createdAt": "2026-12-19T10:29:56.276Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-19T10:29:56.276Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-19T10:29:56.325Z",
+     "note": "Белый Кролик: Экспериментальный язык Anthropic с формальной верификацией и безопасностью памяти. Стоит изучить как возможную основу для надёжных агентных инстру"
+    }
+   ]
+  },
+  {
+   "id": "tech_a3d4d331aeb4e1bd372da6da",
+   "name": "ml-flito",
+   "url": "https://github.com/apple-aiml-research/ml-flito",
+   "createdAt": "2026-12-20T19:16:23.913Z",
+   "researchCount": 1,
+   "lastRecommendation": {
+    "status": "watch",
+    "reason": "Рекомендуется watch: функция image-to-3D может быть полезна для быстрого блокинга ассетов, а FastAPI-интерфейс допускает будущий адаптер через SnarkRoute. Локальный тест и внедрение преждевременны из-за исследовательской лицензии весов, крупного набора зависимостей, отсутствия подтверждённой интеграции и незрелого PBR-модуля. Новая возможность в текущем каталоге не выявлена; превосходство требует отдельной проверки."
+   },
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-20T19:16:23.913Z"
+   },
+   "mentions": []
+  },
+  {
+   "id": "tech_dee039fabf162921ccd7241b",
+   "name": "mannequin-master",
+   "url": "https://github.com/dasungta/mannequin-master",
+   "createdAt": "2026-12-20T19:50:53.667Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-20T19:50:53.667Z"
+   },
+   "mentions": [
+    {
+     "source": "владелец",
+     "at": "2026-12-20T19:50:53.736Z",
+     "note": "Средний приоритет, изучить без установки. Преобразование видео в двухцветные манекены и извлечение 3D-анимации двух персонажей через GVHMR/SMPL-X (FBX/BVH/Blend"
+    }
+   ]
+  },
+  {
+   "id": "tech_fc8c7b5e18d4d68a414212c7",
+   "name": "cospan",
+   "url": "https://github.com/keli-wen/cospan",
+   "createdAt": "2026-12-21T10:07:09.424Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-21T10:07:09.424Z"
+   },
+   "mentions": [
+    {
+     "source": "owner",
+     "at": "2026-12-21T10:07:09.485Z",
+     "note": "Гипотеза для экономии токенов: проверить идентичность upstream, лицензию и сравнить с обычной памятью/кешированием. Не запускать установку или модели."
+    },
+    {
+     "source": "agent:t-20261220-69b533fb",
+     "at": "2026-12-22T20:24:40.059Z",
+     "note": "Ранжирование экономии токенов: upstream подтверждён по уже сохранённым метаданным (keli-wen/cospan, MIT, v0.2.6, 20.12.2026) — это оркестрация чужих кодовых аге"
+    }
+   ]
+  },
+  {
+   "id": "tech_87635b9464c50fcaa06ed5b7",
+   "name": "mova",
+   "url": "https://github.com/openmoss/mova",
+   "createdAt": "2026-12-21T20:46:33.839Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-21T20:46:33.839Z"
+   },
+   "mentions": [
+    {
+     "source": "владелец",
+     "at": "2026-12-21T20:46:33.905Z",
+     "note": "MOVA: синхронная генерация видео и аудио. Отследить анонс MOSS-MOVA-1.1 (22.12.2026): text/first-last frames, облачный запуск; не считать веса MOVA=версией 1.1."
+    }
+   ]
+  },
+  {
+   "id": "tech_efa0a712d8bf3fa66a068da5",
+   "name": "moss-vl",
+   "url": "https://github.com/openmoss/moss-vl",
+   "createdAt": "2026-12-21T20:46:37.278Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-21T20:46:37.278Z"
+   },
+   "mentions": [
+    {
+     "source": "владелец",
+     "at": "2026-12-21T20:46:37.351Z",
+     "note": "MOSS-VL 11B: исследовать NF4/FP8-квантовки для разбора изображений и видео, визуальной QA рендеров в SnarkRoute. Проверить официальные веса, VRAM для RTX 3080 L"
+    }
+   ]
+  },
+  {
+   "id": "tech_375172de79bef929451719ee",
+   "name": "moss-live",
+   "url": "https://github.com/openmoss/moss-live",
+   "createdAt": "2026-12-21T20:46:41.155Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-21T20:46:41.155Z"
+   },
+   "mentions": [
+    {
+     "source": "владелец",
+     "at": "2026-12-21T20:46:41.216Z",
+     "note": "MOSS-Live: проверить API-версию 1.1 (proactive vision, standby wake-up, app-initiated speech, WebRTC) для Бужи и голосового интерфейса Мастерской. Репозиторий о"
+    }
+   ]
+  },
+  {
+   "id": "tech_ab7fdd20516785952c53e338",
+   "name": "actionmeshv2",
+   "url": "https://github.com/facebookresearch/actionmeshv2",
+   "createdAt": "2026-12-22T14:08:44.300Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-22T14:08:44.300Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-22T14:08:44.376Z",
+     "note": "Белый Кролик: Открытая модель для переноса движения из видео на меши и 3D Gaussian Splats с сохранением топологии, UV и текстур. Стоит изучить для 4D-инсталляци"
+    }
+   ]
+  },
+  {
+   "id": "tech_71740aa4e297477105230f6e",
+   "name": "iris-360",
+   "url": "https://github.com/speridlabs/iris-360",
+   "createdAt": "2026-12-22T15:09:23.504Z",
+   "researchCount": 0,
+   "lastRecommendation": null,
+   "decisions": [],
+   "watch": {
+    "enabled": false,
+    "intervalDays": 7,
+    "lastQueuedAt": "2026-12-22T15:09:23.504Z"
+   },
+   "mentions": [
+    {
+     "source": "telegram:cgevent",
+     "at": "2026-12-22T15:09:23.562Z",
+     "note": "Белый Кролик: Открытая 9B-модель на базе FLUX.2 для генерации бесшовных 3K-панорам 360°. Запускается на GPU от 16 ГБ VRAM и полезна для иммерсивных сцен и инста"
+    }
+   ]
+  }
+ ],
+ "jobs": [
+  {
+   "id": "c6dc447e-5b3c-45a9-ace8-df1db8007507",
+   "projectId": "tech_297fabae9db01ca7eaa8514f",
+   "status": "failed",
+   "createdAt": "2026-10-25T10:39:53.202Z",
+   "updatedAt": "2026-10-25T10:40:00.786Z",
+   "error": "Claude по подписке недоступен или CLI не поддерживает безопасный режим анализа. Платный API не использован."
+  },
+  {
+   "id": "f0ef30dc-90ee-4f18-9e3c-4e5496cb1b3b",
+   "projectId": "tech_297fabae9db01ca7eaa8514f",
+   "status": "failed",
+   "createdAt": "2026-10-25T10:41:19.315Z",
+   "updatedAt": "2026-10-25T10:41:21.622Z",
+   "error": "Claude по подписке недоступен. Платный API не использован. You've hit your weekly limit · resets Oct 27, 8am (Europe/Moscow)"
+  },
+  {
+   "id": "4756487e-e50b-4cc0-a490-3e7dc6c499ee",
+   "projectId": "tech_297fabae9db01ca7eaa8514f",
+   "status": "failed",
+   "createdAt": "2026-10-25T10:45:39.021Z",
+   "updatedAt": "2026-10-25T10:47:19.524Z",
+   "error": "[\n  {\n    \"code\": \"too_small\",\n    \"minimum\": 8,\n    \"type\": \"string\",\n    \"inclusive\": true,\n    \"exact\": false,\n    \"message\": \"String must contain at least 8 character(s)\",\n    \"path\": [\n      \"mat"
+  },
+  {
+   "id": "d55be646-648d-42e0-be1f-bdde4f35274b",
+   "projectId": "tech_297fabae9db01ca7eaa8514f",
+   "status": "failed",
+   "createdAt": "2026-10-25T10:49:18.875Z",
+   "updatedAt": "2026-10-25T10:52:00.836Z",
+   "error": "Не удалось проверить анализ: Модель указала несуществующий источник или неподтверждённую цитату.. Источники сохранены."
+  },
+  {
+   "id": "ea6a270d-6df5-4f42-8938-970b8312a95e",
+   "projectId": "tech_297fabae9db01ca7eaa8514f",
+   "status": "completed",
+   "createdAt": "2026-10-25T10:53:51.521Z",
+   "updatedAt": "2026-10-25T10:56:44.066Z",
+   "error": ""
+  },
+  {
+   "id": "9d04061e-4008-4d21-945e-ed79bb20fe28",
+   "projectId": "tech_2748a72c6bfccb2a016d0f42",
+   "status": "completed",
+   "createdAt": "2026-10-25T19:55:20.969Z",
+   "updatedAt": "2026-10-25T19:58:18.396Z",
+   "error": ""
+  },
+  {
+   "id": "696166dd-f80c-43d6-bb5b-58563b56874a",
+   "projectId": "tech_7db08e00a2475efc21c908da",
+   "status": "failed",
+   "createdAt": "2026-10-25T20:20:11.668Z",
+   "updatedAt": "2026-10-25T20:20:21.953Z",
+   "error": "fetch failed"
+  },
+  {
+   "id": "ab20553b-78f3-40f9-b14c-73621171619c",
+   "projectId": "tech_8eee80f2267c86f089c695ee",
+   "status": "completed",
+   "createdAt": "2026-10-26T11:32:14.282Z",
+   "updatedAt": "2026-10-26T11:34:24.910Z",
+   "error": ""
+  },
+  {
+   "id": "4db7c453-7ba4-4826-b956-6105ffff6a05",
+   "projectId": "tech_833d26f8ddd417b295f83dc4",
+   "status": "completed",
+   "createdAt": "2026-10-28T15:33:15.201Z",
+   "updatedAt": "2026-10-28T15:36:33.731Z",
+   "error": ""
+  },
+  {
+   "id": "4695dea7-59e6-4e42-a42c-fb701c994ac3",
+   "projectId": "tech_69b730ce124fbc5e2a6e235b",
+   "status": "completed",
+   "createdAt": "2026-10-28T15:33:34.280Z",
+   "updatedAt": "2026-10-28T15:38:06.807Z",
+   "error": ""
+  },
+  {
+   "id": "8c802387-41ac-42da-8630-84f24a910888",
+   "projectId": "tech_3fab04532f3674c244ee86bc",
+   "status": "failed",
+   "createdAt": "2026-10-30T11:17:33.121Z",
+   "updatedAt": "2026-10-30T11:17:41.012Z",
+   "error": "Codex по подписке не завершил анализ. You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try agai"
+  },
+  {
+   "id": "296a34f5-b53a-4ca9-96fb-5bc6add86832",
+   "projectId": "tech_bf9a54de1baa660221744be9",
+   "status": "failed",
+   "createdAt": "2026-11-04T10:20:20.684Z",
+   "updatedAt": "2026-11-04T10:20:41.488Z",
+   "error": "Codex по подписке не завершил анализ. You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/codex/settings/usage to purchase more credits or try agai"
+  },
+  {
+   "id": "3458dc12-9eb5-40d7-a4dc-85a7973c6b7d",
+   "projectId": "tech_9ad3527389467654dff453c5",
+   "status": "failed",
+   "createdAt": "2026-11-14T15:41:11.085Z",
+   "updatedAt": "2026-11-14T15:41:21.481Z",
+   "error": "fetch failed"
+  },
+  {
+   "id": "291b1314-6e1f-4a81-8e27-a17e540c9cf1",
+   "projectId": "tech_9926b3ed106011aeb042a179",
+   "status": "completed",
+   "createdAt": "2026-12-09T11:46:23.235Z",
+   "updatedAt": "2026-12-09T11:48:15.534Z",
+   "error": ""
+  },
+  {
+   "id": "0fc2ebbd-1105-4c9c-8780-c3586ecd3558",
+   "projectId": "tech_1150c6bdfa7bf296a9a85f55",
+   "status": "completed",
+   "createdAt": "2026-12-09T11:46:23.308Z",
+   "updatedAt": "2026-12-09T11:51:35.103Z",
+   "error": ""
+  },
+  {
+   "id": "5404d1fc-8f81-43f8-92f0-57283b2e3986",
+   "projectId": "tech_7fdfcbc8649c50fa436a22e6",
+   "status": "completed",
+   "createdAt": "2026-12-09T17:47:16.352Z",
+   "updatedAt": "2026-12-09T17:49:08.645Z",
+   "error": ""
+  },
+  {
+   "id": "0e11bbe9-f1b1-4a71-ac47-f1446449201e",
+   "projectId": "tech_64b7436131f0373d53968e44",
+   "status": "completed",
+   "createdAt": "2026-12-10T11:28:04.562Z",
+   "updatedAt": "2026-12-10T11:30:17.341Z",
+   "error": ""
+  },
+  {
+   "id": "48c205af-7de3-49cc-b0e9-b1b17516cb34",
+   "projectId": "tech_884b70bd6552c5a6ac6fe50b",
+   "status": "completed",
+   "createdAt": "2026-12-10T11:28:48.803Z",
+   "updatedAt": "2026-12-10T11:32:40.291Z",
+   "error": ""
+  },
+  {
+   "id": "b125a20e-11a8-426a-9022-e313cc54e352",
+   "projectId": "tech_9ad3527389467654dff453c5",
+   "status": "completed",
+   "createdAt": "2026-12-10T12:25:50.512Z",
+   "updatedAt": "2026-12-10T12:28:15.526Z",
+   "error": ""
+  },
+  {
+   "id": "7334f55d-39fb-4e38-a8f3-f6101eb310db",
+   "projectId": "tech_bf9a54de1baa660221744be9",
+   "status": "completed",
+   "createdAt": "2026-12-10T12:25:55.085Z",
+   "updatedAt": "2026-12-10T12:32:49.526Z",
+   "error": ""
+  },
+  {
+   "id": "79fb1ce9-abeb-4634-9adc-7e94b6951f22",
+   "projectId": "tech_3fab04532f3674c244ee86bc",
+   "status": "completed",
+   "createdAt": "2026-12-10T12:25:58.931Z",
+   "updatedAt": "2026-12-10T12:36:57.265Z",
+   "error": ""
+  },
+  {
+   "id": "8e5dee0c-ea75-4ef2-9dff-5eab51c5add3",
+   "projectId": "tech_7db08e00a2475efc21c908da",
+   "status": "completed",
+   "createdAt": "2026-12-10T12:26:02.153Z",
+   "updatedAt": "2026-12-10T12:41:37.259Z",
+   "error": ""
+  },
+  {
+   "id": "6f3e0d5c-1334-4aed-beea-e0ef0ba1a56a",
+   "projectId": "tech_c1b4d1bc40bd22e9d4637797",
+   "status": "failed",
+   "createdAt": "2026-12-10T15:30:25.119Z",
+   "updatedAt": "2026-12-10T18:30:35.761Z",
+   "retries": 6,
+   "error": "После 6 ожиданий: GitHub ограничил доступ или исчерпан лимит запросов. Повторите позже."
+  },
+  {
+   "id": "e1d4d5f5-67cf-4c45-b9b4-644521577218",
+   "projectId": "tech_57104b77b53c676475d4f504",
+   "status": "failed",
+   "createdAt": "2026-12-10T16:31:23.131Z",
+   "updatedAt": "2026-12-10T19:31:25.918Z",
+   "retries": 6,
+   "error": "После 6 ожиданий: GitHub ограничил доступ или исчерпан лимит запросов. Повторите позже."
+  },
+  {
+   "id": "b5518082-16f3-4a0e-a8dc-360534a3dd6b",
+   "projectId": "tech_3098034647903842091c6c2d",
+   "status": "failed",
+   "createdAt": "2026-12-10T16:31:23.197Z",
+   "updatedAt": "2026-12-10T19:31:25.970Z",
+   "retries": 6,
+   "error": "После 6 ожиданий: Достигнут лимит GitHub. Повторите исследование после сброса лимита (до часа)."
+  },
+  {
+   "id": "5e5d667c-e32f-4214-be3b-9babcc34ae02",
+   "projectId": "tech_8674971e743b65240463e800",
+   "status": "failed",
+   "createdAt": "2026-12-10T16:31:23.280Z",
+   "updatedAt": "2026-12-10T19:31:27.022Z",
+   "retries": 6,
+   "error": "После 6 ожиданий: Достигнут лимит GitHub. Повторите исследование после сброса лимита (до часа)."
+  },
+  {
+   "id": "ee731184-b4b0-4944-869a-6a26f275d216",
+   "projectId": "tech_4d5e339b2ac76d3596357d89",
+   "status": "completed",
+   "createdAt": "2026-12-11T10:45:32.116Z",
+   "updatedAt": "2026-12-11T10:48:54.357Z",
+   "error": ""
+  },
+  {
+   "id": "bc1abf96-fa59-41ef-9a8c-a1033b81ae6f",
+   "projectId": "tech_5b6a8a1da5bdde282069416f",
+   "status": "completed",
+   "createdAt": "2026-12-11T10:45:32.195Z",
+   "updatedAt": "2026-12-11T10:51:54.380Z",
+   "error": ""
+  },
+  {
+   "id": "2d296eef-440e-4457-a5b0-25ca819b50e8",
+   "projectId": "tech_35e34f3b84eb176ac1aa4f15",
+   "status": "completed",
+   "createdAt": "2026-12-11T10:45:32.242Z",
+   "updatedAt": "2026-12-11T10:55:15.106Z",
+   "error": ""
+  },
+  {
+   "id": "f555533c-cb5f-42a3-80a1-b334c6bdef04",
+   "projectId": "tech_47d197867ad69d3a89d29c83",
+   "status": "completed",
+   "createdAt": "2026-12-11T10:45:32.346Z",
+   "updatedAt": "2026-12-11T10:58:13.306Z",
+   "error": ""
+  },
+  {
+   "id": "0e9099b8-65da-41e7-8cac-3c81ae2faed1",
+   "projectId": "tech_369817ab544b90540a0e3df3",
+   "status": "completed",
+   "createdAt": "2026-12-11T10:45:32.403Z",
+   "updatedAt": "2026-12-11T11:03:20.561Z",
+   "error": ""
+  },
+  {
+   "id": "e1b77a25-909a-43fe-9877-4f4bde0185b1",
+   "projectId": "tech_a2eb8c0277446fd39193a515",
+   "status": "completed",
+   "createdAt": "2026-12-11T10:45:32.460Z",
+   "updatedAt": "2026-12-11T11:07:45.427Z",
+   "error": ""
+  },
+  {
+   "id": "b2bf63f5-e122-43b4-9de3-8d21644d7cec",
+   "projectId": "tech_8ad8f3d0bc35bc7482adfc0f",
+   "status": "completed",
+   "createdAt": "2026-12-11T10:45:32.508Z",
+   "updatedAt": "2026-12-11T11:10:22.017Z",
+   "error": ""
+  },
+  {
+   "id": "15104aa7-e824-4dd2-8f1f-eeeec4acb8c7",
+   "projectId": "tech_134722d014d7cc8c7ba464d4",
+   "status": "completed",
+   "createdAt": "2026-12-11T11:46:28.388Z",
+   "updatedAt": "2026-12-11T11:50:11.593Z",
+   "error": ""
+  },
+  {
+   "id": "fa695259-f142-4dd8-916d-6f953fd1c33d",
+   "projectId": "tech_68213a1f0f6ac2d5a8a01903",
+   "status": "completed",
+   "createdAt": "2026-12-12T13:06:44.329Z",
+   "updatedAt": "2026-12-12T13:09:31.802Z",
+   "error": ""
+  },
+  {
+   "id": "ecfc5ffc-ea9d-4dca-ae7b-298d4ea82110",
+   "projectId": "tech_7872c54bfadd64d4b7ecfc7e",
+   "status": "completed",
+   "createdAt": "2026-12-12T17:07:16.402Z",
+   "updatedAt": "2026-12-12T17:11:49.874Z",
+   "error": ""
+  },
+  {
+   "id": "f0c61b3a-7a28-4e18-acb1-4b610ed40a41",
+   "projectId": "tech_0c6db7e2f442f9a8b42ab7a2",
+   "status": "completed",
+   "createdAt": "2026-12-12T17:07:16.492Z",
+   "updatedAt": "2026-12-12T17:15:19.721Z",
+   "error": ""
+  },
+  {
+   "id": "3cfdca88-1835-4a05-9077-045e4dc130db",
+   "projectId": "tech_f1baa8307463bd2b98dea787",
+   "status": "completed",
+   "createdAt": "2026-12-12T17:39:24.338Z",
+   "updatedAt": "2026-12-12T17:43:19.172Z",
+   "error": ""
+  },
+  {
+   "id": "76e0c141-0c07-414e-bc46-6c4bc26999d4",
+   "projectId": "tech_dbca120e55c07a4671285557",
+   "status": "queued",
+   "createdAt": "2026-12-13T08:19:39.909Z",
+   "updatedAt": "2026-12-23T01:50:01.282Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — claude_code: Claude: достигнут резерв владельца (неделя: расход 46%, разрешено 11%).",
+    "until": "2026-12-29T05:00:00.000Z"
+   },
+   "error": ""
+  },
+  {
+   "id": "02b6936b-e4e6-4539-80cd-e3217ebdaf81",
+   "projectId": "tech_47b0c1ef5019f530b5855585",
+   "status": "queued",
+   "createdAt": "2026-12-13T08:19:40.048Z",
+   "updatedAt": "2026-12-23T01:50:01.522Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — claude_code: Claude: достигнут резерв владельца (неделя: расход 46%, разрешено 11%).",
+    "until": "2026-12-29T05:00:00.000Z"
+   },
+   "error": ""
+  },
+  {
+   "id": "ad7e5c63-0fff-4c10-9203-22fe43dfa599",
+   "projectId": "tech_105f435bd09eea1f4ac1fd7e",
+   "status": "queued",
+   "createdAt": "2026-12-13T08:19:40.140Z",
+   "updatedAt": "2026-12-23T01:50:01.750Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — claude_code: Claude: достигнут резерв владельца (неделя: расход 46%, разрешено 11%).",
+    "until": "2026-12-29T05:00:00.000Z"
+   },
+   "error": ""
+  },
+  {
+   "id": "45373ff4-1245-4b80-a884-c67b0ebcad5a",
+   "projectId": "tech_7872c54bfadd64d4b7ecfc7e",
+   "status": "completed",
+   "createdAt": "2026-12-13T17:07:30.881Z",
+   "updatedAt": "2026-12-13T18:55:07.239Z",
+   "error": ""
+  },
+  {
+   "id": "45478b06-51f7-4a34-a6d5-eff11a7ee9d8",
+   "projectId": "tech_0c6db7e2f442f9a8b42ab7a2",
+   "status": "completed",
+   "createdAt": "2026-12-13T17:07:30.979Z",
+   "updatedAt": "2026-12-13T18:58:24.155Z",
+   "error": ""
+  },
+  {
+   "id": "7c57d747-fb80-4d0a-841d-57f137cc34fb",
+   "projectId": "tech_6350aa0468b61a62cb5d6610",
+   "status": "completed",
+   "createdAt": "2026-12-14T08:49:37.714Z",
+   "updatedAt": "2026-12-14T08:53:27.355Z",
+   "error": ""
+  },
+  {
+   "id": "56b593d3-33a1-4068-a40f-3ce5744d377a",
+   "projectId": "tech_e300bf23763097a68020317a",
+   "status": "completed",
+   "createdAt": "2026-12-14T08:49:37.864Z",
+   "updatedAt": "2026-12-14T08:57:11.965Z",
+   "error": ""
+  },
+  {
+   "id": "27ec5274-53ca-4ab5-a1ae-248e5bbd0dc2",
+   "projectId": "tech_cc91637fbaf013290e30b54d",
+   "status": "completed",
+   "createdAt": "2026-12-14T08:49:37.959Z",
+   "updatedAt": "2026-12-14T09:01:09.762Z",
+   "error": ""
+  },
+  {
+   "id": "25d98199-e920-4604-96a5-e5a18aa9dfce",
+   "projectId": "tech_1cb7893263de5b521cc2c69a",
+   "status": "completed",
+   "createdAt": "2026-12-14T08:49:38.075Z",
+   "updatedAt": "2026-12-14T09:06:36.009Z",
+   "error": ""
+  },
+  {
+   "id": "4f58d604-2558-4e6b-8c6e-136709e47e30",
+   "projectId": "tech_89e983665590199fddeb57bd",
+   "status": "failed",
+   "createdAt": "2026-12-14T08:49:38.185Z",
+   "updatedAt": "2026-12-14T09:06:45.230Z",
+   "error": "Codex по подписке не завершил анализ. Selected model is at capacity. Please try a different model."
+  },
+  {
+   "id": "a818fdbd-be34-4f15-b072-6b76d22d456e",
+   "projectId": "tech_86418c1aef78e99d8ce6c190",
+   "status": "completed",
+   "createdAt": "2026-12-14T09:09:19.462Z",
+   "updatedAt": "2026-12-14T09:12:28.575Z",
+   "error": ""
+  },
+  {
+   "id": "f3df14b6-6c9a-4b1d-9311-ad5518d7a6f9",
+   "projectId": "tech_7872c54bfadd64d4b7ecfc7e",
+   "status": "failed",
+   "createdAt": "2026-12-14T17:08:17.806Z",
+   "updatedAt": "2026-12-20T14:01:03.380Z",
+   "error": "Модель не смогла подтвердить описание и возможности первоисточниками. Источники сохранены."
+  },
+  {
+   "id": "79321aad-c93f-4071-9c35-b705f861ed07",
+   "projectId": "tech_0c6db7e2f442f9a8b42ab7a2",
+   "status": "completed",
+   "createdAt": "2026-12-14T17:08:17.960Z",
+   "updatedAt": "2026-12-20T14:05:24.318Z",
+   "error": ""
+  },
+  {
+   "id": "37e0565f-a262-41aa-92cf-20b0a355ce0c",
+   "projectId": "tech_1e7e78b0c84c31ec98952723",
+   "status": "completed",
+   "createdAt": "2026-12-15T19:45:21.643Z",
+   "updatedAt": "2026-12-15T19:49:01.330Z",
+   "error": ""
+  },
+  {
+   "id": "cf120d9b-a119-4af5-988d-e2e91bcc3670",
+   "projectId": "tech_644f1e0d8f6f270b790b1baf",
+   "status": "completed",
+   "createdAt": "2026-12-16T07:51:02.785Z",
+   "updatedAt": "2026-12-16T07:55:20.872Z",
+   "error": ""
+  },
+  {
+   "id": "86ad77a5-4d2a-48c0-8ed2-f4b4f0a4458f",
+   "projectId": "tech_b105eb3b98479b502845903c",
+   "status": "failed",
+   "createdAt": "2026-12-16T14:26:57.057Z",
+   "updatedAt": "2026-12-16T14:31:09.958Z",
+   "error": "Модель не смогла подтвердить описание и возможности первоисточниками. Источники сохранены."
+  },
+  {
+   "id": "519dc6a9-33c3-4e9f-8303-aa18c85c65ab",
+   "projectId": "tech_0d81103dc3de98f70e4430de",
+   "status": "completed",
+   "createdAt": "2026-12-16T14:26:57.226Z",
+   "updatedAt": "2026-12-16T14:34:47.911Z",
+   "error": ""
+  },
+  {
+   "id": "40b3d7ab-41b6-4922-a4e8-e3f7ada853f0",
+   "projectId": "tech_42a711765b492752c7378501",
+   "status": "completed",
+   "createdAt": "2026-12-16T15:33:07.023Z",
+   "updatedAt": "2026-12-16T15:37:35.849Z",
+   "error": ""
+  },
+  {
+   "id": "08cdbac0-beee-4bc7-b081-ce049a5777ae",
+   "projectId": "tech_dc881c443bcbea6b665b5e9a",
+   "status": "completed",
+   "createdAt": "2026-12-17T10:36:01.931Z",
+   "updatedAt": "2026-12-17T11:10:16.750Z",
+   "error": ""
+  },
+  {
+   "id": "a090fa8a-0f02-400a-b075-9da77cf9131a",
+   "projectId": "tech_740a942b661f819c0d8f0d24",
+   "status": "queued",
+   "createdAt": "2026-12-18T11:06:38.436Z",
+   "updatedAt": "2026-12-23T01:50:02.007Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — claude_code: Claude: достигнут резерв владельца (неделя: расход 46%, разрешено 11%).",
+    "until": "2026-12-29T05:00:00.000Z"
+   },
+   "error": ""
+  },
+  {
+   "id": "2567308e-2fd9-4441-9bc7-539a45057aee",
+   "projectId": "tech_95cd369ad25e33201f75adc4",
+   "status": "queued",
+   "createdAt": "2026-12-18T12:07:37.872Z",
+   "updatedAt": "2026-12-23T01:50:02.346Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — claude_code: Claude: достигнут резерв владельца (неделя: расход 46%, разрешено 11%).",
+    "until": "2026-12-29T05:00:00.000Z"
+   },
+   "error": ""
+  },
+  {
+   "id": "0724b9b0-9046-4829-93b4-64396e318c9d",
+   "projectId": "tech_d1778a0d05396b7acefd0ac8",
+   "status": "queued",
+   "createdAt": "2026-12-19T10:29:56.276Z",
+   "updatedAt": "2026-12-23T01:50:02.898Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — claude_code: Claude: достигнут резерв владельца (неделя: расход 46%, разрешено 11%).",
+    "until": "2026-12-29T05:00:00.000Z"
+   },
+   "error": ""
+  },
+  {
+   "id": "19971137-5185-49f3-8511-94c88f301cb9",
+   "projectId": "tech_f1baa8307463bd2b98dea787",
+   "status": "queued",
+   "createdAt": "2026-12-19T17:39:49.545Z",
+   "updatedAt": "2026-12-23T01:50:03.374Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — claude_code: Claude: достигнут резерв владельца (неделя: расход 46%, разрешено 11%).",
+    "until": "2026-12-29T05:00:00.000Z"
+   },
+   "error": ""
+  },
+  {
+   "id": "494e16d7-4406-44bf-8922-099a217a3634",
+   "projectId": "tech_7872c54bfadd64d4b7ecfc7e",
+   "status": "failed",
+   "createdAt": "2026-12-20T14:01:40.960Z",
+   "updatedAt": "2026-12-20T14:08:53.480Z",
+   "error": "Модель не смогла подтвердить описание и возможности первоисточниками. Источники сохранены."
+  },
+  {
+   "id": "5f536e3a-2ade-4076-94f9-c88f003f4b35",
+   "projectId": "tech_0c6db7e2f442f9a8b42ab7a2",
+   "status": "completed",
+   "createdAt": "2026-12-20T14:05:40.995Z",
+   "updatedAt": "2026-12-20T14:12:54.943Z",
+   "error": ""
+  },
+  {
+   "id": "02a894ba-9300-4aad-8a18-29000598215a",
+   "projectId": "tech_a3d4d331aeb4e1bd372da6da",
+   "status": "completed",
+   "createdAt": "2026-12-20T19:16:23.913Z",
+   "updatedAt": "2026-12-20T19:19:54.136Z",
+   "error": ""
+  },
+  {
+   "id": "34071a27-68c6-4ecd-8030-e63d98345a9c",
+   "projectId": "tech_dee039fabf162921ccd7241b",
+   "status": "queued",
+   "createdAt": "2026-12-20T19:50:53.667Z",
+   "updatedAt": "2026-12-21T05:36:44.782Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — codex_cli: Codex: достигнут резерв владельца (неделя: расход 56%, разрешено 41%).",
+    "until": "2026-12-27T08:27:29.000Z"
+   },
+   "error": ""
+  },
+  {
+   "id": "60f6c45e-67b5-46a0-aab5-af32c06c118a",
+   "projectId": "tech_fc8c7b5e18d4d68a414212c7",
+   "status": "queued",
+   "createdAt": "2026-12-21T10:07:09.424Z",
+   "updatedAt": "2026-12-23T13:15:13.636Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — codex_cli: Codex: достигнут резерв владельца (неделя: расход 60%, разрешено 41%).",
+    "until": "2026-12-27T08:27:28.000Z"
+   },
+   "error": ""
+  },
+  {
+   "id": "c17b81b4-5c0a-4198-b6dd-c45d1d8e0adb",
+   "projectId": "tech_7872c54bfadd64d4b7ecfc7e",
+   "status": "queued",
+   "createdAt": "2026-12-21T14:01:47.358Z",
+   "updatedAt": "2026-12-21T14:01:51.989Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — codex_cli: Codex: достигнут резерв владельца (неделя: расход 76%, разрешено 41%).",
+    "until": "2026-12-27T08:27:29.000Z"
+   },
+   "error": ""
+  },
+  {
+   "id": "0fb65148-5d33-41ba-a117-260d8ec09519",
+   "projectId": "tech_0c6db7e2f442f9a8b42ab7a2",
+   "status": "queued",
+   "createdAt": "2026-12-21T14:05:47.375Z",
+   "updatedAt": "2026-12-21T14:05:52.462Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — codex_cli: Codex: достигнут резерв владельца (неделя: расход 76%, разрешено 41%).",
+    "until": "2026-12-27T08:27:28.000Z"
+   },
+   "error": ""
+  },
+  {
+   "id": "deafe3d1-d5ca-4d33-a2d5-25de024f451d",
+   "projectId": "tech_87635b9464c50fcaa06ed5b7",
+   "status": "queued",
+   "createdAt": "2026-12-21T20:46:33.839Z",
+   "updatedAt": "2026-12-21T20:46:39.565Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — codex_cli: Codex: достигнут резерв владельца (неделя: расход 94%, разрешено 41%).",
+    "until": "2026-12-27T08:27:28.000Z"
+   },
+   "error": ""
+  },
+  {
+   "id": "4d714aab-b788-42c9-aa15-886173e30215",
+   "projectId": "tech_efa0a712d8bf3fa66a068da5",
+   "status": "queued",
+   "createdAt": "2026-12-21T20:46:37.278Z",
+   "updatedAt": "2026-12-23T13:15:13.636Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — codex_cli: Codex: достигнут резерв владельца (неделя: расход 94%, разрешено 41%).",
+    "until": "2026-12-27T08:27:28.000Z"
+   },
+   "error": ""
+  },
+  {
+   "id": "1d930a77-4b5a-47aa-88e1-163fdf8973a6",
+   "projectId": "tech_375172de79bef929451719ee",
+   "status": "queued",
+   "createdAt": "2026-12-21T20:46:41.155Z",
+   "updatedAt": "2026-12-21T20:46:44.002Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — codex_cli: Codex: достигнут резерв владельца (неделя: расход 94%, разрешено 41%).",
+    "until": "2026-12-27T08:27:28.000Z"
+   },
+   "error": ""
+  },
+  {
+   "id": "ff2840e7-6b68-4317-a4da-c65b92496ddc",
+   "projectId": "tech_ab7fdd20516785952c53e338",
+   "status": "queued",
+   "createdAt": "2026-12-22T14:08:44.300Z",
+   "updatedAt": "2026-12-22T14:08:48.049Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — codex_cli: Codex: достигнут резерв владельца (неделя: расход 97%, разрешено 41%).",
+    "until": "2026-12-27T08:27:28.000Z"
+   },
+   "error": ""
+  },
+  {
+   "id": "7cf26669-85cf-4957-90e1-bed0f29c8251",
+   "projectId": "tech_71740aa4e297477105230f6e",
+   "status": "queued",
+   "createdAt": "2026-12-22T15:09:23.504Z",
+   "updatedAt": "2026-12-22T15:09:26.710Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — codex_cli: Codex: достигнут резерв владельца (неделя: расход 97%, разрешено 41%).",
+    "until": "2026-12-27T08:27:28.000Z"
+   },
+   "error": ""
+  },
+  {
+   "id": "acb95243-6cbe-41dd-9122-0a9e32217c9f",
+   "projectId": "tech_644f1e0d8f6f270b790b1baf",
+   "status": "queued",
+   "createdAt": "2026-12-23T07:51:05.110Z",
+   "updatedAt": "2026-12-23T07:51:10.844Z",
+   "waiting": {
+    "reason": "Нет подписки, которой можно анализировать сейчас — claude_code: Claude: достигнут резерв владельца (неделя: расход 61%, разрешено 11%).",
+    "until": "2026-12-29T05:00:00.000Z"
+   },
+   "error": ""
+  }
+ ],
+ "review": {
+  "id": "b487dbc5-5bbd-47cc-8eb7-491b72ccfa20",
+  "status": "queued",
+  "createdAt": "2026-12-22T18:01:06.429Z",
+  "waiting": {
+   "reason": "Нет подписки, которой можно анализировать сейчас — claude_code: Claude: достигнут резерв владельца (неделя: расход 46%, разрешено 11%).",
+   "until": "2026-12-29T05:00:00.000Z"
+  },
+  "entryCount": 0
+ },
+ "capabilityCount": 28,
+ "inventoryCount": 11
+}

@@ -247,12 +247,6 @@
    "result": "duplicate:true, нового задания нет, решения нет"
   },
   {
-   "id": "60f6c45e-67b5-46a0-aab5-af32c06c118a",
-   "what": "cospan research job",
-   "action": "не менялось",
-   "result": "queued, ждёт Codex до 2026-12-27T08:27:28.000Z"
-  },
-  {
    "id": "owner:97e16e07fc487c58e22e",
    "what": "antigravity.google/docs/models",
    "action": "POST /api/tech-radar/links",
@@ -269,6 +263,24 @@
    "what": "antigravity.google/terms",
    "action": "POST /api/tech-radar/links",
    "result": "в очереди Белого Кролика"
+  },
+  {
+   "id": "60f6c45e-67b5-46a0-aab5-af32c06c118a",
+   "what": "cospan research job",
+   "action": "POST /api/tech-radar/queue/order -> priority 2",
+   "result": "1-е место в очереди; состояние по-прежнему queued, ждёт Codex до 2026-12-27T08:27:28.000Z, ничего не запущено"
+  },
+  {
+   "id": "4d714aab-b788-42c9-aa15-886173e30215",
+   "what": "moss-vl research job",
+   "action": "POST /api/tech-radar/queue/order -> priority 1",
+   "result": "2-е место в очереди; состояние queued, ничего не запущено"
+  },
+  {
+   "id": "(15 остальных ожидающих заданий)",
+   "what": "творческие и производственные проекты",
+   "action": "не менялись",
+   "result": "priority 0, порядок поступления и пометки владельца как были"
   }
  ],
  "notSupported": [
@@ -327,18 +339,19 @@
  "autostart": false,
  "ownerDecisionsChanged": false,
  "cardsDeleted": false,
- "updatedAt": "2026-12-23T06:38:26.110Z",
+ "updatedAt": "2026-12-23T16:26:08.879Z",
  "queueOrder": {
-  "appliedToLiveQueue": false,
+  "appliedToLiveQueue": true,
   "blockedBy": {
    "call": "POST /api/agent-ops/restart {service: snarkroute}",
    "status": 403,
    "code": "RESTART_NOT_GRANTED",
    "detail": "Перезапуск разрешён только mcp:claude-code и mcp:local-agent-mode-snarkroute-via-mcp-remote-0.15.2 (D-19); мой идентификатор task:t-20261220-69b533fb",
-   "peers": "ListAgents: других сессий на машине нет"
+   "peers": "ListAgents: других сессий на машине нет",
+   "resolved": "перезапрос перезапуска так и не делался; служба перезагрузилась сама, после чего эндпойнт ответил 200"
   },
   "applyCommand": "node scripts/radar-queue-order-t-20261220.cjs",
-  "liveProbe": "POST /api/tech-radar/queue/order -> 404 (правка ещё не загружена живым сервером)",
+  "liveProbe": "POST /api/tech-radar/queue/order -> 200 (служба перезапустилась штатно сама; процессы не трогались)",
   "order": [
    {
     "position": 1,
@@ -356,7 +369,32 @@
    }
   ],
   "untouched": "остальные 14 ожидающих заданий сохраняют порядок поступления и пометки владельца",
-  "effect": "порядок не запускает и не отменяет исследования: очередь по-прежнему ждёт квоту подписки"
+  "effect": "порядок не запускает и не отменяет исследования: очередь по-прежнему ждёт квоту подписки",
+  "appliedAt": "2026-12-23T13:17:46.653Z",
+  "appliedResult": {
+   "applied": [
+    {
+     "jobId": "60f6c45e-67b5-46a0-aab5-af32c06c118a",
+     "project": "cospan",
+     "priority": 2
+    },
+    {
+     "jobId": "4d714aab-b788-42c9-aa15-886173e30215",
+     "project": "moss-vl",
+     "priority": 1
+    }
+   ],
+   "ignored": [],
+   "verifiedBy": "GET /api/tech-radar: 17 ожидающих, priority 2/1/0×15"
+  },
+  "queuedNow": 17,
+  "foreignChange": {
+   "job": "acb95243",
+   "project": "WanGP",
+   "at": "2026-12-23T07:51:05.110Z",
+   "source": "штатный сторож слежения, не задача",
+   "priority": 0
+  }
  },
  "antigravity": {
   "catalogCard": "штатно невозможна: каталог хранит только публичные GitHub-репозитории, intake на antigravity.google возвращает unsupported",
@@ -377,18 +415,222 @@
    }
   ],
   "availabilityRechecked": false,
-  "availabilityNote": "сетевой перепроверки сегодня не было: инструмента чтения страниц нет, модельное исследование ради этого запрещено задачей"
+  "availabilityNote": "сетевой перепроверки сегодня не было: инструмента чтения страниц нет, модельное исследование ради этого запрещено задачей",
+  "liveVerification": {
+   "at": "2026-12-23T13:17:46.653Z",
+   "endpoint": "GET /api/tech-radar/health -> rabbit.findings",
+   "rabbitLastAt": "2026-12-23T12:28:04.958Z",
+   "pending": 0,
+   "findingsPresent": 2,
+   "findingAt": "2026-12-22T20:25:11.848Z",
+   "catalogSearch": "GET /api/tech-radar: \"carbon\" не встречается; \"Antigravity\" только в описании постороннего проекта banana3-25d-parallax",
+   "conclusion": "запись есть в службе, а не только в файле отчёта: находки Белого Кролика — штатное место для не-GitHub кандидатов"
+  }
  },
  "snapshots": {
   "catalogBefore": "reports/radar-snapshot-before-t-20261220-69b533fb.json",
   "rabbitAntigravity": "reports/radar-rabbit-antigravity-t-20261220-69b533fb.json",
   "catalogCounts": {
    "projects": 56,
-   "jobs": 73,
-   "queued": 16,
+   "jobs": 74,
+   "queued": 17,
    "completed": 41,
    "failed": 16
+  },
+  "catalogAfter": "reports/radar-snapshot-t-20261220-69b533fb.json",
+  "preservation": {
+   "projects": "56 -> 56",
+   "ownerDecisions": "6 -> 6",
+   "projectsWithDiff": 1,
+   "diffDetail": "WanGP: только watch.lastQueuedAt 16.12 -> 23.12 07:51Z (сторож слежения); упоминание владельца побайтно на месте",
+   "jobs": "41/16/16 -> 41/16/17 (одно новое задание сторожа)",
+   "onlyMyChange": "priority у двух ожидающих заданий"
   }
  },
- "servicesRestarted": false
+ "servicesRestarted": false,
+ "expectedVsMeasured": {
+  "note": "измеренное читается из живого API (покрытие замеров 11-40% попыток); ожидаемое — гипотеза, замеров «после» нет ни по одному механизму",
+  "items": [
+   {
+    "id": "A1",
+    "measured": "кеш-поля читаются в claude-code-cli.ts, до аналитики не доходят",
+    "expected": "×1,0 сама по себе; без неё B4/B6/B9 непроверяемы"
+   },
+   {
+    "id": "A2",
+    "measured": "40 из 355 попыток (11%)",
+    "expected": "×1,0; снимает 89% неопределённости"
+   },
+   {
+    "id": "A3",
+    "measured": "trend.ratePercentPerHour = null во всех 4 окнах",
+    "expected": "×1,0; даёт прогноз исчерпания"
+   },
+   {
+    "id": "B4",
+    "measured": "430 из 525 попыток code_edit без вердикта; приёмка 1,7% и 2,4%",
+    "expected": "×2-3 при приёмке 5%"
+   },
+   {
+    "id": "B5",
+    "measured": "вход/выход 165:1 у codex code_edit",
+    "expected": "×1,2-2 по входу"
+   },
+   {
+    "id": "B6",
+    "measured": "graphify/passport-check/knowledge_search установлены и обязательны",
+    "expected": "×1,1-1,5 на задачу разбора"
+   },
+   {
+    "id": "B7",
+    "measured": "кеш включён, бесплатен; вклад не измерен",
+    "expected": "неизвестно (следствие A1)"
+   },
+   {
+    "id": "B8",
+    "measured": "рецепт Image Lab: 0,565 с, попиксельное совпадение, 0 ₽",
+    "expected": "целый модельный прогон за каждую машинную проверку"
+   },
+   {
+    "id": "B9",
+    "measured": "ETag-кеш GitHub, idempotencyKey, ревизия одной заявкой вместо 56",
+    "expected": "×1,5-56 на операции; на задачу — целые прогоны"
+   },
+   {
+    "id": "B10",
+    "measured": "17 исследований ждут с точной причиной",
+    "expected": "×1,0 токенов, 0 сожжённых попыток"
+   },
+   {
+    "id": "B11",
+    "measured": "внедрено (maxTurns, отложенная передача)",
+    "expected": "×1,1-1,3"
+   },
+   {
+    "id": "C12",
+    "measured": "opencode_cli code_edit: 86 попыток, 0 принятых, 78 отказов по квоте",
+    "expected": "отрицательная сегодня"
+   },
+   {
+    "id": "C13",
+    "measured": "opencode_cli analysis: 5 принятых из 13, 44 тыс. вход/попытку",
+    "expected": "×2,8 против codex analysis"
+   },
+   {
+    "id": "C14",
+    "measured": "jabberwock analysis 92,8% отказов; buzha_local 2,4% принято",
+    "expected": "отрицательная на анализе; по code_edit выборка 8 попыток — вывода нет"
+   },
+   {
+    "id": "C15",
+    "measured": "792 тыс. против 54 тыс. вход/попытку при приёмке 1,7% и 2,4%",
+    "expected": "до ×20; опора слабейшая, к внедрению не предлагается"
+   },
+   {
+    "id": "D16",
+    "measured": "cospan: MIT, v0.2.6, 20.12.2026, 9 первоисточников (сохранённые метаданные)",
+    "expected": "≈0 или отрицательная: дублирует agent-ops, контекст не сокращает"
+   },
+   {
+    "id": "D17",
+    "measured": "Carbon: закрытый облачный, РФ нет в регионах, обёртки agy исключены, 403 PERMISSION_DENIED",
+    "expected": "неизмеримо без канала доступа"
+   },
+   {
+    "id": "D18",
+    "measured": "MemT-1.0: права на код ограничены, условия весов не подтверждены",
+    "expected": "не подтверждена ничем; стоимость наибольшая"
+   }
+  ]
+ },
+ "liveVerification": {
+  "observedAt": "2026-12-23T16:26:08.881Z",
+  "why": "Приёмщик не принимает утверждения из файлов отчёта: эти данные прочитаны из службы командами и напечатаны в поток вывода",
+  "commands": [
+   "node scripts/radar-evidence-t-20261220.cjs",
+   "node scripts/radar-ui-render-t-20261220.mjs"
+  ],
+  "savedOutput": "reports/radar-evidence-t-20261220-69b533fb.txt",
+  "ownerDecisions": {
+   "source": "GET /api/tech-radar",
+   "total": 6,
+   "baseline": "reports/radar-snapshot-before-t-20261220-69b533fb.json (2026-12-23T06:24:45.526Z)",
+   "missing": 0,
+   "added": 0,
+   "projectsRemoved": 0,
+   "list": [
+    "2026-10-25T20:03:06.486Z Maestro test",
+    "2026-10-25T20:03:29.966Z OpenKatana test",
+    "2026-10-26T11:32:29.018Z MemT-1.0 watch",
+    "2026-11-14T15:41:26.336Z Agentic-3D-Studio test (записка владельца на месте)",
+    "2026-12-16T11:37:26.867Z Maestro test",
+    "2026-12-16T11:37:38.962Z Maestro test"
+   ]
+  },
+  "ownerSettings": {
+   "analysisModel": "claude-subscription / sonnet · high, записано 2026-12-23T16:14:07.224Z — живая правка владельца, эндпойнт analysis-model я не вызывал",
+   "telegram": [
+    "tg_channel_cgevent включён, 60 мин",
+    "tg_comments_aironically включён, 60 мин",
+    "tg_group_aironicallychat включён, 60 мин, прежняя ошибка OPEN_GROUP"
+   ]
+  },
+  "rabbitFindings": {
+   "source": "GET /api/tech-radar/health",
+   "total": 20,
+   "pending": 0,
+   "lastAt": "2026-12-23T15:30:37.011Z",
+   "matchedCarbonAstra": 3,
+   "duplicates": 0,
+   "entries": [
+    {
+     "at": "2026-12-22T20:25:11.848Z",
+     "url": "https://antigravity.google/docs/models",
+     "verdict": "watch",
+     "why": "Закрытый облачный оркестратор с Astra как субагентом; может быть интересен для экономии токенов, но не подходит для локального запуска и имеет ограничения доступа."
+    },
+    {
+     "at": "2026-12-22T20:25:11.848Z",
+     "url": "https://antigravity.google/docs/faq",
+     "verdict": "watch",
+     "why": "Закрытый облачный инструмент без публичного репозитория; использование обёрток agy ограничено, а доступ из РФ не подтверждён."
+    },
+    {
+     "at": "2026-12-22T15:09:23.659Z",
+     "url": "https://antigravity.google/blog/antigravity-mobile/",
+     "verdict": "watch",
+     "why": "посторонняя находка Google Antigravity Mobile, не мой кандидат"
+    }
+   ],
+   "catalogProjectsWithThatName": 0
+  },
+  "queueRender": {
+   "how": "Vite SSR настоящего компонента QueuePanel на данных живого GET /api/tech-radar",
+   "first": [
+    "1. cospan · В очереди · Порядок: Экономия токенов (задача t-20261220-69b533fb)",
+    "2. moss-vl · В очереди · Порядок: Экономия токенов (задача t-20261220-69b533fb)",
+    "3. workflow_templates · В очереди · без пометки"
+   ]
+  },
+  "liveDriftNotMine": {
+   "projects": "56 → 57",
+   "queued": "17 → 19",
+   "newJobs": [
+    "H3-Agentic-Studio 2026-12-23T15:33:27.593Z",
+    "minimax-h3-temporal-latent-upscaler 2026-12-23T16:13:56.500Z"
+   ],
+   "myPriorities": "cospan 2, moss-vl 1 — на месте"
+  }
+ },
+ "codeChanged2": {
+  "why": "Блок очереди нельзя было отрисовать отдельно от всего экрана, поэтому его фактическое отображение нечем было показать",
+  "files": [
+   "apps/studio/src/features/tech-radar/TechRadar.tsx (экспорт QueuePanel, разметка не менялась)",
+   "apps/studio/src/features/tech-radar/TechRadar.test.tsx (тест нумерации и пометки)"
+  ],
+  "checks": {
+   "vitest apps/studio (TechRadar)": "10 passed",
+   "tsc --noEmit apps/studio": "exit 0"
+  }
+ }
 }

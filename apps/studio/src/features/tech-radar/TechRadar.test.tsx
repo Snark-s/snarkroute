@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { AnalysisModelPanel, FeedsPanel, Fold, ProjectPreview, TechRadar, queueOrder } from "./TechRadar";
+import { AnalysisModelPanel, FeedsPanel, Fold, ProjectPreview, QueuePanel, TechRadar, queueOrder } from "./TechRadar";
 import type { Job } from "../../../../server/src/services/tech-radar/types";
 
 describe("Tech Radar collapsible blocks", () => {
@@ -49,6 +49,19 @@ describe("Research queue order", () => {
   it("never moves finished research above waiting research", () => {
     const order = queueOrder([job("1", { status: "completed" }), job("2"), job("3", { status: "failed" })]);
     expect(order[0].id).toBe("2");
+  });
+  it("numbers the waiting research in the queue block and shows why it was moved", () => {
+    const catalog = {
+      projects: [{ id: "p-1", name: "Первый" }, { id: "p-2", name: "Второй" }, { id: "p-3", name: "Третий" }],
+      jobs: [job("1"), job("2", { priority: 5, priorityNote: "Экономия токенов" }), job("3", { priority: 9, priorityNote: "Экономия токенов" })],
+      inventory: [], capabilities: []
+    };
+    const markup = renderToStaticMarkup(createElement(QueuePanel, { catalog: catalog as never, onSelect: () => undefined }));
+    expect(markup).toContain("Очередь исследований");
+    expect(markup.indexOf("1. Третий")).toBeGreaterThan(-1);
+    expect(markup.indexOf("2. Второй")).toBeGreaterThan(markup.indexOf("1. Третий"));
+    expect(markup.indexOf("3. Первый")).toBeGreaterThan(markup.indexOf("2. Второй"));
+    expect(markup).toContain("Порядок: Экономия токенов");
   });
 });
 
