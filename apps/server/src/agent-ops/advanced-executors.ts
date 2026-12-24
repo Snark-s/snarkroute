@@ -17,10 +17,13 @@ export type AutomaticModelTier = "normal" | "strong";
  * Pick an automatic Codex model from the live executor list. This is a policy
  * helper only: manual/owner model choices are handled by the caller first.
  * Keep aliases out of the selection when the CLI reports a reserve or review
- * entry; those are not general-purpose automatic work models.
+ * entry; those are not general-purpose automatic work models. The CLI-default
+ * alias is out too: it means «no -m flag», not a model name, and `codex exec -m default`
+ * would fail. With no concrete model left this returns undefined and the caller
+ * keeps the previous behaviour — run without `-m`.
  */
 export function selectAutomaticModel(models: readonly AdvancedModel[], tier: AutomaticModelTier): AdvancedModel | undefined {
-  const available = models.filter(model => model.available && !/reserve|auto.?review/i.test(model.id));
+  const available = models.filter(model => model.available && !model.cliDefault && !/^default$/i.test(model.id) && !/reserve|auto.?review/i.test(model.id));
   if (tier === "normal") return available.find(model => /luna/i.test(model.id)) ?? available.find(model => !/sol|terra/i.test(model.id)) ?? available[0];
   return available.find(model => /sol/i.test(model.id))
     ?? available.find(model => /terra/i.test(model.id))
