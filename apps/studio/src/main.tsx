@@ -110,6 +110,7 @@ import {
   withRouteNodeParamsCollapsed,
   isSubrouteInterfaceId
 } from "./features/route-io/routeFlow";
+import { createSingleFlight } from "./features/route-io/singleFlight";
 import {
   creditPriceExplanation,
   creditTransactionDetails,
@@ -284,6 +285,7 @@ async function openLocalLauncher() {
   }
 }
 
+const singleRun = createSingleFlight();
 const localJsonUploadLimitBytes = 180 * 1024 * 1024;
 
 // Compatibility note: storage keys and protocol fields keep the old node/studio names
@@ -7407,7 +7409,12 @@ function App() {
     setLogs((current) => [...validationMessages, ...current]);
   }
 
-  async function runRouteWithProgress(route: RouteDoc, initialNodeOutputs?: Record<string, unknown>) {
+  function runRouteWithProgress(route: RouteDoc, initialNodeOutputs?: Record<string, unknown>) {
+    const key = [route.route.id, ...route.nodes.map((node) => node.id)].join("|");
+    return singleRun(key, () => streamRouteRun(route, initialNodeOutputs));
+  }
+
+  async function streamRouteRun(route: RouteDoc, initialNodeOutputs?: Record<string, unknown>) {
     try {
       const runnable = withExplicitModelPermission(route);
       const response = await apiFetch(`${apiBase}/api/routes/run/stream`, {
