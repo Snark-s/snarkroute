@@ -78,7 +78,14 @@ pnpm --filter @snarkroute/server exec tsx scripts/wangp-smoke.ts "бумажны
 провайдера `wangp_local` и отказалось через 5,9 с ровно на блокере весов:
 «WanGP: Wan2.1 Text2video 1.3B не запускается — веса не скачаны», списаний нет.
 
-## Чего не хватает для генерации (23.12.2026)
+## Веса `t2v_1.3B` скачаны (24.12.2026)
+
+По решению владельца набор из таблицы ниже лежит в `Y:/Приложения/WanGP/ckpts` (11,7 ГиБ), размер и SHA-256 каждого файла
+сверены. Живой `wangp_validate` отвечает `READY` для `t2v_1.3B`, остальные модели по-прежнему без весов. Генерации ещё не
+было: она займёт видеокарту, а владелец за компьютером (R-03). До неё `WANGP_ENABLED` не ставится. Прежние «SHA-256» в
+таблице оказались хешами хранилища Xet, исправлены по заголовкам Hugging Face.
+
+## Чего не хватало до 24.12.2026
 
 В установке нет ни одного файла весов: папки `ckpts` нет, `checkpoints_paths` —
 `["ckpts", "."]`, перебор корня установки (кроме `env_venv`) не находит ни одного
@@ -99,10 +106,10 @@ WanGP и пустые каталоги. Поэтому `wangp_validate` отве
 
 | Файл | Размер | SHA-256 |
 | --- | --- | --- |
-| `wan2.1_text2video_1.3B_mbf16.safetensors` | 2,68 ГиБ | `e119473c31ee59e5541437abe73ebd23a268c697cb3fb17acde6b15b4ae3c1a4` |
-| `umt5-xxl/models_t5_umt5-xxl-enc-quanto_int8.safetensors` | 6,27 ГиБ | `32f314dadd7e46f3012a76e99cc2dc2dd3a86ac3db6962b1c7d2f5b59c103883` |
-| `Wan2.1_VAE.safetensors` | 0,47 ГиБ | `659f32070b3a413b8a53eab1e2149b988c1aaaf290682a6df4433377558bcf9c` |
-| `xlm-roberta-large/models_clip_open-clip-xlm-roberta-large-vit-huge-14-bf16.safetensors` | 2,22 ГиБ | `802bccb4e8d1966e9988e8139a9d7825456fed914203de841cedb328a4cd9279` |
+| `wan2.1_text2video_1.3B_mbf16.safetensors` | 2,68 ГиБ | `572aa1e665d968710edf68022a61501d3141e257c61540660cd473bedf45a023` |
+| `umt5-xxl/models_t5_umt5-xxl-enc-quanto_int8.safetensors` | 6,27 ГиБ | `5e4961851c78838931990549810ed51c9036081b2ad80bf464c4e2603c5f922c` |
+| `Wan2.1_VAE.safetensors` | 0,47 ГиБ | `3ce0c02b9470532e7f63f3e2f8e83b0681fdeaa432e969c412482d2b3b78267b` |
+| `xlm-roberta-large/models_clip_open-clip-xlm-roberta-large-vit-huge-14-bf16.safetensors` | 2,22 ГиБ | `742b68fe1cade9e54863aee12aed5390a994269957bd0638799b141cbc236ad8` |
 
 Итого ≈ 11,6 ГиБ плюс мелкие файлы токенизаторов (`special_tokens_map.json`, `spiece.model`,
 `tokenizer.json`, `tokenizer_config.json`, `sentencepiece.bpe.model`). Полный набор WanGP для
