@@ -18,7 +18,7 @@ export function AutoIntegrationSwitch({ apiBase, owner, view }: { apiBase: strin
   }
   return <details className="judgePanel">
     <summary>Автоперенос готового: {shown.enabled ? "включён" : "выключен"}</summary>
-    <label><span>Переносить и перезапускать самой</span><input type="checkbox" checked={shown.enabled} disabled={!owner || busy} onChange={event => void toggle(event.target.checked)} /></label>
+    <label style={{ display: "flex", alignItems: "center", gap: 8 }}><input type="checkbox" style={{ flex: "none", width: 16, height: 16, minHeight: 0, margin: 0 }} checked={shown.enabled} disabled={!owner || busy} onChange={event => void toggle(event.target.checked)} /><span>Переносить и перезапускать самой</span></label>
     <p>{shown.note}</p>
     <small>Проверенные задачи попадают в main, SnarkRoute перезапускается, когда никто не работает. Не запустится новая версия, вернётся прежняя. Деньги, правила Мастерской и пересёкшиеся правки остаются тебе.</small>
     {error ? <p className="opsQuotaError" role="alert">{error}</p> : null}
