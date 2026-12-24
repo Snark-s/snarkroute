@@ -1,5 +1,6 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import type { LocalUpscaleModel } from "@snarkroute/local-upscale";
 import { repoRoot, serverDataPath } from "../server-paths";
 import { localServiceUrl } from "./local-service-endpoints";
 import { launchBackgroundService, PYTHON_LOG_ENV, watchProcessExit } from "./background-process";
@@ -43,6 +44,31 @@ export function localUpscaleRuntimeConfig(env: NodeJS.ProcessEnv = process.env) 
     token: (env.LOCAL_UPSCALE_WORKER_TOKEN || "").trim(),
     workerRoot: join(repoRoot, "workers", "local-upscale")
   };
+}
+
+/**
+ * The image models, read from the worker's own registry and weights on disk. The worker runs only while it works,
+ * so asking it for the list left the node with a single model whenever it slept.
+ */
+export function localUpscaleModels(workerRoot = join(repoRoot, "workers", "local-upscale"), env: NodeJS.ProcessEnv = process.env): LocalUpscaleModel[] {
+  const registry = JSON.parse(readFileSync(join(workerRoot, "model-registry.json"), "utf8")) as { models: Array<LocalUpscaleModel & { resource: { filename: string } }> };
+  const directory = resolve(workerRoot, env.LOCAL_UPSCALE_MODEL_DIR || "models");
+  const runtime = existsSync(join(workerRoot, ".venv", "Scripts", "python.exe"));
+  return registry.models.map(({ resource, ...model }) => ({ ...model, weights_installed: runtime && existsSync(join(directory, resource.filename)) }));
+}
+
+/** Under the workload lease: a sleeping worker is started and waited for, a running one is used as it is. */
+export async function ensureLocalUpscaleOnline(options: { signal?: AbortSignal; timeoutMs?: number; stepMs?: number; read?: () => Promise<LocalUpscaleRuntimeStatus>; start?: () => Promise<unknown> } = {}): Promise<void> {
+  const read = options.read ?? readLocalUpscaleStatus, deadline = Date.now() + (options.timeoutMs ?? 90_000);
+  let status = await read();
+  if (status.state === "stopped") { await (options.start ?? startLocalUpscale)(); status = await read(); }
+  while (status.state !== "ready" && status.state !== "busy") {
+    if (options.signal?.aborted) throw new Error("Local upscale job was cancelled.");
+    if (status.state === "error") throw new Error(status.error || "Local Upscale is in an error state.");
+    if (Date.now() > deadline) throw new Error(`Local Upscale did not start in time. See ${localUpscaleLogPath()}`);
+    await delay(options.stepMs ?? 500);
+    status = await read();
+  }
 }
 
 export async function readLocalUpscaleStatus(options: { fetchImpl?: typeof fetch; portListening?: (port: number) => Promise<boolean> } = {}): Promise<LocalUpscaleRuntimeStatus> {

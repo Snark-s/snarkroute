@@ -5,6 +5,7 @@ import { createLocalUpscaleNodeRunner } from "@snarkroute/local-upscale";
 import { createNativeFlux3NodeRunner } from "../providers/flux3-native";
 import { createHfZeroGpuRunner } from "../providers/hf-zerogpu";
 import { createTelaVideoRunner, TELA_PROVIDER } from "../providers/tela-local";
+import { ensureLocalUpscaleOnline } from "../services/local-upscale-local";
 import { createProductionVideoUpscaleNodeRunner } from "../services/video-upscale";
 import { registerBuiltInNodeRunners } from "@snarkroute/nodes";
 import { createClarityUpscalerNodeRunner, createReplicate3DNodeRunner, createReplicateNodeRunner } from "@snarkroute/replicate";
@@ -59,7 +60,10 @@ export async function createRouteExecutor() {
   };
   executor.registerNodeRunner("minimax.h3.generate", productionH3Runner);
   executor.registerNodeRunner("local_upscale", async input => {
-    return withLocalRuntimeLease("upscale", undefined, async () => localUpscaleRunner(input));
+    return withLocalRuntimeLease("upscale", undefined, async () => {
+      await ensureLocalUpscaleOnline({ signal: input.context.signal });
+      return localUpscaleRunner(input);
+    });
   });
   const localVideoUpscaleRunner = createProductionVideoUpscaleNodeRunner();
   executor.registerNodeRunner("local_video_upscale", async input => {

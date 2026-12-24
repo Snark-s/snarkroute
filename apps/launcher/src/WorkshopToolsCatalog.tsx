@@ -305,7 +305,7 @@ function CatalogInspector({ entry, active, request, onClose }: { entry: CatalogE
     {entry.purposes?.length ? <ul>{entry.purposes.map(item => <li key={item.purpose}><strong>{item.purpose}</strong>: {item.models.join(", ")}</li>)}</ul> : null}
     {detail?.models?.length ? <details className="workshopDiscoveryDetails" open={detail.models.length <= 40}>
       <summary>Какие модели · {detail.models.length}</summary>
-      <ul>{detail.models.map(model => <li key={model.id}>{model.name}{model.available ? model.local ? " · на этом компьютере" : " · в облаке" : " · сейчас недоступна"}</li>)}</ul>
+      <ul>{detail.models.map(model => <li key={model.id}>{model.name}{model.id.startsWith("local_upscale:") ? " · для картинок" : model.id.startsWith("local_video_upscale:") ? " · для видео" : ""}{model.available ? model.local ? " · на этом компьютере" : " · в облаке" : " · сейчас недоступна"}</li>)}</ul>
     </details> : null}
     {detail?.spend?.calls ? <p>Вызовов моделей {detail.spend.calls}, из них платных {detail.spend.paidCalls}{detail.spend.paidCalls ? ` на ${detail.spend.usd.toLocaleString("ru-RU", { maximumFractionDigits: 4 })} USD` : ""}{detail.spend.unpriced ? `; цена не сообщена у ${detail.spend.unpriced}` : ""}.</p> : null}
     {entry.status.detail && <p>{entry.status.detail}</p>}

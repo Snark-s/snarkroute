@@ -789,15 +789,21 @@ export function NodeParamsController({
     const model = String(params.model ?? modelOptions[0]?.storedModelId ?? "");
     const selectedModel = modelOptions.find((option) => option.storedModelId === model || option.id === model);
     const remainingManifest = { ...manifest, params: manifest.params.filter((param) => param.id !== "model") };
+    // Scale is fixed by the weights and a tile that suits one network runs another out of memory: both follow the model.
+    const chooseModel = (id: string) => {
+      const defaults = (modelOptions.find((option) => option.storedModelId === id)?.parameters ?? []).filter((item) => ["scale", "tile_size"].includes(item.id) && item.default !== undefined);
+      onChange({ model: id, ...Object.fromEntries(defaults.map((item) => [item.id, Number(item.default)])) });
+    };
     return (
       <>
         <label className="nodeField">
           <span className="nodeFieldTitle">Model</span>
           <ModelSelectWithLogo logo={modelOptionForNodeLogo(selectedModel) ?? modelLogoFor(type, model)}>
-            <select className="nodrag nopan nodeInput nodeSelect" value={model} onChange={(event) => onChange({ model: event.target.value })}>
-              {modelOptions.map((option) => (
-                <option key={option.id} value={option.storedModelId}>{modelOptionForNodeLabel(option)}</option>
-              ))}
+            <select className="nodrag nopan nodeInput nodeSelect" value={model} onChange={(event) => chooseModel(event.target.value)}>
+              {modelOptions.map((option) => {
+                const missing = option.availability?.status === "unavailable";
+                return <option key={option.id} value={option.storedModelId} disabled={missing}>{option.displayName}{missing ? " — not installed" : ""}</option>;
+              })}
               {model && !selectedModel ? <option value={model}>{model}</option> : null}
             </select>
           </ModelSelectWithLogo>

@@ -11,6 +11,7 @@ import { geminiFreeModelsForCatalogV1 } from "../providers/gemini-free-catalog";
 import { listDocumentedKieModels } from "@snarkroute/kie";
 import { documentedRuTronixModels } from "@snarkroute/rutronix";
 import { createLocalUpscaleWorkerClient } from "@snarkroute/local-upscale";
+import { localUpscaleModels } from "../services/local-upscale-local";
 import { videoUpscaleCatalog } from "../services/video-upscale";
 import { telaModelsForCatalogV1 } from "../providers/tela-local";
 import { createH3WorkerClient } from "@snarkroute/h3";
@@ -377,10 +378,8 @@ function parameterDefinitionToProviderSchema(parameter: Record<string, unknown>)
 }
 
 async function loadLocalUpscaleModelsForCatalogV1(): Promise<RawProviderModelV1[]> {
-  const client = createLocalUpscaleWorkerClient();
-  if (!client.configured) return [];
-  const capabilities = await withTimeout(client.capabilities(), modelCatalogRequestTimeoutMs());
-  return capabilities.models.map((model) => ({
+  if (!createLocalUpscaleWorkerClient().configured) return [];
+  return localUpscaleModels().map((model) => ({
     id: model.id,
     name: model.display_name,
     type: "image",
