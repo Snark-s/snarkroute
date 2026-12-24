@@ -2642,7 +2642,7 @@ export class AgentTaskService {
     const d = activeDispatch(task), a = task.attempts.at(-1), r = task.reviews?.at(-1);
     if (task.spec.dispatch !== "manual" || d?.state !== "running" || !a?.endedAt || a.outcome !== "unknown"
       || a.dispatchId !== d.id || d.attemptN !== a.n || !a.pid || a.pid !== d.pid || task.effects?.length
-      || r?.attempt !== a.n || r.decision !== "continue" || !(Date.parse(r.at) >= Date.parse(a.endedAt))
+      || r?.attempt !== a.n || !["continue", "owner_action"].includes(r.decision) || !(Date.parse(r.at) >= Date.parse(a.endedAt))
       || task.reviewPending || this.running.has(task.id) || this.watching.has(task.id) || this.verifying.has(task.id)
       || await this.alive(a.pid, a.pidImage)) return false;
     d.state = "failed";
@@ -2664,7 +2664,9 @@ export class AgentTaskService {
   private async reconcileAfterRestart(): Promise<void> {
     for (const task of this.tasks.values()) {
       if (task.state === "paused" && await this.closeInterruptedDispatch(task)) {
-        await this.setState(task, "paused", task.handoff!.dispatches.at(-1)!.reason!, "dispatch_reconciled");
+        // What waits for the owner keeps its own text: he needs the list, not the story of the restart.
+        const asked = task.reviews?.at(-1)?.decision === "owner_action";
+        await this.setState(task, "paused", asked ? task.proof?.obstacle?.text ?? `Судья закончил, решение за тобой. ${task.reviews!.at(-1)!.nextStep}`.slice(0, 1500) : task.handoff!.dispatches.at(-1)!.reason!, "dispatch_reconciled");
       }
       const run = task.attempts.at(-1), queued = task.handoff?.dispatches.at(-1), judged = task.reviews?.at(-1);
       // D-34: the judge only asked to see files, but the task had already been queued for its executor. The unsent dispatch
