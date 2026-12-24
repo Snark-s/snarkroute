@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
 import { basename, dirname, extname, join } from "node:path";
 import { LIVE_PROBE_LABELS, liveProbesFor, namedPlaces } from "./live-probes";
@@ -48,6 +49,18 @@ async function branchPoint(workdir: string, branch: string, recorded: string): P
   if (!point || point === recorded) return { base: recorded, own };
   const narrows = await git(workdir, ["merge-base", "--is-ancestor", recorded, point]).then(() => true, () => false);
   return { base: narrows ? point : recorded, own };
+}
+
+/** The exact state of the task's own worktree: commit, uncommitted edits and new files. Undefined when it cannot be named. */
+export async function resultMark(task: Pick<AgentTask, "workdir" | "worktree">): Promise<string | undefined> {
+  if (!task.workdir || !task.worktree) return undefined;
+  try {
+    const parts = [await git(task.workdir, ["rev-parse", "HEAD"]), await git(task.workdir, ["diff", "--binary", "HEAD"])];
+    // The Acceptor and the executor leave their own reports next to the work; they are not the result.
+    const fresh = (await git(task.workdir, ["ls-files", "--others", "--exclude-standard", "-z"])).split("\0").filter(path => path && !IGNORED.test(path)).sort();
+    for (const path of fresh) parts.push(path, createHash("sha256").update(await readFile(join(task.workdir, path))).digest("hex"));
+    return createHash("sha256").update(parts.join("\n")).digest("hex");
+  } catch { return undefined; }
 }
 
 /** Files of the result: everything different from the task's base in its own worktree, or what the attempts recorded in a shared folder. */

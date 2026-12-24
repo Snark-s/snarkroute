@@ -298,6 +298,8 @@ export type AgentTask = {
   reviewRuns?: ReviewRun[];
   /** D-34: what the judge asked the Acceptor to show; kept for the next attempts, so nobody asks for it again. */
   asked?: { files: string[]; tests: string[]; missing: string[]; attempt: number; rounds: number };
+  /** D-35: what the strong judge has already confirmed about exactly this result (same attempt, same files). */
+  confirmedByJudge?: { attempt: number; mark: string; criteria: Record<string, string> };
   /** Reviewer runs are counted from here: the owner pressed «Проверить ещё раз». */
   reviewsFrom?: string;
   effects?: EffectRecord[];

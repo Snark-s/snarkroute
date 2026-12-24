@@ -103,6 +103,7 @@ export function reviewPrompt(task: AgentTask, evidence: TaskEvidence[], verdicts
     "DATA\n" + JSON.stringify({ originalRequest: task.contract!.originalGoal, currentGoal: task.spec.goal, expectedResult: task.contract!.expectedResult, criteria: task.contract!.criteria,principalAmendments:task.contract!.amendments.map(a=>({at:a.at,by:a.by,note:a.note})),
       scope: { workspace: task.workdir, permissions: task.spec.permissions, constraints: task.spec.constraints }, attempt: task.attempts.at(-1)?.n,
       ...(level === "strong" && task.asked ? { askedEvidence: { shown: [...task.asked.files, ...task.asked.tests].filter(name => !task.asked!.missing.includes(name)), notFound: task.asked.missing } } : {}),
+      ...(level === "strong" && task.confirmedByJudge && task.confirmedByJudge.attempt === task.attempts.at(-1)?.n ? { confirmedEarlierByYouOnTheseFiles: Object.keys(task.confirmedByJudge.criteria) } : {}),
       executorClaims: task.result?.summary?.slice(0, 12000) ?? "", machineVerdicts: verdicts, independentEvidence: evidence.map(item => ({ ...item, content: item.content?.slice(0, 12000) })) })].join("\n\n");
 }
 

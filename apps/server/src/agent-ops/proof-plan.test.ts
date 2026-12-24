@@ -21,7 +21,7 @@ const put = async (root: string, path: string, text: string) => { await mkdir(di
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", ...args], { cwd, encoding: "utf8" });
 
 /** A real git repository, real worktree, real checks; the executor and the reviewing model are controlled. */
-async function harness(work: (dir: string) => Promise<void>, options: { review?: (input: ReviewInput) => "accept" | "continue" | "live" | { files?: string[]; tests?: string[]; needs?: "show" | "executor" }; prepare?: typeof prepareEnvironment } = {}) {
+async function harness(work: (dir: string) => Promise<void>, options: { review?: (input: ReviewInput) => "accept" | "continue" | "live" | { files?: string[]; tests?: string[]; needs?: "show" | "executor"; sure?: number[] }; prepare?: typeof prepareEnvironment } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "proof-")), repo = join(dir, "repo");
   await put(repo, "app/package.json", JSON.stringify({ name: "app" }));
   await put(repo, "app/value.js", "export const value = 1;\n");
@@ -40,7 +40,7 @@ async function harness(work: (dir: string) => Promise<void>, options: { review?:
     const decision = options.review?.(input) ?? "accept";
     if (typeof decision === "object") return { status: "reviewed", reviewer: { executor: "test", level: "strong" }, review: { decision: "continue", reason: "Не видно", nextStep: "Показать", show: decision,
       // The second criterion is confirmed without a citation, as Opus did on 24.12.2026: it must not send the task to the executor.
-      criteria: input.task.contract!.criteria.map((c, i) => i && !decision.needs ? { criterionId: c.id, status: "confirmed" as const, reason: "Верно", evidenceIds: [] } : { criterionId: c.id, status: "unverifiable" as const, reason: "Не показано", evidenceIds: [], needs: decision.needs ?? "show" as const }) } };
+      criteria: input.task.contract!.criteria.map((c, i) => decision.sure?.includes(i) ? { criterionId: c.id, status: "confirmed" as const, reason: "Прочитано", evidenceIds: input.evidence.filter(e => e.criterionId === c.id && e.ok && !e.truncated && evidenceText(e, input.evidence)?.trim()).map(e => e.id) } : i && !decision.needs ? { criterionId: c.id, status: "confirmed" as const, reason: "Верно", evidenceIds: [] } : { criterionId: c.id, status: "unverifiable" as const, reason: "Не показано", evidenceIds: [], needs: decision.needs ?? "show" as const }) } };
     if (decision === "live") return { status: "reviewed", reviewer: { executor: "test", level: "strong" }, review: { decision: "continue", reason: "Осталось живое", nextStep: "1. Открой /gemini и проверь список.",
       criteria: input.task.contract!.criteria.map((c, i) => i ? { criterionId: c.id, status: "unverifiable" as const, reason: "Видно только после установки", evidenceIds: [], needs: "live" as const } : { criterionId: c.id, status: "confirmed" as const, reason: "Прочитано", evidenceIds: input.evidence.filter(e => e.criterionId === c.id && e.ok && evidenceText(e, input.evidence)?.trim()).map(e => e.id) }) } };
     return { status: "reviewed", reviewer: { executor: "test", level: input.level }, review: { decision, reason: "Оценка", nextStep: "—",
@@ -93,6 +93,37 @@ describe("the Acceptor plans and runs the proof itself", () => {
       expect(h.run).toHaveBeenCalledTimes(2); expect(taskView(task)).toMatchObject({ action: { kind: "recheck" }, needsOwner: true });
       await whenFree(() => h.service.recheck(task.id, h.owner)); await vi.waitFor(() => expect(task.state, task.reason).toBe("verified"), { timeout: 60_000 });
       expect(n).toBe(5); expect(h.run).toHaveBeenCalledTimes(2);
+    } finally { await h.close(); }
+  }, 120_000);
+
+  it("D-35: what the judge confirmed about unchanged files stays confirmed, so two halves make an acceptance", async () => {
+    let n = 0;
+    const h = await harness(dir => put(dir, "app/value.js", "export const value = 2;\n"), { review: input => {
+      n += 1;
+      if (n === 1) return { files: ["app/package.json"], needs: "show", sure: [0] };
+      expect(Object.keys(input.task.confirmedByJudge!.criteria)).toEqual(["criterion-1"]);
+      return { files: [".gitignore"], needs: "show", sure: [1] };
+    } });
+    try {
+      const task = await h.submit(); await h.send(task.id); await settled(task, "verified");
+      expect(n).toBe(2); expect(h.run).toHaveBeenCalledTimes(1);
+      expect(task.reviews!.at(-1)!.criteria.map(c => c.status)).toEqual(["confirmed", "confirmed"]);
+      expect(task.reviews!.at(-1)!.criteria[0]!.reason).toContain("Подтверждено судьёй раньше");
+    } finally { await h.close(); }
+  }, 120_000);
+
+  it("D-35: a named defect and a changed file both erase the earlier confirmation", async () => {
+    let n = 0;
+    const h = await harness(async dir => put(dir, "app/value.js", `export const value = ${h.run.mock.calls.length + 1};\n`), { review: () => {
+      n += 1;
+      if (n === 1) return { files: ["app/package.json"], needs: "show", sure: [0] };
+      if (n === 2) return { files: [".gitignore"], needs: "executor", sure: [1] };
+      if (n === 3) return { files: ["app/value.js"], needs: "show", sure: [1] };
+      return "accept";
+    } });
+    try {
+      const task = await h.submit(); await h.send(task.id); await settled(task, "verified");
+      expect(n).toBe(4); expect(h.run).toHaveBeenCalledTimes(2);
     } finally { await h.close(); }
   }, 120_000);
 

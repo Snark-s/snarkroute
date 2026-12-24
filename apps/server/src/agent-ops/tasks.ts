@@ -2,7 +2,7 @@
 import { loadOf, type ActivitySample } from "./activity";
 import { awaitsIntegration, taskNotice, taskView } from "./task-view";
 import { onlyLiveLeft } from "./live-probes";
-import { expectedProof, planProof, prepareEnvironment, PROOF_OBSTACLE_LABELS, type Preparation, type ProofObstacleCode } from "./proof-plan";
+import { expectedProof, planProof, prepareEnvironment, PROOF_OBSTACLE_LABELS, resultMark, type Preparation, type ProofObstacleCode } from "./proof-plan";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -1342,6 +1342,27 @@ export class AgentTaskService {
   }
 
   /**
+   * D-35: the judge reads every round afresh, so with more files shown it doubted what it had confirmed a minute ago and
+   * the task never ended (24.12.2026: 7 of 7 over three rounds, never at once). What it confirmed about this exact result
+   * stays confirmed while the files are the same. A defect it names always wins and erases the earlier confirmation.
+   */
+  private async rememberConfirmed(task: AgentTask, verdicts: import("./types").CriterionVerdict[]): Promise<import("./types").CriterionVerdict[]> {
+    const mark = await resultMark(task), attempt = task.attempts.at(-1)?.n ?? 0;
+    if (!mark) { task.confirmedByJudge = undefined; return verdicts; }
+    const old = task.confirmedByJudge?.mark === mark && task.confirmedByJudge.attempt === attempt ? task.confirmedByJudge.criteria : {}, kept: Record<string, string> = {};
+    let carried = false;
+    const merged = verdicts.map(verdict => {
+      if (verdict.status === "confirmed") { kept[verdict.criterionId] = verdict.reason.slice(0, 1000); return verdict; }
+      const earlier = old[verdict.criterionId];
+      if (!earlier || verdict.status !== "unverifiable" || verdict.needs === "executor" || verdict.needs === "live") return verdict;
+      kept[verdict.criterionId] = earlier; carried = true;
+      return { criterionId: verdict.criterionId, evidenceIds: verdict.evidenceIds, status: "confirmed" as const, reason: `Подтверждено судьёй раньше на этих же файлах: ${earlier}` };
+    });
+    task.confirmedByJudge = { attempt, mark, criteria: kept };
+    return carried ? merged : verdicts;
+  }
+
+  /**
    * D-34: the judge asked to see files or tests. Everything asked is kept for the next plan; when nothing else is wrong,
    * the same result is checked again with it and the executor is not started. At most two such rounds per attempt.
    */
@@ -2426,6 +2447,13 @@ export class AgentTaskService {
         verdicts = mergeModelVerdicts(task, verdicts, assessment.review, evidence);
         reviewer = assessment.reviewer; modelDecision = assessment.review.decision; reason = assessment.review.reason; nextStep = assessment.review.nextStep;
         show = assessment.review.show;
+        if (reviewer?.level === "strong") {
+          const before = verdicts; verdicts = await this.rememberConfirmed(task, verdicts);
+          // Every criterion was confirmed by the judge about these very files, only not in one reading.
+          if (verdicts !== before && modelDecision === "continue" && verdicts.every(v => !required(v.criterionId) || v.status === "confirmed")) {
+            modelDecision = "accept"; reason = `Судья подтвердил каждый критерий на одном и том же неизменённом результате, за несколько просмотров. ${reason}`.slice(0, 3900);
+          }
+        }
         const claimed = (assessment.review as { ownerReason?: string }).ownerReason;
         modelOwnerReason = claimed && (OWNER_REASONS as readonly string[]).includes(claimed) ? claimed as OwnerReason : undefined;
       }
