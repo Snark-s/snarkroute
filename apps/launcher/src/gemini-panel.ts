@@ -86,10 +86,11 @@ export function geminiEstimateLabel(estimate: GeminiPanelEstimate | null | undef
 }
 
 /** The checkbox names a sum only when one exists; otherwise it says plainly that there is nothing to confirm yet. */
-export function geminiConfirmLabel(estimate: GeminiPanelEstimate | null | undefined, pending: boolean): string {
-  if (pending) return "Стоимость этого запроса ещё считается: подтверждать нечего.";
-  if (!estimate || estimate.estimatedUsd === null) return "Стоимость этого запроса не получена: платный запуск заблокирован.";
-  return `Подтверждаю платный запрос Gemini на оценку ${geminiEstimateLabel(estimate, false)}. Ничего не отправляется без этой галочки.`;
+/** The price of the request being typed: shown next to the send button, which is the confirmation. */
+export function geminiPriceLine(estimate: GeminiPanelEstimate | null | undefined, pending: boolean): string {
+  if (pending) return "Считаю цену запроса…";
+  if (!estimate || estimate.estimatedUsd === null) return "Цену запроса заранее получить не вышло: лимит всё равно проверит сервер.";
+  return `Этот запрос: до ${geminiEstimateLabel(estimate, false)}.`;
 }
 
 /** Who is answering, in words: «Gemini 4 Neon», not `gemini-4-neon`. */
@@ -136,13 +137,12 @@ export type GeminiSubmitState = {
   channel: "paid" | "free";
   prompt: string;
   model?: GeminiPanelModel;
-  confirmed: boolean;
   busy: boolean;
   status?: GeminiPanelStatus;
   attachments: number;
   requiresAttachment?: boolean;
   image?: boolean;
-  /** Estimate of this very request from the server; a paid run without it stays blocked. */
+  /** Estimate of this very request from the server; the send button does not wait for it. */
   estimate?: GeminiPanelEstimate | null;
   estimatePending?: boolean;
 };
@@ -166,15 +166,11 @@ export function geminiSubmitBlock(state: GeminiSubmitState): string | null {
   if (!geminiPriceConfirmed(state.model.price)) return "Цена этой модели не подтверждена — платный запуск заблокирован.";
   if (!state.status.budget.limitSet) return "Недельный лимит gemini не задан: Система → «Деньги провайдеров».";
   if (state.status.budget.remainingUsd <= 0) return "Недельный бюджет gemini исчерпан.";
-  if (state.estimatePending) return "Считаю стоимость этого запроса…";
-  if (!state.estimate || state.estimate.estimatedUsd === null) {
-    return "Оценка стоимости этого запроса не получена — платный запуск заблокирован.";
-  }
+  if (state.estimatePending || !state.estimate || state.estimate.estimatedUsd === null) return null;
   if (state.estimate.estimatedUsd > state.status.budget.remainingUsd) {
     return `Недельного бюджета не хватает: нужно ${state.estimate.estimatedUsd.toFixed(4)} $, осталось ${state.status.budget.remainingUsd.toFixed(4)} $.`;
   }
   if (!state.estimate.allowed) return state.estimate.reason ?? "Сервер не разрешил платный запрос.";
-  if (!state.confirmed) return "Подтвердите платный запрос галочкой.";
   return null;
 }
 

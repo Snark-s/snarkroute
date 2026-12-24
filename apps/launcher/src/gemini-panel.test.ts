@@ -3,7 +3,7 @@ import {
   AVAILABILITY_LABEL,
   geminiAttachmentError,
   geminiBudgetLine,
-  geminiConfirmLabel,
+  geminiPriceLine,
   geminiEstimateLabel,
   geminiFreeModels,
   geminiModelLabel,
@@ -54,7 +54,7 @@ const status: GeminiPanelStatus = {
   adapter: { text: { "gemini-3.8-flash": {} }, image: ["gemini-3-pro-image"] }
 };
 const ready = {
-  channel: "paid" as const, prompt: "Привет", model: textModel, confirmed: true, busy: false, status,
+  channel: "paid" as const, prompt: "Привет", model: textModel, busy: false, status,
   attachments: 0, estimate: requestEstimate, estimatePending: false
 };
 
@@ -82,14 +82,11 @@ describe("Gemini panel view: honest availability and price", () => {
     expect(geminiEstimateLabel(null, true)).toBe("оценка считается…");
     expect(geminiEstimateLabel(null, false)).toBe("оценка не получена");
   });
-  it("names a sum in the confirmation only when the server has priced this very request", () => {
-    expect(geminiConfirmLabel(requestEstimate, false))
-      .toBe("Подтверждаю платный запрос Gemini на оценку 0.0123 USD. Ничего не отправляется без этой галочки.");
-    // No invented number while the estimate is still being calculated or was refused.
-    expect(geminiConfirmLabel(null, true)).toBe("Стоимость этого запроса ещё считается: подтверждать нечего.");
-    expect(geminiConfirmLabel(null, false)).toBe("Стоимость этого запроса не получена: платный запуск заблокирован.");
-    expect(geminiConfirmLabel({ ...requestEstimate, estimatedUsd: null }, false))
-      .toBe("Стоимость этого запроса не получена: платный запуск заблокирован.");
+  it("names a sum next to the send button only when the server has priced this very request", () => {
+    expect(geminiPriceLine(requestEstimate, false)).toBe("Этот запрос: до 0.0123 USD.");
+    expect(geminiPriceLine(null, true)).toBe("Считаю цену запроса…");
+    expect(geminiPriceLine(null, false)).toContain("не вышло");
+    expect(geminiPriceLine({ ...requestEstimate, estimatedUsd: null }, false)).toContain("не вышло");
   });
   it("offers only adapter-supported models for a run, by output modality", () => {
     const all = [textModel, imageModel, discovered];
@@ -98,10 +95,9 @@ describe("Gemini panel view: honest availability and price", () => {
   });
 });
 
-describe("Gemini panel view: a paid run never starts by itself", () => {
-  it("allows the run only with a model, a confirmed price, a budget and the owner's checkbox", () => {
+describe("Gemini panel view: what holds a paid run", () => {
+  it("allows the run only with a model, a confirmed price, a budget, with no checkbox", () => {
     expect(geminiSubmitBlock(ready)).toBeNull();
-    expect(geminiSubmitBlock({ ...ready, confirmed: false })).toContain("Подтвердите платный запрос");
     expect(geminiSubmitBlock({ ...ready, prompt: "   " })).toBe("Введите запрос.");
     expect(geminiSubmitBlock({ ...ready, model: undefined })).toContain("Выберите модель");
     expect(geminiSubmitBlock({ ...ready, busy: true })).toContain("уже выполняется");
@@ -111,9 +107,9 @@ describe("Gemini panel view: a paid run never starts by itself", () => {
     // as «цена неизвестна» — the block may only come from a missing estimate of this very request.
     expect(ready.model.price.estimatedUsd).toBeNull();
     expect(geminiSubmitBlock(ready)).toBeNull();
-    expect(geminiSubmitBlock({ ...ready, estimate: null })).toContain("Оценка стоимости этого запроса не получена");
-    expect(geminiSubmitBlock({ ...ready, estimate: { ...requestEstimate, estimatedUsd: null } })).toContain("не получена");
-    expect(geminiSubmitBlock({ ...ready, estimatePending: true })).toContain("Считаю стоимость");
+    // Enter pressed before the price has arrived must not be swallowed: the server reserves money itself.
+    expect(geminiSubmitBlock({ ...ready, estimate: null })).toBeNull();
+    expect(geminiSubmitBlock({ ...ready, estimatePending: true })).toBeNull();
     expect(geminiSubmitBlock({ ...ready, estimate: { estimatedUsd: 5, currency: "USD", allowed: true } }))
       .toContain("Недельного бюджета не хватает: нужно 5.0000 $");
     expect(geminiSubmitBlock({ ...ready, estimate: { ...requestEstimate, allowed: false, reason: "Сервер: лимит не задан." } }))
@@ -138,8 +134,8 @@ describe("Gemini panel view: a paid run never starts by itself", () => {
     const accepted = { ...status, channels: { ...status.channels, free: { ...status.channels.free, selectable: true, note: "", models: [{ id: "gemini-helium", displayName: "Helium" }] } } };
     const [model] = geminiFreeModels(accepted); expect(model).toMatchObject({ id: "gemini-helium", outputModalities: ["text"] });
     expect(geminiSubmitBlock({ ...ready, channel: "free", image: true, status: accepted })).toContain("не рисуют");
-    expect(geminiSubmitBlock({ ...ready, channel: "free", confirmed: false, estimate: null, model, status: accepted })).toBeNull();
-    expect(geminiSubmitBlock({ ...ready, channel: "free", confirmed: false, status: accepted })).toBeNull();
+    expect(geminiSubmitBlock({ ...ready, channel: "free", estimate: null, model, status: accepted })).toBeNull();
+    expect(geminiSubmitBlock({ ...ready, channel: "free", status: accepted })).toBeNull();
   });
   it("requires an input image for an edit and limits attachments", () => {
     expect(geminiSubmitBlock({ ...ready, requiresAttachment: true })).toContain("приложите исходное изображение");
