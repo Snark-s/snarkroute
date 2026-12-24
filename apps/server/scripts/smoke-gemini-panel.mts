@@ -28,6 +28,7 @@ const repoRoot = resolve(import.meta.dirname, "../../..");
 const reportDirectory = resolve(process.env.GEMINI_SMOKE_OUTPUT || join(repoRoot, "reports/gemini-panel"));
 /** Exactly the ids the adapter claims; the stand-in lists them plus models the panel must leave as «обнаружена». */
 const ADAPTER_IDS = [
+  "gemini-4-neon", "gemini-4-carbon", "gemini-helium",
   "gemini-3.1-pro-preview", "gemini-3.8-flash", "gemini-3.5-flash-lite",
   "gemini-3-pro-image-preview", "gemini-3-pro-image", "gemini-3.1-flash-image-preview",
   "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image"
@@ -228,15 +229,17 @@ try {
   const text = await page.locator(".geminiPage").innerText();
   check(/обнаружена/.test(text) && /поддержана адаптером/.test(text), "в таблице видны состояния «обнаружена» и «поддержана адаптером»");
   check(/цена неизвестна/.test(text), "неизвестная цена подписана прямо в таблице");
-  check(/Google One/.test(text), "подписка Google One честно помечена как не дающая доступа к API");
+  await page.locator(".geminiAbout summary").click();
+  check(/Google AI Pro/.test(await page.locator(".geminiAbout").innerText()), "про кредиты подписки и бесплатный канал сказано на странице");
+  await page.locator(".geminiAbout summary").click();
   check(!secrets.some(secret => text.includes(secret)) && !/AIza[0-9A-Za-z_-]{10,}/.test(text), "ключ на странице не показан");
   check(pageErrors.length === 0, `ошибок страницы нет${pageErrors.length ? `: ${pageErrors.join("; ")}` : ""}`);
   await page.screenshot({ path: join(reportDirectory, live ? "panel-live-catalog.png" : "panel-stand-catalog.png"), fullPage: true });
   await page.locator(".geminiTabs button", { hasText: "Чат и вложения" }).click();
   await page.locator(".geminiPrimary").waitFor({ timeout: 10_000 });
-  await page.locator(".geminiField textarea").first().fill("Проверка интерфейса без запуска");
+  await page.locator(".geminiComposer textarea").fill("Проверка интерфейса без запуска");
   // The estimate is a server round-trip of its own: the page must show a real sum, not an invented one.
-  const estimateLine = page.locator(".geminiPanel .geminiHint", { hasText: "Оценка этого запроса" });
+  const estimateLine = page.locator(".geminiConfirm");
   await estimateLine.filter({ hasText: /\d+\.\d{4}\s*USD/ }).waitFor({ timeout: 20_000 }).catch(() => undefined);
   const estimateText = await estimateLine.innerText();
   check(/\d+\.\d{4}\s*USD/.test(estimateText), `интерфейс показал посчитанную сервером стоимость: ${estimateText.split("·")[0].trim()}`);

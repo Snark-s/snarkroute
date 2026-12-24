@@ -60,3 +60,30 @@
 .geminiModality--unsupported{border-color:#6a5a3f;background:#241f17}
 .geminiAlert{margin-top:16px;border:1px solid #a55f5f;background:#35232b;border-radius:13px;padding:15px 18px;color:#f2dede;display:flex;flex-wrap:wrap;gap:12px;align-items:center;line-height:1.5}
 .geminiNote{margin-top:16px;border:1px solid #4e6480;background:#16202e;border-radius:13px;padding:15px 18px;color:#dbe4ef;line-height:1.5}
+/* Chat layout: the page fills the window, the dialog scrolls, the input stays at the bottom. */
+.geminiPage--chat{display:flex;flex-direction:column;height:100dvh;min-height:620px;box-sizing:border-box;padding-top:14px;padding-bottom:14px}
+.geminiHeader{margin-bottom:12px}
+.geminiIdentity{flex-wrap:wrap;gap:6px 14px}
+.geminiIdentity img{width:40px;height:40px}
+.geminiIdentity h1{font-size:1.7rem;margin:0}
+.geminiChannel{padding:9px 14px;gap:3px}
+.geminiChannels{margin-bottom:8px}
+.geminiAbout{color:#9fabbe;font-size:13px;line-height:1.5;margin-bottom:8px}
+.geminiAbout summary{cursor:pointer}
+.geminiAbout a{color:#8ab4f8}
+.geminiTabs{margin-bottom:10px}
+.geminiTabs button{padding:8px 16px}
+.geminiPage--chat .geminiChat{flex:1;min-height:0;gap:10px;padding:14px}
+.geminiChat .geminiHint{margin:0;font-size:12px}
+.geminiChat .geminiHistory{flex:1;min-height:80px;overflow-y:auto;padding-right:4px}
+.geminiChat .geminiTurn{max-width:85%;align-self:flex-start;flex-shrink:0}
+.geminiChat .geminiTurn--owner{align-self:flex-end}
+.geminiEmpty{margin:auto;color:#8e9aad;display:flex;align-items:center;gap:8px}
+.geminiComposer{display:flex;flex-direction:column;gap:8px;max-height:60%;overflow-y:auto;flex-shrink:0}
+.geminiComposer textarea,.geminiComposer select,.geminiComposer input[type=number]{background:#0d1521;border:1px solid #43536a;color:#f4f5fa;border-radius:11px;padding:10px 12px;font:inherit;box-sizing:border-box}
+.geminiComposer textarea{width:100%;resize:vertical;line-height:1.5;flex-shrink:0}
+.geminiComposer input[type=number]{width:100px}
+.geminiToolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px}
+.geminiToolbar label{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:#b9c3d1}
+.geminiToolbar .geminiPrimary{margin-left:auto;padding:11px 22px}
+.geminiComposer .geminiAlert,.geminiComposer .geminiNote{margin:0;padding:9px 12px}
