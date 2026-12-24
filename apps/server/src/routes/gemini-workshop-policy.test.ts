@@ -1,7 +1,9 @@
+import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { geminiChatPrompt, validateGeminiHistory,
   classifyGeminiModels,
   estimateGeminiTextUsd,
+  geminiAttachmentTokens,
   geminiBudgetUnavailable,
   geminiBudgetView,
   geminiFreeChannelState,
@@ -184,8 +186,26 @@ describe("Gemini panel: honest availability", () => {
   });
   it("declares unimplemented modalities unsupported instead of promising them", () => {
     const unsupported = GEMINI_MODALITIES.filter(item => item.status === "unsupported").map(item => item.id);
-    expect(unsupported).toEqual(["pdf", "audio", "video", "tts"]);
-    expect(GEMINI_MODALITIES.filter(item => item.status === "supported").map(item => item.id)).toEqual(["text", "image_in", "image_out"]);
+    expect(unsupported).toEqual(["tts"]);
+    expect(GEMINI_MODALITIES.filter(item => item.status === "supported").map(item => item.id)).toEqual(["text", "image_in", "image_out", "pdf", "audio", "video"]);
+  });
+});
+
+describe("Gemini panel: a file is priced before it is sent", () => {
+  const file = (mimeType: string, data: Buffer) => ({ mimeType, dataBase64: data.toString("base64"), bytes: data.length });
+  it("counts PDF pages, plain and inside a compressed object stream", () => {
+    const plain = Buffer.from("%PDF-1.7 << /Type /Pages /Count 3 >> << /Type /Page >>", "latin1");
+    expect(geminiAttachmentTokens(file("application/pdf", plain))).toBe(3 * 1100);
+    const packed = Buffer.concat([Buffer.from("<< /Type /ObjStm >>\nstream\n", "latin1"), deflateSync("<< /Type /Pages /Count 40 >>"), Buffer.from("\nendstream", "latin1")]);
+    expect(geminiAttachmentTokens(file("application/pdf", packed))).toBe(40 * 1100);
+  });
+  it("reads the length of an MP4 and assumes a long clip when it cannot", () => {
+    const header = Buffer.alloc(40);
+    header.write("mvhd", 4, "latin1");
+    header.writeUInt32BE(1000, 20);
+    header.writeUInt32BE(10_000, 24);
+    expect(geminiAttachmentTokens(file("video/mp4", header))).toBe(10 * 300);
+    expect(geminiAttachmentTokens(file("video/webm", Buffer.alloc(125_000)))).toBe(10 * 300);
   });
 });
 
@@ -199,13 +219,14 @@ describe("Gemini panel: attachments only from an explicit choice", () => {
     for (const bad of ["Y:/Работа/секрет.png", "/etc/passwd", "\\\\server\\share\\a.png", "file:///c:/a.png", "https://example.com/a.png", "C:\\Users\\serge\\a.png"]) {
       expect(() => validateGeminiAttachments([bad])).toThrow();
     }
-    expect(() => validateGeminiAttachments(["data:application/pdf;base64,JVBER"])).toThrow(/PNG, JPEG и WebP/);
-    expect(() => validateGeminiAttachments(["data:audio/mpeg;base64,AAAA"])).toThrow();
+    expect(() => validateGeminiAttachments(["data:application/msword;base64,AAAA"])).toThrow(/не прочтёт/);
+    expect(() => validateGeminiAttachments(["data:application/pdf;base64,JVBER"], 4, true)).toThrow(/PNG, JPEG и WebP/);
+    expect(validateGeminiAttachments(["data:audio/mpeg;base64,AAAA"])[0]!.mimeType).toBe("audio/mpeg");
     expect(() => validateGeminiAttachments([png, png, png, png, png])).toThrow(/Не больше 4/);
     expect(() => validateGeminiAttachments(png as unknown)).toThrow();
   });
   it("refuses an oversized attachment", () => {
-    const huge = "data:image/png;base64," + "A".repeat(8 * 1024 * 1024);
+    const huge = "data:video/mp4;base64," + "A".repeat(28 * 1024 * 1024);
     expect(() => validateGeminiAttachments([huge])).toThrow(/больше/);
   });
 });

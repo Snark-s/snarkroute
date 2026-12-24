@@ -1,3 +1,4 @@
+import { inflateSync } from "node:zlib";
 /**
  * Guards for the Workshop Gemini panel: which channel may run, what the owner is shown about a model,
  * and whether a paid call is allowed at all. Pure functions on purpose — no keys, network or server here,
@@ -59,9 +60,9 @@ export const GEMINI_MODALITIES: Array<{ id: string; title: string; status: "supp
   { id: "text", title: "Текст", status: "supported", note: "gemini.llm через существующий Model Gateway." },
   { id: "image_in", title: "Изображения на вход", status: "supported", note: "До 4 вложений, только явно выбранные файлы." },
   { id: "image_out", title: "Генерация и правка изображений", status: "supported", note: "gemini.nano-banana-2 через тот же шлюз; нужна подтверждённая цена." },
-  { id: "pdf", title: "PDF и документы", status: "unsupported", note: "В адаптере нет проверенного маршрута для файлов PDF: не отправляется." },
-  { id: "audio", title: "Аудио на вход", status: "unsupported", note: "Маршрут аудио не реализован и не проверен." },
-  { id: "video", title: "Видео (Veo и подобные)", status: "unsupported", note: "Видеомодели не поддержаны адаптером; автоматический платный запуск запрещён." },
+  { id: "pdf", title: "PDF и текстовые файлы", status: "supported", note: "Уходят в чат вместе с вопросом, до 20 МиБ на файл. Word и Excel — сохранить в PDF." },
+  { id: "audio", title: "Аудио на вход", status: "supported", note: "Уходит в чат вместе с вопросом." },
+  { id: "video", title: "Видео на вход", status: "supported", note: "Разбор своего ролика в чате. Генерация видео (Veo и подобные) не подключена." },
   { id: "tts", title: "Речь и музыка", status: "unsupported", note: "Нет реализованного маршрута; статус честно «недоступно»." }
 ];
 
@@ -99,11 +100,53 @@ export const GEMINI_TOKENS_PER_IMAGE = 1600;
 
 export function estimateGeminiTextUsd(
   pricing: { prompt: number; completion: number },
-  input: { promptChars: number; imageCount: number; maxOutputTokens: number }
+  input: { promptChars: number; imageCount: number; attachmentTokens?: number; maxOutputTokens: number }
 ): number {
-  const promptTokens = Math.ceil(Math.max(0, input.promptChars) / GEMINI_CHARS_PER_TOKEN) + Math.max(0, input.imageCount) * GEMINI_TOKENS_PER_IMAGE;
+  const promptTokens = Math.ceil(Math.max(0, input.promptChars) / GEMINI_CHARS_PER_TOKEN) + Math.max(0, input.imageCount) * GEMINI_TOKENS_PER_IMAGE + Math.max(0, input.attachmentTokens ?? 0);
   const usd = promptTokens * pricing.prompt + Math.max(1, input.maxOutputTokens) * pricing.completion;
   return Number(usd.toFixed(8));
+}
+
+const PDF_TOKENS_PER_PAGE = 1100;
+const VIDEO_TOKENS_PER_SECOND = 300;
+const AUDIO_TOKENS_PER_SECOND = 32;
+
+/** Pages named by the PDF itself, also inside compressed object streams. 0 when nothing can be read. */
+function pdfPages(data: Buffer): number {
+  let pages = 0, declared = 0;
+  const scan = (text: string) => {
+    pages += text.match(/\/Type\s*\/Page(?![a-zA-Z])/g)?.length ?? 0;
+    for (const match of text.matchAll(/\/Count\s+(\d{1,6})/g)) if (/\/Type\s*\/Pages/.test(text)) declared = Math.max(declared, Number(match[1]));
+  };
+  const raw = data.toString("latin1");
+  scan(raw);
+  for (const match of raw.matchAll(/\/ObjStm[\s\S]{0,300}?stream\r?\n/g)) {
+    const start = match.index! + match[0].length, end = raw.indexOf("endstream", start);
+    if (end < 0) continue;
+    try { scan(inflateSync(data.subarray(start, end), { maxOutputLength: 8 * 1024 * 1024 }).toString("latin1")); } catch { /* unreadable stream */ }
+  }
+  return Math.max(pages, declared);
+}
+
+/** Duration written in an MP4/MOV header; null for other containers. */
+function mp4Seconds(data: Buffer): number | null {
+  const at = data.indexOf("mvhd", 0, "latin1");
+  if (at < 0 || at + 36 > data.length) return null;
+  const long = data[at + 4] === 1;
+  const scale = data.readUInt32BE(at + (long ? 24 : 16));
+  const duration = long ? Number(data.readBigUInt64BE(at + 28)) : data.readUInt32BE(at + 20);
+  return scale > 0 && duration > 0 ? duration / scale : null;
+}
+
+/** Deliberately generous: it only sizes the reservation, the ledger is settled with Google's real token count. */
+export function geminiAttachmentTokens(item: GeminiAttachment): number {
+  if (item.mimeType.startsWith("image/")) return GEMINI_TOKENS_PER_IMAGE;
+  if (item.mimeType === "text/plain") return Math.ceil(item.bytes / GEMINI_CHARS_PER_TOKEN);
+  const data = Buffer.from(item.dataBase64, "base64");
+  if (item.mimeType === "application/pdf") return (pdfPages(data) || Math.ceil(item.bytes / 3000)) * PDF_TOKENS_PER_PAGE;
+  // Unknown duration: assume a very low bitrate, so the clip is never counted shorter than it is.
+  if (item.mimeType.startsWith("video/")) return Math.ceil((mp4Seconds(data) ?? item.bytes / 12_500) * VIDEO_TOKENS_PER_SECOND);
+  return Math.ceil((mp4Seconds(data) ?? item.bytes / 4_000) * AUDIO_TOKENS_PER_SECOND);
 }
 
 /** The weekly provider envelope as the panel shows it. `available: false` means unknown, never zero or unlimited. */
@@ -247,13 +290,17 @@ export function classifyGeminiModels(
 }
 
 export type GeminiAttachment = { mimeType: string; dataBase64: string; bytes: number };
-const ATTACHMENT_MIME = new Set(["image/png", "image/jpeg", "image/webp"]);
-const ATTACHMENT_LIMIT_BYTES = 5 * 1024 * 1024;
-const ATTACHMENT_TOTAL_BYTES = 12 * 1024 * 1024;
+const IMAGE_MIME = new Set(["image/png", "image/jpeg", "image/webp"]);
+/** What the chat sends inline; Office files are not readable by Gemini and are refused. */
+const ATTACHMENT_MIME = new Set([...IMAGE_MIME, "application/pdf", "text/plain",
+  "video/mp4", "video/mpeg", "video/quicktime", "video/webm", "video/avi", "video/wmv", "video/x-flv", "video/3gpp",
+  "audio/mpeg", "audio/wav", "audio/ogg", "audio/flac", "audio/aac", "audio/aiff", "audio/mp4"]);
+const ATTACHMENT_LIMIT_BYTES = 20 * 1024 * 1024;
+const ATTACHMENT_TOTAL_BYTES = 30 * 1024 * 1024;
 export const GEMINI_MAX_ATTACHMENTS = 4;
 
 /** Attachments arrive only as inline data URIs chosen by the owner; local paths and URLs are refused. */
-export function validateGeminiAttachments(value: unknown, max = GEMINI_MAX_ATTACHMENTS): GeminiAttachment[] {
+export function validateGeminiAttachments(value: unknown, max = GEMINI_MAX_ATTACHMENTS, imagesOnly = false): GeminiAttachment[] {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) throw new Error("Вложения передаются списком.");
   if (value.length > max) throw new Error(`Не больше ${max} вложений за запрос.`);
@@ -266,7 +313,9 @@ export function validateGeminiAttachments(value: unknown, max = GEMINI_MAX_ATTAC
     const match = /^data:([a-z]+\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(entry);
     if (!match) throw new Error("Вложение должно быть data URI с base64-содержимым выбранного файла.");
     const mimeType = match[1].toLowerCase();
-    if (!ATTACHMENT_MIME.has(mimeType)) throw new Error(`Поддерживаются только PNG, JPEG и WebP; получено ${mimeType}. PDF, аудио и видео этой панелью не отправляются.`);
+    if (!(imagesOnly ? IMAGE_MIME : ATTACHMENT_MIME).has(mimeType)) throw new Error(imagesOnly
+      ? `Для рисования годятся только PNG, JPEG и WebP; получено ${mimeType}.`
+      : `Такой файл Gemini не прочтёт: ${mimeType}. Годятся картинки, PDF, видео, аудио и текст.`);
     const dataBase64 = match[2].replace(/\s+/g, "");
     const bytes = Math.floor((dataBase64.length * 3) / 4);
     if (bytes <= 0) throw new Error("Пустое вложение.");
@@ -379,7 +428,7 @@ export function validateGeminiImage(data: unknown): GeminiImageRequest {
     prompt: requirePrompt(value.prompt, 4000),
     ...(typeof value.aspectRatio === "string" ? { aspectRatio: value.aspectRatio } : {}),
     ...(typeof value.imageSize === "string" ? { imageSize: value.imageSize } : {}),
-    attachments: validateGeminiAttachments(value.attachments),
+    attachments: validateGeminiAttachments(value.attachments, GEMINI_MAX_ATTACHMENTS, true),
     ...(typeof value.confirm === "string" ? { confirm: value.confirm } : {})
   };
 }

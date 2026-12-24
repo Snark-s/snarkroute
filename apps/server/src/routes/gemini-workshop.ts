@@ -14,6 +14,7 @@ import { isLoopbackAddress, isLoopbackHost } from "./after-effects";
 import {
   classifyGeminiModels,
   estimateGeminiTextUsd,
+  geminiAttachmentTokens,
   geminiChatPrompt,
   geminiBudgetUnavailable,
   geminiBudgetView,
@@ -172,8 +173,13 @@ export function chatQuote(input: ReturnType<typeof validateGeminiChat>):
   if (!pricing) {
     return { ok: false, error: `Модель ${input.model} не поддержана текстовым маршрутом адаптера. Поддержаны: ${Object.keys(support.text).join(", ")}.` };
   }
-  const estimate = estimateGeminiTextUsd(pricing, { promptChars: geminiChatPrompt(input).length, imageCount: input.attachments.length, maxOutputTokens: input.maxTokens });
-  return { ok: true, pricing, price: textPriceView(pricing, support, estimate) };
+  const promptChars = geminiChatPrompt(input).length;
+  const attachmentTokens = input.attachments.reduce((sum, item) => sum + geminiAttachmentTokens(item), 0);
+  // 3.1 Pro doubles the input and raises the output price above 200k tokens; a long file can get there.
+  const long = input.model === "gemini-3.1-pro-preview" && attachmentTokens + promptChars / 2 > 200_000;
+  const tier = long ? { prompt: 4 / 1e6, completion: 18 / 1e6 } : pricing;
+  const estimate = estimateGeminiTextUsd(tier, { promptChars, imageCount: 0, attachmentTokens, maxOutputTokens: input.maxTokens });
+  return { ok: true, pricing: tier, price: textPriceView(tier, support, estimate) };
 }
 
 function usageCostUsd(pricing: { prompt: number; completion: number } | undefined, usage: Record<string, unknown> | undefined): number | null {
