@@ -222,7 +222,7 @@ try {
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator(".geminiChannels").waitFor({ timeout: 20_000 });
   await page.locator(".geminiTabs button", { hasText: "Живой список моделей" }).click();
-  await page.locator(".geminiTable tbody tr").first().waitFor({ timeout: 30_000 });
+  await page.locator(".geminiTable tbody tr").nth(1).waitFor({ timeout: 30_000 });
   const tableRows = await page.locator(".geminiTable tbody tr").count();
   check(tableRows === rows.length, `таблица показывает весь перечень: ${tableRows} строк`);
   const text = await page.locator(".geminiPage").innerText();

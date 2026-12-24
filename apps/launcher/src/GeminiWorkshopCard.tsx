@@ -350,7 +350,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
             <td><span className={"geminiState geminiState--" + model.availability}>{model.availability === "verified" ? "проверена вызовом" : model.availability === "adapter_supported" ? "поддержана адаптером" : "обнаружена"}</span><small>{model.availabilityNote}</small></td>
             <td>{geminiPriceLabel(model.price)}<small>{model.price.note}</small></td>
           </tr>)}
-          {!models.length && <tr><td colSpan={5}>Моделей не получено.</td></tr>}
+          {!models.length && <tr><td colSpan={5}>{listingNote || error ? "Моделей не получено." : "Читаю список моделей Google…"}</td></tr>}
         </tbody>
       </table>
       <h3>Модальности</h3>
