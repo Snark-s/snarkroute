@@ -2315,7 +2315,8 @@ export class AgentTaskService {
             return;
           }
           task.proof.prepared = this.iso();
-          await this.event(task, "proof_prepared", ready.detail);
+          // The preparation is over: its words must not hang over the minutes the tests and the judge take.
+          await this.setState(task, "awaiting_verification", "Окружение готово. Идут проверки, затем результат читает судья: это несколько минут.", "proof_prepared", { detail: ready.detail });
         }
         for (const check of checks) { if (controller.signal.aborted) return; results.push(await this.check(task, check, controller.signal)); }
       }
