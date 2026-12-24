@@ -166,7 +166,7 @@ try {
   check(status.body.channels?.free?.selectable === Boolean(freeKey) && freeModels.length > 0 === Boolean(freeKey), `бесплатный канал: ${status.body.channels?.free?.status}, ${freeModels.join(", ") || status.body.channels?.free?.note}`);
   check(status.body.budget?.limitSet === false, "недельный лимит на стенде не задан — платный вызов обязан быть заблокирован");
   const unsupported = (status.body.modalities ?? []).filter((item: any) => item.status === "unsupported").map((item: any) => item.id);
-  check(unsupported.join(",") === "pdf,audio,video,tts", `невозможные модальности помечены честно: ${unsupported.join(", ")}`);
+  check(unsupported.join(",") === "tts", `невозможные модальности помечены честно: ${unsupported.join(", ")}`);
 
   // 4. The full read-only listing and its three availability states.
   const models = await call("GET", "models");
@@ -256,8 +256,16 @@ try {
   }
   await page.locator(".geminiThumbs figure").nth(1).waitFor({ timeout: 5_000 }).catch(() => undefined);
   check(await page.locator(".geminiThumbs figure").count() === 2, "картинка добавляется вставкой и перетаскиванием");
+  await page.locator(".geminiFileButton input").setInputFiles([
+    { name: "doc.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 << /Type /Page >>") },
+    { name: "shader.glsl", mimeType: "", buffer: Buffer.from("void main(){}") }
+  ]);
+  await page.locator(".geminiThumbs figure").nth(3).waitFor({ timeout: 5_000 }).catch(() => undefined);
+  check(await page.locator(".geminiThumbs figure").count() === 4, "PDF и текстовый файл прикладываются");
+  await page.locator(".geminiPrice").filter({ hasText: /USD/ }).waitFor({ timeout: 20_000 }).catch(() => undefined);
+  check(/USD/.test(await page.locator(".geminiPrice").innerText()), "сервер принял и оценил запрос с файлами");
   await page.locator(".geminiFullButton").click();
-  check(await page.locator(".geminiPage--full").count() === 1 && !(await page.locator(".geminiChannels").isVisible()), "на весь экран остаётся только разговор");
+  check(await page.locator(".geminiPage--full").count() === 1 && !(await page.locator(".geminiChannels").isVisible()), "на всё окно остаётся только разговор");
   await page.screenshot({ path: join(reportDirectory, "panel-full.png") });
   await page.locator(".geminiFullButton").click();
   check(await page.locator(".geminiChannels").isVisible(), "свернуть возвращает обычный вид");

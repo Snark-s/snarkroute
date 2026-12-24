@@ -146,9 +146,12 @@ describe("Gemini panel view: what holds a paid run", () => {
 describe("Gemini panel view: attachments and budget line", () => {
   it("refuses unsupported media before anything is sent", () => {
     expect(geminiAttachmentError({ type: "image/png", size: 1000, name: "a.png" })).toBeNull();
-    expect(geminiAttachmentError({ type: "application/pdf", size: 1000, name: "doc.pdf" })).toContain("PDF, аудио и видео не поддержаны");
-    expect(geminiAttachmentError({ type: "video/mp4", size: 10, name: "clip.mp4" })).toContain("только PNG, JPEG и WebP");
-    expect(geminiAttachmentError({ type: "image/png", size: 9 * 1024 * 1024, name: "big.png" })).toContain("больше 5 МиБ");
+    expect(geminiAttachmentError({ type: "application/pdf", size: 1000, name: "doc.pdf" })).toBeNull();
+    expect(geminiAttachmentError({ type: "video/mp4", size: 10, name: "clip.mp4" })).toBeNull();
+    expect(geminiAttachmentError({ type: "", size: 10, name: "shader.glsl" })).toBeNull();
+    expect(geminiAttachmentError({ type: "application/pdf", size: 10, name: "doc.pdf" }, true)).toContain("только PNG, JPEG и WebP");
+    expect(geminiAttachmentError({ type: "application/msword", size: 10, name: "a.docx" })).toContain("сохрани в PDF");
+    expect(geminiAttachmentError({ type: "image/png", size: 21 * 1024 * 1024, name: "big.png" })).toContain("больше 20 МиБ");
   });
   it("shows the existing weekly envelope, not an invented one", () => {
     expect(geminiBudgetLine(status)).toBe("Неделя: лимит 2.00 $ · потрачено 0.1000 $ · в резерве 0.0000 $ · осталось 1.9000 $");

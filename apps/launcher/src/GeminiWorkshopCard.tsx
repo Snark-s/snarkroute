@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Download, LoaderCircle, Maximize2, Minimize2, Paperclip, RefreshCw, Send, Sparkles, Trash2 } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Download, FileText, LoaderCircle, Maximize2, Minimize2, Paperclip, RefreshCw, Send, Sparkles, Trash2 } from "lucide-react";
 import { OwnerLoginRequired, ownerHeaders, requestOwnerLogin } from "./AgentOpsPanel";
 import {
   geminiAttachmentError,
+  geminiAttachmentType,
+  GEMINI_ATTACHMENT_TOTAL_BYTES,
   geminiBudgetLine,
   geminiFreeModels,
   geminiHistory,
@@ -28,7 +30,7 @@ type StatusResponse = GeminiPanelStatus & {
   snapshotAt: string;
   channels: GeminiPanelStatus["channels"] & { paid: { keyEnv: string }; free: { keyEnv: string } };
 };
-type Attachment = { name: string; dataUri: string };
+type Attachment = { name: string; dataUri: string; size: number };
 type ChatTurn = { role: "owner" | "gemini"; text: string; channel: "paid" | "free"; chat: boolean; pending?: boolean; model?: string; cost?: string; image?: { dataBase64: string; filename: string; savedAs: string } };
 
 export function GeminiWorkshopTile() {
@@ -124,11 +126,13 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
   function addFiles(files: FileList | File[] | null) {
     if (!files?.length) return;
     setError("");
+    let total = attachments.reduce((sum, item) => sum + item.size, 0);
     for (const file of Array.from(files).slice(0, GEMINI_MAX_ATTACHMENTS)) {
-      const problem = geminiAttachmentError(file);
+      const problem = geminiAttachmentError(file, mode === "image")
+        ?? ((total += file.size) > GEMINI_ATTACHMENT_TOTAL_BYTES ? `${file.name}: все вложения вместе — не больше ${GEMINI_ATTACHMENT_TOTAL_BYTES / (1024 * 1024)} МиБ.` : null);
       if (problem) { setError(problem); continue; }
       const reader = new FileReader();
-      reader.onload = () => setAttachments(previous => previous.length >= GEMINI_MAX_ATTACHMENTS ? previous : [...previous, { name: file.name, dataUri: String(reader.result) }]);
+      reader.onload = () => setAttachments(previous => previous.length >= GEMINI_MAX_ATTACHMENTS ? previous : [...previous, { name: file.name, size: file.size, dataUri: `data:${geminiAttachmentType(file)};base64,${String(reader.result).split(",")[1] ?? ""}` }]);
       reader.onerror = () => setError(`Не удалось прочитать ${file.name}.`);
       reader.readAsDataURL(file);
     }
@@ -139,7 +143,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
   accept.current = files => {
     if (mode === "catalog" || busy) return;
     addFiles(files);
-    if (attachments.length + files.length > GEMINI_MAX_ATTACHMENTS) setNotice(`Приложить можно не больше ${GEMINI_MAX_ATTACHMENTS} картинок.`);
+    if (attachments.length + files.length > GEMINI_MAX_ATTACHMENTS) setNotice(`Приложить можно не больше ${GEMINI_MAX_ATTACHMENTS} файлов.`);
   };
   useEffect(() => {
     const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes("Files");
@@ -169,21 +173,12 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
     };
   }, []);
 
-  /** Full screen: only the conversation stays. Esc leaves it, the browser's own way or ours. */
+  /** Whole-window view: only the conversation stays. Esc brings the rest of the page back. */
   useEffect(() => {
-    const sync = () => { if (!document.fullscreenElement) setFull(false); };
     const key = (event: KeyboardEvent) => { if (event.key === "Escape") setFull(false); };
-    document.addEventListener("fullscreenchange", sync);
     window.addEventListener("keydown", key);
-    return () => { document.removeEventListener("fullscreenchange", sync); window.removeEventListener("keydown", key); };
+    return () => { window.removeEventListener("keydown", key); };
   }, []);
-  function toggleFull() {
-    const next = !full;
-    setFull(next);
-    // A refused browser full screen still leaves the chat filling the window.
-    if (next) void document.documentElement.requestFullscreen?.().catch(() => undefined);
-    else if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
-  }
 
   const free = channel === "free" && mode !== "image";
   const runnable = free ? geminiFreeModels(status ?? undefined) : geminiRunnableModels(models, mode === "image" ? "image" : "text");
@@ -333,8 +328,8 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
           {runnable.map(model => <option key={model.id} value={model.id}>{free ? model.displayName : geminiModelLabel(model)}</option>)}
         </select>
       </label>
-      <button type="button" className="geminiRefresh geminiFullButton" onClick={toggleFull}>
-        {full ? <Minimize2 size={15} /> : <Maximize2 size={15} />} {full ? "Свернуть" : "На весь экран"}
+      <button type="button" className="geminiRefresh geminiFullButton" onClick={() => setFull(!full)}>
+        {full ? <Minimize2 size={15} /> : <Maximize2 size={15} />} {full ? "Свернуть" : "На всё окно"}
       </button>
       <div className="geminiHistory" ref={log}>
         {!turns.length && <p className="geminiEmpty">Диалог появится здесь.</p>}
@@ -357,7 +352,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
         {alerts}
         {attachments.length > 0 && <div className="geminiThumbs">
           {attachments.map((item, index) => <figure key={item.name + index}>
-            <img src={item.dataUri} alt={item.name} />
+            {item.dataUri.startsWith("data:image/") ? <img src={item.dataUri} alt={item.name} /> : <FileText size={34} />}
             <figcaption>{item.name}
               <button type="button" aria-label={`Убрать ${item.name}`} disabled={busy}
                 onClick={() => setAttachments(previous => previous.filter((_, position) => position !== index))}><Trash2 size={13} /></button>
@@ -367,13 +362,13 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
 
         <textarea rows={3} maxLength={mode === "image" ? 4000 : 8000} value={prompt} disabled={busy}
           aria-label={mode === "image" ? "Что нарисовать или как изменить вложенное изображение" : "Запрос"}
-          placeholder={mode === "image" ? "Что нарисовать или как изменить картинку. Картинку можно перетащить сюда или вставить Ctrl+V" : "Напиши сюда: Enter — отправить, Shift+Enter — новая строка. Картинку можно перетащить или вставить Ctrl+V"}
+          placeholder={mode === "image" ? "Что нарисовать или как изменить картинку. Картинку можно перетащить сюда или вставить Ctrl+V" : "Напиши сюда: Enter — отправить, Shift+Enter — новая строка. Файл можно перетащить или вставить Ctrl+V"}
           onChange={event => { setPrompt(event.target.value); }}
           onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void run(); } }} />
 
         <div className="geminiToolbar">
-          <label className="geminiFileButton" title={`Только выбранные тобой PNG, JPEG, WebP, до ${GEMINI_MAX_ATTACHMENTS} штук`}><Paperclip size={16} /> Картинка
-            <input type="file" accept="image/png,image/jpeg,image/webp" multiple disabled={busy || attachments.length >= GEMINI_MAX_ATTACHMENTS}
+          <label className="geminiFileButton" title={`До ${GEMINI_MAX_ATTACHMENTS} файлов: ${mode === "image" ? "PNG, JPEG, WebP" : "картинки, PDF, видео, аудио, текст"}`}><Paperclip size={16} /> {mode === "image" ? "Картинка" : "Файл"}
+            <input type="file" accept={mode === "image" ? "image/png,image/jpeg,image/webp" : undefined} multiple disabled={busy || attachments.length >= GEMINI_MAX_ATTACHMENTS}
               onChange={event => { addFiles(event.target.files); event.target.value = ""; }} />
           </label>
           {mode === "image"
@@ -402,7 +397,7 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
         {mode === "chat"
           ? <div className="geminiMemory">
               <small className="geminiHint">{history.length
-                ? `Модель видит прошлых реплик: ${history.length}. Они входят в цену каждого нового вопроса; картинки из них повторно не отправляются.`
+                ? `Модель видит прошлых реплик: ${history.length}. Они входят в цену каждого нового вопроса; файлы из них повторно не отправляются: для нового вопроса по файлу приложи его снова.`
                 : "Начало разговора: прошлых реплик к вопросу не прикладывается."}</small>
               {turns.length > 0 && <button type="button" className="geminiRefresh" disabled={busy} onClick={() => { setTurns([]); }}>Новый разговор</button>}
             </div>

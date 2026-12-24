@@ -1,8 +1,23 @@
 /** View logic of the Workshop Gemini panel: what the owner may select and when a paid button may be pressed. */
 
 export const GEMINI_PAID_CONFIRM = "ПОДТВЕРЖДАЮ ПЛАТНЫЙ ЗАПРОС GEMINI";
-export const GEMINI_ATTACHMENT_TYPES = ["image/png", "image/jpeg", "image/webp"];
-export const GEMINI_ATTACHMENT_LIMIT_BYTES = 5 * 1024 * 1024;
+export const GEMINI_ATTACHMENT_LIMIT_BYTES = 20 * 1024 * 1024;
+export const GEMINI_ATTACHMENT_TOTAL_BYTES = 30 * 1024 * 1024;
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
+/** Browsers name many files loosely or not at all, so the extension decides first. */
+const TYPE_BY_EXTENSION: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", pdf: "application/pdf",
+  mp4: "video/mp4", m4v: "video/mp4", mpeg: "video/mpeg", mpg: "video/mpeg", mov: "video/quicktime", webm: "video/webm",
+  avi: "video/avi", wmv: "video/wmv", flv: "video/x-flv", "3gp": "video/3gpp",
+  mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", flac: "audio/flac", aac: "audio/aac", aif: "audio/aiff", aiff: "audio/aiff", m4a: "audio/mp4",
+  ...Object.fromEntries("txt md csv tsv json jsonl xml html css js jsx ts tsx py glsl frag vert c h cpp cs java rs go sh ps1 bat yaml yml toml ini log srt vtt svg rtf".split(" ").map(ext => [ext, "text/plain"]))
+};
+export function geminiAttachmentType(file: { type: string; name: string }): string | null {
+  const known = TYPE_BY_EXTENSION[file.name.split(".").pop()?.toLowerCase() ?? ""];
+  if (known) return known;
+  if (IMAGE_TYPES.includes(file.type) || file.type === "application/pdf") return file.type;
+  return file.type.startsWith("text/") ? "text/plain" : null;
+}
 export const GEMINI_MAX_ATTACHMENTS = 4;
 
 export type GeminiPanelRate =
@@ -174,8 +189,10 @@ export function geminiSubmitBlock(state: GeminiSubmitState): string | null {
   return null;
 }
 
-export function geminiAttachmentError(file: { type: string; size: number; name: string }): string | null {
-  if (!GEMINI_ATTACHMENT_TYPES.includes(file.type)) return `${file.name}: панель отправляет только PNG, JPEG и WebP. PDF, аудио и видео не поддержаны.`;
+export function geminiAttachmentError(file: { type: string; size: number; name: string }, imagesOnly = false): string | null {
+  const type = geminiAttachmentType(file);
+  if (imagesOnly && !IMAGE_TYPES.includes(type ?? "")) return `${file.name}: для рисования годятся только PNG, JPEG и WebP.`;
+  if (!type) return `${file.name}: такой файл Gemini не прочтёт. Годятся картинки, PDF, видео, аудио и текст; Word и Excel сохрани в PDF.`;
   if (file.size > GEMINI_ATTACHMENT_LIMIT_BYTES) return `${file.name}: больше ${Math.round(GEMINI_ATTACHMENT_LIMIT_BYTES / (1024 * 1024))} МиБ.`;
   return null;
 }
