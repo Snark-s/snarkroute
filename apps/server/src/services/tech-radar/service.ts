@@ -3,6 +3,8 @@ import { copyFile, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/
 import { join } from "node:path";
 import { errorMessage } from "../errors";
 import { assertSubscriptionPick, subscriptionModelOptions } from "../subscription-models";
+import { geminiFreeTransport } from "../../agent-ops/gemini-free-executor";
+import { geminiFreeApiKey } from "../../providers/gemini-free";
 import { radarDataRoot, startRadarScheduler } from "../radar";
 import { analyseProject, compareCapabilities, meaningfulChanges, preferredRadarProvider, recommend, validateAnalysis, type RadarProvider } from "./analysis";
 import { GithubSources, isNetworkError, normalizeGithubUrl } from "./github";
@@ -25,6 +27,9 @@ type Options = {
 const ACTIVE_JOB = ["queued", "fetching", "analysing"];
 /** A job that keeps hitting a wall (network, quota) waits instead of failing, but not forever. */
 export const RADAR_MAX_RETRIES = 6;
+/** A waiting job is looked at again at least this often: limits and the owner's reserve change long before a reset date. */
+export const RADAR_RECHECK_MS = 30 * 60_000;
+const waitEnds = (item: { updatedAt: string; waiting?: { until: string } }) => Math.min(Date.parse(item.waiting!.until), Date.parse(item.updatedAt) + RADAR_RECHECK_MS);
 const LINK = /https?:\/\/[^\s<>"'`\])]+/gi;
 /** Queue order: a higher priority first, then the arrival order (default 0 keeps the previous first-in-first-out). */
 export const byPriority = (a: Job, b: Job) => (b.priority ?? 0) - (a.priority ?? 0) || Date.parse(a.createdAt) - Date.parse(b.createdAt);
@@ -350,19 +355,28 @@ export class TechRadarService {
 
   /** The owner's analysis model: stored choice and the live lists of Codex and Claude it must come from. */
   async analysisModel() {
-    const options = await subscriptionModelOptions();
+    const options = { ...await subscriptionModelOptions(), "gemini-free": { models: await geminiFreeTransport().models() } };
     return { choice: (await this.catalog()).analysisChoice ?? null, options };
   }
 
   /** Sets (or clears with null) the analysis model; the model and effort must be in the CLI's live list. */
   async setAnalysisModel(choice: { provider: RadarChoice["provider"]; model: string; effort?: string } | null) {
     await this.init();
-    if (choice) assertSubscriptionPick(choice, (await this.analysisModel()).options);
-    return this.change(state => {
+    if (choice?.provider === "gemini-free") {
+      const model = (await geminiFreeTransport().models()).find(item => item.id === choice.model);
+      if (!model?.available) throw new Error(`Бесплатная модель ${choice.model} недоступна${model?.reason ? `: ${model.reason}` : ""}.`);
+      if (choice.effort) throw new Error("У бесплатного Gemini нет уровней рассуждения.");
+    } else if (choice) assertSubscriptionPick({ ...choice, provider: choice.provider }, await subscriptionModelOptions());
+    const saved = await this.change(state => {
+      // A new model may be free to run now: whatever waited for the old one is checked again at once.
+      for (const job of state.jobs) if (job.status === "queued") delete job.waiting;
+      if (state.review?.status === "queued") delete state.review.waiting;
       if (choice) state.analysisChoice = { provider: choice.provider, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}), updatedAt: this.timestamp() };
       else delete state.analysisChoice;
       return state.analysisChoice ?? null;
     });
+    this.kick();
+    return saved;
   }
 
   async startReview() {
@@ -505,11 +519,11 @@ export class TechRadarService {
     while (!this.closed) {
       await this.writes;
       const nowMs = this.now().getTime();
-      const due = (j: Job) => j.status === "queued" && (!j.waiting || Date.parse(j.waiting.until) <= nowMs);
+      const due = (j: Job) => j.status === "queued" && (!j.waiting || waitEnds(j) <= nowMs);
       const review=this.state.review;
-      if(review?.status==="queued" && (!review.waiting || Date.parse(review.waiting.until)<=nowMs)){await this.runReview();continue;}
+      if(review?.status==="queued" && (!review.waiting || waitEnds(review)<=nowMs)){await this.runReview();continue;}
       const job = this.state.jobs.filter(due).sort(byPriority)[0];
-      if (!job) { this.wakeAt([...this.state.jobs.filter(j => j.status === "queued" && j.waiting).map(j => Date.parse(j.waiting!.until)), ...(review?.status==="queued"&&review.waiting?[Date.parse(review.waiting.until)]:[])]); return; }
+      if (!job) { this.wakeAt([...this.state.jobs.filter(j => j.status === "queued" && j.waiting).map(waitEnds), ...(review?.status==="queued"&&review.waiting?[waitEnds(review)]:[])]); return; }
       try {
         await this.change(state => { const j = this.job(state, job.id); j.status = j.snapshot ? "analysing" : "fetching"; j.updatedAt = this.timestamp(); });
         const project = this.project(this.state, job.projectId);
@@ -612,6 +626,8 @@ let shared: TechRadarService | undefined;
  * direct order). The preferred subscription first, then the other one; never a paid API. No ledger yet: no gate.
  */
 export const ledgerRadarGate: RadarGate = async choice => {
+  // The free channel spends no subscription quota; it only needs its own key.
+  if (choice?.provider === "gemini-free") return geminiFreeApiKey() ? { provider: choice.provider } : { wait: { reason: "Нет ключа бесплатного канала Gemini: Система → API-ключи.", until: Date.now() + RADAR_RECHECK_MS } };
   const { agentOpsInstance } = await import("../../agent-ops");
   const ops = await agentOpsInstance()?.catch(() => undefined);
   if (!ops) return {};
@@ -627,6 +643,8 @@ export const ledgerRadarGate: RadarGate = async choice => {
     const retry = availability.retryAt ? Date.parse(availability.retryAt) : NaN;
     if (retry > Date.now()) until = Math.min(until, retry);
   }
-  return { wait: { reason: `Нет подписки, которой можно анализировать сейчас — ${reasons.join("; ")}`.slice(0, 600), until: Number.isFinite(until) ? until : Date.now() + 30 * 60_000 } };
+  // Both subscriptions are closed and the owner named no model: the free Gemini channel takes the work, never a paid API.
+  if (!choice && geminiFreeApiKey()) return { provider: "gemini-free" };
+  return { wait: { reason: `Нет подписки, которой можно анализировать сейчас — ${reasons.join("; ")}`.slice(0, 600), until: Math.min(until, Date.now() + RADAR_RECHECK_MS) } };
 };
 export function techRadarService() { if (!shared || shared.isClosed) shared = new TechRadarService({ gate: ledgerRadarGate }); return shared; }

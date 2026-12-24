@@ -12,7 +12,7 @@ type FeedSource = { id: string; handle: string; kind: "channel" | "comments" | "
 type RabbitView = { pending: number; lastAt?: string; ok?: boolean; error?: string; model?: string; messages?: number; opportunities?: number; tools?: number; notes?: string; nextTryAt?: string; findings: Array<{ url: string; name: string; verdict: "research" | "watch"; why: string; source_url: string; at: string; researched: boolean }> };
 type Feeds = { telegram?: FeedSource[]; rabbit?: RabbitView };
 type LiveModel = { id: string; label: string; efforts: string[]; defaultEffort?: string; available: boolean; reason?: string; resolvedModel?: string };
-type RadarProviderId = "codex-subscription" | "claude-subscription";
+type RadarProviderId = "codex-subscription" | "claude-subscription" | "gemini-free";
 export type AnalysisModelView = { choice: { provider: RadarProviderId; model: string; effort?: string; updatedAt: string } | null; options: Record<RadarProviderId, { models: LiveModel[]; error?: string }> };
 const foldKey = (id: string) => `techRadar.fold.${id}`;
 /** A big block the owner can collapse by its title; the choice is remembered per block in this browser. */
@@ -24,15 +24,15 @@ export function Fold({ id, title, level = 2, defaultOpen = true, children }: { i
   return <details className="trFold" open={open} onToggle={e => { const next = e.currentTarget.open; if (next === open) return; setOpen(next); try { window.localStorage.setItem(foldKey(id), next ? "1" : "0"); } catch { /* storage unavailable: keep the choice for this visit only */ } }}>
     <summary className="trFoldTitle"><Heading>{title}</Heading></summary>{children}</details>;
 }
-const providerName: Record<RadarProviderId, string> = { "codex-subscription": "Codex (подписка ChatGPT)", "claude-subscription": "Claude Code (подписка Claude)" };
-/** Which model analyses projects: the owner picks from the live Codex/Claude lists; empty = the old automatic order. */
+const providerName: Record<RadarProviderId, string> = { "codex-subscription": "Codex (подписка ChatGPT)", "claude-subscription": "Claude Code (подписка Claude)", "gemini-free": "Gemini бесплатный (Google может учиться на запросах)" };
+/** Which model analyses projects: the owner picks from the live Codex/Claude lists and the free Gemini channel; empty = the old automatic order. */
 export function AnalysisModelPanel({ view, busy, onSave }: { view?: AnalysisModelView; busy: boolean; onSave: (choice: { provider: RadarProviderId; model: string; effort?: string } | null) => void }) {
   const [key, setKey] = useState(""); const [effort, setEffort] = useState("");
   useEffect(() => { if (view) { setKey(view.choice ? `${view.choice.provider}|${view.choice.model}` : ""); setEffort(view.choice?.effort ?? ""); } }, [view]);
   if (!view) return null;
   const [provider, model] = key ? key.split("|") as [RadarProviderId, string] : [undefined, undefined];
   const selected = provider ? view.options[provider].models.find(item => item.id === model) : undefined;
-  const current = view.choice ? `${providerName[view.choice.provider]} · ${view.options[view.choice.provider].models.find(item => item.id === view.choice!.model)?.label ?? view.choice.model}${view.choice.effort ? ` · ${view.choice.effort}` : ""}` : "автоматически: Codex по умолчанию, при закрытой подписке — Claude";
+  const current = view.choice ? `${providerName[view.choice.provider]} · ${view.options[view.choice.provider].models.find(item => item.id === view.choice!.model)?.label ?? view.choice.model}${view.choice.effort ? ` · ${view.choice.effort}` : ""}` : "автоматически: Codex по умолчанию, при закрытой подписке — Claude, потом бесплатный Gemini";
   return <section className="trModel" aria-label="Модель анализа"><Fold id="model" title="Модель анализа"><p>Сейчас: {current}.</p>
     <div><label>Модель<select aria-label="Модель анализа" value={key} disabled={busy} onChange={e => { setKey(e.target.value); setEffort(""); }}><option value="">Автоматически (как раньше)</option>
       {(Object.keys(view.options) as RadarProviderId[]).map(id => <optgroup key={id} label={`${providerName[id]}${view.options[id].error ? ` — список недоступен: ${view.options[id].error}` : ""}`}>{view.options[id].models.map(item => <option key={item.id} value={`${id}|${item.id}`}>{item.label}{item.resolvedModel ? ` (${item.resolvedModel})` : ""}{item.available ? "" : ` — недоступна${item.reason ? `: ${item.reason}` : ""}`}</option>)}</optgroup>)}</select></label>
