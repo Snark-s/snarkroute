@@ -36,7 +36,7 @@ import {
 
 const PROVIDER = "gemini";
 const OUTPUT_DIRECTORY = serverDataPath("gemini-panel");
-const GOOGLE_ONE_NOTE = "Подписка Google One / Gemini Advanced доступа к API не даёт: панель работает только через ключ Google AI API.";
+const GOOGLE_ONE_NOTE = "Подписка Google AI Pro или Ultra даёт кредиты Google Cloud каждый месяц (Pro 10 $, Ultra 40 или 100 $). Ими оплачивается и Gemini API, если кредиты получены на тот же billing-аккаунт, что у платного ключа; при предоплате баланс должен быть выше нуля. Остаток кредитов панель не видит: API его не отдаёт.";
 /** Successful live calls of this server process. Restart clears it; no second journal is created. */
 const verifiedModels = new Map<string, string>();
 /** One paid provider call at a time, so a double click cannot reserve the weekly budget twice. */
@@ -288,7 +288,12 @@ export async function registerGeminiWorkshopRoutes(app: FastifyInstance) {
       for (const id of support.image) prices[id] = await imagePriceView(id, pricingConfig);
       const models = classifyGeminiModels(
         raw,
-        catalog.map(row => ({ providerModelId: row.providerModelId, capabilities: row.capabilities, inputTypes: row.inputTypes, outputTypes: row.outputTypes })),
+        [
+          ...catalog.map(row => ({ providerModelId: row.providerModelId, capabilities: row.capabilities, inputTypes: row.inputTypes, outputTypes: row.outputTypes })),
+          // Panel-only text models are absent from the shared catalog but runnable here.
+          ...Object.keys(support.text).filter(id => !catalog.some(row => row.providerModelId === id))
+            .map(id => ({ providerModelId: id, capabilities: ["text.generate" as const], inputTypes: ["text" as const, "image" as const], outputTypes: ["text" as const] }))
+        ],
         prices,
         Object.fromEntries(verifiedModels)
       );

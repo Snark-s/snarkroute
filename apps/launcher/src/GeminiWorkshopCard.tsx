@@ -5,9 +5,9 @@ import {
   geminiAttachmentError,
   geminiBudgetLine,
   geminiConfirmLabel,
-  geminiEstimateLabel,
   geminiFreeModels,
   geminiModelLabel,
+  geminiModelName,
   geminiPriceLabel,
   geminiRateLabel,
   geminiRunnableModels,
@@ -28,7 +28,7 @@ type StatusResponse = GeminiPanelStatus & {
   channels: GeminiPanelStatus["channels"] & { paid: { keyEnv: string }; free: { keyEnv: string } };
 };
 type Attachment = { name: string; dataUri: string };
-type ChatTurn = { role: "owner" | "gemini"; text: string; model?: string; cost?: string; image?: { dataBase64: string; filename: string; savedAs: string } };
+type ChatTurn = { role: "owner" | "gemini"; text: string; pending?: boolean; model?: string; cost?: string; image?: { dataBase64: string; filename: string; savedAs: string } };
 
 export function GeminiWorkshopTile() {
   return <div className="appCard">
@@ -67,6 +67,9 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
   const [estimatePending, setEstimatePending] = useState(false);
   const loading = useRef<Promise<void> | null>(null);
   const estimateRequest = useRef(0);
+  const log = useRef<HTMLDivElement>(null);
+
+  useEffect(() => { log.current?.scrollTo({ top: log.current.scrollHeight }); }, [turns, mode]);
 
   useEffect(() => {
     document.title = "Gemini · Мастерская";
@@ -188,6 +191,9 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
     if (block) { setNotice(block); return; }
     setBusy(true); setError(""); setNotice("");
     const question = prompt;
+    const asked: ChatTurn = { role: "owner", text: question + (attachments.length ? ` · вложений: ${attachments.length}` : "") };
+    setTurns(previous => [...previous, { ...asked, pending: true }]);
+    setPrompt("");
     try {
       const payload = {
         channel, model: selected!.id, prompt: question,
@@ -199,31 +205,38 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
         text?: string; image?: { dataBase64: string; filename: string; savedAs: string };
         actualUsd: number | null; estimatedUsd: number; model: string; budget: GeminiPanelStatus["budget"];
       };
-      setTurns(previous => [...previous, { role: "owner", text: question + (attachments.length ? ` · вложений: ${attachments.length}` : "") }, {
+      setTurns(previous => [...previous.filter(turn => !turn.pending), asked, {
         role: "gemini",
         text: result.text || (result.image ? "Изображение готово." : "Пустой ответ."),
         model: result.model,
-        cost: result.estimatedUsd === 0 ? "бесплатно" : `оценка ${result.estimatedUsd.toFixed(4)} $${result.actualUsd !== null ? ` · факт ${result.actualUsd.toFixed(6)} $` : ""}`,
+        cost: result.estimatedUsd === 0 ? "бесплатный канал" : `оценка ${result.estimatedUsd.toFixed(4)} $${result.actualUsd !== null ? ` · факт ${result.actualUsd.toFixed(6)} $` : ""}`,
         ...(result.image ? { image: result.image } : {})
       }]);
-      setPrompt(""); setAttachments([]); setConfirmed(false);
+      setAttachments([]); setConfirmed(false);
       if (status) setStatus({ ...status, budget: result.budget });
       void refresh(false);
     } catch (e) {
+      // The question goes back into the input so a refusal never eats it.
+      setTurns(previous => previous.filter(turn => !turn.pending));
+      setPrompt(question);
       setError(String(e instanceof Error ? e.message : e));
     } finally { setBusy(false); }
   }
 
-  return <main className="launcherPage geminiPage">
+  const alerts = <>
+    {error && <div className="geminiAlert" role="alert">{error}
+      {loginNeeded && <button type="button" className="geminiRefresh" onClick={() => void requestOwnerLogin().catch(e => setError(String(e)))}>Войти как владелец</button>}
+    </div>}
+    {notice && <div className="geminiNote" role="status">{notice}</div>}
+  </>;
+
+  return <main className={"launcherPage geminiPage" + (mode === "catalog" ? "" : " geminiPage--chat")}>
     <header className="geminiHeader">
       <button type="button" className="geminiBack" onClick={() => { location.href = "/"; }}><ArrowLeft size={18} /> Мастерская</button>
       <div className="geminiIdentity">
         <img src="/gemini-icon.svg" alt="" />
-        <div>
-          <span className="geminiEyebrow"><Sparkles size={14} /> GOOGLE AI API · БЕЗ AI STUDIO</span>
-          <h1>Gemini</h1>
-          <p>Чат, анализ вложений, изображения и честный живой список моделей.</p>
-        </div>
+        <h1>Gemini</h1>
+        <span className="geminiEyebrow"><Sparkles size={14} /> GOOGLE AI API · БЕЗ AI STUDIO</span>
       </div>
       <button type="button" className="geminiRefresh" disabled={busy} onClick={() => void refresh(true)}>
         <RefreshCw size={16} /> Обновить
@@ -234,27 +247,31 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
       <div className={"geminiChannel" + (channel === "paid" ? " active" : "")}>
         <label><input type="radio" name="gemini-channel" checked={channel === "paid"} onChange={() => { setChannel("paid"); setConfirmed(false); }} />
           <strong>Платный канал</strong></label>
-        <small>{status?.channels.paid.status ?? "состояние неизвестно"} · {status?.channels.paid.keyEnv}</small>
-        <small>{status?.channels.paid.note}</small>
         <small>{geminiBudgetLine(status ?? undefined)}</small>
       </div>
       <div className={"geminiChannel" + (channel === "free" ? " active" : "")}>
         <label><input type="radio" name="gemini-channel" disabled={!status?.channels.free.selectable}
           checked={channel === "free"} onChange={() => { setChannel("free"); setConfirmed(false); }} />
           <strong>Бесплатный канал (Helium, Hydrogen)</strong></label>
-        <small>{status?.channels.free.status ?? "состояние неизвестно"}</small>
-        <small>{status?.channels.free.note}</small>
-        <small>Отдельный ключ проекта без billing: {status?.channels.free.keyEnv}</small>
+        <small>{status?.channels.free.status ?? "состояние неизвестно"} · личное сюда не отправляй: Google может учиться на присланном</small>
       </div>
     </section>
-    {status && <p className="geminiHint">{status.googleOne}</p>}
+
+    <details className="geminiAbout">
+      <summary>Что бесплатно, что платно и откуда берутся деньги</summary>
+      <p>{status?.googleOne}</p>
+      <p><a href="https://me.developers.google.com/benefits" target="_blank" rel="noreferrer">Получить и проверить кредиты подписки</a>
+        {" · "}<a href="https://aistudio.google.com/" target="_blank" rel="noreferrer">Баланс и лимиты в AI Studio</a></p>
+      <p>Платный: {status?.channels.paid.status ?? "состояние неизвестно"} · {status?.channels.paid.keyEnv}. {status?.channels.paid.note}</p>
+      <p>Бесплатный: ключ {status?.channels.free.keyEnv}. {status?.channels.free.note}</p>
+    </details>
 
     <div className="geminiTabs" role="tablist" aria-label="Режим Gemini">
       {([["chat", "Чат и вложения"], ["image", "Изображения"], ["catalog", "Живой список моделей"]] as const).map(([id, label]) =>
         <button key={id} type="button" role="tab" aria-selected={mode === id} onClick={() => { setMode(id); setNotice(""); setConfirmed(false); }}>{label}</button>)}
     </div>
 
-    {mode !== "catalog" && <section className="geminiPanel">
+    {mode !== "catalog" && <section className="geminiPanel geminiChat">
       <label className="geminiField">Модель
         <select value={selectedId} disabled={busy || !runnable.length}
           onChange={event => { setConfirmed(false); if (mode === "image") setImageModel(event.target.value); else if (free) setFreeModel(event.target.value); else setTextModel(event.target.value); }}>
@@ -262,65 +279,11 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
           {runnable.map(model => <option key={model.id} value={model.id}>{free ? model.displayName : geminiModelLabel(model)}</option>)}
         </select>
       </label>
-      {selected && !free && <p className="geminiHint">{selected.availabilityNote} Тариф: {geminiRateLabel(selected.price)}. {selected.price.note}</p>}
-      {channel === "paid" && selected && <p className="geminiHint">
-        Оценка этого запроса: <strong>{geminiEstimateLabel(estimate, estimatePending)}</strong>
-        {estimate?.reason ? ` · ${estimate.reason}` : " · считается сервером по промпту, вложениям и потолку ответа, до любых трат."}
-      </p>}
-
-      <label className="geminiField">{mode === "image" ? "Что нарисовать или как изменить вложенное изображение" : "Запрос"}
-        <textarea rows={6} maxLength={mode === "image" ? 4000 : 8000} value={prompt} disabled={busy}
-          placeholder={mode === "image" ? "Тёплый рассветный пейзаж в стиле акварели…" : "Разбери это изображение и предложи правки…"}
-          onChange={event => { setPrompt(event.target.value); setConfirmed(false); }} />
-      </label>
-
-      {mode === "image"
-        ? <><label className="geminiField">Соотношение сторон
-            <select value={aspectRatio} disabled={busy} onChange={event => setAspectRatio(event.target.value)}>
-              {["1:1", "3:4", "4:3", "9:16", "16:9"].map(value => <option key={value} value={value}>{value}</option>)}
-            </select>
-          </label>
-          <label className="geminiField">Размер
-            <select value={size} disabled={busy} onChange={event => { setImageSize(event.target.value); setConfirmed(false); }}>
-              {sizes.map(value => <option key={value} value={value}>{value}</option>)}
-            </select>
-          </label></>
-        : <label className="geminiField">Максимум токенов ответа
-            <input type="number" min={1} max={4096} value={maxTokens} disabled={busy}
-              onChange={event => { setMaxTokens(Number(event.target.value)); setConfirmed(false); }} />
-          </label>}
-
-      <div className="geminiAttachments">
-        <label className="geminiFileButton"><Paperclip size={16} /> Приложить изображение
-          <input type="file" accept="image/png,image/jpeg,image/webp" multiple disabled={busy || attachments.length >= GEMINI_MAX_ATTACHMENTS}
-            onChange={event => { addFiles(event.target.files); event.target.value = ""; }} />
-        </label>
-        <small>Только выбранные тобой файлы, до {GEMINI_MAX_ATTACHMENTS} штук. Панель не читает файлы по пути и ссылке; PDF, аудио и видео не отправляются.</small>
-        <div className="geminiThumbs">
-          {attachments.map((item, index) => <figure key={item.name + index}>
-            <img src={item.dataUri} alt={item.name} />
-            <figcaption>{item.name}
-              <button type="button" aria-label={`Убрать ${item.name}`} disabled={busy}
-                onClick={() => setAttachments(previous => previous.filter((_, position) => position !== index))}><Trash2 size={13} /></button>
-            </figcaption>
-          </figure>)}
-        </div>
-      </div>
-
-      {channel === "paid" && <label className="geminiConfirm">
-        <input type="checkbox" checked={confirmed} disabled={busy} onChange={event => setConfirmed(event.target.checked)} />
-        <span>{geminiConfirmLabel(estimate, estimatePending)}</span>
-      </label>}
-
-      <button type="button" className="geminiPrimary" disabled={Boolean(block)} onClick={() => void run()}>
-        {busy ? <LoaderCircle className="spin" size={18} /> : <Send size={18} />}
-        {busy ? "Запрос выполняется…" : mode === "image" ? "Создать изображение" : "Отправить запрос"}
-      </button>
-      {block && <p className="geminiBlocked" role="status">{block}</p>}
-
-      <div className="geminiHistory">
+      {selected && !free && <small className="geminiHint">{selected.id} · {geminiRateLabel(selected.price)}</small>}
+      <div className="geminiHistory" ref={log}>
+        {!turns.length && <p className="geminiEmpty">Диалог появится здесь.</p>}
         {turns.map((turn, index) => <article key={index} className={"geminiTurn geminiTurn--" + turn.role}>
-          <strong>{turn.role === "owner" ? "Ты" : turn.model ?? "Gemini"}</strong>
+          <strong>{turn.role === "owner" ? "Ты" : turn.model ? geminiModelName(turn.model) : "Gemini"}</strong>
           <p>{turn.text}</p>
           {turn.image && <figure className="geminiResult">
             <img src={turn.image.dataBase64} alt={turn.image.filename} />
@@ -329,9 +292,61 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
               <small>Сохранено сервером: {turn.image.savedAs}</small>
             </figcaption>
           </figure>}
-          {turn.cost && <small className="geminiCost">{turn.cost}</small>}
+          {turn.cost && <small className="geminiCost">{turn.model} · {turn.cost}</small>}
         </article>)}
-        {turns.length > 0 && <small>История живёт в этой вкладке: отдельного сервиса и хранилища переписки панель не заводит.</small>}
+        {busy && <p className="geminiEmpty"><LoaderCircle className="spin" size={16} /> {selected ? geminiModelName(selected.id) : "Gemini"} отвечает…</p>}
+      </div>
+
+      <div className="geminiComposer">
+        {alerts}
+        {attachments.length > 0 && <div className="geminiThumbs">
+          {attachments.map((item, index) => <figure key={item.name + index}>
+            <img src={item.dataUri} alt={item.name} />
+            <figcaption>{item.name}
+              <button type="button" aria-label={`Убрать ${item.name}`} disabled={busy}
+                onClick={() => setAttachments(previous => previous.filter((_, position) => position !== index))}><Trash2 size={13} /></button>
+            </figcaption>
+          </figure>)}
+        </div>}
+
+        <textarea rows={3} maxLength={mode === "image" ? 4000 : 8000} value={prompt} disabled={busy}
+          aria-label={mode === "image" ? "Что нарисовать или как изменить вложенное изображение" : "Запрос"}
+          placeholder={mode === "image" ? "Что нарисовать или как изменить вложенную картинку…" : "Напиши вопрос… Enter — отправить, Shift+Enter — новая строка"}
+          onChange={event => { setPrompt(event.target.value); setConfirmed(false); }}
+          onKeyDown={event => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void run(); } }} />
+
+        <div className="geminiToolbar">
+          <label className="geminiFileButton" title={`Только выбранные тобой PNG, JPEG, WebP, до ${GEMINI_MAX_ATTACHMENTS} штук`}><Paperclip size={16} /> Картинка
+            <input type="file" accept="image/png,image/jpeg,image/webp" multiple disabled={busy || attachments.length >= GEMINI_MAX_ATTACHMENTS}
+              onChange={event => { addFiles(event.target.files); event.target.value = ""; }} />
+          </label>
+          {mode === "image"
+            ? <><label>Стороны
+                <select value={aspectRatio} disabled={busy} onChange={event => setAspectRatio(event.target.value)}>
+                  {["1:1", "3:4", "4:3", "9:16", "16:9"].map(value => <option key={value} value={value}>{value}</option>)}
+                </select>
+              </label>
+              <label>Размер
+                <select value={size} disabled={busy} onChange={event => { setImageSize(event.target.value); setConfirmed(false); }}>
+                  {sizes.map(value => <option key={value} value={value}>{value}</option>)}
+                </select>
+              </label></>
+            : <label>Токенов в ответе до
+                <input type="number" min={1} max={4096} value={maxTokens} disabled={busy}
+                  onChange={event => { setMaxTokens(Number(event.target.value)); setConfirmed(false); }} />
+              </label>}
+          <button type="button" className="geminiPrimary" disabled={Boolean(block)} onClick={() => void run()}>
+            {busy ? <LoaderCircle className="spin" size={18} /> : <Send size={18} />}
+            {busy ? "Запрос выполняется…" : mode === "image" ? "Создать изображение" : "Отправить"}
+          </button>
+        </div>
+
+        {channel === "paid" && prompt.trim() && <label className="geminiConfirm">
+          <input type="checkbox" checked={confirmed} disabled={busy} onChange={event => setConfirmed(event.target.checked)} />
+          <span>{geminiConfirmLabel(estimate, estimatePending)}{estimate?.reason ? ` ${estimate.reason}` : ""}</span>
+        </label>}
+        {block && prompt.trim() && <p className="geminiBlocked" role="status">{block}</p>}
+        <small className="geminiHint">Каждый вопрос уходит отдельно: прошлых реплик модель не видит.</small>
       </div>
     </section>}
 
@@ -361,9 +376,6 @@ export function GeminiWorkshopPage({ apiBase }: { apiBase: string }) {
       </ul>
     </section>}
 
-    {error && <div className="geminiAlert" role="alert">{error}
-      {loginNeeded && <button type="button" className="geminiRefresh" onClick={() => void requestOwnerLogin().catch(e => setError(String(e)))}>Войти как владелец</button>}
-    </div>}
-    {notice && <div className="geminiNote" role="status">{notice}</div>}
+    {mode === "catalog" && alerts}
   </main>;
 }

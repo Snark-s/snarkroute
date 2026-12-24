@@ -92,8 +92,30 @@ export function geminiConfirmLabel(estimate: GeminiPanelEstimate | null | undefi
   return `Подтверждаю платный запрос Gemini на оценку ${geminiEstimateLabel(estimate, false)}. Ничего не отправляется без этой галочки.`;
 }
 
+/** Who is answering, in words: «Gemini 4 Neon», not `gemini-4-neon`. */
+export function geminiModelName(id: string): string {
+  return id.split("-").map(part => part === "preview" ? "(preview)" : part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
+}
+
+const MODEL_ROLE: Record<string, string> = {
+  "gemini-4-carbon": "старшая, для тяжёлого",
+  "gemini-4-neon": "сильная, основная",
+  "gemini-helium": "быстрая и дешёвая",
+  "gemini-4-hydrogen": "предшественница Helium",
+  "gemini-3.8-flash": "прошлое поколение, быстрая",
+  "gemini-3.5-flash-lite": "самая дешёвая",
+  "gemini-3.1-pro-preview": "прошлое поколение"
+};
+const MODEL_ORDER = Object.keys({ "gemini-4-neon": 0, "gemini-4-carbon": 0, "gemini-helium": 0 });
+
 export function geminiModelLabel(model: GeminiPanelModel): string {
-  return `${model.id} · ${AVAILABILITY_LABEL[model.availability]} · ${geminiPriceLabel(model.price)}`;
+  const role = MODEL_ROLE[model.id];
+  return `${geminiModelName(model.id)}${role ? ` — ${role}` : ""} · ${geminiPriceLabel(model.price)}`;
+}
+
+function modelRank(id: string): number {
+  const rank = MODEL_ORDER.indexOf(id);
+  return rank < 0 ? MODEL_ORDER.length : rank;
 }
 
 /** Only models our adapter drives can be chosen for a run; the rest stay visible in the list as read-only facts. */
@@ -101,7 +123,7 @@ export function geminiRunnableModels(models: GeminiPanelModel[], kind: "text" | 
   return models.filter(model => model.availability !== "discovered"
     && (kind === "image" ? model.outputModalities.includes("image") : model.outputModalities.includes("text")))
     // A model that cannot run for want of a price never comes first.
-    .sort((a, b) => Number(geminiPriceConfirmed(b.price)) - Number(geminiPriceConfirmed(a.price)));
+    .sort((a, b) => Number(geminiPriceConfirmed(b.price)) - Number(geminiPriceConfirmed(a.price)) || modelRank(a.id) - modelRank(b.id));
 }
 
 /** The free project's models in the same shape: nothing to price and nothing to confirm. */

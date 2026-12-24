@@ -4,10 +4,26 @@ import { normalizeProviderModelToV1Input, type ProviderModelInfoV1 } from "@snar
 
 // Only models supported by our generateContent adapters; listing is not a successful inference.
 const TEXT: Record<string, { prompt: number; completion: number }> = {
-  "gemini-3.8-flash": { prompt: 0.75 / 1e6, completion: 3.75 / 1e6 },
+  // Google's announced change: the introductory tariff ends with 2026.
+  get "gemini-3.8-flash"() {
+    return Date.now() < Date.parse("2027-01-01T00:00:00.000Z")
+      ? { prompt: 0.75 / 1e6, completion: 3.75 / 1e6 }
+      : { prompt: 1.5 / 1e6, completion: 7.5 / 1e6 };
+  },
   "gemini-3.5-flash-lite": { prompt: 0.30 / 1e6, completion: 2.50 / 1e6 },
   // Conservative upper bracket for prompts exceeding 200k tokens.
   "gemini-3.1-pro-preview": { prompt: 4 / 1e6, completion: 18 / 1e6 },
+};
+/**
+ * Offered by the owner's Workshop panel only, deliberately not by the shared catalog: agent routing must not start
+ * picking a newer paid model by itself. The panel caps a prompt at 8000 characters and 4 images, far below 200k
+ * tokens, so 3.1 Pro is priced at its lower bracket there.
+ */
+const PANEL_TEXT: Record<string, { prompt: number; completion: number }> = {
+  "gemini-4-neon": { prompt: 3 / 1e6, completion: 15 / 1e6 },
+  "gemini-4-carbon": { prompt: 4 / 1e6, completion: 20 / 1e6 },
+  "gemini-helium": { prompt: 1.5 / 1e6, completion: 7.5 / 1e6 },
+  "gemini-3.1-pro-preview": { prompt: 2 / 1e6, completion: 12 / 1e6 },
 };
 const IMAGE = new Set(["gemini-3.1-flash-lite-image", "gemini-3.1-flash-image", "gemini-3.1-flash-image-preview", "gemini-3-pro-image", "gemini-3-pro-image-preview"]);
 export type GeminiImagePrice = { input: number; output: number; inputImageTokens: number; perImage: Partial<Record<"1K" | "2K" | "4K", number>> };
@@ -20,8 +36,8 @@ const IMAGE_PRICE: Record<string, GeminiImagePrice> = {
 const IMAGE_PRICE_CHECKED = "2026-12-24T00:00:00.000Z";
 const IMAGE_PRICE_EXPIRES = "2027-01-24T00:00:00.000Z";
 export function geminiImagePrices() { return { models: IMAGE_PRICE, checkedAt: IMAGE_PRICE_CHECKED, expiresAt: IMAGE_PRICE_EXPIRES, source: PRICE_SOURCE }; }
-const PRICE_CHECKED = "2026-12-16T00:00:00.000Z";
-const PRICE_EXPIRES = "2027-01-01T00:00:00.000Z";
+const PRICE_CHECKED = "2026-12-24T00:00:00.000Z";
+const PRICE_EXPIRES = "2027-01-24T00:00:00.000Z";
 const PRICE_SOURCE = "https://aistudio.google.com/docs/pricing";
 
 /** Same single source of truth for the Workshop panel: which exact ids the adapter can actually drive. */
@@ -32,7 +48,7 @@ export function geminiAdapterSupport(): {
   priceExpiresAt: string;
   priceSourceUrl: string;
 } {
-  return { text: { ...TEXT }, image: [...IMAGE], priceCheckedAt: PRICE_CHECKED, priceExpiresAt: PRICE_EXPIRES, priceSourceUrl: PRICE_SOURCE };
+  return { text: { ...TEXT, ...PANEL_TEXT }, image: [...IMAGE], priceCheckedAt: PRICE_CHECKED, priceExpiresAt: PRICE_EXPIRES, priceSourceUrl: PRICE_SOURCE };
 }
 let cache: { identity: string; at: number; value: Promise<ProviderModelInfoV1[]> } | undefined;
 
@@ -61,7 +77,7 @@ export async function geminiModelsForCatalogV1(): Promise<ProviderModelInfoV1[]>
           pricing: text, refreshedAt: PRICE_CHECKED, expiresAt: PRICE_EXPIRES
         } } : {}),
         metadata: { providerEndpoint: "generateContent", contextLength: model.inputTokenLimit, outputTokenLimit: model.outputTokenLimit,
-          priceSourceUrl: PRICE_SOURCE, priceNote: image ? "Image pricing not used for autonomous text budgets" : "Paid Standard tier, including thinking; verified 2026-12-16; expires 2027-01-01" }
+          priceSourceUrl: PRICE_SOURCE, priceNote: image ? "Image pricing not used for autonomous text budgets" : "Paid Standard tier, including thinking; verified 2026-12-24; expires 2027-01-24" }
       })];
     });
   }).catch(() => {

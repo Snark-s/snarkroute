@@ -7,6 +7,7 @@ import {
   geminiEstimateLabel,
   geminiFreeModels,
   geminiModelLabel,
+  geminiModelName,
   geminiPriceConfirmed,
   geminiPriceLabel,
   geminiRateLabel,
@@ -59,12 +60,18 @@ const ready = {
 describe("Gemini panel view: honest availability and price", () => {
   it("labels a model with its confirmed tariff when no request is priced yet", () => {
     expect(AVAILABILITY_LABEL.discovered).toBe("обнаружена");
-    expect(geminiModelLabel(textModel)).toBe("gemini-3.8-flash · поддержана адаптером · 0.75/3.75 USD за 1 млн токенов (вход/выход) · подтверждённая цена");
+    expect(geminiModelLabel(textModel)).toBe("Gemini 3.8 Flash — прошлое поколение, быстрая · 0.75/3.75 USD за 1 млн токенов (вход/выход) · подтверждённая цена");
     expect(geminiPriceLabel(unknownPrice)).toBe("цена неизвестна");
     expect(geminiPriceLabel({ ...confirmedPrice, estimatedUsd: 0.0123 })).toBe("0.0123 USD · подтверждённая цена");
     expect(geminiRateLabel({ ...confirmedPrice, status: "owner_confirmed", rate: { kind: "image", perImageUsd: 0.04 } }))
       .toBe("0.0400 USD за изображение · локальная ручная цена");
     expect(geminiRateLabel(unknownPrice)).toBe("цена неизвестна");
+  });
+  it("says who is answering and offers the newest family first", () => {
+    expect(geminiModelName("gemini-4-neon")).toBe("Gemini 4 Neon");
+    expect(geminiModelName("gemini-3.1-pro-preview")).toBe("Gemini 3.1 Pro (preview)");
+    const all = ["gemini-3.8-flash", "gemini-helium", "gemini-4-neon"].map(id => ({ ...textModel, id }));
+    expect(geminiRunnableModels(all, "text").map(model => model.id)).toEqual(["gemini-4-neon", "gemini-helium", "gemini-3.8-flash"]);
   });
   it("tells a confirmed tariff without an estimate apart from an unconfirmed price", () => {
     expect(geminiPriceConfirmed(confirmedPrice)).toBe(true);
