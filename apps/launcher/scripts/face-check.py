@@ -27,6 +27,7 @@ class FaceStand(command["CommandStand"]):
         self.replies["/api/system/apps"]["apps"] += [
             dict(id=name, name=title, description="Карточка стенда", url="http://127.0.0.1:9/", running=False, icon="brain", accent="violet")
             for name, title in (("tove", "Туве"), ("factory", "Фабрика"), ("persona", "Персона"))]
+        self.replies["/api/system/apps"]["apps"].append(dict(id="dance2music", name="Dance2Music", description="Музыка из танца", url="http://127.0.0.1:9/", running=False, controllable=True, icon="music", accent="violet"))
 
     def serve(self, route):
         request, path = route.request, urlsplit(route.request.url).path
@@ -197,6 +198,14 @@ def arrows(page):
 
 def start_section(context, page):
     page.get_by_role("tab", name="Студия", exact=True).click()
+    # The owner, 24.12.2026: Dance2Music lives here; its built-in sign is drawn, not requested as a file.
+    dance = page.locator("#workshop-panel-studio .appCard", has_text="Dance2Music")
+    expect(dance.locator(".appIcon svg")).to_be_visible()
+    expect(dance.locator("img")).to_have_count(0)
+    expect(page.locator("#workshop-panel-tools .appCard", has_text="Dance2Music")).to_have_count(0)
+    dance.scroll_into_view_if_needed()
+    page.wait_for_timeout(500)
+    page.screenshot(path=str(command["BUILD"] / "studio-tab.png"))
     for address, name in (("/", "Задачи"), ("/#today", "Задачи"), ("/#system", "Система")):
         other = context.new_page()
         other.goto(ORIGIN + address)

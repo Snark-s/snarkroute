@@ -1,6 +1,6 @@
 import { humanError } from "./workshopResource";
 import { usePanelPolling } from "./workshopActivity";
-import { ArrowUpRight, LoaderCircle, Play, Square } from "lucide-react";
+import { ArrowUpRight, Brain, Hexagon, LoaderCircle, Music, Play, Route, Sparkles, Square, Wand2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ownerHeaders } from "./AgentOpsPanel";
 
@@ -9,6 +9,14 @@ import { ownerHeaders } from "./AgentOpsPanel";
 export type AutonomousState = "stopped" | "starting" | "ready" | "working" | "paused" | "paused_gpu" | "error" | "stopping" | "unavailable";
 export type AutonomousStatus = { ok?: boolean; id: string; state: AutonomousState; running: boolean; url: string; mode?: string; current?: { title?: string } | null; error?: string };
 type CardApp = { id: string; name: string; description: string; accent: string; icon: string; url: string };
+
+const iconMap = { sparkles: Sparkles, route: Route, wand: Wand2, hexagon: Hexagon, brain: Brain, music: Music };
+
+/** An application names either its own picture («/tove-icon.png») or one of the built-in signs («music»). */
+export function AppIcon({ icon }: { icon: string }) {
+  const Icon = iconMap[icon as keyof typeof iconMap] ?? Sparkles, picture = icon.startsWith("/");
+  return <span className={`appIcon ${picture ? "branded" : ""}`}>{picture ? <img src={icon} alt="" /> : <Icon />}</span>;
+}
 
 export const AUTONOMOUS_LABELS: Record<AutonomousState, string> = {
   stopped: "остановлен", starting: "запускается", ready: "готов", working: "работает", paused: "пауза",
@@ -68,7 +76,7 @@ export function AutonomousAppCard({ app, apiBase, index, openPath }: { app: Card
   return <div className={`appCard ${app.accent} autonomousCard`} style={{ animationDelay: `${index * 55}ms` }}>
     <button className="cardMain" onClick={() => void open()} disabled={busy || state === "unavailable"} title={error || `Открыть: ${app.name}`}>
       <span className="cardGlow" />
-      <span className="appIcon branded"><img src={app.icon} alt="" /></span>
+      <AppIcon icon={app.icon} />
       <span className="appCopy"><strong>{app.name}</strong><small>{app.description}</small></span>
       <span className="cardFooter">
         <span className={`status autonomous ${state}`}><span className="autonomousDot" />{label}</span>

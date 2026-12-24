@@ -15,7 +15,7 @@ import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import "./workshopDesk.css";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowLeft, ArrowRight, ArrowUpRight, Brain, CheckCircle2, Circle, Clock3, Hexagon, LoaderCircle, Music, Paperclip, Pause, Play, Plus, RotateCcw, Route, Send, Sparkles, Square, SquareTerminal, Trash2, Wand2, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUpRight, Brain, CheckCircle2, Circle, Clock3, LoaderCircle, Paperclip, Pause, Play, Plus, RotateCcw, Send, Sparkles, Square, SquareTerminal, Trash2, X } from "lucide-react";
 import { ApiRequestError, codexRetryFromError, confirmedCodexNotice, type CodexHandoffRetry, type CodexHandoffSuccess } from "./codexHandoff";
 import { parsePersonaModelPreferences, type AutoStrategy } from "./personaModelPreferences";
 import "./styles.css";
@@ -28,7 +28,7 @@ import { AttentionBoard } from "./AttentionBoard";
 import { useAttention } from "./useAttention";
 import { useOwnerQuestionsInbox } from "./OwnerQuestionsPanel";
 import { BeamishControl } from "./BeamishControl";
-import { AutonomousAppCard } from "./AutonomousAppCard";
+import { AppIcon, AutonomousAppCard } from "./AutonomousAppCard";
 import { SnarkBridgeCard } from "./SnarkBridgeCard";
 import { SnarkBrowserCard } from "./SnarkBrowserCard";
 import { SnarkBrowserPage } from "./SnarkBrowserPage";
@@ -78,16 +78,14 @@ type CozyClayControl = { ok: boolean; status: string; running: boolean; managed:
 type LocalRuntimeSnapshot = { capturedAt: string; gpu?: { name: string; totalMiB: number; usedMiB: number; freeMiB: number; utilizationPercent: number }; memory: { totalMiB: number; usedMiB: number; freeMiB: number }; runtimes: LocalRuntime[]; pressure: { level: "idle" | "busy" | "critical"; summary: string } };
 type LocalRuntimeDecision = { allowed: boolean; requiresConfirmation: boolean; blockers: string[]; warnings: string[]; summary: string };
 
-const iconMap = { sparkles: Sparkles, route: Route, wand: Wand2, hexagon: Hexagon, brain: Brain, music: Music };
-
 const workshopTabs = [
   { id: "secretary", label: "Секретарь", icon: BookOpen, appIds: [] },
   { id: "goals", label: "Задачи", icon: ListTodo, appIds: [] },
   { id: "research", label: "Исследования", icon: Search, appIds: [] },
-  { id: "tools", label: "Инструменты", icon: Wrench, appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "stable_diffusion", "beamish", "cozyclay", "snarksculpt", "dance2music"] },
+  { id: "tools", label: "Инструменты", icon: Wrench, appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "stable_diffusion", "beamish", "cozyclay", "snarksculpt"] },
   { id: "agents", label: "Агенты", icon: Brain, appIds: ["tove", "factory", "buzha", "persona"] },
   { id: "libraries", label: "Библиотеки", icon: Library, appIds: [] },
-  { id: "studio", label: "Студия", icon: Sparkles, appIds: [] },
+  { id: "studio", label: "Студия", icon: Sparkles, appIds: ["dance2music"] },
   { id: "projects", label: "Проекты", icon: FolderOpen, appIds: [] },
   { id: "system", label: "Система", icon: Settings, appIds: ["snarkroute"] }
 ];
@@ -376,7 +374,6 @@ function Launcher({ loginError }: { loginError: string }) {
             <span className="appIcon"><Sparkles /></span><span className="appCopy"><strong>{title}</strong><small>{description}</small></span><span className="cardFooter">Создать задачу <ArrowUpRight /></span>
           </button>
         </div>)}
-        <div className="workshopDeskCard"><h2>Творческие инструменты</h2><p>Three.js / WebGPU · Blender / Cycles · Python / NumPy · FFmpeg · TouchDesigner · Unreal Engine</p><p>Оригинальные навыки Astra: импорт ожидается.</p></div>
       </> : null}
       {tab.id === "libraries" ? <OwnerLibraries apiBase={apiBase} active={activeTab === "libraries"} /> : null}
       {tab.id === "tools" ? <EmberWorkshopTile /> : null}
@@ -399,10 +396,9 @@ function Launcher({ loginError }: { loginError: string }) {
       {tab.appIds.flatMap(id => apps.filter(app => app.id === id)).map((app, appIndex) => {
         const index = appIndex;
         if (app.controllable) return <AutonomousAppCard key={app.id} app={app.id === "buzha" ? { ...app, description: "Поручения, постоянная память, инструменты и Приёмщик" } : app} apiBase={apiBase} index={index} openPath={app.id === "buzha" ? "/buzha" : undefined} />;
-        const Icon = iconMap[app.icon as keyof typeof iconMap] ?? Sparkles;
         return <div key={app.id} className={`appCard ${app.accent}`} style={{ animationDelay: `${index * 55}ms` }}>
           <button className="cardMain" onClick={() => void openApp(app)} disabled={app.id === "stable_diffusion" && busy === app.id}>
-          <span className="cardGlow" /><span className={`appIcon ${app.icon.startsWith("/") ? "branded" : ""}`}>{app.icon.startsWith("/") ? <img src={app.icon} alt="" /> : <Icon />}</span>
+          <span className="cardGlow" /><AppIcon icon={app.icon} />
           <span className="appCopy"><strong>{app.name}</strong><small>{app.description}</small></span>
           <span className="cardFooter">{app.external && typeof app.pending === "number"
             ? <span className={app.pending > 0 ? "status ask" : "status on"} title={app.error ? `Не удалось обновить: ${app.error}` : undefined}>{app.pending > 0 ? <span className="askCount">{app.pending}</span> : <CheckCircle2 />}{app.pending > 0 ? `${pendingWord(app.pending)} ответа` : "всё отвечено"}</span>
@@ -412,6 +408,7 @@ function Launcher({ loginError }: { loginError: string }) {
           
         </div>;
       })}
+      {tab.id === "studio" ? <div className="workshopDeskCard"><h2>Творческие инструменты</h2><p>Three.js / WebGPU · Blender / Cycles · Python / NumPy · FFmpeg · TouchDesigner · Unreal Engine</p><p>Оригинальные навыки Astra: импорт ожидается.</p></div> : null}
       {tab.id === "tools" ? <ProjectPublisherCard /> : null}
       {tab.id === "system" ? <ModelCatalogCard apiBase={apiBase} index={tab.appIds.length} /> : null}
       {tab.id === "system" ? <SnarkBridgeCard apiBase={apiBase} /> : null}
