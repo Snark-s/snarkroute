@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseOwnerLimit } from "../agent-ops/money";
 import { PultAgent, type Mailbox } from "./agent";
-import { execute, moneyText, snapshot, type Deps, type Local, type Reply } from "./commands";
+import { execute, moneyText, snapshot, taskActions, type Deps, type Local, type Reply } from "./commands";
 import { newPultKey, open, pultKeys, seal, sha256, type PultKeys } from "./crypto";
 import { PultService } from "./service";
 
@@ -57,8 +57,38 @@ describe("команды пульта", () => {
     expect((await execute("limits.policy", { subscription: "codex", enabled: true, five: 101, week: 5 }, id, w.deps)).ok).toBe(false);
     expect((await execute("limits.money", { amount: -1, days: 2 }, id, w.deps)).ok).toBe(false);
     expect((await execute("limits.provider", { provider: "../x", amount: 1 }, id, w.deps)).ok).toBe(false);
-    expect((await execute("task.pause", { taskId: "../../restart" }, id, w.deps)).ok).toBe(false);
+    expect((await execute("task.act", { taskId: "../../restart", action: "pause" }, id, w.deps)).ok).toBe(false);
     expect(w.calls).toHaveLength(0);
+  });
+  it("даёт действие каждой задаче, а не только ждущей отправки", () => {
+    const task = (state: string, status: string, kind = "none", more: object = {}) => taskActions({ state, view: { status, action: { kind } }, spec: {}, ...more });
+    expect(task("failed", "failed", "journal")).toEqual(["retry", "archive"]);
+    expect(task("failed", "failed", "journal", { clientBound: true })).toEqual(["archive"]);
+    expect(task("failed", "failed", "dispatch", { spec: { dispatch: "manual" } })).toEqual(["send", "archive"]);
+    expect(task("unknown_outcome", "decision", "journal")).toEqual(["accept", "fail", "cancel"]);
+    expect(task("paused", "decision", "allow_network")).toEqual(["network", "obsolete"]);
+    expect(task("blocked", "decision", "answer")).toEqual(["answer", "cancel"]);
+    expect(task("running", "running")).toEqual(["pause", "first", "cancel"]);
+    expect(task("verified", "decision", "integrate", { reviews: [{ decision: "accept" }] })).toEqual(["integrate", "rework", "archive"]);
+    for (const state of ["queued", "running", "paused", "blocked", "failed", "verified", "cancelled", "awaiting_verification", "unknown_outcome"]) expect(task(state, "decision").length).toBeGreaterThan(0);
+  });
+  it("повтор упавшей задачи добавляет одну попытку, только если прежние кончились", async () => {
+    for (const used of [1, 2]) {
+      const w = world(call => call.method === "GET" ? ok({ task: { state: "failed", spec: {} }, taskBudget: { attemptsUsed: used, attemptsLimit: 2 } }) : ok());
+      expect((await execute("task.act", { taskId: "t-1", action: "retry" }, id, w.deps)).ok).toBe(true);
+      expect(w.writes().map(call => call.path.split("/").at(-1))).toEqual(used === 2 ? ["budget", "resolve"] : ["resolve"]);
+      if (used === 2) expect(w.writes()[0].body.budget).toEqual({ maxAttempts: 5 });
+    }
+  });
+  it("разом убирает только неудачи старше недели", async () => {
+    const day = (n: number) => new Date(1_800_000_000_000 - n * 86_400_000).toISOString();
+    const w = world(call => call.method === "GET" ? ok({ tasks: [{ id: "t-old", state: "failed", updatedAt: day(9) }, { id: "t-new", state: "failed", updatedAt: day(2) }, { id: "t-paused", state: "paused", updatedAt: day(30) }] }) : ok());
+    expect((await execute("tasks.sweep", {}, id, w.deps)).text).toContain("убрано: 1");
+    expect(w.writes().map(call => call.path)).toEqual(["/api/agent-ops/tasks/t-old/archive"]);
+  });
+  it("открывает задачу с результатом и причиной", async () => {
+    const w = world(call => call.path.endsWith("/text-result") ? ok({ text: "Готовый текст" }) : ok({ task: { state: "verified", reason: "Принято", agentId: "owner", spec: { goal: "Цель" }, attempts: [], reviews: [{ criteria: [{ criterionId: "c", status: "confirmed", reason: "есть" }] }], contract: { criteria: [{ id: "c", description: "Файл готов" }] } } }));
+    expect(await execute("task.open", { taskId: "t-1" }, id, w.deps)).toMatchObject({ ok: true, data: { goal: "Цель", result: "Готовый текст", criteria: [{ ok: true, text: "Файл готов" }] } });
   });
   it("пишет лимит словами, которые Мастерская понимает так же", () => {
     for (const [days, period, periodDays] of [[1, "day", 1], [2, "day", 2], [5, "day", 5], [7, "week", 1], [30, "month", 1]] as const) expect(parseOwnerLimit(moneyText(500, days))).toMatchObject({ amount: 500, currency: "RUB", period, periodDays });
@@ -80,7 +110,7 @@ describe("почтовый ящик", () => {
   let folder: string, keys: PultKeys;
   beforeEach(async () => { folder = await mkdtemp(join(tmpdir(), "pult-")); keys = await pultKeys(newPultKey()); });
   afterEach(() => rm(folder, { recursive: true, force: true }));
-  const command = async (over: object = {}, aad = `cmd:${id}`) => ({ id, blob: await seal(keys, { id, cmd: "task.pause", args: { taskId: "t-1" }, exp: 1_800_000_100, ...over }, aad) });
+  const command = async (over: object = {}, aad = `cmd:${id}`) => ({ id, blob: await seal(keys, { id, cmd: "task.act", args: { taskId: "t-1", action: "pause" }, exp: 1_800_000_100, ...over }, aad) });
   const agent = (deps: Deps, more: object = {}) => new PultAgent({ keys, deps, journal: folder, mailbox: (async () => { throw new Error("нет"); }) as Mailbox, superseded: async () => false, ...more });
 
   it("выполняет команду один раз, даже если её доставили снова после перезапуска", async () => {

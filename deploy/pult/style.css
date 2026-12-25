@@ -7,7 +7,7 @@ h1{font-size:24px;margin:0}h2{font-size:18px;margin:26px 0 10px}h3{font-size:16p
 header p{margin:2px 0 0;color:var(--dim);font-size:14px}header p.bad{color:var(--bad)}header p.ok{color:var(--ok)}
 main{max-width:720px;margin:0 auto;padding:0 16px}
 p{margin:6px 0;overflow-wrap:anywhere}.dim{color:var(--dim);font-size:14px}.pre{white-space:pre-wrap}
-.card{background:var(--card);border-radius:12px;padding:14px;margin:0 0 10px}
+.card .dim{overflow-wrap:break-word}.card{background:var(--card);border-radius:12px;padding:14px;margin:0 0 10px}
 .badge{display:inline-block;font-size:13px;color:var(--dim)}.badge.running,.badge.checking,.badge.fixing,.badge.ok{color:var(--ok)}.badge.decision{color:var(--accent)}.badge.failed,.badge.bad{color:var(--bad)}
 button,input,select,textarea{font:inherit;color:inherit}
 button{min-height:44px;border:1px solid var(--line);background:transparent;border-radius:10px;padding:8px 14px;cursor:pointer}
@@ -30,3 +30,4 @@ nav b{color:var(--accent);font-weight:600}
 #toast{position:fixed;left:16px;right:16px;bottom:calc(74px + env(safe-area-inset-bottom));max-width:688px;margin:auto;background:#fff;color:#15171c;padding:12px 14px;border-radius:10px}
 #toast[hidden]{display:none}
 details summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--dim)}
+h4{font-size:14px;margin:16px 0 2px;color:var(--dim);font-weight:600}.more{border-top:1px solid var(--line);margin-top:12px}textarea.short{min-height:76px}.sweep{margin:0 0 12px}
