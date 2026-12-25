@@ -8,7 +8,7 @@ import { sha256 } from "./crypto";
 export type Reply = { status: number; body: any };
 export type Local = (target: "server" | "launcher" | "bridge", method: "GET" | "POST" | "PUT", path: string, body?: unknown, timeoutMs?: number) => Promise<Reply>;
 export type Deps = { local: Local; sleep: (ms: number) => Promise<void>; now: () => number };
-export type Outcome = { ok: boolean; text: string };
+export type Outcome = { ok: boolean; text: string; data?: unknown };
 
 const OPS = "/api/agent-ops";
 class Refused extends Error {}
@@ -84,7 +84,82 @@ async function sendTask(deps: Deps, id: string, requestKey: string): Promise<str
   return `В очереди: ${[executor?.label ?? choice.executor, executor?.models?.find((item: any) => item.id === choice!.model)?.label ?? choice.model].join(" · ")}.`;
 }
 
-export const COMMANDS: Record<string, (args: any, deps: Deps, id: string) => Promise<string>> = {
+/**
+ * What the owner may do with a task, in the words of the Workshop's own buttons. The server chose the main step
+ * (task-view.ts); the rest follows the state, so a finished or failed task is never a dead end on the phone.
+ */
+export function taskActions(task: any): string[] {
+  const kind = task.view?.action?.kind, state = task.state, manual = task.spec?.dispatch === "manual", bound = Boolean(task.clientBound);
+  const terminal = ["failed", "cancelled", "verified"].includes(state), working = ["running", "queued", "checking", "fixing"].includes(task.view?.status);
+  const main = kind === "dispatch" ? bound ? [] : ["send"] : kind === "allow_network" ? ["network"] : ["recheck", "accept", "integrate", "restart", "resume", "answer"].includes(kind) ? [kind] : [];
+  return [...new Set([...main,
+    ...(state === "failed" && !manual && !bound ? ["retry"] : []),
+    ...(state === "unknown_outcome" ? ["accept", "fail"] : []),
+    ...(working && !terminal ? ["pause"] : []),
+    ...(working && !terminal && task.resourceOrigin !== "owner" ? ["first"] : []), ...(state === "paused" && task.pauseRequestedAt ? ["resume"] : []),
+    ...(state === "verified" && !bound && task.reviews?.at(-1)?.decision === "accept" ? ["rework"] : []),
+    ...(terminal ? ["archive"] : state === "paused" ? ["obsolete"] : ["cancel"])])];
+}
+
+async function actOnTask(deps: Deps, args: any, id: string): Promise<string> {
+  const task = taskId(args.taskId), path = `${OPS}/tasks/${task}`, note = args.note ? words(args.note, 4000, "Замечание") : undefined;
+  const post = (tail: string, body: unknown = {}) => must(deps, "server", "POST", path + tail, body, 60_000);
+  switch (args.action) {
+    case "send": if (note) await post("/clarify", { text: note }); return sendTask(deps, task, `owner:pult:${id}`);
+    case "recheck": await post("/recheck", { allowNetwork: false }); return "Проверяю сохранённый результат. Исполнитель не запускается.";
+    case "network": await post("/recheck", { allowNetwork: true }); return "Скачиваю недостающие пакеты и проверяю результат.";
+    case "accept": await post("/resolve", { action: "mark_verified", note: note ?? "Владелец принял с пульта" }); return "Принято.";
+    case "fail": await post("/resolve", { action: "mark_failed", ...(note ? { note } : {}) }); return "Отмечено неудачей.";
+    case "integrate": await post("/integrate"); return "Проверяю вместе с основной веткой и переношу.";
+    case "resume": await post("/resume"); return "Задача продолжается.";
+    case "pause": await post("/pause"); return "Пауза поставлена.";
+    case "first": await post("/owner-priority"); return "Теперь это твоё прямое поручение, фоновые ограничения его не держат.";
+    case "cancel": await post("/cancel"); return "Задача отменена.";
+    case "obsolete": await post("/close-obsolete"); return "Закрыто как ненужное и убрано в архив.";
+    case "archive": await must(deps, "server", "PUT", `${path}/archive`, { archived: true }, 30_000); return "Убрано в архив. Вернуть можно из Мастерской.";
+    case "rework": {
+      if (!note) throw new Refused("Напиши, что доделать.");
+      const current = await must(deps, "server", "GET", path, undefined, 30_000), reviewId = current.task.reviews?.at(-1)?.id;
+      if (!reviewId) throw new Refused("У задачи нет проверки, которую можно вернуть.");
+      await post("/owner-review", { reviewId, decision: "rework", note });
+      return `Замечания записаны. ${await sendTask(deps, task, `owner:pult:${id}`).catch(error => error instanceof Refused ? error.message : "Отправка не подтверждена, проверь задачу.")}`;
+    }
+    case "retry": {
+      const { task: current, taskBudget } = await must(deps, "server", "GET", path, undefined, 30_000);
+      if (current.state !== "failed") throw new Refused("Задача уже изменилась. Обнови список.");
+      const reason = note ?? "Владелец попросил попробовать ещё раз";
+      // One explicit extra run on top of the spent ones; the history and the repeat guard stay.
+      if (taskBudget.attemptsUsed >= taskBudget.attemptsLimit) await post("/budget", { budget: { maxAttempts: (current.spec.retry?.maxAttempts ?? 4) + 1 }, reason });
+      await post("/resolve", { action: "continue", note: reason });
+      return "Возвращена в очередь ещё на одну попытку.";
+    }
+  }
+  throw new Refused("Такого действия с задачей нет.");
+}
+
+async function openTask(deps: Deps, value: unknown) {
+  const path = `${OPS}/tasks/${taskId(value)}`, { task, taskBudget } = await must(deps, "server", "GET", path, undefined, 30_000);
+  const text = task.state === "verified" ? await must(deps, "server", "GET", `${path}/text-result`, undefined, 30_000).then(body => body.text, () => null) : null;
+  const criteria = (task.reviews?.at(-1)?.criteria ?? []).slice(0, 20).map((item: any) => ({ ok: item.status === "confirmed", text: cut(task.contract?.criteria?.find((c: any) => c.id === item.criterionId)?.description ?? item.criterionId, 300), reason: cut(item.reason, 400) }));
+  return { text: "Открыто.", data: { goal: cut(task.spec.goal, 5000), reason: cut(task.reason, 2500), next: cut(task.nextStep, 1500), result: cut(text || task.result?.summary, 12_000), files: (task.result?.changedFiles ?? []).slice(0, 30).map((file: unknown) => cut(file, 200)),
+    criteria, attempts: `${taskBudget?.attemptsUsed ?? task.attempts?.length ?? 0} из ${taskBudget?.attemptsLimit ?? "?"}`, model: cut(task.attempts?.at(-1)?.model, 80), created: task.createdAt, from: cut(task.agentId, 80) } };
+}
+
+/** The board of the Workshop: everything unfinished first, whatever its age. */
+const board = (deps: Deps) => must(deps, "server", "GET", `${OPS}/tasks?view=board&archive=unarchived&limit=500`, undefined, 30_000);
+const WEEK_MS = 7 * 24 * 3600_000;
+const oldFailures = (tasks: any[], now: number) => tasks.filter(task => task.state === "failed" && now - Date.parse(task.updatedAt) > WEEK_MS);
+
+export const COMMANDS: Record<string, (args: any, deps: Deps, id: string) => Promise<string | { text: string; data: unknown }>> = {
+  "task.open": (args, deps) => openTask(deps, args.taskId),
+  "task.act": (args, deps, id) => actOnTask(deps, args, id),
+  /** Archiving is reversible in the Workshop; journals and files stay where they are. */
+  async "tasks.sweep"(_args, deps) {
+    let moved = 0, refused = 0;
+    for (const task of oldFailures((await board(deps)).tasks, deps.now()))
+      await must(deps, "server", "PUT", `${OPS}/tasks/${taskId(task.id)}/archive`, { archived: true }, 30_000).then(() => { moved++; }, () => { refused++; });
+    return `В архив убрано: ${moved}.${refused ? ` Не вышло: ${refused}.` : ""} Вернуть можно из Мастерской.`;
+  },
   restart: (args, deps) => restart(deps, args.service),
   async "task.create"(args, deps, id) {
     const prompt = words(args.text, 20_000, "Поручение");
@@ -95,9 +170,6 @@ export const COMMANDS: Record<string, (args: any, deps: Deps, id: string) => Pro
     try { return await sendTask(deps, made.taskId, `owner:pult:${id}`); }
     catch (error) { return `Поручение сохранено, но не отправлено. ${error instanceof Refused ? error.message : "Мастерская не ответила."}`; }
   },
-  "task.send": (args, deps, id) => sendTask(deps, taskId(args.taskId), `owner:pult:${id}`),
-  async "task.pause"(args, deps) { await must(deps, "server", "POST", `${OPS}/tasks/${taskId(args.taskId)}/pause`, {}, 30_000); return "Пауза поставлена."; },
-  async "task.resume"(args, deps) { await must(deps, "server", "POST", `${OPS}/tasks/${taskId(args.taskId)}/resume`, {}, 30_000); return "Задача продолжается."; },
   async "limits.policy"(args, deps) {
     if (args.subscription !== "codex" && args.subscription !== "claude" || typeof args.enabled !== "boolean") throw new Refused("Не понял, какую подписку менять.");
     const { policy } = await must(deps, "server", "PUT", `${OPS}/automation-policy`, { subscriptions: { [args.subscription]: { enabled: args.enabled, fiveHourPercent: percent(args.five), weeklyPercent: percent(args.week) } } }, 30_000);
@@ -142,14 +214,19 @@ export async function execute(command: string, args: unknown, id: string, deps: 
   const run = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
   if (!run) return { ok: false, text: "Такой команды у пульта нет." };
   try {
-    const text = await run(args && typeof args === "object" ? args : {}, deps, id);
-    return { ok: !text.startsWith("Поручение сохранено, но"), text };
+    const done = await run(args && typeof args === "object" ? args : {}, deps, id);
+    return typeof done === "string" ? { ok: !done.startsWith("Поручение сохранено, но"), text: done } : { ok: true, ...done };
   } catch (error) {
     return { ok: false, text: error instanceof Refused ? error.message : "SnarkRoute не ответил. Проверь состояние перед повтором." };
   }
 }
 
 const cut = (value: unknown, max: number) => { const text = String(value ?? "").trim(); return text.length > max ? `${text.slice(0, max - 1)}…` : text; };
+
+const groupOf = (task: any): "owner" | "work" | "failed" | "done" => {
+  const status = task.view?.status;
+  return status === "failed" ? "failed" : status === "done" ? "done" : status === "decision" || status === "paused" || task.view?.needsOwner ? "owner" : "work";
+};
 
 /** One picture for the phone. A part that cannot be read is named, the rest still arrives. */
 export async function snapshot(deps: Deps) {
@@ -162,23 +239,25 @@ export async function snapshot(deps: Deps) {
   const bridge = await deps.local("bridge", "GET", "/health", undefined, 5000).then(r => r.status === 200, () => false);
   const launcher = await read("launcher", "launcher", "/status", 5000);
   const get = (name: string, path: string, timeoutMs?: number) => health ? read(name, "server", path, timeoutMs) : Promise.resolve(undefined);
-  const [status, policy, money, providers, owner, sheet, secretary] = await Promise.all([
-    get("status", `${OPS}/status`), get("policy", `${OPS}/automation-policy`), get("money", `${OPS}/money`), get("providers", `${OPS}/provider-money`, 30_000),
+  const [status, list, policy, money, providers, owner, sheet, secretary] = await Promise.all([
+    get("status", `${OPS}/status`), health ? board(deps).catch(() => { errors.tasks = "очередь не ответила"; return undefined; }) : undefined, get("policy", `${OPS}/automation-policy`), get("money", `${OPS}/money`), get("providers", `${OPS}/provider-money`, 30_000),
     get("questions", `${OPS}/owner-questions`), get("questions", "/api/system/secretary/questions", 30_000), get("secretary", `${OPS}/secretary`)]);
   const subscription = (name: "codex" | "claude") => {
     const value = policy.policy.subscriptions[name], five = value.windows.five_hour, week = value.windows.week;
     return { enabled: value.enabled, five: value.fiveHourPercent, week: value.weeklyPercent, fiveUsed: five.stale ? null : five.usedPercent, weekUsed: week.stale ? null : week.usedPercent, fiveReset: five.resetsAt, weekReset: week.resetsAt };
   };
-  const period = money?.period;
+  const period = money?.period, all: any[] = (list?.tasks ?? []).filter((task: any) => task.view?.status !== "cancelled"), limits: Record<string, number> = { owner: 40, work: 40, failed: 25, done: 12 };
+  const shown = Object.keys(limits).flatMap(group => all.filter(task => groupOf(task) === group).slice(0, limits[group]));
   return {
     v: 1, at: deps.now(),
     server: { up: health, bridge, operation: launcher?.operation && !["healthy", "error"].includes(launcher.operation.state) ? "перезапускается" : launcher?.operation?.state === "error" ? cut(launcher.operation.error, 200) : null },
     mode: status ? cut(status.mode?.label ?? status.mode?.mode, 80) : null,
-    tasks: (status?.tasks ?? []).slice(0, 40).map((task: any) => {
-      const view = task.view ?? {}, active = ["running", "queued", "checking", "fixing"].includes(view.status), send = view.action?.kind === "dispatch";
-      return { id: task.id, title: cut(task.title, 160), status: view.status, label: view.label, executor: task.executor ?? null, reason: cut(view.reason, 300), next: cut(view.next, 200), ended: ["done", "cancelled"].includes(view.status),
-        can: [...(send ? ["send"] : []), ...(active && !send && !task.clientBound ? ["pause"] : []), ...(view.status === "paused" && !send ? ["resume"] : [])] };
+    tasks: shown.map((task: any) => {
+      const view = task.view ?? {};
+      return { id: task.id, title: cut(task.title, 160), group: groupOf(task), status: view.status, label: view.stage && view.status !== "done" ? cut(`${view.label} · ${view.stage}`, 120) : view.label, executor: task.executor ?? null, at: task.updatedAt,
+        reason: cut(view.reason, 300), next: cut(view.next, 200), main: cut(view.action?.label, 60), can: taskActions(task) };
     }),
+    counts: { failed: all.filter((task: any) => groupOf(task) === "failed").length, old: oldFailures(all, deps.now()).length },
     policy: policy?.policy?.subscriptions ? { codex: subscription("codex"), claude: subscription("claude") } : null,
     money: money ? { amount: money.nominalLimit ?? null, limit: money.limit, remaining: money.remaining, raw: money.source?.raw ?? "", closed: /^Траты закрыты/.test(money.note ?? ""), note: cut(money.note, 400),
       days: period ? period.kind === "week" ? 7 : period.kind === "month" ? 30 : period.days : null } : null,

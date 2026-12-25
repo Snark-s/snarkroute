@@ -10,6 +10,7 @@
   let keys, snap, tag = "", agentAt = 0, skew = 0, offline = "", tab = "now", timer, dirty = false, busyRead = false, notice = "";
   const pending = new Map();   // id -> {label, at}
   const log = [];              // последние ответы: {label, ok, text, at}
+  const details = {}, notes = {}, folds = { failed: false, done: false }; let opened = "";   // раскрытая задача, её подробности и замечание
   const draft = { text: "", kind: "analysis", when: "", via: "send", msg: "", answers: {} };
 
   const b64 = bytes => { let s = ""; for (const b of new Uint8Array(bytes)) s += String.fromCharCode(b); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
@@ -23,7 +24,7 @@
       if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
       else if (key in node && key !== "list") node[key] = value; else node.setAttribute(key, value);
     }
-    for (const child of children.flat()) if (child !== undefined && child !== null && child !== false) node.append(child);
+    for (const child of children.flat(9)) if (child !== undefined && child !== null && child !== false) node.append(child);
     return node;
   }
 
@@ -71,13 +72,13 @@
   }
   const say = text => { toast.textContent = text; toast.hidden = false; clearTimeout(say.t); say.t = setTimeout(() => { toast.hidden = true; }, 6000); };
 
-  async function send(cmd, args, label) {
+  async function send(cmd, args, label, silent) {
     const id = hex(crypto.getRandomValues(new Uint8Array(16)));
     const now = Math.floor(Date.now() / 1000 + skew), life = cmd === "restart" ? LIFE.restart : cmd.startsWith("limits") ? LIFE.limits : LIFE.other;
     try {
       await call({ action: "send", id, blob: await seal({ v: 1, id, cmd, args, at: now, exp: now + life }, "cmd:" + id) });
-      pending.set(id, { label, at: Date.now() });
-      say(home() ? label + ": отправлено" : label + ": отправлено. Мастерская не на связи, выполнит, когда появится" + (life < LIFE.other ? ", если успеет за " + Math.round(life / 60) + " мин" : ""));
+      pending.set(id, { label, at: Date.now(), silent, taskId: args.taskId });
+      if (!silent || !home()) say(home() ? label + ": отправлено" : label + ": отправлено. Мастерская не на связи, выполнит, когда появится" + (life < LIFE.other ? ", если успеет за " + Math.round(life / 60) + " мин" : ""));
       render(); schedule(1200); return true;
     } catch (error) { say(error.message || "Не отправлено"); return false; }
   }
@@ -97,8 +98,11 @@
       for (const [id, blob] of Object.entries(reply.results)) {
         const item = pending.get(id); if (!item) continue;
         const result = await open(blob, "res:" + id); pending.delete(id);
+        changed = true;
+        if (item.silent) { details[item.taskId] = result.ok ? result.data : { error: result.text }; continue; }
         log.unshift({ label: item.label, ok: result.ok, text: result.text, at: Date.now() }); log.length = Math.min(log.length, 8);
-        say(item.label + ": " + result.text); changed = true;
+        if (item.taskId) { delete details[item.taskId]; if (opened === item.taskId) opened = ""; }
+        say(item.label + ": " + result.text);
       }
       for (const [id, item] of pending) if (!reply.waiting.includes(id) && !reply.results[id] && Date.now() - item.at > 60000) { pending.delete(id); changed = true; }
       status(); if (changed) render();
@@ -140,17 +144,45 @@
     main.replaceChildren(...VIEWS[tab]().flat(9).filter(Boolean));
   }
   function journal() {
-    if (!pending.size && !log.length) return null;
+    const loud = [...pending.values()].filter(item => !item.silent);
+    if (!loud.length && !log.length) return null;
     return [el("h2", {}, "Команды"), el("div", { className: "card" },
-      [...pending.values()].map(item => el("p", {}, item.label, " ", badge("decision", "ждёт ответа"))),
+      loud.map(item => el("p", {}, item.label, " ", badge("decision", "ждёт ответа"))),
       log.map(item => el("p", {}, item.label, " ", badge(item.ok ? "ok" : "bad", item.ok ? "готово" : "не вышло"), el("br"), el("span", { className: "dim" }, item.text))))];
   }
+  const ACTIONS = {
+    send: ["Отправить исполнителю"], retry: ["Попробовать ещё раз"], recheck: ["Проверить ещё раз"], network: ["Разрешить загрузку пакетов"], accept: ["Принять", "Принять результат без дальнейшей проверки?"],
+    integrate: ["Перенести в Мастерскую"], restart: ["Перезапустить SnarkRoute", "Перезапустить SnarkRoute? Связь пропадёт примерно на минуту."], resume: ["Продолжить"], answer: ["Ответить"], first: ["Поднять приоритет"], pause: ["Пауза"],
+    rework: ["Вернуть на доработку"], fail: ["Отметить неудачей", "Отметить задачу неудачной?"], archive: ["В архив"], obsolete: ["Больше не нужно", "Закрыть задачу и убрать в архив? Продолжить её будет нельзя."], cancel: ["Отменить", "Отменить задачу? Продолжить её будет нельзя."] };
+  const LEAD = ["answer", "send", "accept", "integrate", "restart", "recheck", "network", "resume", "retry"], SOFT = ["cancel", "obsolete", "fail"];
+  function toggle(task) {
+    opened = opened === task.id ? "" : task.id;
+    if (opened && !details[task.id]) void send("task.open", { taskId: task.id }, task.title, true);
+    render(true);
+  }
   function taskCard(task) {
-    const act = (cmd, label, extra) => el("button", { type: "button", ...extra, onclick: event => { event.target.disabled = true; void send(cmd, { taskId: task.id }, label); } }, label);
-    return el("div", { className: "card" }, el("h3", {}, task.title), badge(task.status, task.label), task.executor ? el("span", { className: "dim" }, " · " + task.executor) : null,
-      task.reason ? el("p", { className: "dim" }, task.reason) : null, task.next ? el("p", { className: "dim" }, task.next) : null,
-      task.can.length ? el("div", { className: "row" }, task.can.includes("send") ? act("task.send", "Отправить исполнителю", { className: "primary" }) : null,
-        task.can.includes("pause") ? act("task.pause", "Пауза") : null, task.can.includes("resume") ? act("task.resume", "Продолжить") : null) : null);
+    const open_ = opened === task.id, info = details[task.id], waits = [...pending.values()].some(item => item.taskId === task.id && !item.silent);
+    const act = name => {
+      const [title, question] = ACTIONS[name], label = LEAD.includes(name) && name !== "answer" && task.can[0] === name && task.main && !["accept", "retry"].includes(name) && !/^Выбрать/.test(task.main) ? task.main : title;
+      return el("button", { type: "button", disabled: waits, className: task.can[0] === name && LEAD.includes(name) ? "primary" : SOFT.includes(name) ? "danger" : "", onclick: async () => {
+        if (name === "answer") { tab = "secretary"; render(true); scrollTo(0, 0); return; }
+        const note = (notes[task.id] || "").trim();
+        if (name === "rework" && !note) { say("Напиши в замечании, что доделать"); return; }
+        if (question && !confirm(question)) return;
+        const sent = name === "restart" ? await send("restart", { service: "snarkroute" }, "Перезапуск SnarkRoute") : await send("task.act", { taskId: task.id, action: name, note: ["send", "retry", "rework", "accept", "fail"].includes(name) && note ? note : undefined }, title + " · " + task.title.slice(0, 40));
+        if (sent) { delete notes[task.id]; render(true); }
+      } }, label);
+    };
+    const first = task.can.filter(name => LEAD.includes(name)).slice(0, 1), quick = first.length ? first : task.can.slice(0, 1), rest = task.can.filter(name => !quick.includes(name));
+    const block = (title, text) => text ? [el("h4", {}, title), el("p", { className: "pre" }, text)] : null;
+    return el("div", { className: "card" }, el("h3", {}, task.title), badge(task.status, task.label), el("span", { className: "dim" }, " · " + time(task.at)),
+      task.reason && !open_ ? el("p", { className: "dim" }, task.reason) : null, waits ? el("p", { className: "dim" }, "Команда отправлена, жду ответа.") : null,
+      open_ ? el("div", { className: "more" }, !info ? el("p", { className: "dim" }, home() ? "Загружаю подробности" : "Подробности придут, когда дом выйдет на связь") : info.error ? el("p", {}, info.error) : [
+        block("Что случилось", info.reason), block("Дальше", task.next), block("Результат", info.result), block("Файлы", info.files.join("\n")),
+        info.criteria.length ? [el("h4", {}, "Проверка"), info.criteria.map(c => el("p", {}, badge(c.ok ? "ok" : "bad", c.ok ? "подтверждено" : "не подтверждено"), " " + c.text, c.ok ? null : el("span", { className: "dim" }, " " + c.reason)))] : null,
+        block("Поручение", info.goal), el("p", { className: "dim" }, "Попыток " + info.attempts + (info.model ? " · " + info.model : "") + " · от " + info.from + " · " + time(info.created))],
+        task.can.some(name => ["send", "retry", "rework"].includes(name)) ? [el("label", { htmlFor: "note-" + task.id }, "Замечание исполнителю"), el("textarea", { id: "note-" + task.id, className: "short", maxLength: 4000, value: notes[task.id] || "", placeholder: "Что учесть или доделать", oninput: e => { notes[task.id] = e.target.value; } })] : null) : null,
+      el("div", { className: "row" }, quick.map(act), open_ ? rest.map(act) : null, el("button", { type: "button", "aria-expanded": String(open_), onclick: () => toggle(task) }, open_ ? "Свернуть" : "Подробнее")));
   }
   function confirmRestart(service, title) {
     return el("button", { type: "button", className: "danger", onclick: () => { if (confirm("Перезапустить " + title + "? Пока он поднимается, связь пропадёт примерно на минуту.")) void send("restart", { service }, "Перезапуск " + title); } }, "Перезапустить " + title);
@@ -158,7 +190,9 @@
 
   const VIEWS = {
     now() {
-      const server = snap.server, live = snap.tasks.filter(t => !t.ended), ended = snap.tasks.filter(t => t.ended);
+      const server = snap.server, of = group => snap.tasks.filter(task => task.group === group), counts = snap.counts || { failed: 0, old: 0 };
+      const fold = (id, title, rows, extra) => rows.length ? el("details", { open: folds[id], ontoggle: e => { folds[id] = e.target.open; } }, el("summary", {}, title), extra, rows.map(taskCard)) : null;
+      const sweep = counts.old ? el("div", { className: "row sweep" }, el("button", { type: "button", onclick: e => { if (!confirm("Убрать в архив неудачи старше недели: " + counts.old + "? Вернуть их можно из Мастерской.")) return; e.target.disabled = true; void send("tasks.sweep", {}, "Уборка старых неудач"); } }, "Убрать старше недели в архив (" + counts.old + ")")) : null;
       return [
         el("h2", {}, "Состояние"),
         el("div", { className: "card" },
@@ -167,9 +201,12 @@
           snap.mode ? el("p", { className: "dim" }, "Режим компьютера: " + snap.mode) : null,
           el("p", { className: "dim" }, "Сводка от " + time(snap.at)),
           el("div", { className: "row" }, confirmRestart("snarkroute", "SnarkRoute"), confirmRestart("snarkbridge", "SnarkBridge"))),
-        journal(), problem("status", "Задачи"),
-        el("h2", {}, "Задачи"), live.length ? live.map(taskCard) : el("p", { className: "dim" }, "Незавершённых задач нет."),
-        ended.length ? el("details", {}, el("summary", {}, "Последние завершённые (" + ended.length + ")"), ended.map(taskCard)) : null
+        journal(), problem("tasks", "Задачи"),
+        el("h2", {}, "Ждут тебя"), of("owner").length ? of("owner").map(taskCard) : el("p", { className: "dim" }, "Ничего не ждёт твоего решения."),
+        el("h2", {}, "В работе"), of("work").length ? of("work").map(taskCard) : el("p", { className: "dim" }, "Сейчас никто не работает. Новую задачу можно дать во вкладке «Поручить»."),
+        el("h2", {}, "Закончились"),
+        fold("failed", "Не удались (" + counts.failed + (counts.failed > of("failed").length ? ", показаны последние " + of("failed").length : "") + ")", of("failed"), sweep),
+        fold("done", "Готовые, последние " + of("done").length, of("done"))
       ];
     },
     new() {
