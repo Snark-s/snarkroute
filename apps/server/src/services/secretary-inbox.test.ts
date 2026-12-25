@@ -70,4 +70,23 @@ describe("secretary inbox", () => {
       slow = false; (release as () => void)();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+
+  it("D-37: replaces the owner's earlier answer only while it is still the one he saw", async () => {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 }), dir = mkdtempSync(join(tmpdir(), "sec-")), writes: string[] = [];
+    try {
+      const keyPath = join(dir, "key.json");
+      writeFileSync(keyPath, JSON.stringify({ client_email: "a@b", private_key: privateKey.export({ type: "pkcs8", format: "pem" }).toString() }));
+      const fetchImpl = (async (url: string, init?: RequestInit) => {
+        if (String(url).includes("oauth2")) return new Response(JSON.stringify({ access_token: "t", expires_in: 36_000 }));
+        if (init?.method === "PUT") { writes.push(decodeURIComponent(String(url)).split("values/")[1] + " " + init.body); return new Response(JSON.stringify({ updatedCells: 1 })); }
+        return new Response(JSON.stringify({ values: [["1", "", "", "Q", "", "x"], ["41", "", "", "Лимит?", "", "500р на два дня"]] }));
+      }) as unknown as typeof fetch;
+      const inbox = createSecretaryInboxService({ fetchImpl, keyPath });
+      await expect(inbox.amend("41", "700 руб на 2 дня", "300р в день")).rejects.toThrow("уже изменили");
+      expect(writes).toEqual([]);
+      expect((await inbox.amend("41", "700 руб на 2 дня", "500р на два дня")).questions[1].answer).toBe("700 руб на 2 дня");
+      expect(writes).toEqual(['Решения!F3?valueInputOption=RAW {"values":[["700 руб на 2 дня"]]}']);
+      await expect(inbox.answer("41", "900 руб в день", "Лимит?")).rejects.toThrow("уже ответили");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
 });

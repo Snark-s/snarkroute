@@ -75,6 +75,8 @@ export function startServer() {
   });
   // After start, never during it (D-19: wiring the restart inside agent-ops start hung every request).
   void Promise.allSettled([listening, agentOpsInstance()]).then(preloadRestartPath).catch(error => app.log.error(error));
+  // D-37: the owner's remote panel, if he switched it on; its companion process is replaced on every start.
+  void Promise.all([listening, agentOpsInstance()]).then(async ([, ops]) => { if (ops) await (await import("./pult/service")).pultService().start(); }).catch(error => app.log.error(error));
   // The run that replaced this server is finished by its successor, once the queue is readable again.
   void Promise.all([listening, agentOpsInstance()]).then(([, ops]) => ops && workshopApply(ops).resume()).catch(error => app.log.error(error));
   return app;

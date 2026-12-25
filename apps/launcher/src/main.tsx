@@ -43,6 +43,7 @@ import { WvyCard, WvyPage } from "./WvyCard";
 import { AnymoveCard, AnymovePage } from "./AnymoveCard";
 import { UnrealCard, UnrealPage } from "./UnrealPanel";
 import { BackupCard } from "./BackupCard";
+import { PultCard } from "./PultCard";
 import { DesignosCard, DesignosPage } from "./DesignosCard";
 import { UnlimitedSVGCard, UnlimitedSVGPage } from "./UnlimitedSVGCard";
 import { EmberWorkshopTile, EmberWorkshopPage } from "./EmberWorkshopCard";
@@ -390,6 +391,7 @@ function Launcher({ loginError }: { loginError: string }) {
       {tab.id === "tools" ? <UnrealCard /> : null}
       {tab.id === "tools" ? <DesignosCard /> : null}
       {tab.id === "tools" ? <UnlimitedSVGCard apiBase={apiBase} /> : null}
+      {tab.id === "system" ? <PultCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <BackupCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <DesktopMemoryCard apiBase={apiBase} /> : null}
       {tab.id === "system" ? <AgentOpsCard apiBase={apiBase} /> : null}
