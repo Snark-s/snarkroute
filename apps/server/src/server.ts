@@ -65,6 +65,9 @@ export function startServer() {
       run: async () => { try { return await sharedPartnerOutreach().dispatchDue(); } finally { await bridge.refreshDispatchReport(); } }, note: "Одна попытка за такт, минимум 30 минут между отправками, общий журнал и повторная сверка Gmail." });
     ops.scheduler.register({ id: "partner.outreach.watch", title: "Рассылка: сказать владельцу, если ChatGPT не взял день к 15:00 МСК", owner: "app:secretary", cadence: { everyMs: 15 * 60_000 }, class: "light",
       firstDelayMs: 60_000, enabled: () => outreachMode() === "scheduled" && process.env.PARTNER_OUTREACH_ENABLED !== "0", run: () => bridge.watch(), note: "Письмо Секретаря владельцу, не чаще раза в сутки; молчит, если день взял ChatGPT." });
+    // 25.12.2026: a partner's answer without the owner's reply or a draft for three days is told to him once.
+    ops.scheduler.register({ id: "partner.outreach.replies", title: "Рассылка: ответы партнёров без продолжения больше трёх суток", owner: "app:secretary", cadence: { everyMs: 60 * 60_000 }, class: "light",
+      firstDelayMs: 5 * 60_000, enabled: () => process.env.PARTNER_OUTREACH_ENABLED !== "0", run: () => bridge.watchReplies(), note: "Чтение цепочек не чаще раза в 6 часов; одно письмо Секретаря на ответ; ничего не отправляет партнёрам." });
   }).catch(error => app.log.error(error));
   const listening = listenWithPortRetry(app, { port, host }).catch((error) => {
     app.log.error(error);

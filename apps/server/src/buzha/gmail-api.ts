@@ -249,9 +249,40 @@ export function createBuzhaGmailApi(deps: { fetchImpl?: typeof fetch; credential
     return { drafted: true, alreadyDrafted: false, draftId: result.id, messageGmailId: gmailId, threadId: result.message?.threadId, messageId, from, to, subject, labelled,
       note: "Письмо лежит в Черновиках владельца; отправит он сам. Это не отправка." };
   }
+  /** Owner, 25.12.2026: «такие ответы не отправляй, не показав мне». A reply to the last letter of the other side,
+   * as a DRAFT in the same thread: it waits in his Drafts and he sends it himself. There is no send path here. */
+  async function createDraftReply(input: { threadId: string; from: string; own: string[]; text: string; key: string; labelIds?: string[] }) {
+    if (!/^[a-f0-9]{64}$/.test(input.key)) fail("invalid_idempotency_key");
+    if (typeof input.text !== "string" || !input.text.trim() || input.text.length > 10000 || /[\u0000-\u0008]/.test(input.text)) fail("invalid_text");
+    const own = new Set(input.own.map(a => a.toLowerCase()));
+    const from = cleanAddress(input.from);
+    if (!own.has(from)) fail("invalid_from");
+    const source = await thread(input.threadId);
+    const letters = source.messages.filter(m => !m.labels.includes("DRAFT"));
+    const last = letters.at(-1);
+    if (!last || own.has(addressOf(last.from))) fail("thread_already_replied_or_no_new_inbound");
+    if (source.messages.some(m => m.labels.includes("DRAFT"))) fail("draft_already_in_thread");
+    if (!last.messageId || /[\r\n]/.test(last.messageId)) fail("missing_message_id");
+    const to = cleanAddress(last.from);
+    const subject = last.subject.replace(/\r|\n/g, " ").slice(0, 200);
+    const messageId = `<reply-${input.key}@${deps.messageIdDomain ?? "buzha.studio"}>`;
+    const already = await api<ListResult>("/messages?q=" + encodeURIComponent(`rfc822msgid:${messageId}`) + "&maxResults=5");
+    if (already.messages?.length) return { drafted: true, alreadyDrafted: true, messageGmailId: already.messages[0].id, threadId: input.threadId, messageId, to };
+    const lines = ["From: " + from, "To: " + to, "Subject: " + mimeHeader(/^re:/i.test(subject) ? subject : "Re: " + subject),
+      "In-Reply-To: " + last.messageId, "References: " + last.messageId, "Message-ID: " + messageId, "MIME-Version: 1.0",
+      "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", Buffer.from(input.text.trim(), "utf8").toString("base64")];
+    const raw = Buffer.from(lines.join("\r\n"), "utf8").toString("base64url");
+    const result = await api<{ id: string; message?: { id: string; threadId: string } }>("/drafts", { method: "POST", body: { message: { raw, threadId: input.threadId } } });
+    const gmailId = result.message?.id;
+    if (!validId(result.id) || !gmailId || !validId(gmailId) || result.message?.threadId !== input.threadId) fail("draft_result_unverified");
+    const labelled = input.labelIds?.length ? await addLabels(gmailId, input.labelIds) : false;
+    return { drafted: true, alreadyDrafted: false, draftId: result.id, messageGmailId: gmailId, threadId: input.threadId, messageId, from, to, labelled,
+      repliesTo: { from: last.from, subject: last.subject, at: last.receivedAt },
+      note: "Ответ лежит черновиком в той же цепочке у владельца; отправит он сам. Это не отправка." };
+  }
   async function addLabels(id: string, labelIds: string[]) {
     if (!validId(id) || !labelIds.every(validId)) fail("invalid_message_id");
     return api("/messages/" + encodeURIComponent(id) + "/modify", { method: "POST", body: { addLabelIds: labelIds } }).then(() => true, () => false);
   }
-  return { account, inbox, thread, sent, replyInput, reply, search, labels, sendAs, sendNew, createDraft, addLabels };
+  return { account, inbox, thread, sent, replyInput, reply, search, labels, sendAs, sendNew, createDraft, createDraftReply, addLabels };
 }

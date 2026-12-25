@@ -70,6 +70,8 @@ export function registerBuzhaAgentRoutes(app: FastifyInstance, ready: Promise<Ag
   app.get(`${outreach}/status`, handle(async (ops, request) => bridged(async () => ({ status: await outreachBridgeOf(ops).status(bridgeWriter(resolveHttpIdentity(ops, request))) }))));
   app.post(`${outreach}/history`, handle(async (ops, request) => bridged(async () => ({ history: await outreachBridgeOf(ops).history(bridgeWriter(resolveHttpIdentity(ops, request)), request.body?.query) }))));
   app.post(`${outreach}/send`, handle(async (ops, request) => bridged(async () => ({ letter: await outreachBridgeOf(ops).send(bridgeWriter(resolveHttpIdentity(ops, request)), request.body ?? {}) }))));
+  // 25.12.2026: a reply to a partner's answer is only a draft in the owner's Gmail; he sends it himself.
+  app.post(`${outreach}/reply-draft`, handle(async (ops, request) => bridged(async () => ({ draft: await outreachBridgeOf(ops).replyDraft(bridgeWriter(resolveHttpIdentity(ops, request)), request.body ?? {}) }))));
   app.post(`${outreach}/report`, handle(async (ops, request) => bridged(() => outreachBridgeOf(ops).report(bridgeWriter(resolveHttpIdentity(ops, request)), request.body?.report))));
   for (const action of ["pause", "resume", "cancel", "continue"] as const) app.post(`/api/agents/buzha/tasks/:id/${action}`, handle(async (ops, request) => ({ task: await ops.buzha.control(request.params.id, resolveHttpIdentity(ops, request), action) })));
 }

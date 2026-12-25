@@ -28,7 +28,12 @@ export const OUTREACH_UNCLAIMED_ALERT_HOUR = 15;
 export const OUTREACH_HOURS = [10, 19] as const;
 
 type DayRecord = { claimedAt?: string; by?: string; cancelledTasks?: string[]; reportedAt?: string; reportPath?: string; alertedAt?: string };
-type BridgeState = { days: Record<string, DayRecord>; effects: Record<string, string> };
+type ReplyRecord = { draftedAt?: string; alertedAt?: string; from?: string; subject?: string };
+type BridgeState = { days: Record<string, DayRecord>; effects: Record<string, string>; replies: Record<string, ReplyRecord>; repliesCheckedAt?: string };
+/** A partner's answer with neither the owner's reply nor a draft for this long is told to him once (25.12.2026). */
+export const REPLY_STALE_MS = 3 * 86_400_000;
+/** The stale-answer check reads reply threads, the expensive part of Gmail's quota: at most every six hours. */
+export const REPLY_CHECK_MS = 6 * 3_600_000;
 type Outreach = ReturnType<typeof createPartnerOutreach>;
 export class OutreachBridgeRefused extends Error { constructor(readonly code: string, message: string, readonly status = 409) { super(message); } }
 
@@ -49,8 +54,8 @@ export function createOutreachBridge(deps: {
   let lock: Promise<unknown> = Promise.resolve();
   const serial = <T>(fn: () => Promise<T>): Promise<T> => { const run = lock.then(fn); lock = run.catch(() => undefined); return run; };
   async function read(): Promise<BridgeState> {
-    try { const value = JSON.parse(await readFile(stateFile, "utf8")) as Partial<BridgeState>; return { days: value.days ?? {}, effects: value.effects ?? {} }; }
-    catch { return { days: {}, effects: {} }; }
+    try { const value = JSON.parse(await readFile(stateFile, "utf8")) as Partial<BridgeState>; return { days: value.days ?? {}, effects: value.effects ?? {}, replies: value.replies ?? {}, repliesCheckedAt: value.repliesCheckedAt }; }
+    catch { return { days: {}, effects: {}, replies: {} }; }
   }
   async function write(state: BridgeState) {
     await mkdir(dirname(stateFile), { recursive: true });
@@ -71,7 +76,46 @@ export function createOutreachBridge(deps: {
       .replace("только из outreach_portfolio:", "только из portfolio, который вернул outreach_claim:")
       .replace("outreach_send {to,subject,text,from?}", "outreach_send {to,subject,text,from?,model}")
       .replace(/6\. answer\.md:/, "6. Отчёт — один вызов outreach_report {report} в конце:"),
+      "Ответы партнёров: status.pendingReplies — цепочки, где последнее письмо от партнёра, а Сергей ещё не ответил. Для каждой с hasDraft=false подготовь ответ через outreach_reply_draft {threadId,text,model}: от первого лица, по существу их письма, 20–250 слов, работы и награды только из portfolio, в конце подпись «Сергей Козинцев». Это только черновик в той же цепочке: Сергей сам прочитает, поправит и отправит (владелец, 25.12.2026: такие ответы без него не отправляются). Не обещай цен, сроков, условий, показа или лицензии работ. На отказ партнёра черновик не нужен — только строка в отчёте. Черновики ответов не входят в лимит трёх писем.",
       "Отчёт обязателен и при нуле писем: только он закрывает день. Не вызывай outreach_report, пока не закончил работу."].join("\n");
+  }
+
+  /** A draft reply to a partner's answer; the owner gets one note from the Secretary and sends it himself. */
+  async function replyDraft(by: string, input: { threadId?: unknown; text?: unknown; from?: unknown; model?: unknown }) {
+    await requireClaim(by);
+    const model = typeof input.model === "string" && input.model.trim() ? input.model.trim().slice(0, 60) : "модель не названа";
+    const result = await outreach().draftReply({ threadId: String(input.threadId ?? ""), text: String(input.text ?? ""), ...(input.from ? { from: String(input.from) } : {}) },
+      { executor: BRIDGE_WRITER, model: `ChatGPT через SnarkBridge (${model}; со слов клиента)` });
+    const threadId = String(input.threadId ?? "");
+    if (!result.alreadyDrafted) {
+      const to = result.repliesTo;
+      await deps.notify?.(`Ответ партнёра: ${(to?.from ?? "").slice(0, 80)} — черновик готов`, [
+        `${to?.from ?? "Партнёр"} ответил${to?.at ? " " + to.at.slice(0, 10) : ""} на письмо «${to?.subject ?? ""}».`,
+        to?.snippet ? `Их письмо (начало): ${to.snippet}` : "",
+        `Черновик ответа:\n\n${result.text}`,
+        `Он лежит в Gmail → Черновики, в той же цепочке: https://mail.google.com/mail/u/0/#all/${threadId}`,
+        "Ничего не отправлено. Правь и отправляй сам, или удали черновик, если отвечать не нужно."].filter(Boolean).join("\n\n")).catch(() => undefined);
+    }
+    await serial(async () => { const state = await read(); state.replies[threadId] = { ...state.replies[threadId], draftedAt: now().toISOString(), from: result.repliesTo?.from, subject: result.repliesTo?.subject }; await write(state); });
+    return { drafted: true, alreadyDrafted: Boolean(result.alreadyDrafted), threadId, draftId: (result as { draftId?: string }).draftId, to: result.to, note: result.note };
+  }
+
+  /** An answer nobody followed up for three days is told to the owner once, whether or not ChatGPT ran. */
+  async function watchReplies() {
+    const state = await read();
+    if (state.repliesCheckedAt && now().getTime() - Date.parse(state.repliesCheckedAt) < REPLY_CHECK_MS) return { skipped: "recent" };
+    const status = await outreach().status() as { pendingReplies?: { threadId: string; from: string; subject: string; at?: string; snippet: string; hasDraft: boolean }[] };
+    const stale = (status.pendingReplies ?? []).filter(r => !r.hasDraft && r.at && now().getTime() - Date.parse(r.at) >= REPLY_STALE_MS && !state.replies[r.threadId]?.alertedAt && !state.replies[r.threadId]?.draftedAt);
+    if (stale.length) await deps.notify?.(`Ответы партнёров ждут тебя: ${stale.length}`, [
+      "Эти ответы на письма рассылки висят больше трёх суток: ни твоего ответа, ни черновика.",
+      ...stale.map(r => `• ${r.from} — «${r.subject}» (${(r.at ?? "").slice(0, 10)}): ${r.snippet.slice(0, 200)}\n  https://mail.google.com/mail/u/0/#all/${r.threadId}`),
+      "Черновик подготовит ChatGPT в следующий день рассылки; отправляешь всегда ты."].join("\n\n")).catch(() => undefined);
+    return serial(async () => {
+      const fresh = await read();
+      for (const r of stale) fresh.replies[r.threadId] = { ...fresh.replies[r.threadId], alertedAt: now().toISOString(), from: r.from, subject: r.subject };
+      fresh.repliesCheckedAt = now().toISOString(); await write(fresh);
+      return { alerted: stale.map(r => r.threadId) };
+    });
   }
 
   /** ChatGPT takes the Moscow day; idempotent within the day for the same client. */
@@ -182,6 +226,6 @@ export function createOutreachBridge(deps: {
       await writeFile(temp, content); await rename(temp, record.reportPath);
     });
   }
-  return { claim, send, report, history, status, claimed, watch, instructions, refreshDispatchReport };
+  return { claim, send, report, history, status, claimed, watch, watchReplies, replyDraft, instructions, refreshDispatchReport };
 }
 export type OutreachBridge = ReturnType<typeof createOutreachBridge>;

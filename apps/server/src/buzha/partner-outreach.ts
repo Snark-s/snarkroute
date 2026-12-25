@@ -33,7 +33,7 @@ export const outreachConnected = (env: NodeJS.ProcessEnv = process.env) => exist
 const FREE_MAIL = new Set(["gmail.com", "googlemail.com", "yandex.ru", "yandex.com", "ya.ru", "mail.ru", "bk.ru", "list.ru", "inbox.ru", "internet.ru",
   "rambler.ru", "outlook.com", "hotmail.com", "live.com", "icloud.com", "me.com", "yahoo.com", "proton.me", "protonmail.com", "gmx.com", "gmx.de", "qq.com", "163.com"]);
 const ROBOT = /^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounce)/i;
-type Gmail = Pick<ReturnType<typeof createBuzhaGmailApi>, "account" | "search" | "labels" | "sendAs" | "sendNew" | "createDraft" | "addLabels" | "thread">;
+type Gmail = Pick<ReturnType<typeof createBuzhaGmailApi>, "account" | "search" | "labels" | "sendAs" | "sendNew" | "createDraft" | "addLabels" | "thread"> & Partial<Pick<ReturnType<typeof createBuzhaGmailApi>, "createDraftReply">>;
 type Attempt = { key: string; to: string; subject: string; at: string; state: "reserved" | "sent" | "drafted" | "unknown" | "queued" | "cancelled"; gmailId?: string; executor?: string; model?: string; sentByOwner?: string; from?: string; text?: string; sentAt?: string; reason?: string; verified?: boolean; labelled?: boolean };
 export type LetterAuthor = { executor?: string; model?: string };
 const publicAttempt = ({ key, from, to, subject, at, state, gmailId, executor, model, sentByOwner, sentAt, reason, verified, labelled }: Attempt) => ({ to, subject, at, state, gmailId, executor, model, sentByOwner, sentAt, reason, verified, labelled, ...(from ? { queueId: key } : {}) });
@@ -115,7 +115,15 @@ export function createPartnerOutreach(deps: { gmail?: Gmail; ledgerFile?: string
       .filter(m => !OUTREACH_FROM.includes(addressOf(m.from)))
       .map(m => ({ threadId: m.threadId, id: m.id, from: m.from, subject: m.subject, at: m.receivedAt, snippet: m.snippet.slice(0, 400) })));
     const unread = threads.filter(thread => !thread).length;
-    return { ...state, replies, repliesComplete: unread === 0, ...(unread ? { repliesNote: `Не прочитано цепочек: ${unread} из ${recentThreads.length}. Не пиши «ответов нет»: проверка неполная.` } : {}) };
+    // 25.12.2026: a partner's answer waits for the owner while the last real (not draft) letter of the thread is theirs.
+    const pendingReplies = threads.flatMap(thread => {
+      const messages = thread?.messages ?? [];
+      const last = messages.filter(m => !(m.labels ?? []).includes("DRAFT")).at(-1);
+      if (!last || OUTREACH_FROM.includes(addressOf(last.from))) return [];
+      return [{ threadId: last.threadId, id: last.id, from: last.from, subject: last.subject, at: last.receivedAt, snippet: last.snippet.slice(0, 400),
+        hasDraft: messages.some(m => (m.labels ?? []).includes("DRAFT")) }];
+    });
+    return { ...state, replies, pendingReplies, repliesComplete: unread === 0, ...(unread ? { repliesNote: `Не прочитано цепочек: ${unread} из ${recentThreads.length}. Не пиши «ответов нет»: проверка неполная.` } : {}) };
   }
   /** Today's attempts from the tool's own journal, without Gmail: the report must not depend on the mailbox quota. */
   async function journal() {
@@ -172,6 +180,34 @@ export function createPartnerOutreach(deps: { gmail?: Gmail; ledgerFile?: string
   async function history(query: string) {
     if (typeof query !== "string" || !query.trim() || query.length > 300) throw new OutreachRefused("invalid_query", "Нужен поисковый запрос Gmail до 300 символов.");
     return gmail.search(query, 20);
+  }
+  /** Owner, 25.12.2026: «такие ответы не отправляй, не показав мне». A reply to a partner's answer is only ever a
+   * draft in the same thread of his mailbox; he reads, edits and sends it himself. This module has no reply send. */
+  async function draftReply(input: { threadId: string; text: string; from?: string }, author: LetterAuthor = {}) {
+    if (!OUTREACH_AUTHORS.includes(author.executor ?? "")) throw new OutreachRefused("weak_writer", `Ответы от имени Сергея пишет только сильная модель (${OUTREACH_AUTHORS.join(", ")}).`);
+    if (!gmail.createDraftReply) throw new OutreachRefused("draft_unavailable", "Черновик ответа сейчас создать нельзя.");
+    const threadId = String(input.threadId ?? "").trim(), text = String(input.text ?? "").trim(), from = addressOf(String(input.from ?? OWNER_GMAIL));
+    if (!/^[a-zA-Z0-9_-]{1,120}$/.test(threadId)) throw new OutreachRefused("bad_thread", "Нужен threadId цепочки из pendingReplies.");
+    if (!OUTREACH_FROM.includes(from)) throw new OutreachRefused("bad_from", `Разрешены только ${OUTREACH_FROM.join(" и ")}.`);
+    const count = words(text);
+    if (count < 20 || count > 250) throw new OutreachRefused("bad_length", `В ответе ${count} слов; нужно 20–250.`);
+    if (!isSigned(text)) throw new OutreachRefused("missing_signature", "Ответ подписан «Сергей Козинцев» в конце.");
+    if (/[Ͱ-Ͽ֐-ࣿऀ-෿฀-࿿ᄀ-ᇿ぀-ヿ㄰-㆏㐀-鿿가-힯豈-﫿]/.test(text)) throw new OutreachRefused("foreign_script", "В тексте символы чужого алфавита.");
+    if (speaksOfHimselfInThirdPerson(text)) throw new OutreachRefused("third_person", "Ответ пишет сам Сергей, от первого лица.");
+    const offer = workOfferProblem("", text);
+    if (offer) throw new OutreachRefused(offer.reason, offer.message);
+    if (await gmail.account() !== OWNER_GMAIL) throw new OutreachRefused("mailbox_unverified", "Аккаунт не подтверждён.");
+    const tag = await label();
+    const source = await gmail.thread(threadId);
+    // Only answers to the owner's own partner letters: the thread holds a labelled letter of his.
+    if (!source.messages.some(m => (m.labels ?? []).includes(tag.id) && OUTREACH_FROM.includes(addressOf(m.from))))
+      throw new OutreachRefused("not_outreach_thread", `Цепочка не из рассылки (нет письма Сергея с меткой «${OUTREACH_LABEL}»).`);
+    const last = source.messages.filter(m => !(m.labels ?? []).includes("DRAFT")).at(-1);
+    if (!last || OUTREACH_FROM.includes(addressOf(last.from))) throw new OutreachRefused("already_answered", "Последнее письмо цепочки — от Сергея: он уже ответил.");
+    if (source.messages.some(m => (m.labels ?? []).includes("DRAFT"))) throw new OutreachRefused("draft_exists", "В цепочке уже лежит черновик ответа.");
+    const key = createHash("sha256").update(JSON.stringify([OWNER_GMAIL, threadId, last.id])).digest("hex");
+    const result = await gmail.createDraftReply({ threadId, from, own: OUTREACH_FROM, text, key, labelIds: [tag.id] });
+    return { ...result, author, text, repliesTo: { from: last.from, subject: last.subject, at: last.receivedAt, snippet: last.snippet.slice(0, 600) } };
   }
   /** One letter. reserve() is the task's write-ahead effects journal and runs before anything leaves the computer. */
   async function send(input: { to: string; subject: string; text: string; from?: string }, reserve: (key: string) => Promise<boolean>, author: LetterAuthor = {}) {
@@ -304,7 +340,7 @@ export function createPartnerOutreach(deps: { gmail?: Gmail; ledgerFile?: string
       throw new Error(`Исход отправки ${item.to} неизвестен; повтор запрещён. ${(error as Error).message}`);
     }
   }
-  return { status, journal, history, examples, portfolio, send, dispatchDue };
+  return { status, journal, history, examples, portfolio, draftReply, send, dispatchDue };
 }
 
 /** One instance for the whole server: Buzha's queue tools and the ChatGPT bridge share the send lock, so two writers
