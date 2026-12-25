@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { AgentOpsStore } from "./store";
-import { WorkshopScheduler, nextDue } from "./schedules";
+import { WorkshopScheduler, cadenceLabel, nextDue } from "./schedules";
 
 const dirs: string[] = [];
 afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 5 }); });
@@ -22,6 +22,20 @@ describe("E1: one Workshop clock", () => {
     expect(new Date(nextDue({ dailyAt: "09:00" }, at)).toISOString()).toBe("2026-11-10T06:00:00.000Z");
     expect(new Date(nextDue({ dailyAt: "08:00" }, at)).toISOString()).toBe("2026-11-11T05:00:00.000Z");
     expect(nextDue({ everyMs: 60_000 }, at)).toBe(at + 60_000);
+  });
+
+  it("computes a weekly time by the Moscow weekday", () => {
+    const sunday = { dailyAt: "12:10", weekday: 7 };
+    expect(new Date(nextDue(sunday, Date.parse("2026-12-25T12:00:00Z"))).toISOString()).toBe("2026-12-27T09:10:00.000Z");
+    expect(new Date(nextDue(sunday, Date.parse("2026-12-27T09:10:00Z"))).toISOString()).toBe("2027-01-03T09:10:00.000Z");
+    // 00:30 MSK on Monday is still Sunday in UTC
+    expect(new Date(nextDue({ dailyAt: "00:30", weekday: 1 }, Date.parse("2026-12-25T12:00:00Z"))).toISOString()).toBe("2026-12-27T21:30:00.000Z");
+    expect(cadenceLabel(sunday)).toBe("по воскресеньям в 12:10 МСК");
+  });
+
+  it("refuses a weekday outside 1–7", async () => {
+    const scheduler = (await fixture()).make();
+    expect(() => scheduler.register({ id: "w", title: "w", owner: "owner", cadence: { dailyAt: "12:10", weekday: 0 }, class: "light", run: async () => {} })).toThrow(/weekday/);
   });
 
   it("runs a due job once per cadence, never overlapping itself, and refuses a second clock for the same job", async () => {

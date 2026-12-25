@@ -5,13 +5,18 @@ import type { WorkshopScheduler } from "./schedules";
 
 /**
  * Owner's own recurring jobs (renders, batch scripts) on the Workshop clock instead of Windows Task Scheduler.
- * Declared in data/agent-ops/night-jobs.json; each job is "heavy" (skipped while the owner needs the computer)
+ * Declared in data/agent-ops/night-jobs.json; each job is "heavy" (skipped while the owner needs the computer) unless it
+ * says class "light" (CPU only, low priority); `weekday` 1–7 (Monday–Sunday) makes it weekly instead of daily.
  * and starts its command outside SnarkRoute's process tree, so a restart does not kill a night render.
  * With `until` it keeps the command alive inside dailyAt…until (checked every 10 minutes); the command itself stops at the end.
  */
 export type OwnerNightJob = {
   id: string; title: string; dailyAt: string; command: string; args?: string[]; cwd: string;
   enabled?: boolean; note?: string; log?: string;
+  /** 1 — понедельник … 7 — воскресенье: раз в неделю в dailyAt. С `until` не сочетается. */
+  weekday?: number;
+  /** «light» — без видеокарты и с низким приоритетом: не ждёт, пока компьютер освободится. */
+  class?: "light" | "heavy";
   /** End of the window (ЧЧ:ММ МСК): outside dailyAt…until the job does not start, even when overdue. */
   until?: string;
   /** Also run outside the window while the Workshop mode is «Компьютер свободен». */
@@ -60,10 +65,10 @@ export function registerOwnerNightJobs(scheduler: WorkshopScheduler, directory: 
   for (const job of jobs) {
     // With a window (until) the job is a keep-alive: every 10 minutes inside the window it checks its process and
     // starts it again if it is gone (15.11.2026: a SnarkRoute restart at 03:07 killed the render and nothing restarted it).
-    const cadence = job.until ? { everyMs: 10 * 60_000 } : { dailyAt: job.dailyAt };
+    const cadence = job.until ? { everyMs: 10 * 60_000 } : { dailyAt: job.dailyAt, weekday: job.weekday };
     const pidFile = join(job.cwd, `${job.id}.pid`);
     scheduler.register({
-      id: `owner.${job.id}`, title: job.title, owner: "owner", cadence, class: "heavy",
+      id: `owner.${job.id}`, title: job.title, owner: "owner", cadence, class: job.class === "light" ? "light" : "heavy",
       note: job.note ?? `${job.command} ${(job.args ?? []).join(" ")} · ${job.cwd}`,
       // Re-read so the owner can switch a job off in night-jobs.json without a restart.
       enabled: () => { try { return readOwnerNightJobs(directory).find(item => item.id === job.id)?.enabled !== false; } catch { return false; } },
