@@ -12,6 +12,8 @@ import { detachProject, projectPayload, type ProjectLink } from "./projectLinks"
 import { WorkshopDataNotice } from "./WorkshopDataNotice";
 import type { DataSnapshot } from "./workshopResource";
 import { readSentOrders, rememberOrder } from "./sentOrders";
+import type { Recommendation } from "./AdvancedDispatch";
+import { automaticChoice, loadChoice, newRequestKey, type AdvancedExecutorView } from "./advancedDispatchModel";
 const draftKey = "snarkroute.workshop.draft";
 type Priority = "low" | "normal" | "high" | "urgent";
 type Kind = "text" | "analysis" | "code_edit" | "code_review";
@@ -83,6 +85,21 @@ export function executorsNow(executors: AgentOpsStatus["executors"]): string {
   }).join(" · ") || "сведений об исполнителях нет";
 }
 
+/** One press instead of two: hands the prepared order to the queue. The queue starts it at once when the executor is free. */
+async function sendPrepared(apiBase: string, taskId: string): Promise<string> {
+  const task = "/api/agent-ops/tasks/" + encodeURIComponent(taskId);
+  const [{ recommendation }, { executors }] = await Promise.all([
+    workshopRequest<{ recommendation: Recommendation }>(apiBase, task + "/dispatch/recommendation", {}, true, 45_000),
+    workshopRequest<{ executors: AdvancedExecutorView[] }>(apiBase, "/api/agent-ops/advanced-executors", {}, true, 45_000)
+  ]);
+  const choice = automaticChoice(recommendation.recommended, loadChoice(), executors);
+  if (!choice) throw new Error("Сейчас нет подходящего исполнителя.");
+  await workshopRequest(apiBase, task + "/dispatch", { method: "POST",
+    body: JSON.stringify({ ...choice, mode: "queue", requestKey: newRequestKey(taskId), timeoutMinutes: 90 }) }, true, 45_000);
+  const executor = executors.find(item => item.id === choice.executor);
+  return [executor?.label ?? choice.executor, executor?.models.find(item => item.id === choice.model)?.label ?? choice.model, choice.effort].filter(Boolean).join(" · ");
+}
+
 function ResultCard({ apiBase, task, taskLink, onSeen, fresh }: {
   fresh: boolean;
   apiBase: string;
@@ -141,6 +158,8 @@ export function NewOrder({ apiBase, owner, data, taskLink, preset }: {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<string>();
+  const [sentTo, setSentTo] = useState("");
+  const [sendMode, setSendMode] = useState<"prepare" | "send">("prepare");
   function saveDraft(next: Draft) {
     currentKey.current = next.key;
     latest.current = next;
@@ -192,11 +211,11 @@ export function NewOrder({ apiBase, owner, data, taskLink, preset }: {
   const doneCriteria = [...(draft.criteria ?? "").split("\n"), draft.review || ""].map(s => s.trim()).filter(Boolean);
   const conditions = [draft.format?.trim() && "Формат результата — " + draft.format.trim(), draft.review].filter(Boolean);
   const prompt = [draft.text.trim(), ...conditions].join("\n\n");
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  async function submit(mode: "prepare" | "send") {
     if (!draft.text.trim() || sending || addingRef.current || incoming || !owner) return;
     setSending(true);
-    setError("");
+    setSendMode(mode);
+    setError(""); setSaved(""); setSentTo("");
     try {
       if (expectedResult.length > 4000) throw Error("Сократите ожидаемый результат вместе с форматом до 4 000 символов.");
       const links = validLinks(draft.links);
@@ -221,6 +240,11 @@ export function NewOrder({ apiBase, owner, data, taskLink, preset }: {
         saveDraft({ text: "", key: crypto.randomUUID() });
         void forget(draft.files).catch(() => setError("Не удалось удалить локальную копию материалов."));
       }
+      if (mode === "send") {
+        // The order is already in the queue as prepared: a refusal here never loses it.
+        try { setSentTo(await sendPrepared(apiBase, response.taskId)); }
+        catch (reason) { setError(`Поручение сохранено, но отправка не подтверждена. ${humanError(reason)} Открой поручение и проверь исполнителя.`); }
+      }
       window.dispatchEvent(new Event("snarkroute:agent-ops-changed"));
     } catch (reason) {
       setError(humanError(reason));
@@ -228,7 +252,7 @@ export function NewOrder({ apiBase, owner, data, taskLink, preset }: {
   }
   return <details className="workshopDesk workshopFold" open={open} onToggle={event => { if (event.target === event.currentTarget) setOpen(event.currentTarget.open); }}>
     <summary>Новое поручение{!open && draft.text.trim() ? " · есть черновик" : ""}</summary>
-    <form className="workshopDeskCard workshopCompose" style={{ gridColumn: "1 / -1" }} onSubmit={event => void submit(event)}
+    <form className="workshopDeskCard workshopCompose" style={{ gridColumn: "1 / -1" }} onSubmit={(event: FormEvent) => { event.preventDefault(); void submit("prepare"); }}
       onDragOver={event => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
       onDrop={event => {
         if (!event.dataTransfer.types.includes("Files")) return;
@@ -312,10 +336,14 @@ export function NewOrder({ apiBase, owner, data, taskLink, preset }: {
         {draft.links && <pre>{draft.links}</pre>}
         {draft.projectId && <small>Источники проекта «{draft.project}» показаны в разделе «Что войдёт в поручение».</small>}
         {owner && data.value ? <span>Сейчас: {executorsNow(data.value.executors)}</span> : null}
-        <small>После сохранения вы сможете выбрать исполнителя и модель, система предложит подходящих. Одно нажатие — один запуск по подписке. Автоматического запуска нет, платные API поручению закрыты.</small>
+        <small>«Подготовить к передаче» только сохраняет: исполнителя и модель выбираете вы. «Подготовить и отправить» сразу ставит поручение в очередь рекомендованному исполнителю. Запуск идёт по подписке, платные API поручению закрыты.</small>
       </details>
-      <button className="secretaryButton primary" type="submit" disabled={!owner || sending || adding || !!incoming || !draft.text.trim()}>{sending ? "Сохраняю…" : "Подготовить к передаче"}</button>
-      {saved ? <p role="status"><a href={taskLink(saved)}>Поручение готово к передаче</a></p> : null}
+      <div className="opsActions">
+        <button className="secretaryButton" type="submit" disabled={!owner || sending || adding || !!incoming || !draft.text.trim()}>{sending && sendMode === "prepare" ? "Сохраняю…" : "Подготовить к передаче"}</button>
+        <button className="secretaryButton primary" type="button" disabled={!owner || sending || adding || !!incoming || !draft.text.trim()} onClick={() => void submit("send")}
+          title="Сохранить и сразу поставить в очередь рекомендованному исполнителю">{sending && sendMode === "send" ? "Отправляю…" : "Подготовить и отправить"}</button>
+      </div>
+      {saved && !(sending && sendMode === "send") ? <p role="status">{sentTo ? <><a href={taskLink(saved)}>Поручение в очереди</a> · {sentTo}</> : <a href={taskLink(saved)}>{error ? "Открыть поручение" : "Поручение готово к передаче"}</a>}</p> : null}
       {error ? <p className="errorBanner" role="alert">{error}</p> : null}
       {owner && sent.length ? <details className="taskSentOrders"><summary>Прежние поручения ({sent.length})</summary>
         <ul>{sent.map(order => <li key={order.taskId}><a href={taskLink(order.taskId)}>{order.text.split("\n")[0]!.slice(0, 100)}</a> · {new Date(order.at).toLocaleString("ru-RU")}{order.project ? ` · ${order.project}` : ""}{" "}

@@ -126,6 +126,7 @@ def journey(page, stand, api):
     assert not refused, refused
     print("After a restart of the queue: remark kept, second sending continues the same file, accepted, history complete", flush=True)
     queued_closes(page, stand, api)
+    one_press(page, stand, api)
 
 
 def queued_closes(page, stand, api):
@@ -163,6 +164,36 @@ def queued_closes(page, stand, api):
         shot(page, f"zadachi-{width}")
     page.set_viewport_size(size)
     print("Queued: the task window closes with a notice; a refusal keeps it open", flush=True)
+
+
+def one_press(page, stand, api):
+    """Owner, 25.12.2026: «Подготовить и отправить» next to «Подготовить к передаче». One order, one sending; a refusal keeps the order."""
+    prepared = lambda: [item for item in stand.saved if item[1] == "handoff/prepare"]
+    handoff = lambda link: api.send(method="GET", path=ROOT + "tasks/" + re.search(r"task=(t-[0-9a-f-]+)", link.get_attribute("href"))[1] + "/handoff", owner=True)["body"]
+    page.goto(ORIGIN + "/#today")
+    ready(page)
+    draft = page.locator("#workshop-task-draft")
+    draft.fill("Подобрать шрифт к маяку")
+    expect(page.get_by_role("button", name="Подготовить к передаче", exact=True)).to_be_enabled()
+    send = page.get_by_role("button", name="Подготовить и отправить", exact=True)
+    shot(page, "podgotovit-i-otpravit")
+    before = len(prepared())
+    send.dblclick()
+    link = page.get_by_role("link", name="Поручение в очереди")
+    expect(link).to_be_visible(timeout=20000)
+    expect(draft).to_have_value("")
+    shot(page, "podgotovit-i-otpravit-gotovo")
+    dispatches = handoff(link)["dispatches"]
+    assert len(prepared()) == before + 1 and len(dispatches) == 1 and dispatches[0]["model"] == "stand-model", (prepared(), dispatches)
+
+    address = re.compile("/dispatch$")
+    page.route(address, lambda route: route.fulfill(status=503, json={"ok": False, "code": "STAND", "error": "Стенд: очередь недоступна"}))
+    draft.fill("Подобрать цвет к маяку")
+    send.click()
+    expect(page.locator(".workshopCompose").get_by_role("alert")).to_contain_text("Поручение сохранено, но отправка не подтверждена", timeout=20000)
+    assert handoff(page.get_by_role("link", name="Открыть поручение", exact=True).first)["dispatches"] == []
+    page.unroute(address)
+    print("One press: prepared and queued once, even on a double click; a refusal keeps the prepared order", flush=True)
 
 
 if __name__ == "__main__":

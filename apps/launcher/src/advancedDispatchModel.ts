@@ -119,6 +119,26 @@ export function availabilityLabel(ability: Pick<ReturnType<typeof dispatchAbilit
   return ability.canQueue ? "Ожидает" : "Недоступно";
 }
 
+/** Executors that need a separate yes for every sending are never chosen for the owner. */
+const ASKS_EVERY_TIME = ["freehand_cli"];
+
+/**
+ * «Подготовить и отправить»: who gets the order without opening the card. The system's advice first; when nobody is
+ * free right now, the owner's own last choice if it can wait in the queue. Otherwise nobody: the order stays prepared.
+ */
+export function automaticChoice(recommended: { executor: string; model?: string; effort?: string; available: boolean } | undefined,
+  saved: Partial<Choice> | undefined, executors: AdvancedExecutorView[]): Choice | undefined {
+  if (recommended?.available && recommended.model && !ASKS_EVERY_TIME.includes(recommended.executor)) {
+    return { executor: recommended.executor, model: recommended.model, effort: recommended.effort };
+  }
+  const executor = executors.find(view => view.id === saved?.executor);
+  const model = executor?.models.find(item => item.id === saved?.model);
+  if (!executor || !model || ASKS_EVERY_TIME.includes(executor.id)) return undefined;
+  if (executor.blocker && !["busy", "quota", "limit"].includes(executor.blocker.kind)) return undefined;
+  if (!dispatchAbility({ owner: true, executor, model }).canQueue) return undefined;
+  return { executor: executor.id, model: model.id, effort: saved?.effort && model.efforts.includes(saved.effort) ? saved.effort : undefined };
+}
+
 export const DISPATCH_STATE_LABELS: Record<string, string> = {
   scheduled: "в очереди", sending: "отправляется", accepted: "принята исполнителем", running: "выполняется", finished: "попытка завершена", failed: "ошибка", refused: "отказ", withdrawn: "отозвана"
 };
