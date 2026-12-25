@@ -132,10 +132,16 @@ export function createSecretaryInboxService(options: Options = {}) {
   }
 
   function answer(id: string, text: string, expectedQuestion: string): Promise<SecretaryQuestions> {
+    if (!expectedQuestion.trim() || expectedQuestion.length > 20_000) return Promise.reject(new SecretaryInboxError(400, "Укажи вопрос и непустой ответ длиной до 10 000 символов."));
+    return write(id, text, { expectedQuestion });
+  }
+
+  /** D-37: the owner changes his own earlier answer (the money limit №41). The answer he saw must still stand there. */
+  function amend(id: string, text: string, expectedAnswer: string): Promise<SecretaryQuestions> { return write(id, text, { expectedAnswer }); }
+
+  function write(id: string, text: string, expected: { expectedQuestion: string } | { expectedAnswer: string }): Promise<SecretaryQuestions> {
     const value = text.trim();
-    if (!/^\d{1,20}$/.test(id) || !value || value.length > 10_000 || !expectedQuestion.trim() || expectedQuestion.length > 20_000) {
-      return Promise.reject(new SecretaryInboxError(400, "Укажи вопрос и непустой ответ длиной до 10 000 символов."));
-    }
+    if (!/^\d{1,20}$/.test(id) || !value || value.length > 10_000) return Promise.reject(new SecretaryInboxError(400, "Укажи вопрос и непустой ответ длиной до 10 000 символов."));
     // Sheets values have no compare-and-swap: serialize local answers and re-read the current rows.
     const operation = writeQueue.then(async () => {
       let token: string;
@@ -146,8 +152,11 @@ export function createSecretaryInboxService(options: Options = {}) {
       if (!matches.length) throw new SecretaryInboxError(404, "Вопрос больше не найден в реестре.");
       if (matches.length !== 1) throw new SecretaryInboxError(409, "В реестре несколько вопросов с этим номером. Ответ не сохранён.");
       const question = matches[0];
-      if (question.question !== expectedQuestion || question.closed) throw new SecretaryInboxError(409, "Вопрос изменился или снят. Обнови список перед ответом.");
-      if (question.answer) {
+      if ("expectedAnswer" in expected) {
+        if (question.answer === value) return current.snapshot;
+        if (question.answer !== expected.expectedAnswer) throw new SecretaryInboxError(409, "Ответ уже изменили в другом месте. Обнови данные и повтори.");
+      } else if (question.question !== expected.expectedQuestion || question.closed) throw new SecretaryInboxError(409, "Вопрос изменился или снят. Обнови список перед ответом.");
+      else if (question.answer) {
         if (question.answer === value) return current.snapshot;
         throw new SecretaryInboxError(409, "На вопрос уже ответили. Обнови список.");
       }
@@ -172,7 +181,7 @@ export function createSecretaryInboxService(options: Options = {}) {
     return operation;
   }
 
-  return { summary, quick, questions: async (fresh = false) => { await writeQueue; return (await load(fresh)).snapshot; }, answer };
+  return { summary, quick, questions: async (fresh = false) => { await writeQueue; return (await load(fresh)).snapshot; }, answer, amend };
 }
 
 export const secretaryInbox = createSecretaryInboxService();

@@ -41,6 +41,7 @@ import { registerTechRadarRoutes } from "./routes/tech-radar";
 import { registerSnarkBrowserRoutes } from "./routes/snarkbrowser";
 import { registerEmberWorkshopRoutes } from "./routes/ember-workshop";
 import { registerGeminiWorkshopRoutes } from "./routes/gemini-workshop";
+import { registerPultRoutes } from "./routes/pult";
 import { registerClaudeSubscriptionRoutes } from "./routes/claude-subscription";
 import { registerChatGptSubscriptionRoutes } from "./routes/chatgpt-subscription";
 import { registerAgentOpsRoutes } from "./routes/agent-ops";
@@ -80,6 +81,7 @@ export function buildServer() {
   if (appMode() === "local") registerSnarkBrowserRoutes(app);
   if (appMode() === "local") void registerEmberWorkshopRoutes(app);
   if (appMode() === "local") void registerGeminiWorkshopRoutes(app);
+  if (appMode() === "local") registerPultRoutes(app);
   if (appMode() === "local") registerClaudeSubscriptionRoutes(app);
   if (appMode() === "local") registerChatGptSubscriptionRoutes(app);
   // Unit tests that build the whole server do not start background probes and schedulers.
