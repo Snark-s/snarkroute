@@ -8,7 +8,8 @@ import type { ComputerMode } from "./types";
  * (other apps, ChatGPT automations, housekeeping timers) are registered as observed sources, so the whole
  * picture is in one list without a second task registry and without taking them over silently.
  */
-export type ScheduleCadence = { everyMs: number } | { dailyAt: string };
+/** `weekday` (1 — понедельник … 7 — воскресенье, по Москве) makes a daily time weekly. */
+export type ScheduleCadence = { everyMs: number } | { dailyAt: string; weekday?: number };
 export type ScheduleJob = {
   id: string; title: string; owner: string; cadence: ScheduleCadence; class: "light" | "heavy";
   run: () => Promise<unknown>;
@@ -31,10 +32,14 @@ export function nextDue(cadence: ScheduleCadence, after: number): number {
   const moscow = new Date(after + MOSCOW_OFFSET_MS);
   let due = Date.UTC(moscow.getUTCFullYear(), moscow.getUTCMonth(), moscow.getUTCDate(), hours, minutes) - MOSCOW_OFFSET_MS;
   if (due <= after) due += 24 * 60 * 60_000;
+  if (cadence.weekday) while ((new Date(due + MOSCOW_OFFSET_MS).getUTCDay() || 7) !== cadence.weekday) due += 24 * 60 * 60_000;
   return due;
 }
 
+const WEEKDAYS = ["понедельникам", "вторникам", "средам", "четвергам", "пятницам", "субботам", "воскресеньям"];
+
 export function cadenceLabel(cadence: ScheduleCadence): string {
+  if ("dailyAt" in cadence && cadence.weekday) return `по ${WEEKDAYS[cadence.weekday - 1]} в ${cadence.dailyAt} МСК`;
   return "everyMs" in cadence ? (cadence.everyMs % 60_000 === 0 ? `каждые ${cadence.everyMs / 60_000} мин` : `каждые ${Math.round(cadence.everyMs / 1000)} с`) : `ежедневно в ${cadence.dailyAt} МСК`;
 }
 
@@ -54,6 +59,7 @@ export class WorkshopScheduler {
   register(job: ScheduleJob): void {
     if (this.jobs.has(job.id)) throw new Error(`Расписание ${job.id} уже зарегистрировано: второй источник тактов запрещён.`);
     if ("dailyAt" in job.cadence && !/^([01]\d|2[0-3]):[0-5]\d$/.test(job.cadence.dailyAt)) throw new Error(`dailyAt — ЧЧ:ММ по Москве: ${job.id}`);
+    if ("dailyAt" in job.cadence && job.cadence.weekday !== undefined && ![1, 2, 3, 4, 5, 6, 7].includes(job.cadence.weekday)) throw new Error(`weekday — от 1 (понедельник) до 7 (воскресенье): ${job.id}`);
     if ("everyMs" in job.cadence && !(job.cadence.everyMs >= 1000)) throw new Error(`everyMs не меньше секунды: ${job.id}`);
     this.jobs.set(job.id, job);
     if (job.firstDelayMs) this.notBefore.set(job.id, this.now() + job.firstDelayMs);
