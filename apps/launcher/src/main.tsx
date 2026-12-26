@@ -5,7 +5,7 @@ import { projectPreset, type ProjectLink } from "./projectLinks";
 import { WorkshopProjects, type WorkshopProject } from "./WorkshopProjects";
 import { WorkshopToolsCatalog, type CatalogEntry } from "./WorkshopToolsCatalog";
 import { WorkshopPerformance } from "./WorkshopPerformance";
-import { BookOpen, ChevronDown, FolderOpen, Library, ListTodo, Search, Settings, Wrench } from "lucide-react";
+import { BookOpen, ChevronDown, FolderOpen, Library, ListTodo, Search, Settings, Wrench, Rss } from "lucide-react";
 import { useOwnerSession, redeemOwnerCode, requestOwnerLogin, workshopRequest } from "./ownerSession";
 import { useDeckReading } from "./useDeckReading";
 import { WorkshopPanelActivity, useWorkshopResource, usePanelPolling } from "./workshopActivity";
@@ -55,6 +55,7 @@ import { TechRadarCard } from "./TechRadarCard";
 import { useSecretaryInbox } from "./SecretaryPanel";
 import { useRemembered, useRememberedDetails } from "./remembered";
 import { OwnerLibraries } from "./OwnerLibraries";
+import { Manifestation } from "./Manifestation";
 import { useBridgeInbox } from "./BridgePanel";
 import { GoalsPanel, OwnerMailPanel } from "./GoalsPanel";
 import { AgentOpsCard, AgentOpsPage, AgentOpsStatusBar, DesktopMemoryCard, DesktopMemoryPage, ownerHeaders, useAgentOpsStatus } from "./AgentOpsPanel";
@@ -87,6 +88,7 @@ const workshopTabs = [
   { id: "tools", label: "Инструменты", icon: Wrench, appIds: ["living-canvas", "boojum", "brandeshmyg", "h3", "yue2", "stable_diffusion", "beamish", "cozyclay", "snarksculpt"] },
   { id: "agents", label: "Агенты", icon: Brain, appIds: ["tove", "factory", "buzha", "persona"] },
   { id: "libraries", label: "Библиотеки", icon: Library, appIds: [] },
+  { id: "manifestation", label: "Проявление", icon: Rss, appIds: [] },
   { id: "studio", label: "Студия", icon: Sparkles, appIds: ["dance2music"] },
   { id: "projects", label: "Проекты", icon: FolderOpen, appIds: [] },
   { id: "system", label: "Система", icon: Settings, appIds: ["snarkroute"] }
@@ -379,6 +381,7 @@ function Launcher({ loginError }: { loginError: string }) {
         </div>)}
       </> : null}
       {tab.id === "libraries" ? <OwnerLibraries apiBase={apiBase} active={activeTab === "libraries"} /> : null}
+      {tab.id === "manifestation" ? <Manifestation apiBase={apiBase} active={activeTab === "manifestation"} /> : null}
       {tab.id === "tools" ? <GeminiWorkshopTile /> : null}
       {tab.id === "tools" ? <EmberWorkshopTile /> : null}
       {tab.id === "tools" ? <FreehandCard /> : null}
