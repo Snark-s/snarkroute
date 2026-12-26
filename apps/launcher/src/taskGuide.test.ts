@@ -9,8 +9,13 @@ describe("tasks page answers", () => {
   it("puts every open task in one place only", () => {
     const run = task("run", view("running")), ask = task("ask", view("decision", { needsOwner: true })), bad = task("bad", view("failed", { needsOwner: true })), idle = task("idle", view("paused", { needsOwner: true })), queued = task("queued", view("queued")), review = task("review", view("decision", { needsOwner: true }));
     const { main, decisions } = boardSections([idle, run, ask, bad, queued, review, run], [queued], [review]);
-    expect(main.map(item => item.id)).toEqual(["run", "idle"]);
+    expect(main.map(item => item.id)).toEqual(["idle", "run"]);
     expect(decisions.map(item => item.id)).toEqual(["ask", "bad"]);
+  });
+  it("shows never started tasks first and keeps interrupted ones below the running", () => {
+    const attempts = [{}] as unknown as QueueTask["attempts"];
+    const { main } = boardSections([task("stopped", view("paused"), { attempts }), task("sending", view("queued"), { attempts }), task("run", view("running"), { attempts }), task("fresh", view("paused"))], [], []);
+    expect(main.map(item => item.id)).toEqual(["fresh", "run", "sending", "stopped"]);
   });
   it("answers the four questions", () => {
     const answer = boardAnswers({ complete: true, main: [task("Отчёт", view("running", { label: "Выполняется" }))], queue: [task("Вторая", view("queued", { reason: "исполнитель занят: 1 из 1" })), task("Третья", view("queued", { reason: "Лимит 5 часов исчерпан до 14:00" }))], decisions: 0 });

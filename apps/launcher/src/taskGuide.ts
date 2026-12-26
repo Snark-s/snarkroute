@@ -23,7 +23,9 @@ export function boardSections(open: QueueTask[], queue: QueueTask[], reviews: Qu
   const taken = new Set([...queue, ...reviews].map(task => task.id));
   const rest = [...new Map(open.filter(task => !taken.has(task.id)).map(task => [task.id, task])).values()];
   const asks = (task: QueueTask) => { const view = viewOf(task); return view.needsOwner && (view.status === "decision" || view.status === "failed"); };
-  const sort = (a: QueueTask, b: QueueTask) => ORDER.indexOf(viewOf(a).status) - ORDER.indexOf(viewOf(b).status) || b.updatedAt.localeCompare(a.updatedAt);
+  // 26.12.2026, owner: tasks that were never started go first, above the ones already in work.
+  const rank = (task: QueueTask) => { const { status } = viewOf(task); return status === "paused" && !task.attempts?.length ? -1 : ORDER.indexOf(status); };
+  const sort = (a: QueueTask, b: QueueTask) => rank(a) - rank(b) || b.updatedAt.localeCompare(a.updatedAt);
   return { decisions: rest.filter(asks).sort(sort), main: rest.filter(task => !asks(task)).sort(sort) };
 }
 
