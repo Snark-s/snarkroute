@@ -22,6 +22,20 @@ describe("owner libraries", () => {
   it("returns document metadata separately and omits document numbers",async()=>{
     const d=await readOwnerLibraries(runner);expect(d.documents).toHaveLength(1);expect(JSON.stringify(d)).not.toContain("MUST_NOT_EXPOSE");expect(d.entries.some(e=>e.id==="d")).toBe(false);
   });
+  it("passes a work's case and materials through, dropping junk fields",async()=>{
+    const work={id:"w2",category:"works",title:"Work 2",text:"Text",date:"",tags:[],
+      case:{concept:" Idea ",role:"Author",competencies:["a",3,""],awards:[{kind:"Award",title:"Prize",date:"2025"},{kind:"x"}],private_notes:["private fact"],junk:{x:1}},
+      materials:[{kind:"video",url_or_path:"https://youtu.be/x",note:"film"},{kind:"page"}]};
+    const d=await readOwnerLibraries({...runner,readText:async path=>{const name=path.split(/[/\\]/).at(-1)!;
+      return JSON.stringify(name==="owner_libraries.json"?{libraries_version:1,entries:[work]}:fileData[name])}});
+    const e=d.entries.find(x=>x.id==="w2")!;
+    expect(e.case).toEqual({concept:"Idea",role:"Author",competencies:["a"],awards:[{kind:"Award",title:"Prize",date:"2025",source:undefined}],private_notes:["private fact"]});
+    expect(e.materials).toEqual([{kind:"video",url_or_path:"https://youtu.be/x",note:"film"}]);
+  });
+  it("leaves entries without a case as they were",async()=>{
+    const d=await readOwnerLibraries(runner);const w=d.entries.find(x=>x.id==="w")!;
+    expect("case" in w).toBe(false);expect("materials" in w).toBe(false);
+  });
   it("fails without PersonaCore",async()=>{await expect(readOwnerLibraries({...runner,home:()=>undefined})).rejects.toThrow("PersonaCore")});
   it("rejects wrong format instead of fabricating records",async()=>{await expect(readOwnerLibraries({...runner,readText:async()=>"{}"})).rejects.toThrow("формат")});
 });

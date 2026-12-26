@@ -15,7 +15,26 @@ async function isOwner(request: FastifyRequest): Promise<boolean> {
 
 const categories = ["persona","styles","works","solutions","experiments","materials","principles","contacts","projects"] as const;
 type Category = typeof categories[number];
-type Entry = { id:string; category:Category; title:string; text:string; date:string; tags:string[]; source?:string; url?:string; private?:boolean };
+/** A work's case (26.12.2026, «Библиотека проектов»): what a curator needs to see that Sergei can do the job. */
+type CaseAward = { kind:string; title:string; date?:string; source?:string };
+type Case = Partial<Record<"concept"|"task"|"challenges"|"solutions"|"role"|"result",string>> & { competencies?:string[]; audiences?:string[]; awards?:CaseAward[]; sources?:string[]; restrictions?:string[]; private_notes?:string[]; updated?:string };
+type Material = { kind:string; url_or_path:string; note:string };
+type Entry = { id:string; category:Category; title:string; text:string; date:string; tags:string[]; source?:string; url?:string; private?:boolean; case?:Case; materials?:Material[] };
+const text=(v:unknown)=>typeof v==="string"?v.trim():"";
+const texts=(v:unknown)=>Array.isArray(v)?v.map(text).filter(Boolean):[];
+function caseOf(v:unknown):Case|undefined {
+  if(!v||typeof v!=="object"||Array.isArray(v)) return undefined;
+  const c=v as Record<string,unknown>, out:Case={};
+  for(const k of ["concept","task","challenges","solutions","role","result","updated"] as const) if(text(c[k])) out[k]=text(c[k]);
+  for(const k of ["competencies","audiences","sources","restrictions","private_notes"] as const) if(texts(c[k]).length) out[k]=texts(c[k]);
+  const awards=Array.isArray(c.awards)?c.awards.filter((a):a is Record<string,unknown>=>!!a&&typeof a==="object").map(a=>({kind:text(a.kind),title:text(a.title),date:text(a.date)||undefined,source:text(a.source)||undefined})).filter(a=>a.title):[];
+  if(awards.length) out.awards=awards;
+  return Object.keys(out).length?out:undefined;
+}
+const materialsOf=(v:unknown):Material[]|undefined=>{
+  const list=Array.isArray(v)?v.filter((m):m is Record<string,unknown>=>!!m&&typeof m==="object").map(m=>({kind:text(m.kind)||"page",url_or_path:text(m.url_or_path),note:text(m.note)})).filter(m=>m.url_or_path):[];
+  return list.length?list:undefined;
+};
 function stringValue(value:unknown):string {
   if(typeof value==="string") return value;
   if(Array.isArray(value)) return value.map(stringValue).filter(Boolean).join("; ");
@@ -27,7 +46,11 @@ function checkedEntries(v:unknown):Entry[] {
   if(!Array.isArray(v)) throw new Error("Неподдерживаемый формат библиотек PersonaCore.");
   return v.map((e:Entry)=>{
     if(!e||typeof e.id!=="string"||!categories.includes(e.category)||typeof e.title!=="string"||typeof e.text!=="string") throw new Error("Некорректная карточка библиотеки.");
-    return {id:e.id,category:e.category,title:e.title,text:e.text,date:typeof e.date==="string"?e.date:"",tags:tagsOf(e.tags),source:e.source,url:e.url,private:e.private===true};
+    const entry:Entry={id:e.id,category:e.category,title:e.title,text:e.text,date:typeof e.date==="string"?e.date:"",tags:tagsOf(e.tags),source:e.source,url:e.url,private:e.private===true};
+    const c=caseOf(e.case), m=materialsOf(e.materials);
+    if(c) entry.case=c;
+    if(m) entry.materials=m;
+    return entry;
   });
 }
 export async function readOwnerLibraries(runner: PersonaRunner = defaultPersonaRunner) {
