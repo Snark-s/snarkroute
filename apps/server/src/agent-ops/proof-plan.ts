@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, readFile } from "node:fs/promises";
-import { basename, dirname, extname, join } from "node:path";
+import { access, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { LIVE_PROBE_LABELS, liveProbesFor, namedPlaces } from "./live-probes";
 import { inferTaskKind } from "./router";
 import { git, gitTopLevel, killProcessTree } from "./workspace";
@@ -126,11 +126,54 @@ function servicesNamed(spec: TaskSpec): Array<"queue" | "tech_radar"> {
 }
 
 const SHOWN_PARTS = 3;
+/** runCheck and the review prompt keep this much of one observation; a longer file needs parts. */
+const WHOLE_CHARS = 12_000;
+
+/** Files of a folder git does not track (a sandbox, a plain folder). Links are not followed. */
+async function plainFiles(root: string): Promise<string[]> {
+  const found: string[] = [], queue: Array<{ folder: string; depth: number }> = [{ folder: "", depth: 0 }];
+  while (queue.length && found.length < 2000) {
+    const { folder, depth } = queue.shift()!;
+    for (const entry of await readdir(join(root, folder), { withFileTypes: true }).catch(() => [])) {
+      const path = folder ? `${folder}/${entry.name}` : entry.name;
+      if (entry.isFile()) found.push(path);
+      else if (entry.isDirectory() && depth < 4 && !IGNORED.test(`${path}/`)) queue.push({ folder: path, depth: depth + 1 });
+    }
+  }
+  return found;
+}
+
+/**
+ * The submitter's own file_content check keeps only the beginning of a long file, so the judge could never confirm the
+ * rest and finished work failed (25.12.2026: cases.json, contacts.json). The whole text follows in parts.
+ */
+export async function longFileProof(task: AgentTask, limit = MAX_CHANGE_PARTS): Promise<Array<{ path: string; checks: TaskCheck[] }>> {
+  const plans: Array<{ path: string; checks: TaskCheck[] }> = [], workdir = task.workdir;
+  if (!workdir) return plans;
+  const root = await realpath(workdir).catch(() => undefined);
+  let left = limit;
+  for (const path of new Set((task.spec.checks ?? []).flatMap(check => check.type === "file_content" ? [check.path] : []))) {
+    if (!root || left <= 0) break;
+    if (PRIVATE.test(slash(path))) continue;
+    const target = await realpath(resolve(workdir, path)).catch(() => undefined), inside = target ? relative(root, target) : "..";
+    if (!target || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) continue;
+    const info = await stat(target);
+    if (!info.isFile() || info.size > 1024 * 1024) continue; // runCheck refuses these by itself.
+    const length = (await readFile(target, "utf8")).length;
+    if (length <= WHOLE_CHARS) continue;
+    const parts = Math.min(left, Math.ceil(length / PART_CHARS)); left -= parts;
+    plans.push({ path, checks: Array.from({ length: parts }, (_, index) => ({ type: "shown" as const, path: slash(inside), part: index + 1, parts })) });
+  }
+  return plans;
+}
+
 /** D-34: files and tests the judge asked for. What does not exist, is private or is ambiguous is said, never guessed. */
 export async function askedProof(task: AgentTask): Promise<{ checks: TaskCheck[]; labels: string[]; missing: string[]; packages: string[] }> {
   const checks: TaskCheck[] = [], labels: string[] = [], missing: string[] = [], packages = new Set<string>(), workdir = task.workdir;
-  if (!task.asked || !workdir || !await gitTopLevel(workdir)) return { checks, labels, missing: task.asked ? [...task.asked.files, ...task.asked.tests] : [], packages: [] };
-  const known = [...new Set((await git(workdir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])).split("\0").filter(Boolean).map(slash))];
+  if (!task.asked || !workdir) return { checks, labels, missing: task.asked ? [...task.asked.files, ...task.asked.tests] : [], packages: [] };
+  const listed = await gitTopLevel(workdir) ? (await git(workdir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"])).split("\0").filter(Boolean) : [];
+  // A task's sandbox is ignored by git or stands outside any repository: its files are listed directly.
+  const known = [...new Set((listed.length ? listed : await plainFiles(workdir)).map(slash))];
   const find = (name: string, endings = [""]) => {
     const wanted = slash(name).replace(/^\.\//, "");
     for (const ending of endings) { const found = known.filter(path => path === wanted + ending || path.endsWith(`/${wanted}${ending}`)); if (found.length) return found.find(path => path === wanted + ending) ?? (found.length === 1 ? found[0] : undefined); }
@@ -162,7 +205,9 @@ export async function shownText(workdir: string, check: Extract<TaskCheck, { typ
   const text = await readFile(join(workdir, check.path), "utf8"), lines = text.split(/\r?\n/);
   if (check.line) { const from = Math.max(0, check.line - 40); return `${check.path}, lines ${from + 1}-${Math.min(lines.length, check.line + 90)} of ${lines.length}\n${lines.slice(from, check.line + 90).join("\n")}`.slice(0, PART_CHARS); }
   const part = check.part ?? 1, parts = check.parts ?? 1, rest = text.length - PART_CHARS * parts;
-  return `${check.path}, part ${part} of ${parts}${rest > 0 && part === parts ? `; ${rest} more characters are not shown, ask for "path:line"` : ""}\n${text.slice(PART_CHARS * (part - 1), PART_CHARS * part)}`;
+  let json = "";
+  if (parts > 1 && /\.json$/i.test(check.path)) try { JSON.parse(text.replace(/^\uFEFF/, "")); json = "; the server parsed the whole file: valid JSON"; } catch (error) { json = `; the server parsed the whole file: INVALID JSON (${String(error).slice(0, 200)})`; }
+  return `${check.path}, part ${part} of ${parts}${json}${rest > 0 && part === parts ? `; ${rest} more characters are not shown, ask for "path:line"` : ""}\n${text.slice(PART_CHARS * (part - 1), PART_CHARS * part)}`;
 }
 
 export async function planProof(task: AgentTask, limit = 28): Promise<ProofPlan> {

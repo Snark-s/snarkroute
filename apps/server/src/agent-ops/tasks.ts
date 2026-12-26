@@ -2,7 +2,7 @@
 import { loadOf, type ActivitySample } from "./activity";
 import { awaitsIntegration, taskNotice, taskView } from "./task-view";
 import { onlyLiveLeft } from "./live-probes";
-import { expectedProof, planProof, prepareEnvironment, PROOF_OBSTACLE_LABELS, resultMark, type Preparation, type ProofObstacleCode } from "./proof-plan";
+import { askedProof, expectedProof, longFileProof, planProof, prepareEnvironment, PROOF_OBSTACLE_LABELS, resultMark, type Preparation, type ProofObstacleCode } from "./proof-plan";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -203,8 +203,9 @@ export function unplannedCriteria(task: AgentTask) {
 function dropProofPlan(task: AgentTask): void {
   const plan = task.proof;
   if (!plan) return;
-  if (plan.criteria.length) {
+  if (plan.criteria.length || plan.extended) {
     task.spec.checks = (task.spec.checks ?? []).slice(0, plan.from);
+    for (const criterion of [...task.contract!.criteria, ...(task.spec.criteria ?? [])]) if (plan.extended?.[criterion.id]) criterion.checkIndexes = [...plan.extended[criterion.id]!];
     for (const criterion of [...task.contract!.criteria, ...(task.spec.criteria ?? [])]) if (plan.criteria.includes(criterion.id)) criterion.checkIndexes = [];
   }
   task.proof = undefined;
@@ -1367,7 +1368,8 @@ export class AgentTaskService {
    * the same result is checked again with it and the executor is not started. At most two such rounds per attempt.
    */
   private async showToJudge(task: AgentTask, show: { files?: string[]; tests?: string[] } | undefined, unconfirmed: Array<{ status: string; needs?: string }>): Promise<boolean> {
-    if (!show || !task.proof?.criteria.length) return false;
+    // The submitter's own checks are no reason to refuse: extendGivenProof adds what the judge asked for (26.12.2026).
+    if (!show || !task.workdir || task.spec.foreman || !task.proof?.criteria.length && !task.contract!.criteria.some(c => c.review === "model" && c.checkIndexes?.length)) return false;
     const attempt = task.attempts.at(-1)?.n ?? 0, old = task.asked ?? { files: [], tests: [], missing: [], attempt, rounds: 0 };
     const clean = (list: string[] | undefined, seen: string[]) => [...new Set((list ?? []).map(name => name.trim()).filter(name => name && name.length < 300 && !seen.includes(name)))].slice(0, 8);
     const files = clean(show.files, old.files), tests = clean(show.tests, old.tests), rounds = old.attempt === attempt ? old.rounds : 0;
@@ -1392,7 +1394,7 @@ export class AgentTaskService {
     const attempt = task.attempts.at(-1)?.n ?? 0, kept = task.proof;
     if (kept && kept.attempt !== attempt) dropProofPlan(task);
     const open = unplannedCriteria(task);
-    if (!open.length) return true;
+    if (!open.length) { await this.extendGivenProof(task); return true; }
     const from = task.spec.checks?.length ?? 0, plan = await planProof(task, 28 - from);
     task.proof = { attempt, at: this.iso(), from, criteria: open.map(c => c.id), labels: plan.labels, omitted: plan.omitted, packages: plan.packages, prepAttempts: 0, allowNetwork: kept?.allowNetwork };
     if (!plan.checks.length) {
@@ -1413,7 +1415,44 @@ export class AgentTaskService {
     for (const criterion of task.spec.criteria ?? []) if (task.proof.criteria.includes(criterion.id)) criterion.checkIndexes = indexes;
     task.contract!.revision += 1;
     await this.persist(task, "proof_planned", `Приёмщик сам составил план проверки: ${plan.labels.join("; ")}.`, { checks: plan.checks.length, omitted: plan.omitted });
+    await this.extendGivenProof(task);
     return true;
+  }
+
+  /**
+   * Criteria that came with their own checks: a long file is read to the end in parts, and what the judge asked for is
+   * added. The submitter's checks stay first and unchanged; dropProofPlan restores the original indexes.
+   */
+  private async extendGivenProof(task: AgentTask): Promise<void> {
+    const attempt = task.attempts.at(-1)?.n ?? 0;
+    if (task.spec.foreman || !task.workdir || task.proof?.extended) return;
+    const planned = new Set(task.proof?.criteria ?? []), given = task.contract!.criteria.filter(c => c.review === "model" && c.checkIndexes?.length && !planned.has(c.id));
+    if (!given.length) return;
+    const checks = [...(task.spec.checks ?? [])], from = checks.length, added = new Map<string, number[]>(), labels: string[] = [];
+    const attach = (criterion: string, indexes: number[]) => added.set(criterion, [...(added.get(criterion) ?? []), ...indexes]);
+    for (const file of await longFileProof(task)) {
+      const readers = given.filter(c => c.checkIndexes!.some(index => { const check = checks[index]; return check?.type === "file_content" && check.path === file.path; }));
+      if (!readers.length) continue;
+      const indexes = file.checks.map((_, index) => checks.length + index);
+      checks.push(...file.checks); labels.push(`${file.path} целиком, частей: ${file.checks.length}`);
+      for (const criterion of readers) attach(criterion.id, indexes);
+    }
+    let packages: string[] = [];
+    if (task.asked && !planned.size) {
+      const asked = await askedProof(task), indexes = asked.checks.slice(0, 22).map((_, index) => checks.length + index);
+      task.asked.missing = asked.missing; packages = asked.packages;
+      checks.push(...asked.checks.slice(0, 22)); labels.push(...asked.labels);
+      if (indexes.length) for (const criterion of given) attach(criterion.id, indexes);
+    }
+    if (checks.length === from) return;
+    task.proof ??= { attempt, at: this.iso(), from, criteria: [], labels: [], omitted: [], packages: [], prepAttempts: 0 };
+    if (!task.proof.criteria.length) { task.proof.from = from; task.proof.attempt = attempt; }
+    task.proof.extended = Object.fromEntries(given.filter(c => added.has(c.id)).map(c => [c.id, [...c.checkIndexes!]]));
+    task.proof.labels.push(...labels); task.proof.packages = [...new Set([...task.proof.packages, ...packages])];
+    task.spec.checks = checks;
+    for (const criterion of [...task.contract!.criteria, ...(task.spec.criteria ?? [])]) if (task.proof.extended[criterion.id]) criterion.checkIndexes = [...task.proof.extended[criterion.id]!, ...added.get(criterion.id)!];
+    task.contract!.revision += 1;
+    await this.persist(task, "proof_extended", `Приёмщик дополнил проверки поручения: ${labels.join("; ")}.`.slice(0, 1500), { checks: checks.length - from });
   }
 
   /** Peaks only, saved with the next change of the task: a sample is not worth a write of its own. */

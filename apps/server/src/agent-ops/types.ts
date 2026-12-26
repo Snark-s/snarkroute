@@ -297,6 +297,8 @@ export type AgentTask = {
   noticeKey?: string;
   /** The Acceptor's own plan for criteria that came without checks. */
   proof?: { attempt: number; at: string; from: number; criteria: string[]; labels: string[]; omitted: string[]; packages: string[]; prepAttempts: number; prepared?: string; allowNetwork?: boolean;
+    /** The submitter's own criteria that got more to read (long files, files the judge asked for): their original check indexes. */
+    extended?: Record<string, number[]>;
     obstacle?: { code: import("./proof-plan").ProofObstacleCode; text: string; action?: "recheck" | "allow_network"; at: string } };
   evidence?: TaskEvidence[];
   reviews?: AcceptanceReview[];

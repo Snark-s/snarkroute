@@ -9,7 +9,7 @@ import { evidenceText } from "./acceptor";
 import { defaultComputerModeState, effectiveComputerMode } from "./computer-mode";
 import type { ExecutorAdapter } from "./executors";
 import { LockManager } from "./locks";
-import { planProof, prepareEnvironment, resultFiles, PART_CHARS } from "./proof-plan";
+import { longFileProof, planProof, prepareEnvironment, resultFiles, shownText, PART_CHARS } from "./proof-plan";
 import { QuotaLedger } from "./quota-ledger";
 import { ResourceDispatcher } from "./resources";
 import { AgentOpsStore } from "./store";
@@ -303,6 +303,56 @@ describe("the base of the proof does not go stale when the main branch moves on"
       await put(tree, "app/value.js", "export const value = 3;\n");
       expect((await resultFiles(task)).files).toEqual(["app/value.js"]);
     } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+  });
+});
+
+describe("criteria that came with their own checks", () => {
+  const long = JSON.stringify({ cases: Array.from({ length: 10 }, (_, i) => ({ id: `case-${i}`, text: "я".repeat(3400) })), tail: "THE-END" });
+  const given = { isolation: "shared", acceptance: undefined, permissions: { fileWrite: true, shell: "none", network: true },
+    checks: [{ type: "file_content", path: "cases.json" }, { type: "file_content", path: "answer.md" }],
+    criteria: [{ id: "complete", description: "все кейсы", review: "model", checkIndexes: [0] }, { id: "answer", description: "отчёт", review: "model", checkIndexes: [1] }] };
+
+  it("reads a long file to its end in parts in a plain folder and keeps the submitter's checks", async () => {
+    const h = await harness(async dir => { await put(dir, "cases.json", long); await put(dir, "answer.md", "готово"); }, { review: input => {
+      const mine = input.evidence.filter(e => e.criterionId === "complete"), texts = mine.map(e => evidenceText(e, input.evidence) ?? "");
+      expect(texts.join("")).toContain("THE-END"); expect(texts.join("")).toContain("valid JSON");
+      expect(mine.filter(e => !e.truncated)).toHaveLength(Math.ceil(long.length / PART_CHARS));
+      expect(input.evidence.filter(e => e.criterionId === "answer")).toHaveLength(1);
+      return "accept";
+    } });
+    try {
+      const work = join(h.dir, "plain"); await mkdir(work);
+      const task = await h.submit({ ...given, workspace: work }); await h.send(task.id); await settled(task, "verified");
+      expect(h.run).toHaveBeenCalledTimes(1);
+      expect(task.spec.checks!.slice(0, 2)).toEqual(given.checks);
+      expect(task.proof!.extended).toEqual({ complete: [0] });
+    } finally { await h.close(); }
+  }, 120_000);
+
+  it("shows what the judge asked for although the checks were given, also in a folder git ignores", async () => {
+    let n = 0;
+    const h = await harness(async dir => { await put(dir, "cases.json", long); await put(dir, "answer.md", "готово"); await put(dir, "input.json", '{"source":"SEEN"}'); await put(dir, ".env.local", "KEY=1"); }, { review: input => {
+      const all = input.evidence.map(e => evidenceText(e, input.evidence) ?? "").join("\n");
+      if (++n === 1) { expect(all).not.toContain("SEEN"); return { files: ["input.json", ".env.local"], needs: "show" }; }
+      expect(all).toContain("SEEN"); expect(all).toContain("THE-END"); expect(all).not.toContain("KEY=1");
+      expect(input.task.asked!.missing).toEqual([".env.local"]);
+      return "accept";
+    } });
+    try {
+      const work = join(h.repo, "node_modules", "sandbox"); await mkdir(work, { recursive: true });
+      const task = await h.submit({ ...given, workspace: work }); await h.send(task.id); await settled(task, "verified");
+      expect(n).toBe(2); expect(h.run).toHaveBeenCalledTimes(1);
+    } finally { await h.close(); }
+  }, 120_000);
+
+  it("reports broken JSON of a long file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "long-"));
+    try {
+      await put(dir, "bad.json", long.slice(0, -1));
+      const plans = await longFileProof({ workdir: dir, spec: { goal: "x", checks: [{ type: "file_content", path: "bad.json" }, { type: "file_content", path: "../out.json" }] } } as never);
+      expect(plans).toHaveLength(1);
+      expect(await shownText(dir, plans[0]!.checks[0] as never)).toContain("INVALID JSON");
+    } finally { await rm(dir, { recursive: true, force: true }); }
   });
 });
 
