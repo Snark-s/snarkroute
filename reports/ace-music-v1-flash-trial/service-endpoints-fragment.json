@@ -1,0 +1,24 @@
+{
+  "_comment": [
+    "PROPOSAL, NOT APPLIED. This is the entry that would be added to the",
+    "services block of Y:/<SnarkRoute>/service-endpoints.json if the owner decides",
+    "to connect ACE Music V1 Flash after the trial. R-02 says ports live only in",
+    "that file, and the rules of this task forbid the trial from editing Workshop",
+    "configuration, so the fragment is kept here and the stand pins the same port",
+    "with `acemusic service start --port 23765`.",
+    "Checked on 27.12.2026: 23765 is not claimed by any entry in the registry and",
+    "nothing is listening on it. The whole native range 23765-23784 is free of",
+    "Workshop ports, so the service cannot drift onto one of ours.",
+    "identity: GET /api/identity answers {\"service\":\"acemusic\", \"version\", \"build\"}."
+  ],
+  "services": {
+    "ace_music": {
+      "port": 23765,
+      "protocol": "http",
+      "healthPath": "/api/identity",
+      "watch": "when_running",
+      "identity": { "field": "service", "value": "acemusic" },
+      "apiVersion": 1
+    }
+  }
+}
