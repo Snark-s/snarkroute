@@ -12,11 +12,12 @@ import { TASK_STATE_LABELS, type AgentIdentity, type AgentTask } from "../agent-
 import { redactSecrets } from "../services/errors";
 import { secretaryInbox, type SecretaryQuestion, type SecretaryQuestions } from "../services/secretary-inbox";
 import { readPublicSource, type DiscussionSource } from "./sources";
+import { canRecoverSecretaryTechnicalFailure, prepareSecretaryTechnicalRecovery, secretaryRecoveryLabel } from "./recovery";
 
 export type DiscussionInbox = { questions(fresh?: boolean): Promise<SecretaryQuestions>; answer(id: string, text: string, expected: string): Promise<SecretaryQuestions> };
 export type DiscussionMessage = { id: string; role: "owner" | "secretary" | "agent" | "system"; text: string; at: string; turnId?: string; agentId?: string; sourceIds?: string[] };
 export type DiscussionBrief = { required: string; why: string; options: string[]; recommendation: string; issues?: Array<{ id: string; title: string; why: string; options: string[]; recommendation: string }> };
-export type DiscussionTurn = { id: string; requestKey: string; text: string; kind: "message" | "autonomy"; askAgent?: boolean; taskId?: string; letterId?: string; agentAsked?: boolean; agentRequestedAt?: string; step?: number; sourceUrls?: string[]; researchRounds?: number; at: string; status: "queued" | "searching" | "responding" | "waiting_agent" | "completed" | "error"; detail?: string; error?: string };
+export type DiscussionTurn = { id: string; requestKey: string; text: string; kind: "message" | "autonomy"; askAgent?: boolean; taskId?: string; letterId?: string; agentAsked?: boolean; agentRequestedAt?: string; step?: number; sourceUrls?: string[]; researchRounds?: number; recoveryAttempts?: number; at: string; status: "queued" | "searching" | "responding" | "waiting_agent" | "completed" | "error"; detail?: string; error?: string };
 export type DiscussionDecision = { id: string; answer: string; inputAnswer?: string; rationale?: string; by: string; at: string; expectedQuestion: string; discussionUrl: string; delivery: "pending" | "delivering" | "delivered" | "unknown"; registrySaved?: boolean; letterId?: string; error?: string; parts?: Record<string, string>; deliveryAttempts?: number; nextDeliveryAt?: string };
 export type DecisionDiscussion = { key: string; question: SecretaryQuestion; taskId?: string; agentId?: string; messages: DiscussionMessage[]; turns: DiscussionTurn[]; sources: DiscussionSource[]; brief?: DiscussionBrief; decision?: DiscussionDecision; partAnswers?: Record<string, string> };
 export type DiscussionState = Record<string, DecisionDiscussion>;
@@ -187,9 +188,9 @@ export class SecretaryDiscussions {
           `Краткая переписка: ${JSON.stringify(context.messages).slice(-3000)}`
         ].filter(Boolean).join("\n\n"),
         workspace, expectedResult: "reply.json с содержательным ответом по реальному контексту и ссылками, без внешних действий.",
-        acceptance: ["Ответ объясняет конкретный вопрос и последнее сообщение владельца, опирается на context.json, честно отмечает пробелы и содержит источники для фактических утверждений.", "reply.json — корректный JSON с непустым answer; обсуждение не объявлено окончательным решением."],
+        acceptance: ["Ответ объясняет конкретный вопрос и последнее сообщение владельца, опирается на полный context.json (его нужно прочитать из рабочей папки), честно отмечает пробелы и содержит источники для фактических утверждений.", "reply.json — корректный JSON с непустым answer; обсуждение не объявлено окончательным решением."],
         checks: [{ type: "file_content", path: "reply.json" }], requirements: { kind: "analysis", quality: turn.kind === "autonomy" ? "high" : "normal" },
-        permissions: { fileWrite: true, shell: "none", network: false }, constraints: ["Записывать только reply.json в этой рабочей папке. Не менять context.json. Интернет и общение выполняет сервис через источники и общую почту."],
+        inputs: ["context.json"], permissions: { fileWrite: true, shell: "none", network: false }, constraints: ["Записывать только reply.json в этой рабочей папке. Не менять context.json. Интернет и общение выполняет сервис через источники и общую почту."],
         budget: { wallMinutes: 8, subscriptionRuns: 3 }, idempotencyKey: `secretary:discussion:${turn.id}:${turn.step ?? 0}`, allowDuplicate: true
       });
       turn.taskId = task.id; turn.status = "responding"; turn.detail = `${TASK_STATE_LABELS[task.state]}: ${task.reason}`; await this.deps.save();
@@ -229,7 +230,26 @@ export class SecretaryDiscussions {
         const task = this.deps.tasks.get(turn.taskId);
         if (!task) { turn.status = "error"; turn.error = "Задача ответа потеряна в общей очереди; переписка сохранена."; await this.deps.save(); return; }
         turn.detail = `${TASK_STATE_LABELS[task.state]}: ${task.reason}`;
-        if (["failed", "cancelled", "blocked", "unknown_outcome"].includes(task.state)) { turn.status = "error"; turn.error = `Секретарь пока не получила проверенный ответ: ${turn.detail}`; await this.deps.save(); return; }
+        if (["failed", "cancelled", "blocked", "unknown_outcome"].includes(task.state)) {
+          if (task.state === "failed" && canRecoverSecretaryTechnicalFailure(task, turn)) {
+            turn.recoveryAttempts = (turn.recoveryAttempts ?? 0) + 1;
+            turn.status = "searching";
+            turn.detail = secretaryRecoveryLabel(turn.recoveryAttempts);
+            prepareSecretaryTechnicalRecovery(task);
+            await this.deps.save();
+            try {
+              await this.deps.tasks.resolve(task.id, this.me(), "continue", "Технический отказ исполнителя без внешних действий; продолжить через штатную очередь и повторно пройти Приёмщика.");
+              turn.status = "responding";
+              turn.detail = "Возвращено в общую очередь после технического отказа; ожидаю независимую приёмку.";
+            } catch (error) {
+              turn.status = "error";
+              turn.error = `Не удалось безопасно вернуть технический отказ в очередь: ${error instanceof Error ? error.message : String(error)}`;
+            }
+            await this.deps.save();
+            return;
+          }
+          turn.status = "error"; turn.error = `Секретарь пока не получила проверенный ответ: ${turn.detail}`; await this.deps.save(); return;
+        }
         if (task.state !== "verified") { await this.deps.save(); return; }
         const reply = await this.readReply(task);
         if (!d.messages.some(m => m.role === "secretary" && m.turnId === turn.id && m.agentId === task.id)) this.message(d, "secretary", reply.answer, turn.id, { agentId: task.id, sourceIds: d.sources.map(s => s.id) });

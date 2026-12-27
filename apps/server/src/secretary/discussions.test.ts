@@ -23,7 +23,7 @@ async function fixture() {
   const submit = vi.fn(async (_identity: unknown, spec: TaskSpec) => {
     const existing = [...tasks.values()].find(t => t.spec.idempotencyKey === spec.idempotencyKey); if (existing) return { task: existing };
     const id = `t-20261109-${String(tasks.size + 1).padStart(8, "0")}`;
-    const task = { id, spec, workdir: spec.workspace, state: "queued", agentId: "app:secretary", attempts: [], reason: "В очереди", chain: { rootTaskId: id }, effects: [] } as unknown as AgentTask; tasks.set(id, task); return { task };
+    const task = { id, spec, workdir: spec.workspace, state: "queued", agentId: "app:secretary", attempts: [], reason: "В очереди", chain: { rootTaskId: id }, effects: [], excludedExecutors: {} } as unknown as AgentTask; tasks.set(id, task); return { task };
   });
   const taskService = { get: (id: string) => tasks.get(id), list: () => [...tasks.values()], submit, events: async () => [], resolve: vi.fn(async (id: string) => { tasks.get(id)!.state = "queued"; return tasks.get(id)!; }) } as unknown as AgentTaskService;
   let state: DiscussionState = {}, clock = Date.now();
@@ -133,6 +133,69 @@ describe("Secretary decision discussions", () => {
     f.tasks.get(d.turns[0].taskId!)!.state = "failed"; await f.service.tick();
     expect((await f.service.get("sheet:171")).turns[0].status).toBe("error");
     expect(f.inbox.answer).not.toHaveBeenCalled();
+  });
+
+  it("returns one own technical failure to the queue, but never retries quality, manual, cancelled, or unknown outcomes", async () => {
+    const f = await fixture();
+    await f.service.post("sheet:171", f.owner, { text: "Проверь отказ", requestKey: "technical-recovery" });
+    await f.service.tick();
+    const d = await f.service.get("sheet:171"), task = f.tasks.get(d.turns[0].taskId!)!;
+    task.attempts = [{ n: 1, executor: "jabberwock", outcome: "failed", failureClass: "process", startedAt: "now", endedAt: "now" }] as never;
+    task.state = "failed"; task.reason = "Сбой процесса";
+    await f.service.tick();
+    expect((await f.service.get("sheet:171")).turns[0]).toMatchObject({ status: "responding", recoveryAttempts: 1 });
+    expect(f.taskService.resolve).toHaveBeenCalledWith(task.id, expect.objectContaining({ id: "app:secretary" }), "continue", expect.stringContaining("Технический отказ"));
+    expect(task.spec.acceptance).toEqual([
+      "Ответ объясняет конкретный вопрос и последнее сообщение владельца, опирается на полный context.json (его нужно прочитать из рабочей папки), честно отмечает пробелы и содержит источники для фактических утверждений.",
+      "reply.json — корректный JSON с непустым answer; обсуждение не объявлено окончательным решением."
+    ]);
+    expect(task.spec.budget).toEqual({ wallMinutes: 8, subscriptionRuns: 3 });
+    expect(task.spec.idempotencyKey).toContain("secretary:discussion:");
+    expect(task.spec.inputs).toEqual(["context.json"]);
+    expect(task.spec.executor).toBeUndefined();
+    expect(task.excludedExecutors.jabberwock).toContain("технический отказ");
+
+    // The recovery marker is persisted with the discussion, so a restart cannot
+    // turn the same failed attempt into a second Secretary-level retry.
+    await (await f.restart()).tick();
+    task.state = "failed";
+    task.attempts = [{ n: 1, executor: "jabberwock", outcome: "failed", failureClass: "process", startedAt: "now", endedAt: "now" }] as never;
+    await f.service.tick();
+    expect((await f.service.get("sheet:171")).turns[0].status).toBe("error");
+    expect(f.taskService.resolve).toHaveBeenCalledTimes(1);
+
+    task.state = "failed"; task.attempts = [{ n: 2, executor: "codex_cli", outcome: "succeeded", startedAt: "now", endedAt: "now" }] as never;
+    task.reason = "Приёмщик отклонил ответ по качеству";
+    await f.service.tick();
+    expect((await f.service.get("sheet:171")).turns[0].status).toBe("error");
+    expect(f.taskService.resolve).toHaveBeenCalledTimes(1);
+
+    const f2 = await fixture();
+    await f2.service.post("sheet:171", f2.owner, { text: "Не повторяй исход", requestKey: "no-retry" });
+    await f2.service.tick();
+    const d2 = await f2.service.get("sheet:171"), task2 = f2.tasks.get(d2.turns[0].taskId!)!;
+    task2.spec.dispatch = "manual"; task2.state = "failed";
+    task2.attempts = [{ n: 1, executor: "codex_cli", outcome: "failed", failureClass: "process", startedAt: "now", endedAt: "now" }] as never;
+    await f2.service.tick();
+    expect((await f2.service.get("sheet:171")).turns[0].status).toBe("error");
+  });
+
+  it("writes a complete context before submit and keeps context-read failures terminal", async () => {
+    const f = await fixture();
+    await f.service.post("sheet:171", f.owner, { text: "Проверь доступ к контексту", requestKey: "context-contract" });
+    await f.service.tick();
+    const d = await f.service.get("sheet:171"), task = f.tasks.get(d.turns[0].taskId!)!;
+    const context = JSON.parse(await readFile(join(task.workdir!, "context.json"), "utf8"));
+    expect(context.question.question).toContain("ADAF 2027");
+    expect(task.spec.permissions).toEqual({ fileWrite: true, shell: "none", network: false });
+    expect(task.spec.constraints).toEqual(expect.arrayContaining([expect.stringContaining("Не менять context.json")]));
+
+    task.state = "failed";
+    task.reason = "Не удалось прочитать context.json";
+    task.attempts = [{ n: 1, executor: "codex_cli", outcome: "failed", failureClass: "verification", startedAt: "now", endedAt: "now" }] as never;
+    await f.service.tick();
+    expect((await f.service.get("sheet:171")).turns[0].status).toBe("error");
+    expect(f.taskService.resolve).not.toHaveBeenCalled();
   });
 
   it("actually reads requested primary sources and passes observations to a new verified step", async () => {
