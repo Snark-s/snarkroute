@@ -43,6 +43,20 @@ export function apiFailureClass(reason: string): "rate_limited" | "quota_exhaust
   return "process";
 }
 
+/** The end of a limit the provider named itself (Google: «retryDelay», the free day closes until its own midnight). */
+export function namedResetAt(reason: string, now: number): string | undefined {
+  const seconds = Number(/Google просит подождать (\d+(?:\.\d+)?)s/.exec(reason)?.[1] ?? /"retryDelay":\s*"(\d+(?:\.\d+)?)s"/.exec(reason)?.[1]);
+  return Number.isFinite(seconds) && seconds > 0 ? new Date(now + Math.ceil(seconds) * 1000 + 5_000).toISOString() : undefined;
+}
+
+/** Observations an own channel carries over a closed limit: its free day is about 20 requests, less than one task needs. */
+const SAVED_OBSERVATIONS = 40, SAVED_CHARS = 150_000;
+function savedObservations(observations: string[]): string[] {
+  const kept: string[] = []; let room = SAVED_CHARS;
+  for (const item of observations.slice(-SAVED_OBSERVATIONS).reverse()) { if (item.length > room) break; kept.unshift(item); room -= item.length; }
+  return kept;
+}
+
 export function apiTurnCostUsd(model: ApiReviewerModel, prompt: string): number | undefined {
   return model.tier === "free" ? 0 : estimateTextCostUsd(model.pricing, Math.ceil(prompt.length / 3), MAX_OUTPUT_TOKENS);
 }
@@ -104,8 +118,10 @@ export class ApiAgentExecutor implements ExecutorAdapter {
       return { ok: false, failureClass: "model_unavailable", message: "Платный API допускается только на ступенях 3–4 лестницы (D-17); вызова не было.", ...none };
     // Free models: proven by an accepted task first, models cooling after 429 or an empty answer last (free-model-health).
     const models = this.tier === "free" ? freeModelHealth.order(await this.models()) : await this.models();
-    const chosen = this.own ? context.expectedModel : undefined;
-    let model = models.find(item => item.providerModelId === context.expectedModel) ?? (chosen ? undefined : models[0]);
+    // `model` is the owner's choice (D-28); `expectedModel` is only the first model of the probe. Until 28.12.2026 the
+    // probe won here, and every task sent to Hydrogen silently ran on Helium.
+    const wanted = (this.own ? context.model : undefined) ?? context.expectedModel, chosen = this.own ? wanted : undefined;
+    let model = models.find(item => item.providerModelId === wanted) ?? (chosen ? undefined : models[0]);
     if (!model) return { ok: false, failureClass: "model_unavailable", message: this.own ? `Модель ${chosen ?? ""} сейчас не видна этому каналу. ${this.own.missing}` : this.tier === "free" ? "Бесплатной API-модели в каталоге больше нет." : "Нет платной модели с ценой и недельным лимитом.", ...none };
     const targetOf = (picked: ApiReviewerModel): LocalTextModel => ({ provider: picked.provider, providerModelId: picked.providerModelId, displayName: picked.displayName, runtimeId: "", contextTokens: picked.contextTokens });
     const budgetOf = (picked: ApiReviewerModel) => Math.max(8_000, (Math.min(MAX_CONTEXT, picked.contextTokens) - MAX_OUTPUT_TOKENS - 1_000) * 3);
@@ -123,12 +139,15 @@ export class ApiAgentExecutor implements ExecutorAdapter {
       'Отвечай ТОЛЬКО JSON без пояснений: {"actions":[{"tool":"имя","arguments":{}}],"done":false,"summary":"что сделано и что дальше"}. Независимые чтения объединяй в один ответ (до 8 действий). Когда работа сделана и проверена, верни done:true и в summary итог для Приёмщика: что изменено (файлы), что проверено, ответ на вопрос задачи.',
       `ЗАДАЧА:\n${context.prompt}`
     ].filter(Boolean).join("\n\n");
-    const observations: string[] = [];
+    const saved = this.own ? context.task.executorState?.[this.id] as { observations?: string[]; turns?: number } | undefined : undefined;
+    const observations: string[] = [...(saved?.observations ?? [])], before = saved?.turns ?? 0;
+    const remember = async (turns: number, done = false) => { if (this.own) await context.checkpoint?.(done ? { observations: [], turns: 0 } : { observations: savedObservations(observations), turns }); };
+    if (observations.length) context.log(`[${this.id}] продолжаю с хода ${before + 1}: сохранено наблюдений ${observations.length}`);
     let spentUsd = 0, modelId = model.providerModelId;
     let budgetChars = budgetOf(model);
     for (let round = 0; round < Math.min(context.maxTurns, MAX_ROUNDS); round++) {
       if (context.signal.aborted) return { ok: false, failureClass: "cancelled", message: "Отменено.", ...none, providerCostUsd: spentUsd };
-      const prompt = this.fit(instructions, observations, round, budgetChars);
+      const prompt = this.fit(instructions, observations, before + round, budgetChars);
       if (!prompt) return { ok: false, failureClass: "model_unavailable", message: "Задача не помещается в контекст модели.", model: modelId, provider: model.provider, ...none, providerCostUsd: spentUsd };
       let reservation: string | undefined;
       if (this.tier === "paid") {
@@ -157,6 +176,9 @@ export class ApiAgentExecutor implements ExecutorAdapter {
           tried.add(next.providerModelId); model = next; target = targetOf(next); modelId = next.providerModelId; budgetChars = budgetOf(next);
           continue;
         }
+        // An own channel: Google counts each model apart and names the end itself, so only this model waits, exactly till then.
+        const resetsAt = this.own && failureClass === "rate_limited" ? namedResetAt(reason, this.now()) : undefined;
+        if (resetsAt) return { ok: false, failureClass, resetsAt, quotaScope: "model", message: reason.slice(0, 500), model: modelId, provider: model.provider, ...none, providerCostUsd: spentUsd };
         // Every free model tried and cooling: a wait for the provider, not a failed approach.
         const readyAt = this.tier === "free" ? freeModelHealth.readyAt(models) : undefined;
         if (readyAt) return { ok: false, failureClass: "rate_limited", resetsAt: readyAt, message: `Все бесплатные модели заняты или не отвечают до ${readyAt}: ${reason.slice(0, 300)}`, model: modelId, provider: model.provider, ...none, providerCostUsd: spentUsd };
@@ -175,6 +197,7 @@ export class ApiAgentExecutor implements ExecutorAdapter {
         await context.onToolCall?.({ id: randomUUID(), attempt, at: new Date(this.now()).toISOString(), tool: `workspace.${action.tool}`, arguments: action.arguments, ok, result: value, provider: model.provider, model: modelId });
         observations.push(`ход ${round + 1}, ${action.tool} ${JSON.stringify(action.arguments).slice(0, 300)} → ${ok ? "ok" : "ошибка"}: ${JSON.stringify(value).slice(0, 12_000)}`);
       }
+      await remember(before + round + 1, step.done && Boolean(step.summary.trim()));
       if (step.done) {
         if (!step.summary.trim()) { observations.push("done:true без summary: опиши итог."); continue; }
         return { ok: true, message: `${model.displayName} завершил инструментальный цикл; результат проверит Приёмщик.`, summary: step.summary, model: modelId, provider: model.provider, ...none, providerCostUsd: spentUsd };
