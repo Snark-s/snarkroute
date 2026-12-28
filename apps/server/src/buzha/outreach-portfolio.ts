@@ -28,7 +28,7 @@ export const PORTFOLIO_RULES = [
 ];
 
 type LibraryEntry = { id?: unknown; category?: unknown; title?: unknown; text?: unknown; tags?: unknown; url?: unknown; private?: unknown; case?: unknown };
-type Achievement = { id?: unknown; title?: unknown; kind?: unknown; project?: unknown; date?: unknown; text?: unknown; visibility?: unknown };
+type Achievement = { id?: unknown; work_id?: unknown; honor?: unknown; title?: unknown; kind?: unknown; project?: unknown; date?: unknown; text?: unknown; visibility?: unknown };
 export type PortfolioCase = Partial<Record<"concept" | "task" | "challenges" | "solutions" | "role" | "result", string>> & { competencies?: string[]; audiences?: string[]; sources?: string[] };
 export type PortfolioWork = { id: string; title: string; url: string; summary: string; tags: string[]; achievements: { title: string; kind: string; date: string }[]; case?: PortfolioCase; free?: true };
 export type OutreachPortfolio = { available: true; observedAt: string; source: string; works: PortfolioWork[]; principles: string[]; rules: string[] };
@@ -57,18 +57,26 @@ function belongs(achievement: Achievement, work: { title: string; summary: strin
   return names.some(name => title === name || (name.includes(" ") && (title.startsWith(name + " ") || ` ${summary} `.includes(` ${name} `))));
 }
 
+/**
+ * Public achievements of one work. achievements.json is the only place where awards are kept (owner, 28.12.2026: «один
+ * источник данных»); a case never repeats them. An explicit work_id decides; without it the project's name does.
+ */
+export function publicAchievementsOf(work: { id: string; title: string; summary: string }, list: unknown[]): Array<{ id: string; title: string; kind: string; date: string }> {
+  return (list as Achievement[]).filter(a => a && a.visibility !== "private" && str(a.title) && (str(a.work_id) ? str(a.work_id) === work.id : belongs(a, work)))
+    .map(a => ({ id: str(a.id), title: str(a.honor) ? `${str(a.title)} — ${str(a.honor)}` : str(a.title), kind: str(a.kind), date: str(a.date).slice(0, 10) }));
+}
+
 export function buildOutreachPortfolio(library: unknown, achievementsFile: unknown, now = new Date()): OutreachPortfolio {
   const entries = (library as { entries?: unknown })?.entries;
   const list = (achievementsFile as { achievements?: unknown })?.achievements;
   if (!Array.isArray(entries) || !Array.isArray(list)) throw new Error("Неподдерживаемый формат библиотек PersonaCore.");
-  const achievements = (list as Achievement[]).filter(a => a && a.visibility !== "private" && str(a.title));
   const works: PortfolioWork[] = [];
   for (const e of entries as LibraryEntry[]) {
     if (!e || e.category !== "works" || e.private === true) continue;
     const title = str(e.title), url = str(e.url), summary = str(e.text);
     if (!title || !/^https:\/\/(www\.)?kozintcev\.art\//i.test(url) || EXCLUDED_WORKS.test(title + " " + summary)) continue;
     const work: PortfolioWork = { id: str(e.id) || url, title, url, summary: summary.slice(0, 600), tags: strings(e.tags).slice(0, 10),
-      achievements: achievements.filter(a => belongs(a, { title, summary })).map(a => ({ title: str(a.title), kind: str(a.kind), date: str(a.date).slice(0, 10) })).slice(0, 12) };
+      achievements: publicAchievementsOf({ id: str(e.id), title, summary }, list).map(({ title, kind, date }) => ({ title, kind, date })).slice(0, 20) };
     const c = caseOf(e.case); if (c) work.case = c;
     if (FREE_WORKS.test(title)) work.free = true;
     works.push(work);
