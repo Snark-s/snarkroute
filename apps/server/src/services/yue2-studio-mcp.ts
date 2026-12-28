@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { localServiceUrl } from "./local-service-endpoints";
@@ -23,30 +25,41 @@ export type StudioCallResult = { content: Array<Record<string, unknown>>; struct
 export const YUE2_STUDIO_RUNTIME = "yue2_studio";
 /** The one model set of the Studio, by which its own resident weights are recognised. */
 export const YUE2_STUDIO_MODEL = "yue2-studio";
-/** Measured 28.12.2026: weights and caches kept between songs take 6.6 GB. More than this is never credited. */
+/** Measured 28.12.2026: weights and caches kept between songs take up to 6.6 GB. More than this is never credited. */
 const MAX_RESIDENT_MIB = 7000;
+/** Dedicated video memory of the Studio's engine as Windows counts it per program; nvidia-smi does not tell this here. */
+const ENGINE_PROBE = "$ids=@(Get-Process -Name 'yue-server' -ErrorAction SilentlyContinue | ForEach-Object Id); $sum=0; foreach($id in $ids){ Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -Filter \"Name LIKE 'pid[_]$id[_]%'\" | ForEach-Object { $sum+=$_.DedicatedUsage } }; [math]::Round($sum/1MB)";
+async function probeEngineMiB(): Promise<number | undefined> {
+  if (process.platform !== "win32") return undefined;
+  const { stdout } = await promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ENGINE_PROBE], { windowsHide: true, timeout: 15_000, encoding: "utf8" });
+  return stdout.trim() ? Number(stdout.trim()) : undefined;
+}
 
 /**
- * The Studio keeps its models on the card for ten minutes after a song and does not say how much they take. Without this
- * its own memory counted as somebody else's, and every second song was refused. The baseline is the card's use before the
- * Studio started; the cap keeps a program that came later from being taken for the Studio.
+ * The Studio keeps its models on the card after a song and does not say how much they take. Without this its own memory
+ * counted as somebody else's, and every second song was refused. The engine's process is measured directly, so it does not
+ * matter who opened the Studio or when SnarkRoute was restarted. An unknown size is credited as nothing.
  */
 export class StudioMemory {
-  private baseline?: number;
-  /** `fresh`: the Studio is not running yet, so this is the use without it. */
-  note(usedMiB: number | undefined, fresh = false) {
-    if (usedMiB === undefined || !Number.isFinite(usedMiB)) { if (fresh) this.baseline = undefined; return; }
-    this.baseline = fresh || this.baseline === undefined ? usedMiB : Math.min(this.baseline, usedMiB);
+  private last?: { at: number; miB: number };
+  private running?: Promise<number>;
+  constructor(private readonly probe: () => Promise<number | undefined> = probeEngineMiB, private readonly now: () => number = Date.now) {}
+  /** A fresh measurement: taken before every request for the card. */
+  measure(): Promise<number> {
+    return this.running ??= this.probe().catch(() => undefined).then(value => {
+      const miB = value !== undefined && Number.isFinite(value) ? Math.max(0, Math.min(MAX_RESIDENT_MIB, value)) : 0;
+      this.last = { at: this.now(), miB };
+      return miB;
+    }).finally(() => { this.running = undefined; });
   }
-  residentMiB(usedMiB: number | undefined): number {
-    return this.baseline === undefined || usedMiB === undefined ? 0 : Math.max(0, Math.min(MAX_RESIDENT_MIB, usedMiB - this.baseline));
+  /** For status polling: never waits, older than a minute counts as unknown. */
+  recent(): number {
+    const age = this.last ? this.now() - this.last.at : Infinity;
+    if (age > 15_000) void this.measure();
+    return age <= 60_000 ? this.last!.miB : 0;
   }
 }
 const memory = new StudioMemory();
-async function usedVramMiB(): Promise<number | undefined> {
-  const { readGpuTelemetry } = await import("./local-runtime-supervisor");
-  return (await readGpuTelemetry().catch(() => undefined))?.usedMiB;
-}
 const LIGHT = /^(ui|player|equalizer|visualizer|winamp|playlist|library|journal|studio)_|_(get|cancel|dismiss)$/;
 const BLOCKED_NAME = /^(openrouter|network|problem|storage)_|_set_key$|^(settings_set|assistant_set)$/;
 // Raw clicks and keys would reach every button past this policy; emptying the trash is final;
@@ -95,7 +108,7 @@ export function registerYue2StudioRuntime() {
   registerLocalRuntimeController(YUE2_STUDIO_RUNTIME, { status: async () => {
     const s = await readYue2StudioStatus();
     const busy = yue2StudioGateway().leaseHeld;
-    const resident = s.running && s.engineReachable ? memory.residentMiB(await usedVramMiB()) : 0;
+    const resident = s.running && s.engineReachable ? memory.recent() : 0;
     return { online: s.running, state: !s.running ? (s.status === "error" ? "error" : "stopped") : busy ? "busy" : "ready", busy,
       resourceClaim: busy ? "active" : s.engineReachable ? "resident" : "none",
       ...(resident ? { residentModelIds: [YUE2_STUDIO_MODEL], residentVramMiB: { [YUE2_STUDIO_MODEL]: resident } } : {}), detail: s.error };
@@ -108,14 +121,13 @@ const defaultDeps: StudioDeps = {
   ensureRunning: async () => {
     const state = await readYue2StudioStatus();
     if (state.running) return;
-    memory.note(await usedVramMiB(), true);
     const opened = await openYue2Studio();
     if (!opened.running) throw new Error("YuE2 Studio не ответила за 30 с после запуска.");
   },
   lease: async (run) => {
     registerYue2StudioRuntime();
     const { withLocalRuntimeLease } = await import("../agent-ops");
-    memory.note(await usedVramMiB());
+    await memory.measure();
     return withLocalRuntimeLease(YUE2_STUDIO_RUNTIME, YUE2_STUDIO_MODEL, run);
   },
   delay: (ms) => new Promise(resolve => setTimeout(resolve, ms)),
