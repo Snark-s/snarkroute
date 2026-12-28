@@ -63,8 +63,13 @@ export async function resultMark(task: Pick<AgentTask, "workdir" | "worktree">):
   } catch { return undefined; }
 }
 
+/** The executor's report in the root of its worktree. The Acceptor and the Secretary read it; it never travels to main. */
+export const REPORT_FILE = "answer.md";
+/** Whether a changed path belongs to the result, and not to reports, dependencies or build output. */
+export const isResultFile = (path: string) => slash(path) !== REPORT_FILE && !IGNORED.test(slash(path));
+
 /** Files of the result: everything different from the task's base in its own worktree, or what the attempts recorded in a shared folder. */
-export async function resultFiles(task: AgentTask): Promise<{ files: string[]; base?: string; git: boolean }> {
+export async function resultFiles(task: AgentTask): Promise<{ files: string[]; report?: string; base?: string; git: boolean }> {
   const recorded = task.attempts.flatMap(attempt => attempt.changedFiles ?? []).filter(path => !path.startsWith("("));
   if (!task.workdir) return { files: [], git: false };
   const repo = Boolean(await gitTopLevel(task.workdir));
@@ -78,7 +83,10 @@ export async function resultFiles(task: AgentTask): Promise<{ files: string[]; b
     const taken = await takenFromMain(task.workdir, task.worktree.repo, base, files, start?.own);
     if (taken.size < files.length) files = files.filter(path => !taken.has(path));
   }
-  return { files: [...new Set(files.map(slash))].filter(path => !IGNORED.test(path)).sort(), base, git: repo };
+  const all = [...new Set(files.map(slash))].sort();
+  // Only a worktree is ever merged; in a shared folder answer.md may be the very thing that was ordered.
+  if (!task.worktree) return { files: all.filter(path => !IGNORED.test(path)), base, git: repo };
+  return { files: all.filter(isResultFile), ...(all.includes(REPORT_FILE) ? { report: REPORT_FILE } : {}), base, git: repo };
 }
 
 /** Files that stand exactly as the main branch had them after the base: brought over by a copy instead of a merge, not made by the task. */
@@ -211,7 +219,9 @@ export async function shownText(workdir: string, check: Extract<TaskCheck, { typ
 }
 
 export async function planProof(task: AgentTask, limit = 28): Promise<ProofPlan> {
-  const { files, base, git: repo } = await resultFiles(task);
+  const { files: result, report, base, git: repo } = await resultFiles(task);
+  // The report is not merged, but the judge reads it like any other changed file.
+  const files = report ? [...result, report] : result;
   const checks: TaskCheck[] = [], labels: string[] = [], omitted: string[] = [], packages = new Set<string>();
   const workdir = task.workdir;
   const code = files.filter(path => CODE.test(path));

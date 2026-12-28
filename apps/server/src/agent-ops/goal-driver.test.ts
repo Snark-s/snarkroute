@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FACTORY_DOWN_HOLD, GoalDriver, codeStageTask, outsideStepQuality, codeStepQuality, goalRoute, stagePrompt, trailingFailures } from "./goal-driver";
+import { FACTORY_DOWN_HOLD, GoalDriver, codeStageTask, outsideStepQuality, codeStepQuality, goalRoute, ownerQuestionFromAnswer, stagePrompt, trailingFailures } from "./goal-driver";
 import { ApiAgentExecutor } from "./api-executor";
 import { ClaudeCodeExecutor, CodexExecutor, LocalRouteExecutor, OpenCodeExecutor } from "./executors";
 import { rankExecutors } from "./router";
@@ -25,6 +25,11 @@ function fixture(goals: GoalView[], answers: Record<string, string> = {}, extra:
 }
 
 describe("goal driver (Tove pushes every goal)", () => {
+  it("parses only allowed owner questions from answer.md", () => {
+    expect(ownerQuestionFromAnswer("готово\nНУЖЕН ВЛАДЕЛЕЦ: owner_decision: Выбрать А или Б?"))
+      .toEqual({ reason: "owner_decision", question: "Выбрать А или Б?" });
+    expect(ownerQuestionFromAnswer("НУЖЕН ВЛАДЕЛЕЦ: техническая_ошибка: это не вопрос")).toBeUndefined();
+  });
   it("starts one stage per pass, for the most urgent goal without a running stage", async () => {
     const f = fixture([goal("low", { priority: 10 }), goal("busy", { priority: 90, stages: [stage("t1", "running")] }), goal("top", { priority: 70 })]);
     const pass = await f.driver.tick();

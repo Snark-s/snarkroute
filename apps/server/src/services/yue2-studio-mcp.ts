@@ -21,6 +21,32 @@ export type StudioToolClass = { kind: "read" | "light" | "gpu" | "blocked"; reas
 export type StudioCallResult = { content: Array<Record<string, unknown>>; structuredContent?: unknown; isError?: boolean };
 
 export const YUE2_STUDIO_RUNTIME = "yue2_studio";
+/** The one model set of the Studio, by which its own resident weights are recognised. */
+export const YUE2_STUDIO_MODEL = "yue2-studio";
+/** Measured 28.12.2026: weights and caches kept between songs take 6.6 GB. More than this is never credited. */
+const MAX_RESIDENT_MIB = 7000;
+
+/**
+ * The Studio keeps its models on the card for ten minutes after a song and does not say how much they take. Without this
+ * its own memory counted as somebody else's, and every second song was refused. The baseline is the card's use before the
+ * Studio started; the cap keeps a program that came later from being taken for the Studio.
+ */
+export class StudioMemory {
+  private baseline?: number;
+  /** `fresh`: the Studio is not running yet, so this is the use without it. */
+  note(usedMiB: number | undefined, fresh = false) {
+    if (usedMiB === undefined || !Number.isFinite(usedMiB)) { if (fresh) this.baseline = undefined; return; }
+    this.baseline = fresh || this.baseline === undefined ? usedMiB : Math.min(this.baseline, usedMiB);
+  }
+  residentMiB(usedMiB: number | undefined): number {
+    return this.baseline === undefined || usedMiB === undefined ? 0 : Math.max(0, Math.min(MAX_RESIDENT_MIB, usedMiB - this.baseline));
+  }
+}
+const memory = new StudioMemory();
+async function usedVramMiB(): Promise<number | undefined> {
+  const { readGpuTelemetry } = await import("./local-runtime-supervisor");
+  return (await readGpuTelemetry().catch(() => undefined))?.usedMiB;
+}
 const LIGHT = /^(ui|player|equalizer|visualizer|winamp|playlist|library|journal|studio)_|_(get|cancel|dismiss)$/;
 const BLOCKED_NAME = /^(openrouter|network|problem|storage)_|_set_key$|^(settings_set|assistant_set)$/;
 // Raw clicks and keys would reach every button past this policy; emptying the trash is final;
@@ -69,8 +95,10 @@ export function registerYue2StudioRuntime() {
   registerLocalRuntimeController(YUE2_STUDIO_RUNTIME, { status: async () => {
     const s = await readYue2StudioStatus();
     const busy = yue2StudioGateway().leaseHeld;
+    const resident = s.running && s.engineReachable ? memory.residentMiB(await usedVramMiB()) : 0;
     return { online: s.running, state: !s.running ? (s.status === "error" ? "error" : "stopped") : busy ? "busy" : "ready", busy,
-      resourceClaim: busy ? "active" : s.engineReachable ? "resident" : "none", detail: s.error };
+      resourceClaim: busy ? "active" : s.engineReachable ? "resident" : "none",
+      ...(resident ? { residentModelIds: [YUE2_STUDIO_MODEL], residentVramMiB: { [YUE2_STUDIO_MODEL]: resident } } : {}), detail: s.error };
   } });
   runtimeRegistered = true;
 }
@@ -80,13 +108,15 @@ const defaultDeps: StudioDeps = {
   ensureRunning: async () => {
     const state = await readYue2StudioStatus();
     if (state.running) return;
+    memory.note(await usedVramMiB(), true);
     const opened = await openYue2Studio();
     if (!opened.running) throw new Error("YuE2 Studio не ответила за 30 с после запуска.");
   },
   lease: async (run) => {
     registerYue2StudioRuntime();
     const { withLocalRuntimeLease } = await import("../agent-ops");
-    return withLocalRuntimeLease(YUE2_STUDIO_RUNTIME, undefined, run);
+    memory.note(await usedVramMiB());
+    return withLocalRuntimeLease(YUE2_STUDIO_RUNTIME, YUE2_STUDIO_MODEL, run);
   },
   delay: (ms) => new Promise(resolve => setTimeout(resolve, ms)),
   now: () => Date.now()

@@ -24,7 +24,7 @@ export type AutoIntegrationDeps = {
   root: string;
   store: Pick<AgentOpsStore, "readState" | "writeState">;
   tasks: { list(): AgentTask[]; workingTasks(): Array<{ id: string; title: string }>; acceptLiveLeft(id: string): Promise<AgentTask>; holdAutoMove(id: string, reason: string): Promise<void> };
-  integration: Pick<IntegrationService, "automatic" | "reconcile" | "restartProblem">;
+  integration: Pick<IntegrationService, "automatic" | "reconcile" | "restartProblem" | "syncStopped">;
   /** Heavy programs, leases and generations a restart would cut or orphan. Unreadable means busy. */
   busy: () => Promise<string[]>;
   code: () => Promise<{ head?: string; branch?: string; dirty?: boolean; stale: boolean }>;
@@ -62,6 +62,8 @@ export class AutoIntegration {
   private pending() { return this.deps.tasks.list().filter(task => task.integration?.state === "applied" && task.integration.auto && task.integration.running === "restart_required" && !task.integration.reason); }
 
   async tick(): Promise<string> {
+    // Only tells the truth about what is already merged, so it does not depend on the switch.
+    await this.deps.integration.syncStopped(this.deps.tasks.list());
     const state = await this.load();
     if (!state.enabled) return "выключено";
     const run = await this.deps.apply.latest();

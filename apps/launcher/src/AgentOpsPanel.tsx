@@ -113,7 +113,7 @@ export function useAgentOpsStatus(apiBase: string) {
   // instead of waiting for its own slower turn; the first number of a server only sets the starting point.
   const changes = data.value ? `${data.value.runtimeVersion?.startedAt ?? ""}#${data.value.queue.changes ?? ""}` : undefined;
   useEffect(() => { if (changes && queueChanged(changes)) changed(); }, [changes]);
-  return { status: data.value, error: data.detail ?? "", data };
+  return { status: data.value, error: data.detail ?? "", loading: data.state === "loading", data };
 }
 let seenChanges: string | undefined;
 /** True once per change, however many panels share the status. */
@@ -188,7 +188,7 @@ function loadLabel(reasons: string[]): string {
 function gb(mib: number) { return (mib / 1024).toFixed(1); }
 
 export function AgentOpsCard({ apiBase }: { apiBase: string }) {
-  const { status, error } = useAgentOpsStatus(apiBase);
+  const { status, error, loading } = useAgentOpsStatus(apiBase);
   return <div className="appCard cyan opsDispatcherCard"><button className="cardMain" title="Открыть диспетчер задач агентов" onClick={() => { location.href = "/agent-ops"; }}>
     <span className="cardGlow" /><span className="appIcon"><ListChecks /></span>
     <span className="appCopy"><strong>Диспетчер задач агентов</strong><small>Очередь и лимиты подписок</small></span>
@@ -196,7 +196,7 @@ export function AgentOpsCard({ apiBase }: { apiBase: string }) {
     {status?.automationPolicy ? <AutomationPolicyPanel compact apiBase={apiBase} owner={status.identity?.kind === "owner"} initialPolicy={status.automationPolicy} /> : <p className="opsQuotaSave">{error ? "Лимиты недоступны" : "Лимиты загружаются…"}</p>}
     {status?.judge ? <JudgePanel apiBase={apiBase} owner={status.identity?.kind === "owner"} initial={status.judge} /> : null}
     {status?.autoIntegration ? <AutoIntegrationSwitch apiBase={apiBase} owner={status.identity?.kind === "owner"} view={status.autoIntegration} /> : null}
-    <button type="button" className="cardFooter opsCardDetails" title="Открыть диспетчер задач агентов" onClick={() => { location.href = "/agent-ops"; }}><span className={status ? "status on" : "status"}>{status ? `${status.queue.active} незавершённых` : error ? "недоступен" : "подключается"}</span><ArrowUpRight /></button>
+    <button type="button" className="cardFooter opsCardDetails" title="Открыть диспетчер задач агентов" onClick={() => { location.href = "/agent-ops"; }}><span className={status ? "status on" : "status"}>{status ? `${status.queue.active} незавершённых` : loading ? "Диспетчер загружается" : error ? "недоступен" : "подключается"}</span><ArrowUpRight /></button>
   </div>;
 }
 
@@ -286,7 +286,7 @@ export function LockCard({ lock }: { lock: LockRecord }) {
 
 /** Visible in every section: mode, load, queue, locks, subscriptions. */
 export function AgentOpsStatusBar({ apiBase, showResources = true, ownerQuestions }: { apiBase: string; showResources?: boolean; ownerQuestions?: number | null }) {
-  const { status, error } = useAgentOpsStatus(apiBase);
+  const { status, error, loading } = useAgentOpsStatus(apiBase);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState("");
   async function setMode(value: string) {
@@ -295,7 +295,7 @@ export function AgentOpsStatusBar({ apiBase, showResources = true, ownerQuestion
     catch (reason) { setLocalError(humanError(reason)); }
     finally { setBusy(false); }
   }
-  if (!status) return <div className="opsBar" title={error}>{error ? "Диспетчер задач недоступен" : "Диспетчер задач…"}</div>;
+  if (!status) return <div className="opsBar" title={error}>{loading ? "Диспетчер загружается" : error ? "Диспетчер задач недоступен" : "Диспетчер задач…"}</div>;
   const owner = (status as AgentOpsStatus & { identity?: { kind: string } }).identity?.kind === "owner";
   const waiting = (status.queue.counts.queued ?? 0) + (status.queue.counts.waiting_window ?? 0) + (status.queue.counts.waiting_resources ?? 0) + (status.queue.counts.waiting_executor ?? 0);
   const gpu = status.resources?.gpu;
@@ -335,7 +335,7 @@ export function AgentOpsStatusBar({ apiBase, showResources = true, ownerQuestion
 }
 
 export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
-  const { status, error } = useAgentOpsStatus(apiBase);
+  const { status, error, loading } = useAgentOpsStatus(apiBase);
   const directTask = new URLSearchParams(location.search).get("task") ?? undefined;
   const [open, setOpen] = useState(directTask);
   const [handoffOpen, setHandoffOpen] = useState<string>();
@@ -366,7 +366,7 @@ export function AgentOpsPanel({ apiBase }: { apiBase: string }) {
   const setManual = (mode: Mode | null, minutes?: number) => act(`mode:${mode}`, () => call(apiBase, "/mode", { method: "PUT", body: JSON.stringify({ mode, minutes }) }));
   const saveSchedule = (rules: ScheduleRule[]) => act("schedule", () => call(apiBase, "/schedule", { method: "PUT", body: JSON.stringify({ rules }) }), "Расписание сохранено.");
 
-  if (!status) return <div className="opsWorkspace"><p className="secretarySummary">{error ? `Диспетчер задач недоступен: ${error}` : <><LoaderCircle className="spin" /> Загружаю диспетчер задач…</>}</p></div>;
+  if (!status) return <div className="opsWorkspace"><p className="secretarySummary">{loading ? <><LoaderCircle className="spin" /> Диспетчер загружается…</> : error ? `Диспетчер задач недоступен: ${error}` : <><LoaderCircle className="spin" /> Загружаю диспетчер задач…</>}</p></div>;
   const active = status.tasks.filter(task => !TERMINAL.has(task.state)).sort((a,b) => Number(b.resourceOrigin === "owner") - Number(a.resourceOrigin === "owner"));
   const finished = status.tasks.filter(task => TERMINAL.has(task.state) && !task.archivedAt);
   const archived = status.tasks.filter(task => TERMINAL.has(task.state) && task.archivedAt);

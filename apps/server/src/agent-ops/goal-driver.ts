@@ -70,6 +70,12 @@ const BASE_PAUSE_MS = 2 * 60 * 60_000, MAX_PAUSE_MS = 24 * 60 * 60_000, WAIT_PAU
 /** A goal written to start on the owner's word or after a date waits until someone attaches its first stage. */
 const WAITS_FOR_OWNER = /по слову владельца|^\s*Ждёт:/im;
 const OWNER_LINE = /^\s*НУЖЕН ВЛАДЕЛЕЦ:\s*([a-z_]+)\s*:\s*(.+)$/im;
+export function ownerQuestionFromAnswer(text: string | undefined): { reason: OwnerReason; question: string } | undefined {
+  const match = text ? OWNER_LINE.exec(text) : undefined;
+  return match && OWNER_REASONS.includes(match[1] as OwnerReason)
+    ? { reason: match[1] as OwnerReason, question: match[2]!.trim() }
+    : undefined;
+}
 const WAIT_LINE = /^\s*ЖДЁТ:\s*(.+)$/im;
 /**
  * «ИЗМЕРЕНО: <условие>: <значение> · <ID задачи>». 14–19.11.2026: accepted stages proved goal 4 three times (avatar,
@@ -275,9 +281,9 @@ export class GoalDriver {
     if (goal.ownerAnswers?.some(answer => Date.parse(answer.at) >= Date.parse(last.updatedAt))) return undefined;
     const text = stageText;
     if (!text) return undefined;
-    const owner = OWNER_LINE.exec(text);
-    if (owner && OWNER_REASONS.includes(owner[1] as OwnerReason)) {
-      await this.deps.goals.ask(goal.id, this.deps.driver, { reason: owner[1], text: owner[2].trim() });
+    const owner = ownerQuestionFromAnswer(text);
+    if (owner) {
+      await this.deps.goals.ask(goal.id, this.deps.driver, { reason: owner.reason, text: owner.question });
       return "asked";
     }
     if (WAIT_LINE.test(text)) this.waiting.set(goal.id, this.now() + WAIT_PAUSE_MS);

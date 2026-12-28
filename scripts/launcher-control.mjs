@@ -648,6 +648,8 @@ export async function startLauncherControl({
       const requireOwner = async () => {
         if (sameToken(req.headers.authorization)) return true;
         const ownerSession = req.headers['x-snarkroute-owner-session'];
+        // Nobody has refused this session: SnarkRoute could not be asked. Access stays closed, the words say why.
+        let unanswered = '';
         if (typeof ownerSession === 'string' && ownerSession) {
           try {
             const response = await fetch(`http://127.0.0.1:${apiPort}/api/agent-ops/status`, {
@@ -655,10 +657,14 @@ export async function startLauncherControl({
             });
             const body = await response.json();
             if (response.ok && body?.identity?.kind === 'owner') return true;
-          } catch {}
+            if (body?.code === 'AGENT_OPS_LOADING') unanswered = 'SnarkRoute ещё загружается. Подожди немного и повтори.';
+          } catch {
+            unanswered = 'SnarkRoute не отвечает, поэтому вход проверить нельзя. Подожди немного и повтори или открой Мастерскую ярлыком.';
+          }
         }
         const agent = req.headers['x-snarkroute-agent-token'] || req.headers['x-snarkroute-agent'];
-        reply(agent ? 403 : 401, { ok: false, error: 'Owner authorization required' });
+        if (unanswered && !agent) reply(503, { ok: false, error: unanswered });
+        else reply(agent ? 403 : 401, { ok: false, error: 'Owner authorization required' });
         return false;
       };
 

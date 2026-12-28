@@ -251,7 +251,7 @@ export function planLocalRuntimeAdmission(
   // occupies is its own and must not count as GPU pressure against itself.
   const targetHoldsItsModel = intent === "workload" && status?.online === true
     && (status.resourceClaim === "resident" || status.resourceClaim === "active");
-  const reusesResidentTextModel = targetHoldsItsModel && (target === "bonsai" || target === "ollama" || target === QWEN4_RUNTIME_ID)
+  const reusesResidentTextModel = targetHoldsItsModel && (target === "bonsai" || target === "ollama" || target === "yue2_studio" || target === QWEN4_RUNTIME_ID)
     && Boolean(requestedModelId && status?.residentModelIds?.includes(requestedModelId));
   const blockers: string[] = [];
   const warnings: string[] = [];

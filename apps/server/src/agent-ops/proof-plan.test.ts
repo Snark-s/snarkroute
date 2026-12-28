@@ -304,6 +304,25 @@ describe("the base of the proof does not go stale when the main branch moves on"
       expect((await resultFiles(task)).files).toEqual(["app/value.js"]);
     } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
   });
+
+  it("keeps the root answer.md as a task report, not a transferable result", async () => {
+    const { dir, tree, task } = await movedMain();
+    try {
+      await put(tree, "answer.md", "НУЖЕН ВЛАДЕЛЕЦ: owner_decision: выбрать А или Б\n");
+      expect(await resultFiles(task)).toMatchObject({ files: [], report: "answer.md" });
+      // It does not travel, but a task that changed nothing else must not look empty to the judge.
+      const plan = await planProof({ ...(task as object), result: { summary: "готово" }, spec: { goal: "x", requirements: { kind: "code_edit" } } } as never);
+      expect(plan.checks).toContainEqual(expect.objectContaining({ type: "change", path: "answer.md" }));
+      expect(await shownText(tree, { type: "shown", path: "answer.md" })).toContain("выбрать А или Б");
+    } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5 }); }
+  });
+
+  it("does not drop answer.md in a shared folder, where it may be the ordered result", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "shared-"));
+    try {
+      expect((await resultFiles({ workdir: dir, spec: { goal: "x" }, attempts: [{ n: 1, changedFiles: ["answer.md"] }] } as never)).files).toEqual(["answer.md"]);
+    } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5 }); }
+  });
 });
 
 describe("criteria that came with their own checks", () => {

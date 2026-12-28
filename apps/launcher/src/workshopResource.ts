@@ -2,7 +2,7 @@ export type DataState = "idle" | "loading" | "ready" | "empty" | "stale" | "unau
 export type DataSnapshot<T> = { state: DataState; value?: T; updatedAt?: number; detail?: string };
 
 export class WorkshopHttpError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 
 export const dataMessages: Record<DataState, string> = {
@@ -32,6 +32,7 @@ export function dataFailure(error: unknown): Pick<DataSnapshot<never>, "state" |
   const detail = error instanceof Error ? error.message : String(error);
   if (error instanceof WorkshopHttpError) {
     const { status } = error;
+    if (error.code === "AGENT_OPS_LOADING") return { state: "loading", detail };
     const state = status === 401 ? "unauthorized" : status === 403 ? "forbidden" : status === 429 || status >= 500 ? "unavailable" : "error";
     return { state, detail: `HTTP ${status} · ${detail}` };
   }
@@ -42,12 +43,13 @@ export async function readWorkshopJson<T>(url: string, init: RequestInit = {}, t
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
   const response = await fetch(url, { ...init, cache: "no-store", signal });
-  const body = await response.json().catch(() => undefined) as (T & { ok?: boolean; error?: string }) | undefined;
-  if (!response.ok || body?.ok === false) throw new WorkshopHttpError(response.ok ? 400 : response.status, body?.error ?? response.statusText);
+  const body = await response.json().catch(() => undefined) as (T & { ok?: boolean; error?: string; code?: string }) | undefined;
+  if (!response.ok || body?.ok === false) throw new WorkshopHttpError(response.ok ? 400 : response.status, body?.error ?? response.statusText, body?.code);
   if (body === undefined) throw new Error("Ответ не содержит JSON.");
   return body;
 }
 
+const STARTING_POLL_MS = 3000;
 type Listener<T> = { notify: () => void; interval: (data: T | undefined) => number };
 
 export class WorkshopResource<T> {
@@ -56,6 +58,8 @@ export class WorkshopResource<T> {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private request: AbortController | undefined;
   private failures = 0;
+  /** The server answers that it is still starting: ask again soon, this is not a failure to back off from. */
+  private starting = false;
   private attemptedAt: number | undefined;
   private dirty = true;
 
@@ -88,7 +92,7 @@ export class WorkshopResource<T> {
     clearTimeout(this.timer);
     if (!this.active || this.request) return;
     const interval = Math.min(...[...this.listeners].map(listener => listener.interval(this.snapshot.value)));
-    const delay = this.failures ? Math.min(300_000, Math.max(interval, 5000) * 2 ** Math.min(6, this.failures)) : interval;
+    const delay = this.starting ? STARTING_POLL_MS : this.failures ? Math.min(300_000, Math.max(interval, 5000) * 2 ** Math.min(6, this.failures)) : interval;
     if (!this.dirty && !Number.isFinite(delay)) return;
     const until = this.dirty ? 0 : Math.max(0, (this.attemptedAt ?? 0) + delay - Date.now());
     this.timer = setTimeout(() => void this.refresh(), until);
@@ -108,12 +112,13 @@ export class WorkshopResource<T> {
     try {
       const value = await this.load(request.signal);
       if (request.signal.aborted) return;
-      this.failures = 0;
+      this.failures = 0; this.starting = false;
       this.publish({ state: this.empty?.(value) ? "empty" : "ready", value, updatedAt: Date.now() });
     } catch (error) {
       if (request.signal.aborted) return;
-      this.failures++;
       const issue = dataFailure(error);
+      this.starting = issue.state === "loading";
+      if (!this.starting) this.failures++;
       const mayRetain = issue.state !== "unauthorized" && issue.state !== "forbidden";
       if (mayRetain && this.snapshot.updatedAt !== undefined) {
         this.publish({ ...this.snapshot, state: "stale", detail: issue.detail });

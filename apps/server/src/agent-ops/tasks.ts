@@ -178,6 +178,8 @@ export type TaskServiceDeps = {
   prepareLocal?: (task: AgentTask) => Promise<{ id: string; state: TaskState } | undefined>;
   /** D-28 queue boundary: re-check the owner's exact live advanced executor/model choice before starting. */
   validateManualDispatch?: (request: { executor: string; model: string; effort?: string }) => Promise<string | undefined>;
+  /** Startup observability; recovery remains one ordered operation. */
+  onStartupStage?: (name: string, durationMs: number) => void;
 };
 
 const PROBE_TTL_MS = 60_000;
@@ -281,7 +283,9 @@ export class AgentTaskService {
     const loaded = await this.deps.store.loadTasks(kind => this.loadIssues[kind]++);
     for (const task of loaded) { task.contract ??= contractFor(task.spec); task.effects ??= (task.spec.effects ?? []).map(effect => ({ ...effect, state: "pending" })); this.tasks.set(task.id, task); }
     if (this.deps.automaticProcessing === false) return;
-    await this.reconcileAfterRestart();
+    const started = performance.now();
+    try { await this.reconcileAfterRestart(); }
+    finally { this.deps.onStartupStage?.("reconcileAfterRestart", Math.round((performance.now() - started) * 100) / 100); }
     // Migrate CLI authentication outages mistakenly parked as owner questions by older versions.
     for (const task of this.tasks.values()) {
       if (isLegacyChatgptBrowserTask(task) && WAITING_STATES.has(task.state)) {
@@ -1670,6 +1674,17 @@ export class AgentTaskService {
     return task;
   }
 
+  /** Turn an accepted standalone result's explicit answer.md question into the durable owner-question state. */
+  async askAcceptedOwnerQuestion(task: AgentTask, ownerReason: OwnerReason, question: string, source: string): Promise<boolean> {
+    if (task.spec.goalId || task.state !== "verified" || task.ownerQuestionSource === source) return false;
+    task.ownerQuestionSource = source;
+    // The answer opens the next stage of accepted work: the attempts of the finished one are not counted against it.
+    task.strategyStartAttempt = task.attempts.at(-1)?.n ?? task.strategyStartAttempt;
+    task.finishedAt = undefined;
+    await this.block(task, ownerReason, question, "accepted_owner_question");
+    return true;
+  }
+
   /** Foreman's external CLI writes ONLY through this service and the caller's real identity. */
   async foremanAction(identity: AgentIdentity, input: { action: "comment" | "rank" | "priority" | "accept"; ids: string[]; text?: string; priority?: number; requestKey?: string }): Promise<void> {
     if (!input || !["comment", "rank", "priority", "accept"].includes(input.action) || input.requestKey && (typeof input.requestKey !== "string" || input.requestKey.length > 200)) throw new AgentOpsError("BAD_REQUEST", "Некорректное действие Foreman.", {}, 400);
@@ -2795,7 +2810,7 @@ export class AgentTaskService {
             await this.setState(task, task.pauseRequestedAt ? "paused" : "queued", "Продолжу сохранённый маршрут Jabberwock после восстановления резерва. Прерванные записи проверяет прежний журнал маршрута; новый маршрут не создаётся.", "restart");
           } else await this.evaluateInterrupted(task, task.callerExecution
             ? "SnarkRoute перезапущен, интерактивный допуск утрачен"
-            : "SnarkRoute перезапущен во время выполнения, процесс исполнителя уже завершён");
+            : "SnarkRoute перезапущен во время выполнения, процесс исполнителя уже завершён", { startup: true });
         }
       } else if (task.pauseRequestedAt && !TERMINAL_STATES.has(task.state)) {
         // For an accepted Foreman task the flag pauses monitoring only. Never reopen its work.
@@ -2932,7 +2947,7 @@ export class AgentTaskService {
   }
 
   /** The outcome of a run whose output we lost: decided by files and checks, never by a blind rerun. */
-  private async evaluateInterrupted(task: AgentTask, reason: string): Promise<void> {
+  private async evaluateInterrupted(task: AgentTask, reason: string, options: { startup?: boolean } = {}): Promise<void> {
     const attempt = task.attempts.at(-1);
     if (attempt) {
       attempt.endedAt ??= this.iso();
@@ -2944,6 +2959,9 @@ export class AgentTaskService {
     task.reviewPending = true;
     // Even if nothing changed on disk, an external result may exist. Read it before any retry.
     await this.setState(task, "awaiting_verification", `${reason}; исход передан независимому Приёмщику. Повтор возможен только после проверки результата и журнала действий.`, "restart");
+    // 27.12.2026: the start waited here for the checks and the judge of an interrupted task. For more than four minutes
+    // the dispatcher answered nobody and the Workshop asked the owner to log in. The first pass of the queue verifies it.
+    if (options.startup) { task.nextAttemptAt = undefined; await this.deps.store.saveTask(task); return; }
     await this.runVerification(task).catch(error => this.recoverVerificationError(task, error));
   }
 

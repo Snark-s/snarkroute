@@ -1,12 +1,15 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { planProof, prepareEnvironment, resultFiles } from "./proof-plan";
+import { isResultFile, planProof, prepareEnvironment, REPORT_FILE, resultFiles } from "./proof-plan";
 import { AgentOpsError } from "./tasks";
 import type { AgentIdentity, AgentTask, IntegrationState } from "./types";
 import { git, runCheck } from "./workspace";
 
 /** Every task writes its line into these two, so parallel results always meet here without contradicting each other. */
 const PASSPORT = ["docs/WORKSHOP-PASSPORT.md", "docs/workshop-passport.json"];
+/** Files the running server is made of: only these ask for a restart. */
+const SERVER_SOURCE = /^(apps\/server\/src|packages|scripts|config)\/|^service-endpoints\.json$/;
+const isServerSource = (path: string) => SERVER_SOURCE.test(path) && !/\.(test|spec)\.|\.md$/.test(path);
 const VERSION = /\b(\d{4}-\d{2}-\d{2})\.(\d+)\b/;
 const newer = (a: string, b: string) => { const [x, y] = [VERSION.exec(a)!, VERSION.exec(b)!]; return x[1]! > y[1]! || x[1] === y[1] && Number(x[2]) > Number(y[2]) ? a : b; };
 
@@ -16,6 +19,8 @@ const newer = (a: string, b: string) => { const [x, y] = [VERSION.exec(a)!, VERS
  */
 export class IntegrationService {
   private readonly active = new Map<string, Promise<void>>();
+  /** The main revision a stopped transfer was last compared with: git is asked again only when main moves on. */
+  private readonly comparedStops = new Map<string, string>();
   /** One integration per repository: each must be checked against the result of the previous one. */
   private queue: Promise<void> = Promise.resolve();
 
@@ -82,7 +87,8 @@ export class IntegrationService {
     await git(repo, ["worktree", "remove", "--force", folder]).catch(() => undefined);
     await git(repo, ["worktree", "add", "--detach", folder, head], 120_000);
     try {
-      const merged = rolledBack ? await this.mergeAgain(folder, rolledBack, head, commit, `Merge ${branch} again: ${task.title}`) : await git(folder, ["merge", "--no-ff", "--no-verify", "-m", `Merge ${branch}: ${task.title}`, commit], 120_000).then(() => true, () => false);
+      let merged = rolledBack ? await this.mergeAgain(folder, rolledBack, head, commit, `Merge ${branch} again: ${task.title}`) : await git(folder, ["merge", "--no-ff", "--no-verify", "-m", `Merge ${branch}: ${task.title}`, commit], 120_000).then(() => true, () => false);
+      merged = await this.keepMainReport(folder, head, merged, `Merge ${branch}: ${task.title}`);
       if (!merged && !await this.mergePassport(folder, `Merge ${branch}: ${task.title}`)) {
         const conflicts = (await git(folder, ["diff", "--name-only", "--diff-filter=U"])).split(/\r?\n/).filter(Boolean);
         return conflicts.length ? stop("conflict", `Эти файлы с тех пор изменились и в основной ветке: ${conflicts.join(", ")}. Нужно согласовать правки.`, files) : stop("failed", "Git не смог объединить ветки.", files);
@@ -107,6 +113,22 @@ export class IntegrationService {
     } finally {
       await git(repo, ["worktree", "remove", "--force", folder], 120_000).catch(() => undefined);
     }
+  }
+
+  /**
+   * Agents commit their answer.md, so the merge brings it along and two reports always conflict (YuE2-Studio, 27.12.2026).
+   * Main keeps its own report, or none. Any other conflict stays as it was.
+   */
+  private async keepMainReport(folder: string, head: string, merged: boolean, message: string): Promise<boolean> {
+    const touched = merged ? (await git(folder, ["diff", "--name-only", head, "HEAD", "--", REPORT_FILE])).trim()
+      : (await git(folder, ["ls-files", "--unmerged", "--", REPORT_FILE])).trim() || (await git(folder, ["diff", "--name-only", "--cached", head, "--", REPORT_FILE])).trim();
+    if (!touched) return merged;
+    if (await git(folder, ["cat-file", "-e", `${head}:${REPORT_FILE}`]).then(() => true, () => false)) await git(folder, ["checkout", head, "--", REPORT_FILE]);
+    else { await git(folder, ["rm", "-q", "-f", "--ignore-unmatch", "--", REPORT_FILE]); await rm(join(folder, REPORT_FILE), { force: true }); }
+    if (merged) { await git(folder, ["commit", "--amend", "--no-edit", "--no-verify", "-q", "--allow-empty"], 60_000); return true; }
+    if ((await git(folder, ["diff", "--name-only", "--diff-filter=U"])).trim()) return false;
+    await git(folder, ["commit", "--no-verify", "-q", "--allow-empty", "-m", message], 60_000);
+    return true;
   }
 
   /**
@@ -157,7 +179,7 @@ export class IntegrationService {
       const built = await runCheck({ type: "command", command: "pnpm", args: ["--filter", name, "run", "build"], isolated: true, timeoutMs: 300_000 }, repo);
       if (!built.ok) { await this.deps.record(task, { state: "applied", at: this.at(), commit, merged, files, server: true, ui: false, running: "restart_required", reason: `Код перенесён, но пакет ${name} не собрался: ${built.detail.slice(-600)}` }, "Код перенесён, но сборка пакета не прошла."); return; }
     }
-    const server = files.some(path => /^(apps\/server\/src|packages|scripts|config)\/|^service-endpoints\.json$/.test(path) && !/\.(test|spec)\.|\.md$/.test(path));
+    const server = files.some(isServerSource);
     const ui = files.some(path => /^apps\/launcher\/(src|public|index\.html)/.test(path) && !/\.(test|spec)\./.test(path));
     // The restart button replaces the server only; the page is built and published by the launcher's own command.
     if (ui) {
@@ -167,6 +189,32 @@ export class IntegrationService {
     const restart = server;
     await this.deps.record(task, { state: "applied", at: this.at(), commit, merged, files, server, ui, running: restart ? "restart_required" : "confirmed", ...(auto ? { auto } : {}) },
       restart ? "Результат в основной ветке. Чтобы он заработал, нужен перезапуск SnarkRoute." : ui ? "Результат в основной ветке, интерфейс обновлён. Обнови страницу." : "Результат в основной ветке, перезапуск не нужен.");
+  }
+
+  /**
+   * A stopped transfer whose branch somebody has since merged by hand is already done, yet its card kept asking the owner
+   * (YuE2-Studio, 27.12.2026). Cheap enough for every pass of the clock: one git call per repository while main stands still.
+   */
+  async syncStopped(tasks: AgentTask[]): Promise<void> {
+    const stopped = tasks.filter(task => task.worktree && task.integration && ["conflict", "failed", "blocked"].includes(task.integration.state) && !task.integration.rolledBack && !this.active.has(task.id));
+    const heads = new Map<string, string>(), revision = this.deps.launchedRevision?.();
+    for (const task of stopped) try {
+      const { repo, path } = task.worktree!, state = task.integration!;
+      if (!heads.has(repo)) heads.set(repo, (await git(repo, ["rev-parse", "HEAD"])).trim());
+      const main = heads.get(repo)!, episode = `${state.state}:${state.at}:${main}`;
+      if (this.comparedStops.get(task.id) === episode) continue;
+      this.comparedStops.set(task.id, episode);
+      const within = (commit: string, target: string) => git(repo, ["merge-base", "--is-ancestor", commit, target]).then(() => true, () => false);
+      const tip = (await git(path, ["rev-parse", "HEAD"])).trim();
+      if (!await within(tip, main)) continue;
+      // Something the branch does not hold yet would be lost with a closed card.
+      const loose = (await git(path, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"])).split("\0").filter(Boolean).map(line => line.slice(3));
+      if (loose.some(isResultFile)) continue;
+      const named = state.files.filter(isResultFile), files = named.length ? named : (await resultFiles(task)).files;
+      if (this.active.has(task.id) || task.integration !== state) continue;
+      const running = !files.some(isServerSource) || revision && await within(tip, revision) ? "confirmed" as const : "restart_required" as const;
+      await this.deps.record(task, { state: "applied", at: this.at(), commit: tip, merged: main, files, running }, "Результат уже был в основной ветке, карточка закрыта.");
+    } catch { /* A removed worktree says nothing about the result: the card stays as it is. */ }
   }
 
   /** After a start: which applied results does this process actually run, and which integrations did a crash interrupt. */
@@ -185,5 +233,6 @@ export class IntegrationService {
         && await git(task.worktree.repo, ["merge-base", "--is-ancestor", state.merged, revision]).then(() => true, () => false))
         await this.deps.record(task, { ...state, running: "confirmed", at: this.at() }, `Запущенный сервер содержит этот результат: ревизия ${revision.slice(0, 8)}.`);
     }
+    await this.syncStopped(tasks);
   }
 }
