@@ -362,7 +362,7 @@ export class AgentTaskService {
     const queued = activeDispatch(task)?.state === "scheduled" ? activeDispatch(task) : undefined;
     const queuedTasks = queued ? [...this.tasks.values()].filter(item => activeDispatch(item)?.state === "scheduled")
       .sort((a, b) => b.priority - a.priority || a.createdAt.localeCompare(b.createdAt)) : [];
-    const queueReason = queued ? (task.pauseRequestedAt ? "Поставлена на паузу владельцем." : this.dispatchPrecheck(task, queued.executor) ?? "Ждёт ресурсного допуска и безопасной границы запуска.") : undefined;
+    const queueReason = queued ? (task.pauseRequestedAt ? "Поставлена на паузу владельцем." : this.dispatchPrecheck(task, queued.executor, task.workdir, queued.model) ?? "Ждёт ресурсного допуска и безопасной границы запуска.") : undefined;
     return {
       view: taskView(task), integration: task.integration ?? null,
       status: handoffStatus(task), card: handoffCardView(task), manual: task.spec.dispatch === "manual",
@@ -487,14 +487,14 @@ export class AgentTaskService {
   }
 
   /** Executor, login and quota as SnarkRoute sees them now; the same checks the start makes. */
-  dispatchPrecheck(task: AgentTask, executorId: string, workdir = task.workdir): string | undefined {
+  dispatchPrecheck(task: AgentTask, executorId: string, workdir = task.workdir, model?: string): string | undefined {
     const adapter = this.adapter(executorId);
     if (!adapter) return `Исполнителя ${executorId} нет в каталоге SnarkRoute.`;
     const probe = this.probes.get(adapter.id);
     if (!probe) return `${adapter.label}: подключение ещё не проверено; повторите через минуту.`;
     if (!probe.installed) return `${adapter.label} не подключён: ${probe.detail ?? "не обнаружен"}.`;
     if (probe.authenticated === false) return `${adapter.label}: требуется авторизация — ${probe.detail ?? "нет входа по подписке"}.`;
-    const availability = this.deps.ledger.ownerAvailability(adapter.id);
+    const availability = this.deps.ledger.ownerAvailability(adapter.id, model);
     if (!availability.usable) return `${adapter.label}: ${availability.reason}`;
     if (workdir) {
       // Held keys are stored normalized; on Windows an unnormalized path differs only in case and matched nothing.
@@ -537,7 +537,7 @@ export class AgentTaskService {
     const permissionProblem = request.executor === FREEHAND_ID ? freehandPermissionProblem({ spec: { ...task.spec, permissions: { ...task.spec.permissions, ...request.permissions } } }, workdir) : undefined;
     // «В очередь» is a saved owner authorization. Dynamic availability is checked again by
     // the scheduler at the safe start boundary; immediate dispatch keeps the old refusal.
-    const refused = permissionProblem ?? (request.mode === "queue" ? undefined : this.dispatchPrecheck(task, request.executor, workdir));
+    const refused = permissionProblem ?? (request.mode === "queue" ? undefined : this.dispatchPrecheck(task, request.executor, workdir, request.model));
     if (refused) {
       await this.event(task, "handoff_refused", `Отправка не начата: ${refused}`, { executor: request.executor, model: request.model, effort: request.effort });
       throw new AgentOpsError("DISPATCH_REFUSED", refused, { executor: request.executor }, 409);
@@ -636,13 +636,13 @@ export class AgentTaskService {
     // step back for 30 seconds, and a less important task overtook it.
     const starting = [...this.tasks.values()].find(other => other !== task && ["queued", "waiting_executor", "waiting_resources"].includes(other.state)
       && activeDispatch(other)?.executor === dispatch.executor && activeDispatch(other)?.state === "sending" && activeDispatch(other)?.attemptN === undefined);
-    const availability = this.deps.ledger.ownerAvailability(dispatch.executor);
+    const availability = this.deps.ledger.ownerAvailability(dispatch.executor, dispatch.model);
     const blocked = starting ? `исполнитель сейчас принимает задачу «${starting.title}».`
       : awaited.has(dispatch.executor) ? "этого исполнителя раньше ждёт более важная задача."
-        : this.dispatchPrecheck(task, dispatch.executor, task.workdir);
+        : this.dispatchPrecheck(task, dispatch.executor, task.workdir, dispatch.model);
     if (starting || !availability.usable && availability.kind === "busy") awaited.add(dispatch.executor);
     if (blocked || !adapter) {
-      await this.queueWait(task, dispatch, blocked ?? `Исполнитель ${dispatch.executor} больше недоступен в каталоге.`, "handoff_wait_safe_moment");
+      await this.queueWait(task, dispatch, blocked ?? `Исполнитель ${dispatch.executor} больше недоступен в каталоге.`, "handoff_wait_safe_moment", { escalate: starting ? undefined : !availability.modelLimit });
       return;
     }
     const preview = await this.deps.dispatcher.preview({ ...adapter.resourceRequest(task, this.probes.get(adapter.id)), holder: task.id, agentId: task.agentId,
@@ -714,7 +714,7 @@ export class AgentTaskService {
       await this.event(task, "handoff_refused", `Отправка не состоялась: ${reason}`, { dispatchId: dispatch.id });
       await this.holdManual(task, `Отправка не состоялась: ${reason}`);
     };
-    const refused = this.dispatchPrecheck(task, dispatch.executor);
+    const refused = this.dispatchPrecheck(task, dispatch.executor, task.workdir, dispatch.model);
     if (refused) { await refuse(refused); return; }
     const adapter = this.adapter(dispatch.executor)!;
     const reconciled = await this.reconcileEffects(task);
@@ -2314,7 +2314,7 @@ export class AgentTaskService {
     attempt.error = outcome.message.slice(0, 2000);
     const failure = outcome.failureClass ?? "process";
     if (["quota_exhausted", "rate_limited", "auth", "network"].includes(failure)) {
-      this.deps.ledger.recordFailure(adapter.id, { class: failure, message: outcome.message, resetsAt: outcome.resetsAt, source: `delegated run ${task.id}` });
+      this.deps.ledger.recordFailure(adapter.id, { class: failure, message: outcome.message, resetsAt: outcome.resetsAt, source: `delegated run ${task.id}`, ...(outcome.quotaScope === "model" ? { model: outcome.model } : {}) });
     }
     await this.event(task, "executor_failed", `${adapter.label}: ${failureLabel(failure)} — ${outcome.message.slice(0, 500)}`, { failureClass: failure, changedFiles: attempt.changedFiles.slice(0, 100) });
     if (failure === "cancelled" && task.spec.dispatch !== "manual" || task.cancelRequestedAt) { await this.finish(task, "cancelled", `Отменена${attempt.changedFiles.length ? `; остались изменения в ${attempt.changedFiles.length} файлах` : ""}.`); return; }

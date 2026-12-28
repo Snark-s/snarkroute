@@ -31,6 +31,8 @@ export type ExecutorLedgerEntry = {
   lastFailure?: { class: FailureClass; at: string; message: string; simulated?: boolean };
   /** Refusals for frequency in a row without a named end: each next pause is twice as long, up to an hour. */
   rateStreak?: number;
+  /** Limits the provider counts per model (free Gemini): one closed model never closes its neighbour. */
+  modelLimits?: Record<string, { until: string; reason: string }>;
   lastSuccessAt?: string;
   lastVerifiedAt?: string;
   day: string;
@@ -174,6 +176,12 @@ export class QuotaLedger {
     return { ...structuredClone(entry), ...(quotaStale ? { quota: { ...entry.quota, state: "unknown" as const, detail: `Данные устарели (получены ${entry.quota.observedAt})` } } : {}), activeRuns: this.activeRuns(executorId), quotaStale };
   }
 
+  /** The model's own closed limit, while it lasts. */
+  modelLimit(executorId: string, model: string): { until: string; reason: string } | undefined {
+    const limit = this.entry(executorId).modelLimits?.[model];
+    return limit && Date.parse(limit.until) > this.now() ? { ...limit } : undefined;
+  }
+
   registerExternalActivity(executorId: string, count: () => number): void { this.externalActivity.set(executorId, count); }
 
   activeRuns(executorId: string): number {
@@ -207,7 +215,7 @@ export class QuotaLedger {
    * and reserves that exist to keep AUTOMATIC work off the owner's quota (owner pause, usage caps, stale-report gate).
    * Provider exhaustion, login, and concurrency still refuse, each with its own kind so the UI never mixes them up.
    */
-  ownerAvailability(executorId: string): Availability & { kind?: "auth" | "quota" | "busy" | "limit"; automation?: Availability } {
+  ownerAvailability(executorId: string, model?: string): Availability & { kind?: "auth" | "quota" | "busy" | "limit"; automation?: Availability; modelLimit?: boolean } {
     const entry = this.view(executorId);
     const family = subscriptionFamily(executorId);
     const automation = this.automationAllowance(executorId, family ? "subscription" : "free");
@@ -218,6 +226,8 @@ export class QuotaLedger {
       const label = entry.quota.state === "exhausted" ? "квота исчерпана" : entry.quota.state === "rate_limited" ? "временное ограничение частоты" : `пауза после ошибки (${entry.lastFailure?.class ?? "?"})`;
       return { usable: false, kind: quota ? "quota" : "limit", retryAt: entry.nextAttemptAt, reason: `${label} до ${entry.nextAttemptAt}` };
     }
+    const own = model ? this.modelLimit(executorId, model) : undefined;
+    if (own) return { usable: false, kind: "quota", modelLimit: true, retryAt: own.until, reason: `лимит модели ${model} закрыт до ${own.until}; продолжу сама` };
     const exhausted = entry.quota.windows?.find(window => window.usedPercent >= 100 && (!window.resetsAt || Date.parse(window.resetsAt) > this.now()));
     if (exhausted) return { usable: false, kind: "quota", retryAt: exhausted.resetsAt, reason: `квота исчерпана (${exhausted.label})${exhausted.resetsAt ? ` до ${exhausted.resetsAt}` : ""}` };
     const perExecutor = this.limits.maxConcurrentPerExecutor[executorId] ?? 1;
@@ -316,12 +326,14 @@ export class QuotaLedger {
     void this.save();
   }
 
-  recordFailure(executorId: string, failure: { class: FailureClass; message: string; resetsAt?: string; source: string; simulated?: boolean }): void {
+  recordFailure(executorId: string, failure: { class: FailureClass; message: string; resetsAt?: string; source: string; simulated?: boolean; model?: string }): void {
     const entry = this.entry(executorId);
     const now = this.now();
     const at = new Date(now).toISOString();
     entry.lastFailure = { class: failure.class, at, message: failure.message.slice(0, 500), simulated: failure.simulated };
-    if (failure.class === "quota_exhausted") {
+    if (failure.model && failure.resetsAt && ["rate_limited", "quota_exhausted"].includes(failure.class)) {
+      entry.modelLimits = { ...entry.modelLimits, [failure.model]: { until: failure.resetsAt, reason: failure.message.slice(0, 300) } };
+    } else if (failure.class === "quota_exhausted") {
       entry.quota = { state: "exhausted", resetsAt: failure.resetsAt, source: failure.source, observedAt: at, detail: failure.message.slice(0, 300), simulated: failure.simulated, ...(entry.quota.windows ? { windows: entry.quota.windows } : {}) };
       entry.nextAttemptAt = failure.resetsAt ?? new Date(now + UNKNOWN_RESET_BACKOFF_MS).toISOString();
     } else if (failure.class === "rate_limited") {

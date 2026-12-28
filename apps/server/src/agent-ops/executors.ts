@@ -94,6 +94,8 @@ export type ExecutorOutcome = {
   model?: string;
   usage?: Record<string, number>;
   resetsAt?: string;
+  /** "model": resetsAt closes only this model; the executor's other models stay open. */
+  quotaScope?: "model";
   quotaReport?: { usedPercent?: number; resetsAt?: string; exhausted?: boolean; source: string; detail?: string; windows?: Array<{ id: string; label: string; usedPercent: number; resetsAt?: string }> };
   artifactText?: string;
   provider?: string;
