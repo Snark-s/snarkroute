@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { freemem, totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { AgentRegistry, agentBrief, type AgentRecord } from "./agents";
-import { ActivityMonitor, assessOwnerActivity, type AppRule, type OwnerActivity } from "./activity";
+import { ActivityMonitor, assessOwnerActivity, type AppRule, type OwnerActivity, programsOfRuntime } from "./activity";
 import { IdleModels, type IdleModelRelease } from "./idle-models";
 import { listBridgePending, type BridgePending } from "../services/snarkbridge-policy";
 import { CallerAttribution } from "./caller-process";
@@ -183,8 +183,8 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   let idleModels: IdleModels | undefined;
   activityMonitor.onSample = sample => { tasks?.recordLoad(sample); if (idleModels) void ownerActivity({ heavyLeaseActive: true }).then(now => idleModels?.check(now, activityMonitor.recent())).catch(() => undefined); };
   activityMonitor.start();
-  const ownerActivity = async (context: { heavyLeaseActive: boolean }): Promise<OwnerActivity> =>
-    assessOwnerActivity(activityMonitor.recent(), { ownerApps: modeState.ownerApps, appRules: modeState.appRules, ownProcessNames: OWN_PROCESS_NAMES, heavyLeaseActive: context.heavyLeaseActive });
+  const ownerActivity = async (context: { heavyLeaseActive: boolean; runtimeId?: string }): Promise<OwnerActivity> =>
+    assessOwnerActivity(activityMonitor.recent(), { ownerApps: modeState.ownerApps, appRules: modeState.appRules, ownProcessNames: [...OWN_PROCESS_NAMES, ...programsOfRuntime(context.runtimeId)], heavyLeaseActive: context.heavyLeaseActive });
 
   const inlineHolders = new Set<string>();
   let tasks: AgentTaskService | undefined;

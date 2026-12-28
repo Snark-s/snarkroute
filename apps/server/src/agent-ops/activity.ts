@@ -89,6 +89,13 @@ export async function sampleActivity(): Promise<ActivitySample> {
 }
 
 /**
+ * Programs the owner also uses by hand, so their load normally counts as his. Only a request to the very same runtime
+ * looks past it: the load is averaged over the last samples, and the song just finished kept the next one out (28.12.2026).
+ */
+const RUNTIME_PROGRAMS: Record<string, string[]> = { yue2_studio: ["yue-server", "yue2-studio"] };
+export const programsOfRuntime = (runtimeId?: string): string[] => runtimeId ? RUNTIME_PROGRAMS[runtimeId] ?? [] : [];
+
+/**
  * Decides whether background heavy work should wait. `ownProcessNames` are
  * SnarkRoute's own runtimes (their load is ours, already covered by leases);
  * `heavyLeaseActive` means some GPU load is expected from our own work.
