@@ -94,21 +94,28 @@ describe("the Studio's own memory between songs (28.12.2026: every second song w
       residentModelIds: [YUE2_STUDIO_MODEL], residentVramMiB: { [YUE2_STUDIO_MODEL]: residentMiB } }]
   } as unknown as LocalRuntimeSnapshot, "workload", YUE2_STUDIO_MODEL);
 
-  it("credits what the Studio itself took and lets the next song in, with the numbers of that night", () => {
-    const memory = new StudioMemory(); memory.note(2171, true);
+  it("credits what the engine really holds and lets the next song in, with the numbers of that night", async () => {
+    let held: number | undefined = 6629, now = 0;
+    const memory = new StudioMemory(async () => held, () => now);
     expect(admission(8800, 0).allowed).toBe(false);
-    expect(memory.residentMiB(8800)).toBe(6629);
-    expect(admission(8800, memory.residentMiB(8800)).allowed).toBe(true);
-    // Unloaded after ten minutes: nothing is credited beyond what is really held.
-    expect(memory.residentMiB(3060)).toBe(889);
+    expect(memory.recent()).toBe(0);
+    // No baseline is needed: the Studio may have been open long before this server started.
+    expect(await memory.measure()).toBe(6629);
+    expect(admission(8800, memory.recent()).allowed).toBe(true);
+    held = 40;
+    expect(await memory.measure()).toBe(40);
+    now = 61_000;
+    expect(memory.recent()).toBe(0);
   });
-  it("still refuses when another program has taken the card, and credits nothing without a baseline", () => {
-    const memory = new StudioMemory();
-    expect(memory.residentMiB(8800)).toBe(0);
-    memory.note(2171, true);
-    expect(memory.residentMiB(14000)).toBe(7000);
-    expect(admission(14000, memory.residentMiB(14000)).allowed).toBe(false);
-    memory.note(undefined, true);
-    expect(memory.residentMiB(8800)).toBe(0);
+  it("still refuses when another program has taken the card, and credits nothing when the size is unknown", async () => {
+    let probe: () => Promise<number | undefined> = async () => 14000;
+    const memory = new StudioMemory(() => probe());
+    expect(await memory.measure()).toBe(7000);
+    probe = async () => 4205;
+    expect(admission(14000, await memory.measure()).allowed).toBe(false);
+    probe = async () => undefined;
+    expect(await memory.measure()).toBe(0);
+    probe = async () => { throw new Error("no counters"); };
+    expect(await memory.measure()).toBe(0);
   });
 });
