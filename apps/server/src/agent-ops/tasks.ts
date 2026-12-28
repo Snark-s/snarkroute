@@ -35,6 +35,7 @@ import { isOldTest, OLD_TEST_MS } from "./executor-performance";
 import { changedPaths, createWorktree, gitTopLevel, killProcessTree, processAlive, processImage, runCheck, snapshotWorkspace } from "./workspace";
 import { beginModelSelectionShadow, observeModelSelectionReview } from "./model-selection-shadow";
 import { activeDispatch, buildContinuationPrompt, buildHandoffPrompt, currentHandoffPrompt, handoffCardView, handoffStatus, HANDOFF_PROMPT_MAX, HANDOFF_VERSIONS_MAX, HandoffSpecError, validateHandoffSpec } from "./handoff";
+import { namedExecutor, type NamedExecutor } from "./owner-executor-choice";
 
 /**
  * Keys of Buzha's write-ahead effects: browser actions (tool:), her SMS reply and her Gmail reply. Until 11.11.2026
@@ -177,6 +178,8 @@ export type TaskServiceDeps = {
   preferredTier?: () => "local" | "subscription";
   prepareLocal?: (task: AgentTask) => Promise<{ id: string; state: TaskState } | undefined>;
   /** D-28 queue boundary: re-check the owner's exact live advanced executor/model choice before starting. */
+  /** A usable model of the executor the owner named in words; throws with the reason when there is none. */
+  chooseManualDispatch?: (named: NamedExecutor, preferredModel?: string) => Promise<{ executor: string; model: string; effort?: string }>;
   validateManualDispatch?: (request: { executor: string; model: string; effort?: string }) => Promise<string | undefined>;
   /** Startup observability; recovery remains one ordered operation. */
   onStartupStage?: (name: string, durationMs: number) => void;
@@ -251,6 +254,10 @@ export class AgentTaskService {
   private goals?: { assertCanAttach(goalId: string, identity: AgentIdentity): void; closedState?(goalId: string): string | undefined; ownerGoal?(goalId: string): boolean };
 
   constructor(private readonly deps: TaskServiceDeps) {}
+
+  setManualDispatchChooser(chooser: NonNullable<TaskServiceDeps["chooseManualDispatch"]>): void {
+    this.deps.chooseManualDispatch = chooser;
+  }
 
   setManualDispatchValidator(validator: NonNullable<TaskServiceDeps["validateManualDispatch"]>): void {
     this.deps.validateManualDispatch = validator;
@@ -1643,12 +1650,32 @@ export class AgentTaskService {
       if (task.callerExecution || isLegacyChatgptBrowserTask(task)) {
         throw new AgentOpsError("CALLER_TASK", "Поручение закреплено за вызвавшим его клиентом. Диспетчер не назначает ему исполнителя.");
       }
+      // The queue asked «выберите другого исполнителя»: the owner's words are that choice, not a note beside the old one.
+      const open = activeDispatch(task);
+      const queued = action === "continue" && task.spec.dispatch === "manual" && open?.state === "scheduled" && open.attemptN === undefined ? open : undefined;
+      const named = queued && identity.kind === "owner" ? namedExecutor(note) : undefined;
+      const target = queued && named && (named.executor !== queued.executor || named.model && named.model !== queued.model)
+        ? await this.deps.chooseManualDispatch?.(named, task.handoff!.dispatches.filter(item => item.executor === named.executor).at(-1)?.model) : undefined;
+      if (queued && (activeDispatch(task) !== queued || queued.attemptN !== undefined || queued.state !== "scheduled" || task.cancelRequestedAt)) throw new AgentOpsError("BAD_STATE", "Пока решение передавалось, отправка изменилась. Обнови карточку.", {}, 409);
       // No await between this receipt and setState's task mutation/save; both reach the same task.json.
       if (decision) (task.ownerDecisions ??= []).push({ id: decision.id, by: identity.id, at: this.iso(), discussionUrl: decision.discussionUrl, answer: note ?? "" });
       if (action === "continue") task.spec.onPartial = "continue";
       if(note?.trim())task.nextStep=`Уточнение поручителя (${identity.id}): ${note.trim()}${task.nextStep?`\nПредыдущий следующий шаг и незавершённые требования: ${task.nextStep}`:""}`;
       if (action === "requeue") task.excludedExecutors = {};
       this.deps.locks.releaseOwner(task.id);
+      if (queued) {
+        // A fresh two-hour patience after every answer: the old counter blocked the task again in the same second.
+        queued.waitingSince = undefined; task.ownerReason = undefined; task.nextAttemptAt = undefined; task.reviewPending = false;
+        const next = target ? { ...queued, id: randomUUID(), requestKey: `answer:${decision?.id ?? randomUUID()}`, by: identity.id, requestedAt: this.iso(), executor: target.executor, model: target.model, effort: target.effort, auto: undefined, state: "scheduled" as const } : queued;
+        if (target) {
+          queued.state = "withdrawn"; queued.endedAt = this.iso(); queued.reason = `Владелец выбрал ${target.executor} · ${target.model}.`;
+          task.handoff!.dispatches.push(next); task.spec.executor = target.executor; delete task.excludedExecutors[target.executor];
+          task.strategy = `manual-${task.handoff!.dispatches.length}`; task.strategyStartAttempt = task.attempts.at(-1)?.n ?? 0;
+        }
+        await this.setState(task, "paused", `В очереди: ${next.executor} · ${next.model}. ${target ? `Исполнитель сменён по ответу владельца (был ${queued.executor} · ${queued.model}).` : "Ответ владельца записан, жду исполнителя дальше."}${note?.trim() ? ` Ответ: ${note.trim()}` : ""}`.slice(0, 3000), "resolved", { dispatchId: next.id, executor: next.executor, model: next.model });
+        this.kick();
+        return task;
+      }
       const chosen = task.handoff?.dispatches.at(-1);
       if (task.spec.dispatch === "manual" && action === "continue" && chosen && chosen.attemptN !== undefined) {
         // The answer goes to the executor the owner had chosen. The old dispatch is over, even if a restart left it open.

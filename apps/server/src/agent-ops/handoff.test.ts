@@ -13,6 +13,7 @@ import { defaultComputerModeState, effectiveComputerMode } from "./computer-mode
 import type { ExecutorAdapter, ExecutorRunContext } from "./executors";
 import { quotaView } from "./advanced-executors";
 import { AdvancedDispatch } from "./advanced-transports";
+import { namedExecutor } from "./owner-executor-choice";
 import { buildContinuationPrompt, handoffCardView, handoffStatus } from "./handoff";
 import { taskView } from "./task-view";
 import { parseDispatchRequest, preparedTaskSpec } from "../routes/advanced-dispatch";
@@ -781,6 +782,42 @@ describe("D-28 «В очередь»: сохранённая авторизац�
       expect(task.handoff!.dispatches[0]).toMatchObject({ state: "scheduled", executor: "codex_cli", model: "gpt-x", deferred: true });
     } finally { await h.close(); }
   }, 45_000);
+
+  it.each([
+    ["Переключи на чаижпт\n\nОбсуждение и обоснование: /api/x\nРешение: decision-1", "codex_cli"], ["Возьми кодекс вместо гидрогенума", "codex_cli"], ["с Гидрогена на Codex", "codex_cli"], ["ChatGPT", "codex_cli"],
+    ["не Codex, а Клода", "claude_code"], ["пусть делает гидроген", "gemini-4-hydrogen"], ["лучше Гелием", "gemini-helium"],
+    ["Codex или Claude", undefined], ["не бери кодекс", undefined], ["подожди Гидроген", undefined], ["продолжай", undefined], ["", undefined]
+  ])("слова владельца «%s» → %s", (note, expected) => {
+    const named = namedExecutor(note); expect(named?.model ?? named?.executor).toBe(expected);
+  });
+
+  it("ответ «возьми Клода» переключает застрявшую отправку, а «продолжай» даёт ей новое время, а не тот же вопрос", async () => {
+    const h = await harness();
+    try {
+      const { task } = await h.service.submit(h.agent, spec(h.work));
+      h.ledger.recordQuotaReport("codex_cli", { source: "fixture", windows: [{ id: "five_hour", label: "5 часов", usedPercent: 100, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] });
+      await h.advanced.dispatch(task.id, h.owner, { executor: "codex_cli", model: "gpt-x", requestKey: "switch-1", mode: "queue" });
+      const stuck = async () => {
+        await vi.waitFor(() => expect(task.reason).toMatch(/квота исчерпана/), { timeout: 20_000 });
+        task.handoff!.dispatches[0]!.waitingSince = new Date(Date.now() - 2 * 60 * 60_000 - 1_000).toISOString(); h.service.kick();
+        await vi.waitFor(() => expect(task.state).toBe("blocked"), { timeout: 20_000 });
+      };
+      await stuck();
+      await h.service.resolve(task.id, h.owner, "continue", "продолжай");
+      await vi.waitFor(() => expect(task.reason).toMatch(/В очереди: .*квота исчерпана/), { timeout: 20_000 });
+      expect(task.state).toBe("paused"); expect(h.calls).toHaveLength(0);
+      await stuck();
+      // An agent's words never choose for the owner.
+      await h.service.resolve(task.id, h.agent, "continue", "возьми Клода");
+      expect(task.handoff!.dispatches).toHaveLength(1);
+      await stuck();
+      await h.service.resolve(task.id, h.owner, "continue", "Возьми Клода вместо Кодекса");
+      expect(task.handoff!.dispatches[0]).toMatchObject({ state: "withdrawn", executor: "codex_cli" });
+      await vi.waitFor(() => expect(h.claude.run).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+      expect(h.calls[0]).toMatchObject({ model: "sonnet" }); expect(h.codex.run).not.toHaveBeenCalled();
+      expect(task.handoff!.dispatches[1]).toMatchObject({ executor: "claude_code", by: h.owner.id, promptVersion: task.handoff!.dispatches[0]!.promptVersion });
+    } finally { await h.close(); }
+  }, 60_000);
 
   it("режим «Компьютер свободен» держит очередь, пока компьютер нужен владельцу", async () => {
     const h = await harness();

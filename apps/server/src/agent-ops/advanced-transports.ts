@@ -50,6 +50,20 @@ export class AdvancedDispatch {
       probes: () => deps.tasks.probeSnapshot(), refreshProbes: () => deps.tasks.refreshExecutorProbes(true),
       runningTasks: () => deps.tasks.list({ states: ["running"], limit: 1000 }).map((task: AgentTask) => ({ id: task.id, executor: task.executor })) });
     deps.tasks.setManualDispatchValidator(request => this.validateSelection(request));
+    deps.tasks.setManualDispatchChooser((named, preferred) => this.choose(named, preferred));
+  }
+
+  /** The owner named an executor in words: his named model, else the one he used for this task, else the first live one. */
+  private async choose(named: { executor: string; model?: string }, preferred?: string): Promise<{ executor: string; model: string; effort?: string }> {
+    const refuse = (reason: string) => new AgentOpsError("DISPATCH_REFUSED", `Переключить на ${named.executor} не удалось: ${reason}`, {}, 409);
+    const member = (await this.executors.list()).find(item => item.id === named.executor), transport = this.executors.transport(named.executor);
+    if (!member || !transport) throw refuse("его нет в списке продвинутых исполнителей.");
+    if (!member.enabled) throw refuse("он отключён в настройках.");
+    const models = await transport.models().catch(error => { throw refuse(`список моделей недоступен (${error instanceof Error ? error.message : error}).`); });
+    const live = models.filter(item => item.available);
+    const model = named.model ? live.find(item => item.id === named.model) : live.find(item => item.id === preferred) ?? live[0];
+    if (!model) throw refuse(named.model ? `модель ${named.model} сейчас недоступна.` : "доступных моделей нет.");
+    return { executor: named.executor, model: model.id, ...(model.defaultEffort && model.efforts.includes(model.defaultEffort) ? { effort: model.defaultEffort } : {}) };
   }
 
   private async validateSelection(request: { executor: string; model: string; effort?: string }): Promise<string | undefined> {
