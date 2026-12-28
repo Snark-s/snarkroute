@@ -88,6 +88,87 @@ describe("D-36: checked results reach the running Workshop by themselves", () =>
     await pass(); expect(done.integration).toMatchObject({ state: "applied", running: "confirmed" }); expect(starts).toEqual([]);
   });
 
+  it("does not transfer the executor report answer.md or let it conflict with main", async () => {
+    const task = await add("answer-only", { "answer.md": "НУЖЕН ВЛАДЕЛЕЦ: owner_decision: выбрать А или Б\n" });
+    await put(repo, "answer.md", "отчёт основной ветки\n"); git(repo, "add", "answer.md"); git(repo, "commit", "-qm", "основной отчёт");
+    await integration.start(task.id, { kind: "owner", id: "owner" } as never); await integration.drain();
+    expect(task.integration, task.integration?.reason).toMatchObject({ state: "applied", files: [] });
+    expect(await readFile(join(repo, "answer.md"), "utf8")).toBe("отчёт основной ветки\n");
+  });
+
+  it("keeps the report of main when the agent has committed its own (YuE2-Studio, 27.12.2026)", async () => {
+    const task = await add("committed", { "answer.md": "отчёт задачи\n", "docs/new.md": "смета\n" });
+    git(task.worktree!.path, "add", "."); git(task.worktree!.path, "commit", "-qm", "этап 1");
+    await put(repo, "answer.md", "отчёт основной ветки\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "чужой отчёт");
+    await integration.start(task.id, { kind: "owner", id: "owner" } as never); await integration.drain();
+    expect(task.integration, task.integration?.reason).toMatchObject({ state: "applied", files: ["docs/new.md"], running: "confirmed" });
+    expect(await readFile(join(repo, "answer.md"), "utf8")).toBe("отчёт основной ветки\n");
+    expect(await readFile(join(repo, "docs/new.md"), "utf8")).toBe("смета\n");
+    expect(git(repo, "log", "-1", "--format=%P").split(" ")).toHaveLength(2);
+
+    // Without a conflict git would have carried the report over silently.
+    git(repo, "rm", "-q", "answer.md"); git(repo, "commit", "-qm", "отчёт убран");
+    const next = await add("silent", { "answer.md": "ещё отчёт\n", "docs/next.md": "этап 2\n" });
+    git(next.worktree!.path, "add", "."); git(next.worktree!.path, "commit", "-qm", "этап 2");
+    await integration.start(next.id, { kind: "owner", id: "owner" } as never); await integration.drain();
+    expect(next.integration, next.integration?.reason).toMatchObject({ state: "applied", files: ["docs/next.md"] });
+    expect(git(repo, "ls-files", "answer.md")).toBe(""); expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+
+  it("still stops on a real conflict that comes together with the report", async () => {
+    const task = await add("both", { "answer.md": "отчёт задачи\n", "docs/a.md": "версия задачи\n" });
+    git(task.worktree!.path, "add", "."); git(task.worktree!.path, "commit", "-qm", "этап");
+    await put(repo, "answer.md", "отчёт\n"); await put(repo, "docs/a.md", "версия основной ветки\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "main");
+    const head = git(repo, "rev-parse", "HEAD");
+    await integration.start(task.id, { kind: "owner", id: "owner" } as never); await integration.drain();
+    expect(task.integration).toMatchObject({ state: "conflict" }); expect(task.integration!.reason).toContain("docs/a.md"); expect(task.integration!.reason).not.toContain("answer.md");
+    expect(git(repo, "rev-parse", "HEAD")).toBe(head);
+  });
+
+  it("closes the card by the clock when the stopped branch is merged by hand on a running server", async () => {
+    const task = await add("by-hand", { "answer.md": "отчёт\n", "docs/report.md": "смета\n" });
+    git(task.worktree!.path, "add", "."); git(task.worktree!.path, "commit", "-qm", "этап 1");
+    task.integration = { state: "conflict", at: "2026-12-27T10:07:00.000Z", files: ["answer.md", "docs/report.md"], reason: "answer.md" };
+    await auto.set(false); await auto.tick();
+    expect(task.integration.state).toBe("conflict"); expect(taskView(task)).toMatchObject({ needsOwner: true });
+    git(repo, "merge", "-q", "--no-ff", "-m", "вручную", "by-hand");
+    await auto.tick();
+    // Only documents: the server that started before the merge has nothing to load.
+    expect(task.integration).toMatchObject({ state: "applied", running: "confirmed", files: ["docs/report.md"] });
+    expect(taskView(task)).toMatchObject({ status: "done", needsOwner: false });
+  });
+
+  it("keeps a conflict in a real result file stopped while answer.md alone is ignored", async () => {
+    const task = await add("mixed", { "answer.md": "отчёт задачи\n", "docs/result.md": "версия задачи\n" });
+    await put(repo, "docs/result.md", "версия основной ветки\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "основной результат");
+    await integration.start(task.id, { kind: "owner", id: "owner" } as never); await integration.drain();
+    expect(task.integration?.state).toBe("conflict");
+    expect(task.integration?.files).toContain("docs/result.md");
+    expect(task.integration?.files).not.toContain("answer.md");
+  });
+
+  it("reconciles a stopped transfer already merged into main, but protects dirty results and rolled back work", async () => {
+    const merged = await add("already-merged", { "apps/server/src/already.mjs": "export const yes = 1;\n" });
+    git(merged.worktree!.path, "add", "."); git(merged.worktree!.path, "commit", "-qm", "accepted result");
+    git(repo, "merge", "-q", "--ff-only", "already-merged"); launched = git(repo, "rev-parse", "HEAD");
+    merged.integration = { state: "conflict", at: "2026-12-27T10:00:00.000Z", files: ["apps/server/src/already.mjs"], reason: "old conflict" };
+    await integration.reconcile(tasks);
+    expect(merged.integration).toMatchObject({ state: "applied", running: "confirmed" });
+
+    const dirty = await add("dirty-result", { "apps/server/src/dirty.mjs": "export const dirty = 1;\n" });
+    git(dirty.worktree!.path, "add", "."); git(dirty.worktree!.path, "commit", "-qm", "dirty result");
+    git(repo, "merge", "-q", "--ff-only", "dirty-result");
+    await put(dirty.worktree!.path, "apps/server/src/uncommitted.mjs", "export const no = 1;\n");
+    dirty.integration = { state: "failed", at: "2026-12-27T10:01:00.000Z", files: ["apps/server/src/dirty.mjs"], reason: "old failure" };
+    await integration.reconcile(tasks); expect(dirty.integration.state).toBe("failed");
+
+    const rolled = await add("rolled-back", { "apps/server/src/rolled.mjs": "export const rolled = 1;\n" });
+    git(rolled.worktree!.path, "add", "."); git(rolled.worktree!.path, "commit", "-qm", "rolled result");
+    git(repo, "merge", "-q", "--ff-only", "rolled-back");
+    rolled.integration = { state: "blocked", at: "2026-12-27T10:02:00.000Z", files: ["apps/server/src/rolled.mjs"], rolledBack: git(repo, "rev-parse", "HEAD"), reason: "rolled back" };
+    await integration.reconcile(tasks); expect(rolled.integration.state).toBe("blocked");
+  });
+
   it("closes a merged result whose list still names a file the task has already removed", async () => {
     await put(repo, "scripts/scaffold.cjs", "console.log('одноразовые леса');\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "scaffold");
     const done = await add("gone", { "apps/server/src/g.mjs": "1;\n" });

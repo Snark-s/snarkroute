@@ -34,7 +34,7 @@ import { LockManager } from "./locks";
 import { defaultCpuCount, ResourceDispatcher, type Decision, type Lease, type ResourceRequest, type RuntimeAdmissionCheck, type Telemetry } from "./resources";
 import { AgentOpsStore } from "./store";
 import { GoalService } from "./goals";
-import { GoalDriver, STEP_CONTRACT_FIXED_AT, codeStageTask } from "./goal-driver";
+import { GoalDriver, STEP_CONTRACT_FIXED_AT, codeStageTask, ownerQuestionFromAnswer } from "./goal-driver";
 import { ApiReviewerExecutor, reviewCostUsd, type ApiReviewerModel, type ApiTextCall } from "./api-reviewer";
 import { ProviderPrices } from "./provider-prices";
 import { openRouterPricingCachePath, polzaPricingCachePath } from "../server-paths";
@@ -82,6 +82,19 @@ import type { AgentIdentity, ComputerMode } from "./types";
 
 export type AgentOps = Awaited<ReturnType<typeof createAgentOps>>;
 
+export type AgentOpsStartup = { state: "loading" | "ready" | "failed"; startedAt: string; finishedAt?: string; stages: Record<string, number>; error?: string };
+let startup: AgentOpsStartup | undefined;
+let startupStages: Record<string, number> | undefined;
+
+export function agentOpsStartup(): AgentOpsStartup | undefined { return startup; }
+export const SLOW_STAGE_MS = 5000;
+const startupSlow = (boot: AgentOpsStartup) => Object.values(boot.stages).some(ms => ms > SLOW_STAGE_MS);
+/** One line of the server log per start: what the dispatcher spent its time on. */
+export function startupLine(boot: AgentOpsStartup): string {
+  const total = Date.parse(boot.finishedAt ?? "") - Date.parse(boot.startedAt), slow = Object.entries(boot.stages).filter(([, ms]) => ms > SLOW_STAGE_MS).map(([name]) => name);
+  return `[agent-ops] dispatcher ${boot.state} in ${total} ms: ${Object.entries(boot.stages).map(([name, ms]) => `${name}=${Math.round(ms)}ms`).join(" ")}${slow.length ? ` WARNING slow: ${slow.join(", ")}` : ""}${boot.error ? ` ERROR ${boot.error}` : ""}`;
+}
+
 type TextRunner = (model: LocalTextModel, prompt: string, signal: AbortSignal, options?: { title?: string; maxTokens?: number; allowPaid?: boolean }) => Promise<BuzhaTextResult & { costUsd?: number }>;
 let textRunner: TextRunner | undefined;
 
@@ -98,6 +111,12 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     throw new Error("Disabling task processing requires explicitly supplied adapters.");
   }
   const directory = options.directory ?? agentOpsDataDirectory();
+  const stages: Record<string, number> = {};
+  startupStages = stages;
+  const stage = async <T>(name: string, work: () => Promise<T>): Promise<T> => {
+    const started = performance.now();
+    try { return await work(); } finally { stages[name] = Math.round((performance.now() - started) * 100) / 100; }
+  };
   const store = new AgentOpsStore(directory);
   const runtimeVersion:{pid:number;startedAt:string;node:string;gitRevision?:string;branch?:string;dirtySourceFiles:string[];source:string}={pid:process.pid,startedAt:new Date().toISOString(),node:process.version,dirtySourceFiles:[],source:"captured at agent-ops initialization"};
   if(!options.adapters) try {
@@ -196,7 +215,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     },
     persist: state => store.writeState("leases", state)
   });
-  dispatcher.restore(await store.readState("leases", {}));
+  await stage("dispatcher.restore", async () => dispatcher.restore(await store.readState("leases", {})));
 
   const releasedModels = (await store.readState<{ releases?: IdleModelRelease[] }>("idle-models", {})).releases ?? [];
   // Test queues have no real runtimes and never unload anything.
@@ -208,14 +227,14 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     ownProcesses: OWN_PROCESS_NAMES.filter(name => !["codex", "claude"].includes(name)), save: releases => store.writeState("idle-models", { releases })
   }, releasedModels);
 
-  const ledger = options.ledger ?? await sharedQuotaLedgerReady();
+  const ledger = options.ledger ?? await stage("quotaLedger.ready", () => sharedQuotaLedgerReady());
   for (const id of ["buzha_codex", "buzha_claude"]) ledger.correctTaskBudgetFailure(id);
-  const subscriptions = await Promise.all([import("../services/claude-subscription"), import("../services/chatgpt-subscription")]);
+  const subscriptions = await stage("subscriptions.import", () => Promise.all([import("../services/claude-subscription"), import("../services/chatgpt-subscription")]));
   ledger.registerExternalActivity("claude_code", () => subscriptions[0].claudeSubscription().activeTurns);
   ledger.registerExternalActivity("codex_cli", () => subscriptions[1].chatGptSubscription().activeTurns);
 
   const locks = new LockManager({ persist: state => store.writeState("locks", state) });
-  locks.restore(await store.readState("locks", {}));
+  await stage("locks.restore", async () => locks.restore(await store.readState("locks", {})));
 
   const registry = new AgentRegistry(options.workspaceRoots ?? defaultWorkspaceRoots(directory), { secret: tokenSecret(directory), persist: records => store.writeState("agents", { records }) });
   registry.restore({ records: (await store.readState<{ records?: AgentRecord[] }>("agents", {})).records, policies: await store.readState("policies", {}) });
@@ -282,7 +301,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   let ownerWaitSink: ((task: import("./types").AgentTask) => void) | undefined;
   let grantRequestSink: ((grant: OwnerGrantView) => void) | undefined;
   const ownerGrants = new OwnerGrantService({ store, onRequest: grant => grantRequestSink?.(grant) });
-  await ownerGrants.init();
+  await stage("ownerGrants.init", () => ownerGrants.init());
   const grantUse = (grantId: string, action: string, target: string) => ownerGrants.recordUse(grantId, action, target);
   // D-32: the owner's judge. Injected adapters (tests, controlled runs) keep the automatic order.
   const judge = new AcceptanceJudge(store, async () => {
@@ -290,7 +309,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     const [{ codexTransport, claudeTransport }, { geminiFreeTransport }] = await Promise.all([import("./advanced-transports"), import("./gemini-free-executor")]);
     return [codexTransport(), claudeTransport(), geminiFreeTransport()];
   });
-  tasks = new AgentTaskService({ store, registry, ledger, locks, dispatcher, adapters, mode, onGrantUse: grantUse,
+  tasks = new AgentTaskService({ store, registry, ledger, locks, dispatcher, adapters, mode, onStartupStage: (name, durationMs) => { stages[name] = durationMs; }, onGrantUse: grantUse,
     // Injected adapters (tests, controlled runs) never call live models or read the live catalog.
     ...(options.adapters ? {} : { council, toolHints: async (task: import("./types").AgentTask) => toolCatalog ? toolHintText(await toolCatalog.list(registry.owner("ladder tool search"), { availableOnly: true }), `${task.title} ${task.spec.goal}`) : undefined }), apiUrl: options.apiUrl ?? "http://127.0.0.1:4317",
     worktreeRoot: join(directory, "worktrees"), tickMs: options.tickMs, automaticProcessing: options.automaticTaskProcessing,
@@ -303,6 +322,12 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     // F: a task the Acceptor turned back and then accepted leaves a lesson in the shared knowledge, authored by the Acceptor.
     knowledgeHints: async task => knowledgeHintText((await knowledge.search(`${task.title} ${task.spec.goal.slice(0, 400)}`, { limit: 3 })).hits),
     onAccepted: async task => {
+      // First of all the question: nothing below may fail and swallow it.
+      if (!task.spec.goalId && task.workdir) {
+        const answer = await import("node:fs/promises").then(fs => fs.readFile(join(task.workdir!, "answer.md"), "utf8")).catch(() => undefined);
+        const owner = ownerQuestionFromAnswer(answer);
+        if (owner) await tasks!.askAcceptedOwnerQuestion(task, owner.reason, owner.question, `${owner.reason}:${owner.question}`);
+      }
       const lesson = lessonFromAcceptedTask(task); if (lesson) await knowledge.note(registry.app("acceptor", "Приёмщик"), lesson);
       if (["api_free", "buzha_free"].includes(task.result?.executor ?? "") && task.result?.provider && task.result.model) await freeModelHealth.prove({ provider: task.result.provider, providerModelId: task.result.model }, task.id);
     },
@@ -343,7 +368,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       } }),
       // Injected adapters (tests, controlled runs) never pick a live model of this machine.
       local: new LocalRouteExecutor({ pickModel: prompt => options.adapters ? Promise.resolve(undefined) : pickLocalTextModel(prompt, process.env.AGENT_OPS_REVIEW_MODEL ?? "qwen"), runText: (model, prompt, signal) => textRunner ? textRunner(model, prompt, signal) : Promise.resolve({ ok: false, error: "Исполнитель маршрутов ещё не подключён." }) }) }) });
-  await tasks.init();
+  await stage("tasks.init", () => tasks!.init());
   const taskService = tasks;
   const integration = new IntegrationService({ folder: join(directory, "integration"), get: id => { const task = taskService.get(id); if (!task) throw new Error("Задача не найдена."); return task; }, record: (task, state, message) => taskService.recordIntegration(task, state, message), launchedRevision: () => launchSource()?.revision,
     rolledBack: options.adapters ? undefined : async () => (JSON.parse(await import("node:fs/promises").then(fs => fs.readFile(join(repoRoot, "data", "sentinel", "auto-rollback.json"), "utf8"))) as { tasks: Array<{ id: string; merged: string }> }).tasks });
@@ -368,12 +393,12 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
   const advanced = new AdvancedDispatch({ store, ledger, adapters, tasks: taskService, transports: options.transports });
   let goalQuestionSink: ((goal: import("./goals").Goal) => void) | undefined, goalAnswerSink: ((goal: import("./goals").Goal, answer: string) => void) | undefined;
   const goals = new GoalService({ store, tasks: taskService, onGrantUse: grantUse, onOwnerQuestion: goal => goalQuestionSink?.(goal), onOwnerAnswer: (goal, answer) => goalAnswerSink?.(goal, answer) });
-  await goals.init();
+  await stage("goals.init", () => goals.init());
   const mail = new AgentMail({ store });
-  await mail.init();
+  await stage("mail.init", () => mail.init());
   const port = (name: "tove" | "factory", fallback: number) => { try { return localServicePort(name); } catch { return fallback; } };
   const work = new WorkRegistry({ store, includeRegistered: !options.adapters, sources: options.adapters ? [] : [toveSource(`http://127.0.0.1:${port("tove", 4890)}`, toveSaved()), factorySource(`http://127.0.0.1:${port("factory", 4891)}`, factorySaved()), personaSource(options.apiUrl ?? "http://127.0.0.1:4317"), ...localSources(options.apiUrl ?? "http://127.0.0.1:4317")] });
-  await work.init();
+  await stage("work.init", () => work.init());
   // D2: what matters to the owner reaches him as a letter, and on the phone when Telegram is configured.
   let secretaryRef: SecretaryService | undefined;
   const telegram = new SecretaryTelegram({ store, onGoal: async (text, requestKey) => {
@@ -439,7 +464,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       void mail.send(registry.app("secretary", "Секретарь"), { to: "owner", subject, body: report.text, ...(report.goalId ? { goalId: report.goalId } : {}) }).catch(() => undefined);
       telegram.notify(`${subject}\n${report.text}`);
     } });
-  await secretary.init();
+  await stage("secretary.init", () => secretary.init());
   secretaryRef = secretary;
   // Every question the queue puts to the owner comes to him through the Secretary: a letter in the Workshop
   // (answered in the Secretary tab, «Вопросы агентов») and a Telegram note when the bot is paired.
@@ -476,7 +501,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     void mail.send(registry.owner("workshop"), { to: goal.assignee, subject: `Ответ владельца по цели: ${goal.title.slice(0, 120)}`, body: answer, goalId: goal.id }).catch(() => undefined);
   };
   // The Secretary's loop and digest run on the Workshop clock below, not on their own timer.
-  if (!options.adapters) await telegram.init();
+  if (!options.adapters) await stage("telegram.init", () => telegram.init());
   const inboxObserver = "buzha-inbox-observer";
   // This maintenance reader has no process outside this server; after a restart its old
   // read-only lease is an orphan. Actual task locks remain suspect until reconciled.
@@ -517,7 +542,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
       return { valid: body.source?.valid === true, limit: Number(body.limit ?? 0), period: String(body.period ?? ""), periodDays: Number(body.period_days ?? 1), currency: String(body.currency ?? ""),
         spentPeriod: body.spent_period, fromWorkshop: Number(body.external?.radars?.spent ?? 0), rubPerUsd: Number(body.exchange_rate_rub_per_usd ?? 100), window: body.window };
     } }) });
-  await scheduler.init();
+  await stage("scheduler.init", () => scheduler.init());
   scheduler.register({ id: "buzha.communications", title: "Бужа · новые письма, Telegram и SMS → общая очередь", owner: "app:buzha", cadence: { everyMs: 60_000 }, class: "light",
     note: "Курсоры, ключи и замок Profile 13 прежние (buzha-communications.json); модель и GPU не используются.", run: () => communications.poll(true) });
   if (!options.adapters) scheduler.register({
@@ -595,7 +620,7 @@ export async function createAgentOps(options: { directory?: string; apiUrl?: str
     }, async () => (await mode()).mode);
     // Only a server the launcher owns can be restarted by it.
     if (process.env.SNARKROUTE_LAUNCHER_TOKEN) {
-      await autoIntegration.init();
+      await stage("autoIntegration.init", () => autoIntegration.init());
       scheduler.register({ id: "tasks.auto-integration", title: "Готовые задачи: перенос в main и перезапуск SnarkRoute", owner: "system", cadence: { everyMs: 60_000 }, class: "light", firstDelayMs: 2 * 60_000,
         note: "D-36. За проход одно действие; деньги, правила и пересечения правок остаются владельцу. Выключатель в «Диспетчере задач агентов».", run: () => autoIntegration.tick() });
     }
@@ -805,7 +830,17 @@ export function registerAgentProcess(pid: number | undefined, agentId: string): 
 export function unregisterAgentProcess(pid: number | undefined): void { if (pid) agentProcesses.delete(pid); }
 
 export function startAgentOps(options?: Parameters<typeof createAgentOps>[0]): Promise<AgentOps> {
-  return instance ??= createAgentOps(options);
+  if (!instance) {
+    const startedAt = new Date().toISOString();
+    startup = { state: "loading", startedAt, stages: {} };
+    const finished = (state: "ready" | "failed", error?: string) => {
+      startup = { state, startedAt, finishedAt: new Date().toISOString(), stages: startupStages ?? {}, ...(error ? { error } : {}) };
+      (state === "failed" || startupSlow(startup) ? console.warn : console.info)(startupLine(startup));
+    };
+    instance = createAgentOps(options).then(ops => { finished("ready"); return ops; },
+      error => { finished("failed", error instanceof Error ? error.message : String(error)); throw error; });
+  }
+  return instance;
 }
 
 export function agentOpsInstance(): Promise<AgentOps> | undefined { return instance; }
@@ -814,6 +849,8 @@ export function agentOpsInstance(): Promise<AgentOps> | undefined { return insta
 export function resetAgentOpsInstance(): void {
   void instance?.then(ops => ops.close()).catch(() => undefined);
   instance = undefined;
+  startup = undefined;
+  startupStages = undefined;
 }
 
 /**

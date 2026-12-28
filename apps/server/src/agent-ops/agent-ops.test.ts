@@ -774,13 +774,59 @@ describe("delegated task queue", () => {
     // The process is gone and it had written the file: the checks decide, nothing reruns.
     await writeFile(join(first.workspace, "result.txt"), "done by codex_cli");
     const dead = await setup({ directory: first.directory, alive: false, locks: restoreLocks(alive.locks) });
-    await dead.service.settle();
-    const recovered = dead.service.get(running.task.id)!;
+    const recovered = await until(dead.service, running.task.id, ["verified", "failed", "blocked"]);
     expect(recovered.state).toBe("verified");
     expect(recovered.reason).toMatch(/проверки прошли/);
     expect(dead.adapters[1].runs + dead.adapters[2].runs).toBe(0);
     release();
   });
+});
+
+describe("a start with interrupted work (27.12.2026: four silent minutes)", () => {
+  it("does not wait for the checks of an interrupted task, and still checks it exactly once", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "slow-start-")), workspace = join(directory, "sandbox", "project");
+    await mkdir(workspace, { recursive: true });
+    const stages: Record<string, number> = {};
+    const open = async (locks: LockManager) => {
+      const store = new AgentOpsStore(join(directory, "data")), mode = async () => effectiveComputerMode(defaultComputerModeState());
+      const executor = new FakeExecutor("codex_cli", "codex", profile("subscription", 1, ["code_edit", "text", "analysis"], true));
+      const dispatcher = new ResourceDispatcher({ telemetry: async () => telemetry(), mode, ownerActivity: async () => ({ busy: false, confidence: "measured" as const, reasons: [], signals: [] }) });
+      const registry = new AgentRegistry([join(directory, "sandbox")], { secret: Buffer.alloc(32, 7) }), ledger = new QuotaLedger(); ledger.limits.subscriptionUsageCapPercent = {};
+      const service = new AgentTaskService({ store, registry, ledger, locks, dispatcher, adapters: [executor], mode, apiUrl: "http://127.0.0.1:1", worktreeRoot: join(directory, "worktrees"), tickMs: 60_000, workspace: { alive: async () => false }, onStartupStage: (name, ms) => { stages[name] = ms; } });
+      return { service, executor, registry, store, locks };
+    };
+    const first = await open(new LockManager());
+    await first.service.init();
+    first.executor.next.push(context => new Promise(() => { context.onPid(424242); }));
+    // The check itself takes two and a half seconds and counts its own runs.
+    const { task } = await first.service.submit(first.registry.mcpClient("t"), { goal: "Долгая проверка", workspace, checks: [{ type: "command", command: "node", args: ["-e", "require('fs').appendFileSync('checked.txt','x');setTimeout(()=>{},2500)"], timeoutMs: 20_000 }] });
+    first.service.kick();
+    for (let i = 0; i < 200 && first.service.get(task.id)!.state !== "running"; i++) { first.service.kick(); await new Promise(resolve => setTimeout(resolve, 20)); }
+    expect(first.service.get(task.id)!.state).toBe("running");
+    first.service.close(); await first.store.flush();
+
+    const second = await open(restoreLocks(first.locks));
+    try {
+      const started = performance.now();
+      await second.service.init();
+      expect(performance.now() - started).toBeLessThan(1500);
+      expect(stages.reconcileAfterRestart).toBeLessThan(1500);
+      expect(second.service.get(task.id)!.state).toBe("awaiting_verification");
+      const done = await until(second.service, task.id, ["verified", "failed", "blocked"], 20_000);
+      expect(done.state, done.reason).toBe("verified");
+      expect(second.executor.runs).toBe(0);
+      expect(await readFile(join(workspace, "checked.txt"), "utf8")).toBe("x");
+      expect(second.locks.list()).toEqual([]);
+    } finally { await second.service.drain(); second.service.close(); await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+  }, 40_000);
+
+  async function until(service: AgentTaskService, id: string, states: string[], timeoutMs: number) {
+    for (const end = Date.now() + timeoutMs; ;) {
+      service.kick(); await service.settle(); const task = service.get(id)!;
+      if (states.includes(task.state) || Date.now() > end) return task;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  }
 });
 
 describe("agent identity tokens", () => {

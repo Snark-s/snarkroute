@@ -6,7 +6,7 @@ import { WorkshopProjects, type WorkshopProject } from "./WorkshopProjects";
 import { WorkshopToolsCatalog, type CatalogEntry } from "./WorkshopToolsCatalog";
 import { WorkshopPerformance } from "./WorkshopPerformance";
 import { BookOpen, ChevronDown, FolderOpen, Library, ListTodo, Search, Settings, Wrench, Rss } from "lucide-react";
-import { useOwnerSession, redeemOwnerCode, requestOwnerLogin, workshopRequest } from "./ownerSession";
+import { ownerPrompt, useOwnerSession, redeemOwnerCode, requestOwnerLogin, workshopRequest } from "./ownerSession";
 import { useDeckReading } from "./useDeckReading";
 import { WorkshopPanelActivity, useWorkshopResource, usePanelPolling } from "./workshopActivity";
 import { readWorkshopJson, humanError } from "./workshopResource";
@@ -206,6 +206,7 @@ function Launcher({ loginError }: { loginError: string }) {
   const { hasToken, revision } = useOwnerSession();
   const { status, data: statusData } = useAgentOpsStatus(apiBase);
   const owner = hasToken && status?.identity?.kind === "owner";
+  const signIn = ownerPrompt(hasToken, statusData.state);
   const appsData = useWorkshopResource(apiBase + "/api/system/apps", signal => readWorkshopJson<{ apps: AppCard[] }>(apiBase + "/api/system/apps", { signal }),
     { interval: 60_000, changeEvent: "snarkroute:apps-changed", empty: data => data.apps.length === 0 });
   const apps = appsData.value?.apps ?? [];
@@ -306,10 +307,10 @@ function Launcher({ loginError }: { loginError: string }) {
           {previewMode ? <div className="workshopPreviewFlag">Тестовый контур</div> : null}
           <div className="runtimePill"><i className="workshopStatusDot" data-state={statusData.state} />{statusData.state === "ready" ? "SnarkRoute работает" : statusData.state === "stale" ? "Связь прервана" : statusData.state === "unavailable" ? "SnarkRoute недоступен"
             : statusData.state === "unauthorized" || statusData.state === "forbidden" ? "Нет доступа"
-            : statusData.state === "error" ? "Состояние неизвестно" : "Проверяю связь"}</div>
+            : statusData.state === "error" ? "Состояние неизвестно" : statusData.state === "loading" && statusData.detail ? "Диспетчер загружается" : "Проверяю связь"}</div>
           <button className="secretaryButton" type="button" aria-label="Командная палитра" title="Ctrl+K" onClick={() => setCommandOpen(true)}><Search size={16} /></button>
           <button className="secretaryButton" type="button" aria-label={diagnostics ? "Свернуть табло" : "Развернуть табло"} title={diagnostics ? "Свернуть табло в одну строку" : "Развернуть табло"} aria-controls="workshop-diagnostics" aria-expanded={diagnostics} onClick={() => setDiagnostics(value => !value)}><ChevronDown size={16} style={{transform: diagnostics ? "rotate(180deg)" : undefined}} /></button>
-          {!previewMode ? <RestartSnarkRoute apiPort={Number(new URL(apiBase).port || 80)} onHealthy={() => statusData.refresh()} /> : null}
+          {!previewMode ? <RestartSnarkRoute starting={statusData.state === "loading" && Boolean(statusData.detail)} apiPort={Number(new URL(apiBase).port || 80)} onHealthy={() => statusData.refresh()} /> : null}
         </div>
       </div>
       {loginError || localLoginError ? <p className="errorBanner" role="alert">{localLoginError || loginError}</p> : null}
@@ -358,11 +359,11 @@ function Launcher({ loginError }: { loginError: string }) {
       {tab.id === "secretary" && owner ? <><AttentionBoard apiBase={apiBase} view={attention}
         id={activeTab === "secretary" ? selection.get("id") ?? undefined : undefined} select={id => navigate("secretary", id)}
         taskLink={taskLink} refresh={refreshAttention} /><SmsGatewayPanel apiBase={apiBase} /><OwnerMailPanel apiBase={apiBase} /></> : null}
-      {tab.id === "secretary" && !owner ? <div className="workshopDeskCard"><h2>Секретарь</h2><p>Войдите как владелец, чтобы увидеть вопросы.</p></div> : null}
+      {tab.id === "secretary" && !owner ? <div className="workshopDeskCard"><h2>Секретарь</h2><p>{signIn ?? "Войдите как владелец, чтобы увидеть вопросы."}</p></div> : null}
       {tab.id === "goals" ? <NewOrder apiBase={apiBase} data={statusData} owner={owner} taskLink={taskLink} preset={preset} /> : null}
       {tab.id === "goals" && owner ? <GoalsPanel apiBase={apiBase} secretaryPending={attention.count} attentionRows={attention.rows} onOpenSecretary={() => navigate("secretary")} /> : null}
       {tab.id === "goals" && owner ? <LatestResults apiBase={apiBase} data={statusData} taskLink={taskLink} /> : null}
-      {tab.id === "goals" && !owner ? <div className="workshopDeskCard"><h2>Задачи</h2><p>Войдите как владелец, чтобы увидеть поручения.</p></div> : null}
+      {tab.id === "goals" && !owner ? <div className="workshopDeskCard"><h2>Задачи</h2><p>{signIn ?? "Войдите как владелец, чтобы увидеть поручения."}</p></div> : null}
       {tab.id === "tools" ? <WorkshopToolsCatalog data={{ ...catalog, value: catalog.value?.entries }}
         selectedId={activeTab === "tools" ? selection.get("id") ?? undefined : undefined}
         onSelect={id => navigate("tools", id, selection.get("q") ?? undefined)} request={readRequest} onRefresh={catalog.refresh}

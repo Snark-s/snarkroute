@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { readWorkshopJson, WorkshopHttpError } from "./workshopResource";
+import { readWorkshopJson, WorkshopHttpError, type DataState } from "./workshopResource";
 
 const sessionKey = "snarkroute.ownerSession";
 const changedEvent = "snarkroute:owner-session-changed";
@@ -41,6 +41,14 @@ function subscribe(notify: () => void) {
 export function useOwnerSession() {
   const revision = useSyncExternalStore(subscribe, () => version, () => 0);
   return { revision, hasToken: Boolean(token) };
+}
+
+/** While the server is starting or silent nobody has refused this owner: his session is kept and he must not log in again. */
+export function ownerPrompt(signedIn: boolean, state: DataState): string | undefined {
+  if (!signedIn) return undefined;
+  if (state === "idle" || state === "loading") return "Диспетчер загружается. Входить заново не нужно.";
+  if (state === "unavailable" || state === "stale") return "SnarkRoute пока не отвечает. Твой вход сохранён.";
+  return undefined;
 }
 
 export class OwnerLoginRequired extends WorkshopHttpError {

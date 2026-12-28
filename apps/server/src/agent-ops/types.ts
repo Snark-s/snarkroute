@@ -326,6 +326,8 @@ export type AgentTask = {
   ownerReason?: OwnerReason;
   /** Stable owner-question episode across unrelated budget/status writes. */
   ownerQuestionAt?: string;
+  /** Stable source line for an owner question extracted from an accepted answer.md. */
+  ownerQuestionSource?: string;
   /** Receipt persisted atomically with requeue: replaying one decision never resumes twice. */
   ownerDecisions?: Array<{ id: string; by: string; at: string; discussionUrl: string; answer: string }>;
   dependsOn?: string[];

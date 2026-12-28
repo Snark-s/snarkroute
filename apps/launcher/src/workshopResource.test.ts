@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkshopResource, WorkshopHttpError, dataMessages, humanError } from "./workshopResource";
+import { ownerPrompt } from "./ownerSession";
 
 describe("shared Workshop data", () => {
   beforeEach(() => { vi.useFakeTimers(); });
@@ -82,6 +83,38 @@ describe("shared Workshop data", () => {
     expect(source.getSnapshot().state).toBe("empty");
     for (const [state, text] of Object.entries(dataMessages)) if (!["ready", "empty"].includes(state)) expect(text).toMatch(/[а-я]/);
     stop();
+  });
+
+  it("keeps the dispatcher in loading state while the server initializes", async () => {
+    const source = new WorkshopResource(async () => { throw new WorkshopHttpError(503, "Диспетчер загружается.", "AGENT_OPS_LOADING"); });
+    const stop = source.subscribe(() => {}, () => 5000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(source.getSnapshot()).toMatchObject({ state: "loading", detail: "Диспетчер загружается." });
+    stop();
+  });
+
+  it("asks a starting server again every three seconds and shows it as soon as it is ready", async () => {
+    let up = false;
+    const load = vi.fn(async () => { if (!up) throw new WorkshopHttpError(503, "Диспетчер загружается.", "AGENT_OPS_LOADING"); return "готов"; });
+    const source = new WorkshopResource(load), stop = source.subscribe(() => {}, () => 60_000);
+    await vi.advanceTimersByTimeAsync(30_001);
+    expect(load.mock.calls.length).toBeGreaterThanOrEqual(10);
+    up = true;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(source.getSnapshot()).toMatchObject({ state: "ready", value: "готов" });
+    const calls = load.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(load.mock.calls.length).toBe(calls);
+    stop();
+  });
+
+  it("does not send a signed-in owner to log in while the server is starting or silent", () => {
+    expect(ownerPrompt(true, "loading")).toContain("Входить заново не нужно");
+    expect(ownerPrompt(true, "unavailable")).toContain("вход сохранён");
+    // A real refusal and a real absence of a session still ask for the login.
+    expect(ownerPrompt(true, "unauthorized")).toBeUndefined();
+    expect(ownerPrompt(true, "ready")).toBeUndefined();
+    expect(ownerPrompt(false, "loading")).toBeUndefined();
   });
 
   it("tells the owner about a failure in words, and passes our own messages as they are", () => {

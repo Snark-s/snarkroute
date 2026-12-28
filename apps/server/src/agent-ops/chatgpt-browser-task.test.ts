@@ -136,7 +136,10 @@ describe("D-29: registration of the authenticated caller", () => {
     expect(await second.open()).toMatchObject({ taskId: result.taskId, ticket: null });
     expect(second.tasks.get(result.taskId)?.attempts).toHaveLength(1);
     expect(second.shift.board()).toHaveLength(0);
-    expect(second.locks.list()).toHaveLength(0);
+    // The start no longer waits for the check of the interrupted attempt; the folder stays locked exactly until it ends.
+    await vi.waitFor(() => expect(second.locks.list()).toHaveLength(0), { timeout: 10_000 });
+    expect(second.tasks.get(result.taskId)?.attempts).toHaveLength(1);
+    expect(second.tasks.get(result.taskId)?.state).not.toBe("running");
   });
 
   it("adopts an unstarted legacy browser task with its original contract and effects", async () => {

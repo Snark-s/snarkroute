@@ -1,7 +1,7 @@
 import { humanError } from "./workshopResource";
 import {useEffect,useRef,useState} from 'react';
 import {readRestartStatus,restartSnarkRoute,watchRestart,type RestartStatus} from './restartClient';
-export function RestartSnarkRoute({apiPort,onHealthy}:{apiPort:number;onHealthy?:()=>void}){
+export function RestartSnarkRoute({apiPort,onHealthy,starting=false}:{apiPort:number;onHealthy?:()=>void;starting?:boolean}){
   const base=`http://127.0.0.1:${import.meta.env.VITE_LAUNCHER_CONTROL_PORT||5176}`;
   const [status,setStatus]=useState<RestartStatus>();const [busy,setBusy]=useState(false);const [error,setError]=useState('');const [notice,setNotice]=useState('');
   const running=useRef(false);
@@ -24,6 +24,6 @@ export function RestartSnarkRoute({apiPort,onHealthy}:{apiPort:number;onHealthy?
     finally{running.current=false;setBusy(false);}
   }
   const active=busy||Boolean(status?.operation&&!['healthy','error'].includes(status.operation.state));
-  return <div className="restartRuntime"><button type="button" disabled={active||!status?.managed} onClick={()=>void restart()} title={status?.managed?'Перезапустить локальный сервер':'Запустите SnarkRoute через launcher'}>{active?'Перезапускаю…':'Перезапустить SnarkRoute'}</button>
+  return <div className="restartRuntime"><button type="button" disabled={active||starting||!status?.managed} onClick={()=>void restart()} title={starting?'Диспетчер ещё загружается, перезапуск начнёт загрузку заново':status?.managed?'Перезапустить локальный сервер':'Запустите SnarkRoute через launcher'}>{active?'Перезапускаю…':'Перезапустить SnarkRoute'}</button>
     {notice&&<small role="status">{notice}</small>}{error&&<small role="alert">{error}</small>}</div>;
 }

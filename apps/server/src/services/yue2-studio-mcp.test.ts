@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { classifyStudioTool, Yue2StudioGateway, type StudioCallResult, type StudioDeps, type StudioTool } from "./yue2-studio-mcp";
+import { planLocalRuntimeAdmission, type LocalRuntimeSnapshot } from "./local-runtime-supervisor";
+import { classifyStudioTool, registerYue2StudioRuntime, StudioMemory, YUE2_STUDIO_MODEL, Yue2StudioGateway, type StudioCallResult, type StudioDeps, type StudioTool } from "./yue2-studio-mcp";
 
 const ro = { readOnlyHint: true };
 const tools: StudioTool[] = [
@@ -82,5 +83,32 @@ describe("YuE2 Studio gateway", () => {
     const found = await h.gateway.search("song");
     expect(found.tools.map(t => t.name)).toEqual(["song_create", "library_song_delete"]);
     expect(found.tools[1].policy.kind).toBe("blocked");
+  });
+});
+
+describe("the Studio's own memory between songs (28.12.2026: every second song was refused)", () => {
+  registerYue2StudioRuntime();
+  const admission = (usedMiB: number, residentMiB: number) => planLocalRuntimeAdmission("yue2_studio", {
+    gpu: { name: "RTX 3080", totalMiB: 16384, usedMiB, freeMiB: 16176 - usedMiB, utilizationPercent: 0 }, memory: { totalMiB: 32620, usedMiB: 20000, freeMiB: 12620 },
+    runtimes: [{ id: "yue2_studio", label: "YuE2 Studio", state: "ready", online: true, busy: false, resourceClaim: "resident", demand: "heavy", claimsOnStart: false, control: { canStart: false, canStop: false },
+      residentModelIds: [YUE2_STUDIO_MODEL], residentVramMiB: { [YUE2_STUDIO_MODEL]: residentMiB } }]
+  } as unknown as LocalRuntimeSnapshot, "workload", YUE2_STUDIO_MODEL);
+
+  it("credits what the Studio itself took and lets the next song in, with the numbers of that night", () => {
+    const memory = new StudioMemory(); memory.note(2171, true);
+    expect(admission(8800, 0).allowed).toBe(false);
+    expect(memory.residentMiB(8800)).toBe(6629);
+    expect(admission(8800, memory.residentMiB(8800)).allowed).toBe(true);
+    // Unloaded after ten minutes: nothing is credited beyond what is really held.
+    expect(memory.residentMiB(3060)).toBe(889);
+  });
+  it("still refuses when another program has taken the card, and credits nothing without a baseline", () => {
+    const memory = new StudioMemory();
+    expect(memory.residentMiB(8800)).toBe(0);
+    memory.note(2171, true);
+    expect(memory.residentMiB(14000)).toBe(7000);
+    expect(admission(14000, memory.residentMiB(14000)).allowed).toBe(false);
+    memory.note(undefined, true);
+    expect(memory.residentMiB(8800)).toBe(0);
   });
 });

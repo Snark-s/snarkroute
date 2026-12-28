@@ -39,3 +39,32 @@ test('Publisher HTTP lifecycle requires a validated owner session and preserves 
   assert.equal(failed.status, 409);
   assert.equal((await failed.json()).error, 'Python exited with code 1');
 });
+
+test('An owner whose session cannot be checked is told why and still gets no rights', async t => {
+  let mode = 'loading';
+  const api = createServer((req, res) => {
+    if (mode === 'silent') return;
+    res.writeHead(mode === 'loading' ? 503 : 401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(mode === 'loading' ? { ok: false, code: 'AGENT_OPS_LOADING' } : { ok: false, code: 'BAD_OWNER_SESSION' }));
+  });
+  await new Promise(resolve => api.listen(0, '127.0.0.1', resolve));
+  t.after(() => { api.closeAllConnections(); return new Promise(resolve => api.close(resolve)); });
+  let calls = 0;
+  const publisher = { status: async () => ({}), shutdown: async () => {}, start: async () => { calls++; return {}; } };
+  const launcher = await startLauncherControl({ apiPort: api.address().port, controlPort: 0, projectPublisher: publisher });
+  t.after(() => launcher.close());
+  const post = headers => fetch(`http://127.0.0.1:${launcher.server.address().port}/project-publisher/start`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: '{}' });
+  const owner = { 'x-snarkroute-owner-session': 'kept-session' };
+  const loading = await post(owner);
+  assert.equal(loading.status, 503); assert.match((await loading.json()).error, /ещё загружается/);
+  mode = 'silent';
+  const silent = await post(owner);
+  assert.equal(silent.status, 503); assert.match((await silent.json()).error, /не отвечает/);
+  // A refusal stays a refusal, and a request without a session learns nothing new.
+  mode = 'refused';
+  assert.equal((await post(owner)).status, 401);
+  mode = 'loading';
+  assert.equal((await post({})).status, 401);
+  assert.equal((await post({ ...owner, 'x-snarkroute-agent': 'x' })).status, 403);
+  assert.equal(calls, 0);
+});

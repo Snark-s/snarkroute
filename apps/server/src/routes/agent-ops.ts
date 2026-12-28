@@ -4,7 +4,7 @@ import { commandTasks, mediaResult, resultChanges, resultDocument, resultFolder 
 import { COMPUTER_PROFILES, computeProfiles, type ComputerProfileId } from "../agent-ops/computer-mode";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { agentOpsInstance, setAgentOpsTextRunner, startAgentOps, type AgentOps } from "../agent-ops";
+import { agentOpsInstance, agentOpsStartup, setAgentOpsTextRunner, startAgentOps, type AgentOps } from "../agent-ops";
 import { agentBrief, workspaceAllowed } from "../agent-ops/agents";
 import { opsContext } from "../agent-ops/context";
 import { isModelWorkRequest } from "../agent-ops/caller-process";
@@ -44,6 +44,8 @@ import { AgentOpsObservability } from "../agent-ops/observability";
 const ROOT = "/api/agent-ops";
 const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60_000;
 const OWNER_CODE_TTL_MS = 2 * 60_000;
+/** Shorter than the 3 s the launcher gives to its owner check. */
+const LOADING_AFTER_MS = 1500;
 const AGENT_TOKEN_TTL_MS = 7 * 24 * 60 * 60_000;
 
 /**
@@ -179,6 +181,7 @@ const FULL_JOURNAL = 50_000;
 export function registerAgentOpsRoutes(app: FastifyInstance, options: {
   ops?: Promise<AgentOps>;
   codes?: OwnerLoginCodes;
+  loadingAfterMs?: number;
   openFolder?: (path: string) => void;
   projectCatalog?: import("../libraries/project-sources").ProjectCatalog;
   performanceProjects?: () => Promise<{ projects: Array<{ path: string; title: string; id?: string }> }>;
@@ -237,10 +240,24 @@ export function registerAgentOpsRoutes(app: FastifyInstance, options: {
     return { ok: true, text, ...(costUsd !== undefined ? { costUsd } : {}), usage: node.output?.actualUsage ?? undefined, actualModel: node.output?.model ?? node.provenance?.model ?? model.providerModelId, actualProvider: node.provenance?.provider ?? model.provider, runId: result.runId, sessionId: node.output?.sessionId };
   });
 
+  /**
+   * A page only wants to know the state, so it soon hears that the dispatcher is still starting. Agents and every change
+   * wait for the start as before: a refusal would cut a running executor off from its task.
+   */
+  const dispatcherFor = async (request: FastifyRequest): Promise<AgentOps> => {
+    if (request.method !== "GET" || header(request, "x-snarkroute-agent-token") || header(request, "x-snarkroute-agent")) return ready;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<undefined>(done => { timer = setTimeout(() => done(undefined), options.loadingAfterMs ?? LOADING_AFTER_MS); });
+    const ops = await Promise.race([ready, late]).finally(() => clearTimeout(timer));
+    if (ops) return ops;
+    const boot = agentOpsStartup();
+    throw new AgentOpsError("AGENT_OPS_LOADING", "Диспетчер загружается.", { startedAt: boot?.startedAt }, 503);
+  };
+
   const handle = (fn: (ops: AgentOps, identity: AgentIdentity, request: FastifyRequest, reply: FastifyReply) => Promise<unknown>) =>
     async (request: FastifyRequest, reply: FastifyReply) => {
       try {
-        const ops = await ready;
+        const ops = await dispatcherFor(request);
         return await fn(ops, resolveHttpIdentity(ops, request), request, reply);
       } catch (error) {
         if (error instanceof AgentOpsError) return reply.code(error.status).send({ ok: false, code: error.code, error: error.message, details: error.details });
