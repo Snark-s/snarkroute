@@ -78,7 +78,7 @@ export type DispatcherDeps = {
   telemetry: () => Promise<Telemetry>;
   mode: () => Promise<EffectiveMode>;
   /** Measured load of the computer (owner apps, renders, other heavy processes). */
-  ownerActivity: (context: { heavyLeaseActive: boolean }) => Promise<OwnerActivity>;
+  ownerActivity: (context: { heavyLeaseActive: boolean; runtimeId?: string }) => Promise<OwnerActivity>;
   runtimeAdmission?: RuntimeAdmissionCheck;
   declaredVramMiB?: (runtimeId: string) => number | undefined;
   declaredRamMiB?: (runtimeId: string) => number | undefined;
@@ -194,7 +194,7 @@ export class ResourceDispatcher {
 
   private activityFor(request: ResourceRequest): Promise<OwnerActivity | undefined> {
     if (request.class !== "heavy" || request.origin !== "agent") return Promise.resolve(undefined);
-    return this.deps.ownerActivity({ heavyLeaseActive: this.list().some(lease => lease.class === "heavy") }).catch(() => ({ busy: true, confidence: "unknown" as const, reasons: ["Нагрузку определить нельзя."], signals: [] }));
+    return this.deps.ownerActivity({ heavyLeaseActive: this.list().some(lease => lease.class === "heavy"), runtimeId: request.runtimeId }).catch(() => ({ busy: true, confidence: "unknown" as const, reasons: ["Нагрузку определить нельзя."], signals: [] }));
   }
 
   async acquire(request: ResourceRequest): Promise<Decision> {
