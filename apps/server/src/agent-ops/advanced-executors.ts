@@ -143,6 +143,7 @@ export class AdvancedExecutors {
     const transport = this.transport(member.id)!;
     let models: AdvancedModel[] = [], modelsError: string | undefined;
     try { models = await transport.models(); } catch (error) { modelsError = error instanceof Error ? error.message : String(error); }
+    models = models.map(model => { const limit = this.deps.ledger.modelLimit?.(member.id, model.id); return limit ? { ...model, description: `${model.description ? `${model.description}; ` : ""}лимит модели закрыт до ${limit.until}` } : model; });
     const connected = Boolean(probe?.installed) && probe?.authenticated !== false;
     const availability = this.deps.ledger.ownerAvailability(member.id);
     const blocker: AdvancedExecutorView["blocker"] = !member.enabled ? { kind: "disabled", reason: "Отключён владельцем в настройках продвинутых исполнителей." }

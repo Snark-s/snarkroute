@@ -8,6 +8,7 @@ import { geminiFreeModelsForCatalogV1, resetGeminiFreeCatalogCache } from "../sr
 import { modelCostTier } from "../src/services/model-routing-policy";
 import { ApiAgentExecutor } from "../src/agent-ops/api-executor";
 import { geminiFreeExecutor, geminiFreeTransport } from "../src/agent-ops/gemini-free-executor";
+import { QuotaLedger } from "../src/agent-ops/quota-ledger";
 import { AdvancedExecutors } from "../src/agent-ops/advanced-executors";
 import type { ApiReviewerModel } from "../src/agent-ops/api-reviewer";
 
@@ -247,9 +248,35 @@ describe("free Gemini channel (gemini_free)", () => {
       try {
         expect((await geminiFreeTransport().models()).every(item => item.available)).toBe(true);
         const task = { id: "t", agentId: "owner", spec: { goal: "x" }, attempts: [] } as never;
-        const outcome = await executor.run({ task, workdir: process.cwd(), prompt: "x", brief: "", signal: new AbortController().signal, maxTurns: 3, expectedModel: "gemini-4-hydrogen", log: () => {}, env: {}, timeoutMs: 1000 } as never);
+        const outcome = await executor.run({ task, workdir: process.cwd(), prompt: "x", brief: "", signal: new AbortController().signal, maxTurns: 3, model: "gemini-4-hydrogen", expectedModel: "gemini-helium", log: () => {}, env: {}, timeoutMs: 1000 } as never);
         expect(outcome).toMatchObject({ ok: false, failureClass: "rate_limited" });
         expect(calls).toEqual(["gemini-4-hydrogen"]);
+      } finally { vi.unstubAllGlobals(); }
+    });
+
+    it("closes only the model Google refused, till the time Google named, and goes on from the saved turn", async () => {
+      vi.stubEnv(GEMINI_FREE_KEY_ENV, FREE_KEY); resetGeminiFreeCatalogCache();
+      vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ models: ["gemini-helium", "gemini-4-hydrogen"].flatMap(id => modelsPage(`models/${id}`).models) })));
+      try {
+        const list = JSON.stringify({ actions: [{ tool: "list", arguments: {} }], done: false, summary: "смотрю" }), done = JSON.stringify({ actions: [], done: true, summary: "готово" });
+        const replies = [{ ok: true, text: list }, { ok: false, error: "Бесплатный Gemini (gemini-helium): 429. Закрыт лимит за сутки, запросы: 20. Google просит подождать 13221s. " }, { ok: true, text: done }];
+        const prompts: string[] = [], executor = geminiFreeExecutor({ runText: async (_target, prompt) => { prompts.push(prompt); return replies.shift()!; }, spend: {} as never });
+        const task = { id: "t", agentId: "owner", spec: { goal: "x" }, attempts: [], executorState: {} as Record<string, unknown> };
+        const run = () => executor.run({ task: task as never, workdir: process.cwd(), prompt: "x", brief: "", signal: new AbortController().signal, maxTurns: 9, model: "gemini-helium", expectedModel: "gemini-helium", log: () => {}, env: {}, timeoutMs: 1000,
+          checkpoint: async (state: Record<string, unknown>) => { task.executorState.gemini_free = structuredClone(state); } } as never);
+        const refused = await run();
+        expect(refused).toMatchObject({ ok: false, failureClass: "rate_limited", quotaScope: "model", model: "gemini-helium" });
+        const wait = Date.parse(refused.resetsAt!) - Date.now();
+        expect(wait).toBeGreaterThan(13_200_000); expect(wait).toBeLessThan(13_230_000);
+
+        const ledger = new QuotaLedger();
+        ledger.recordFailure("gemini_free", { class: "rate_limited", message: refused.message, resetsAt: refused.resetsAt, source: "t", model: refused.model });
+        expect(ledger.ownerAvailability("gemini_free", "gemini-helium")).toMatchObject({ usable: false, modelLimit: true, retryAt: refused.resetsAt });
+        expect(ledger.ownerAvailability("gemini_free", "gemini-4-hydrogen").usable).toBe(true);
+
+        expect(await run()).toMatchObject({ ok: true, summary: "готово" });
+        expect(prompts[2]).toContain("Ход 2."); expect(prompts[2]).toContain("ход 1, list");
+        expect(task.executorState.gemini_free).toEqual({ observations: [], turns: 0 });
       } finally { vi.unstubAllGlobals(); }
     });
 
