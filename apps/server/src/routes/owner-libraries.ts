@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { join } from "node:path";
 import { defaultPersonaRunner, type PersonaRunner } from "../mcp/persona-tools";
 import { agentOpsInstance } from "../agent-ops";
+import { publicAchievementsOf } from "../buzha/outreach-portfolio";
 import { resolveHttpIdentity } from "./agent-ops";
 import { isLoopbackAddress, isLoopbackHost } from "./after-effects";
 
@@ -27,8 +28,6 @@ function caseOf(v:unknown):Case|undefined {
   const c=v as Record<string,unknown>, out:Case={};
   for(const k of ["concept","task","challenges","solutions","role","result","updated"] as const) if(text(c[k])) out[k]=text(c[k]);
   for(const k of ["competencies","audiences","sources","restrictions","private_notes"] as const) if(texts(c[k]).length) out[k]=texts(c[k]);
-  const awards=Array.isArray(c.awards)?c.awards.filter((a):a is Record<string,unknown>=>!!a&&typeof a==="object").map(a=>({kind:text(a.kind),title:text(a.title),date:text(a.date)||undefined,source:text(a.source)||undefined})).filter(a=>a.title):[];
-  if(awards.length) out.awards=awards;
   return Object.keys(out).length?out:undefined;
 }
 const materialsOf=(v:unknown):Material[]|undefined=>{
@@ -71,8 +70,14 @@ export async function readOwnerLibraries(runner: PersonaRunner = defaultPersonaR
       !Array.isArray(contacts.contacts) || !Array.isArray(projects.projects)) {
     throw new Error("Неподдерживаемый формат библиотек PersonaCore.");
   }
+  // Awards live only in achievements.json; whatever a case itself says about them is ignored.
+  const works=checkedEntries(library.entries);
+  for(const e of works) if(e.case&&e.category==="works") {
+    const awards=publicAchievementsOf({id:e.id,title:e.title,summary:e.text},achievements.achievements).map(a=>({kind:a.kind,title:a.title,date:a.date||undefined,source:a.id||undefined}));
+    if(awards.length) e.case.awards=awards;
+  }
   const entries:Entry[] = [
-    ...checkedEntries(library.entries),
+    ...works,
     ...checkedEntries(personal.entries),
     ...contacts.contacts.map((c:any):Entry=>({
       id:"contact-"+c.contact_id,category:"contacts",title:stringValue(c.display_name),

@@ -89,7 +89,8 @@ node scripts/connect-owner-gmail.mjs
 публичную часть библиотек владельца в PersonaCore — работы со страницами kozintcev.art, структурированный кейс работы
 (поле `case` у записи `works` в `owner_libraries.json`: concept, task, challenges, solutions, role, result,
 competencies, audiences, sources) и публичные достижения работы (`achievements.json`, кроме `visibility: private`).
-Закрытые записи, частные отзывы и «Сны о космосе» в портфолио не попадают. Код: `buzha/outreach-portfolio.ts`.
+Закрытые записи, частные отзывы и «Сны о космосе» в портфолио не попадают. Награды хранятся только в `achievements.json`:
+связь с работой — поле `work_id` (id записи `works`), название приза — `honor`; в кейс их не копировать (28.12.2026). Код: `buzha/outreach-portfolio.ts`.
 
 `outreach_send` до резерва и до Gmail отказывает: `work_offer_needs_owner` — лицензирование или предложение показа,
 проката, включения в программу готового произведения (14.12 ушли три письма с лицензией «Колыбельной»; владелец: такое

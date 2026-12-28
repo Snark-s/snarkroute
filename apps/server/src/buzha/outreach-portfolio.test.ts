@@ -38,6 +38,13 @@ describe("partner letters use the owner's libraries", () => {
     expect(p.rules.join(" ")).toContain("Колыбельная");
   });
 
+  it("an achievement tied to a work by id goes only to that work, with the name of the prize", () => {
+    const tied = { achievements: [{ id: "x", work_id: "work-expo", title: "Fest", honor: "Best Animation", kind: "Награда", project: "Lullaby", date: "2025-12-20" }] };
+    const p = buildOutreachPortfolio(library, tied);
+    expect(p.works.find(w => w.id === "work-expo")!.achievements).toEqual([{ title: "Fest — Best Animation", kind: "Награда", date: "2025-12-20" }]);
+    expect(p.works.find(w => w.id === "work-lullaby")!.achievements).toEqual([]);
+  });
+
   it("reads the canonical PersonaCore files, and a broken format is an error", async () => {
     const files: Record<string, unknown> = { "owner_libraries.json": library, "achievements.json": achievements };
     const runner = { home: () => "I:/PersonaCore", script: async () => "", readText: async (path: string) => "\uFEFF" + JSON.stringify(files[path.split(/[\\/]/).pop()!]) };

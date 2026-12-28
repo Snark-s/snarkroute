@@ -24,12 +24,16 @@ describe("owner libraries", () => {
   });
   it("passes a work's case and materials through, dropping junk fields",async()=>{
     const work={id:"w2",category:"works",title:"Work 2",text:"Text",date:"",tags:[],
-      case:{concept:" Idea ",role:"Author",competencies:["a",3,""],awards:[{kind:"Award",title:"Prize",date:"2025"},{kind:"x"}],private_notes:["private fact"],junk:{x:1}},
+      case:{concept:" Idea ",role:"Author",competencies:["a",3,""],awards:[{kind:"Award",title:"Old copy in the case",date:"2025"}],private_notes:["private fact"],junk:{x:1}},
       materials:[{kind:"video",url_or_path:"https://youtu.be/x",note:"film"},{kind:"page"}]};
     const d=await readOwnerLibraries({...runner,readText:async path=>{const name=path.split(/[/\\]/).at(-1)!;
-      return JSON.stringify(name==="owner_libraries.json"?{libraries_version:1,entries:[work]}:fileData[name])}});
+      return JSON.stringify(name==="owner_libraries.json"?{libraries_version:1,entries:[work]}:name==="achievements.json"?{achievements_version:1,achievements:[
+        {id:"a1",work_id:"w2",title:"Festival",honor:"Jury prize",kind:"Award",project:"Another name",date:"2025-01-02"},
+        {id:"a2",title:"Named screening",kind:"Screening",project:"Work 2",date:"2024"},
+        {id:"a3",work_id:"other",title:"Not this work",kind:"Award",project:"Work 2",date:"2025"},
+        {id:"a4",work_id:"w2",title:"Private review",kind:"Review",project:"Work 2",date:"2025",visibility:"private"}]}:fileData[name])}});
     const e=d.entries.find(x=>x.id==="w2")!;
-    expect(e.case).toEqual({concept:"Idea",role:"Author",competencies:["a"],awards:[{kind:"Award",title:"Prize",date:"2025",source:undefined}],private_notes:["private fact"]});
+    expect(e.case).toEqual({concept:"Idea",role:"Author",competencies:["a"],awards:[{kind:"Award",title:"Festival — Jury prize",date:"2025-01-02",source:"a1"},{kind:"Screening",title:"Named screening",date:"2024",source:"a2"}],private_notes:["private fact"]});
     expect(e.materials).toEqual([{kind:"video",url_or_path:"https://youtu.be/x",note:"film"}]);
   });
   it("leaves entries without a case as they were",async()=>{
