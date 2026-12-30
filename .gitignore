@@ -132,3 +132,5 @@ apps/server/data/snarkdeploy/backup-status.json
 
 # Isolated preview task state and test credentials
 /.workshop-preview-data/
+# Temporary folders of launcher self-checks (contain throwaway test keys)
+/apps/launcher/.check-*/
